@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{Frame, Saved, open, quote};
+use super::{Frame, OutputStatus, Saved, open, quote};
 use crate::{
     model::{Model, close_active_popover},
     ui::{CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, DOCK_HEIGHT, bar_strip, layer, with_margin},
@@ -17,6 +20,7 @@ pub(super) const IDLE: Duration = Duration::from_secs(5);
 enum Action {
     Open,
     Ask,
+    Pin,
     Edit,
     Save,
 }
@@ -24,12 +28,14 @@ enum Action {
 enum Outcome {
     Opened,
     Ask(Box<crate::quote_intake::PreparedQuote>),
+    Pin(Arc<RenderImage>),
     Edit(Box<Frame>),
-    Saved(String),
+    Saved,
 }
 
 struct Notice {
     model: Entity<Model>,
+    _output: Subscription,
     saved: Option<Saved>,
     expiry: Option<(Instant, Task<()>)>,
     remaining: Duration,
@@ -76,7 +82,7 @@ impl Notice {
         self.expiry = None;
         self.remaining = IDLE;
         if let Some(saved) = &self.saved {
-            self.model.update(cx, |m, _| m.screenshots.update(saved));
+            saved.report_output(&self.model, cx);
         }
         self.expire(w, cx);
         cx.notify();
@@ -85,7 +91,6 @@ impl Notice {
     fn perform(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         let Some(saved) = &self.saved else { return };
         let model = self.model.read(cx);
-        let launcher = model.launcher_client.clone();
         let work = match action {
             Action::Ask => {
                 let document = saved.document.clone();
@@ -95,6 +100,11 @@ impl Notice {
                         .map(|quote| Outcome::Ask(Box::new(quote)))
                         .ok_or_else(|| anyhow::anyhow!("Cannot prepare Quote"))
                 })
+            }
+            Action::Pin => {
+                let picture = saved.document.picture.clone();
+                cx.background_executor()
+                    .spawn(async move { super::preview(Arc::unwrap_or_clone(picture.render()?)).map(Outcome::Pin) })
             }
             Action::Edit => {
                 let compositor = model.compositor.clone();
@@ -107,6 +117,7 @@ impl Notice {
             }
             Action::Open => {
                 let Some(name) = saved.name.clone() else { return };
+                let launcher = model.launcher_client.clone();
                 cx.background_executor()
                     .spawn(async move { launcher.open_screenshot(&name).map(|()| Outcome::Opened) })
             }
@@ -114,14 +125,13 @@ impl Notice {
                 if saved.name.is_some() {
                     return;
                 }
-                let image = saved.image.clone();
-                cx.background_executor()
-                    .spawn(async move { launcher.save_screenshot(&image.bytes).map(Outcome::Saved) })
+                saved.save(&self.model, |_| Outcome::Saved, cx)
             }
         };
         self.message = Some(match action {
             Action::Open | Action::Edit | Action::Ask => "Opening…",
             Action::Save => "Saving…",
+            Action::Pin => "Pinning…",
         });
         self.busy = true;
         self.expiry = None;
@@ -143,22 +153,30 @@ impl Notice {
                         }
                         s.message = Some("Quote unavailable");
                     }
-                    Ok(Outcome::Edit(frame)) => {
+                    Ok(Outcome::Pin(image)) => {
+                        if let Some(saved) = &s.saved
+                            && super::pins::show(&s.model, saved, image, w, cx).is_ok()
+                        {
+                            return s.dismiss(w, cx);
+                        }
+                        s.message = Some("Pin unavailable");
+                    }
+                    Ok(Outcome::Edit(mut frame)) => {
+                        if let super::Source::Preview(previous) = &mut frame.source {
+                            previous.refresh_output(s.saved.as_slice());
+                        }
                         if model.active_popover.is_none() && open(&s.model, *frame, cx).is_ok() {
                             return s.dismiss(w, cx);
                         }
                         s.message = Some("Editor unavailable");
                     }
-                    Ok(Outcome::Saved(name)) => {
-                        if let Some(saved) = &mut s.saved {
-                            saved.name = Some(name);
-                        }
-                    }
+                    Ok(Outcome::Saved) => {}
                     Err(err) => {
                         log::warn!("Screenshot preview: {err}");
                         s.message = Some(match action {
                             Action::Open => "Open failed",
                             Action::Ask => "Quote unavailable",
+                            Action::Pin => "Pin unavailable",
                             Action::Edit => "Editor unavailable",
                             Action::Save => "Save failed",
                         });
@@ -200,8 +218,9 @@ impl Render for Notice {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
         let frame = w.viewport_size();
-        let small = frame.width < p.grow(282.) || frame.height < p.grow(HEIGHT);
+        let small = frame.width < p.grow(300.) || frame.height < p.grow(HEIGHT);
         let row = p.grow(if small { 22. } else { 26. });
+        let narrow = frame.width < p.grow(244.);
         let action = |label: &'static str, run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             div()
                 .id(label)
@@ -250,6 +269,14 @@ impl Render for Notice {
                     .font_weight(p.interface.emphasis())
                     .child(status),
             )
+            .when(narrow && self.saved.is_some(), |d| {
+                d.child(
+                    action("Pin", |s, w, cx| s.perform(Action::Pin, w, cx))
+                        .w(row)
+                        .flex_none()
+                        .child(p.icon(Icon::Pin, p.text, 14.)),
+                )
+            })
             .child(
                 action("Close", Self::dismiss)
                     .w(row)
@@ -261,7 +288,7 @@ impl Render for Notice {
             .size_full()
             .flex()
             .items_center()
-            .px(px(if small { 5. } else { 8. }))
+            .px(px(if small { 3. } else { 8. }))
             .gap(px(if small { 3. } else { 10. }))
             .rounded(px(if small { 8. } else { 11. }))
             .border_1()
@@ -313,6 +340,9 @@ impl Render for Notice {
                                 .child(primary)
                                 .child(command("Copy", Self::copy))
                                 .child(command("Edit", |s, w, cx| s.perform(Action::Edit, w, cx)))
+                                .when(!narrow, |d| {
+                                    d.child(command("Pin", |s, w, cx| s.perform(Action::Pin, w, cx)))
+                                })
                                 .child(command("Ask", |s, w, cx| s.perform(Action::Ask, w, cx))),
                         ),
                 )
@@ -320,14 +350,14 @@ impl Render for Notice {
     }
 }
 
-const WIDTH: f32 = 328.;
+const WIDTH: f32 = 384.;
 const HEIGHT: f32 = 72.;
 const EDGE: f32 = 8.;
 const GAP: f32 = 4.;
 
 fn fit(display: Size<Pixels>, text: TextSize) -> Size<Pixels> {
     size(
-        (display.width - px(2. * EDGE)).clamp(px(1.), px(text.grow(WIDTH))),
+        (display.width - px(EDGE)).clamp(px(1.), px(text.grow(WIDTH))),
         (display.height - px(bar_strip(text, display.width.into()) + DOCK_HEIGHT + 2. * GAP))
             .clamp(px(1.), px(text.grow(HEIGHT))),
     )
@@ -391,8 +421,14 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static st
             })
             .detach();
             cx.new(|cx| {
+                let output = cx.subscribe(&owner, |notice: &mut Notice, _, status: &OutputStatus, cx| {
+                    if notice.saved.as_mut().is_some_and(|saved| status.apply(saved)) {
+                        cx.notify();
+                    }
+                });
                 let mut notice = Notice {
                     model: owner,
+                    _output: output,
                     saved,
                     expiry: None,
                     remaining: IDLE,

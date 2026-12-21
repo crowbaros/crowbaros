@@ -71,13 +71,15 @@ pub(super) fn size_label(editor: &Editor) -> String {
 }
 
 impl Output {
-    pub(super) fn label(self) -> &'static str {
+    pub(super) fn label(self, pinned: bool) -> &'static str {
         match self {
             Self::Ask => "Ask Agent",
             Self::Copy => "Copy",
             Self::Save => "Save",
             Self::Both => "Copy and save",
             Self::Draft => "Keep draft",
+            Self::Pin if pinned => "Update pin",
+            Self::Pin => "Pin",
         }
     }
 }
@@ -274,7 +276,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 layout
                     .control("finish-menu", "Finish", p, true)
                     .aria_keyshortcuts("O")
-                    .aria_description("Ask Agent, copy, save or discard")
+                    .aria_description("Ask Agent, pin or update a pin, copy, save or discard")
                     .w(p.grow(if narrow { 47. } else { 64. }))
                     .child("Finish")
                     .when(!narrow, |b| b.child(p.icon(Icon::ChevronDown, p.on_accent, 11.)))
@@ -295,9 +297,11 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .when(layout.inline, |bar| bar.children(layout.styles(editor, p, cx)))
 }
 
-fn outputs(layout: EditorLayout, compact: bool, p: Palette, cx: &mut Context<Overlay>) -> Div {
+fn outputs(layout: EditorLayout, compact: bool, pinned: bool, p: Palette, cx: &mut Context<Overlay>) -> Div {
+    let primary = if pinned { Output::Pin } else { Output::Both };
     layout
         .bar(p)
+        .when(compact, |el| el.text_size(p.interface.px(12.)).gap(px(2.)))
         .child(
             layout
                 .control("discard", "Cancel", p, false)
@@ -309,19 +313,27 @@ fn outputs(layout: EditorLayout, compact: bool, p: Palette, cx: &mut Context<Ove
                     }
                 })),
         )
-        .children([Output::Ask, Output::Copy, Output::Save, Output::Both].map(|output| {
-            let label = output.label();
-            layout
-                .control(label, label, p, output == Output::Both)
-                .when(compact, |el| el.px(px(3.)))
-                .when(output == Output::Ask, |el| el.aria_keyshortcuts("Control+Shift+A"))
-                .child(label)
-                .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
-                    if fresh(event) {
-                        s.action(Action::Export(output), w, cx);
-                    }
-                }))
-        }))
+        .children(
+            [Output::Ask, Output::Pin, Output::Copy, Output::Save, Output::Both].map(|output| {
+                let label = output.label(pinned);
+                let title = match output {
+                    Output::Ask if compact => "Ask",
+                    Output::Pin if pinned && compact => "Update",
+                    _ => label,
+                };
+                layout
+                    .control(label, label, p, output == primary)
+                    .when(compact, |el| el.px(px(3.)))
+                    .when(output == Output::Ask, |el| el.aria_keyshortcuts("Control+Shift+A"))
+                    .when(output == Output::Pin, |el| el.aria_keyshortcuts("Control+P"))
+                    .child(title)
+                    .on_click(cx.listener(move |s, event: &ClickEvent, w, cx| {
+                        if fresh(event) {
+                            s.action(Action::Export(output), w, cx);
+                        }
+                    }))
+            }),
+        )
 }
 
 impl Overlay {
@@ -418,7 +430,13 @@ impl Overlay {
             el.child(bottom.child(tools))
         } else {
             el.child(strip(true).top(px(layout.inset)).child(tools))
-                .child(bottom.child(outputs(layout, size.x < f32::from(p.grow(410.)), p, cx)))
+                .child(bottom.child(outputs(
+                    layout,
+                    size.x < f32::from(p.grow(465.)),
+                    self.pin.is_some(),
+                    p,
+                    cx,
+                )))
         }
     }
 }

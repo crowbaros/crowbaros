@@ -249,6 +249,9 @@ impl State {
                 .and_then(|layer| layer.pending_resize);
         }
         self.check_points(id, &pending)?;
+        if pending.input == Some(Some(Region::default())) {
+            self.layer_input_cleared(id);
+        }
         let held = self.surface_mut(id).cached.take();
         let (state, discarded) = match held {
             Some(held) => pending.over(held),

@@ -1054,7 +1054,7 @@ fn no_client_has_the_keyboard_back_when_the_desktop_unlocks_under_an_ask() {
 }
 
 /// Copies `rect` of the first output through `wlr-screencopy`, as premultiplied ARGB.
-fn screencopy(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect) -> Vec<u32> {
+pub(super) fn screencopy(compositor: &Compositor, rect: crowbar_compositor::geometry::Rect) -> Vec<u32> {
     use fulcrum_wire::{
         ObjectId,
         protocol::wlr_screencopy_unstable_v1::{
@@ -2345,4 +2345,31 @@ fn frame_materials_cannot_change_an_open_ask_or_its_confirmation() {
     press_confirm_chord(&compositor, InputSource::Human);
     assert!(rh.recv().contains(r#""decision":"yes""#));
     wait_for_no_ask(&compositor);
+}
+
+#[test]
+fn screenshot_pins_leave_thread_asks_available_on_both_agent_surfaces() {
+    for popped_out in [false, true] {
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        let _agent = if popped_out {
+            let mut shell = compositor.shell();
+            shell
+                .open_toplevel(
+                    "Agent",
+                    crowbar_compositor::agent::AGENT_APP_ID,
+                    (500, 400),
+                    0xff20_6040,
+                )
+                .unwrap();
+            shell
+        } else {
+            open_drawer(&compositor)
+        };
+        let mut pins = compositor.shell();
+        pins.open_layer(super::layers::pin_layer(), 0x0000_0000).unwrap();
+        pins.roundtrip().unwrap();
+        let mut rh = RootHelperClient::connect(&socket);
+        send_thread_ask(&mut rh, "ask-with-pins", THREAD, THREAD_ACT);
+        assert_eq!(wait_for_ask(&compositor).id, "ask-with-pins");
+    }
 }

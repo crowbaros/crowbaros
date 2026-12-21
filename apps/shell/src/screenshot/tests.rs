@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod cards;
 mod editing;
+mod pins;
 mod precision;
 mod preview;
 mod recent;
@@ -196,6 +197,10 @@ fn clipboard(cx: &TestAppContext) -> Vec<u8> {
 }
 
 fn saves_one_png(socket: UnixListener) -> thread::JoinHandle<Vec<u8>> {
+    save_png_with(socket, || {})
+}
+
+fn save_png_with(socket: UnixListener, before_reply: impl FnOnce() + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
     thread::spawn(move || {
         let (stream, _) = socket.accept().unwrap();
         let mut stream = BufReader::new(stream);
@@ -205,6 +210,7 @@ fn saves_one_png(socket: UnixListener) -> thread::JoinHandle<Vec<u8>> {
         assert_eq!(request["op"], "save_screenshot");
         let mut png = vec![0; request["bytes"].as_u64().unwrap() as usize];
         stream.read_exact(&mut png).unwrap();
+        before_reply();
         stream
             .get_mut()
             .write_all(b"{\"ok\":true,\"name\":\"screenshot-20261204-120000.png\"}\n")

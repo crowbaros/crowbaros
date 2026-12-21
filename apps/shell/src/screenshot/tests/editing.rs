@@ -89,6 +89,7 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
                 "Shortcuts",
                 "Cancel",
                 "Ask Agent",
+                "Pin",
                 "Save",
                 "Copy",
                 "Copy and save",
@@ -178,6 +179,7 @@ fn a_short_editor_can_redact_undo_redo_and_copy_the_same_pixels(cx: &mut TestApp
         &[
             "Discard",
             "Ask Agent",
+            "Pin",
             "Copy",
             "Save",
             "Copy and save",
@@ -406,6 +408,7 @@ fn long_tool_names_and_large_widths_leave_the_actions_in_reach(cx: &mut TestAppC
                     "Shortcuts",
                     "Cancel",
                     "Ask Agent",
+                    "Pin",
                     "Save",
                     "Copy",
                     "Copy and save",
@@ -764,6 +767,7 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
                     "Shortcuts",
                     "Cancel",
                     "Ask Agent",
+                    "Pin",
                     "Save",
                     "Copy",
                     "Copy and save",
@@ -822,6 +826,8 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
                     assert!(width.width() >= needed, "{pixels}: {width:?} needs {needed}");
                 }
                 let label = if layout.single { "Finish" } else { "Cancel" };
+                let compact = layout.single || width < text.grow(465.);
+                let size = p.interface.px(if compact { 12. } else { 13. });
                 let needed = text_sizes::shaped(&mut win, label, emphasis, size);
                 let has = f64::from(f32::from(bounds(&mut win, label).size.width)) * scale;
                 assert!(

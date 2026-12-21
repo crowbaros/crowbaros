@@ -43,9 +43,34 @@ impl Saved {
     }
 }
 
+pub(crate) struct OutputStatus {
+    version: Arc<Image>,
+    name: Option<String>,
+    copied: Option<bool>,
+}
+
+impl OutputStatus {
+    pub(crate) fn apply(&self, saved: &mut Saved) -> bool {
+        if !Arc::ptr_eq(&self.version, &saved.image) {
+            return false;
+        }
+        if self.name.is_some() {
+            saved.name.clone_from(&self.name);
+        }
+        saved.copied = self.copied.or(saved.copied);
+        true
+    }
+}
+
+struct PendingSave {
+    version: Arc<Image>,
+    replies: Vec<async_channel::Sender<Option<String>>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Session {
     recent: Vec<Saved>,
+    pending_saves: Vec<PendingSave>,
     pub(crate) ink: Option<u32>,
     pub(crate) width: Option<f32>,
 }
@@ -65,6 +90,58 @@ impl Session {
             return true;
         }
         false
+    }
+
+    pub(crate) fn update_output(&mut self, saved: &Saved) -> OutputStatus {
+        self.apply_output(OutputStatus {
+            version: saved.image.clone(),
+            name: saved.name.clone(),
+            copied: saved.copied,
+        })
+    }
+
+    pub(crate) fn begin_save(&mut self, version: &Arc<Image>, reply: async_channel::Sender<Option<String>>) -> bool {
+        if let Some(save) = self
+            .pending_saves
+            .iter_mut()
+            .find(|save| Arc::ptr_eq(&save.version, version))
+        {
+            save.replies.push(reply);
+            return false;
+        }
+        self.pending_saves.push(PendingSave {
+            version: version.clone(),
+            replies: vec![reply],
+        });
+        true
+    }
+
+    pub(crate) fn finish_save(&mut self, version: Arc<Image>, name: Option<String>) -> Option<OutputStatus> {
+        let index = self
+            .pending_saves
+            .iter()
+            .position(|save| Arc::ptr_eq(&save.version, &version))?;
+        for reply in self.pending_saves.swap_remove(index).replies {
+            let _ = reply.try_send(name.clone());
+        }
+        Some(self.apply_output(OutputStatus {
+            version,
+            name: Some(name?),
+            copied: None,
+        }))
+    }
+
+    fn apply_output(&mut self, status: OutputStatus) -> OutputStatus {
+        for item in &mut self.recent {
+            status.apply(item);
+        }
+        status
+    }
+
+    pub(crate) fn replace_version(&mut self, version: &Arc<Image>, saved: &Saved) {
+        if let Some(slot) = self.recent.iter_mut().find(|item| Arc::ptr_eq(&item.image, version)) {
+            *slot = saved.clone();
+        }
     }
 
     pub(crate) fn remember(&mut self, saved: &Saved) {

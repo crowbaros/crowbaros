@@ -375,6 +375,16 @@ impl State {
         self.hold_commit_on_fd(id, state, fence, false)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn hold_focused_commit_for_test(&mut self, fence: OwnedFd) -> bool {
+        let Some(surface) = self.keyboard_focus_surface() else {
+            return false;
+        };
+        self.hold_commit_on_fd(surface, Pending::default(), fence, false)
+            .is_ok_and(|ready| ready.is_none())
+    }
+
     fn hold_commit_on_fd(
         &mut self,
         id: SurfaceId,

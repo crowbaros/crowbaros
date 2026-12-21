@@ -44,7 +44,7 @@ fn fits(view: &mut VisualTestContext, width: i32, height: i32, first: &'static s
     view.simulate_resize(frame);
     view.run_until_parked();
     let mut seen = vec![];
-    for name in [first, "Copy", "Edit", "Ask", "Close"] {
+    for name in [first, "Copy", "Edit", "Pin", "Ask", "Close"] {
         let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
         assert!(
             b.left() >= px(2.)
@@ -54,7 +54,7 @@ fn fits(view: &mut VisualTestContext, width: i32, height: i32, first: &'static s
             "{name} at {b:?} in {frame:?}"
         );
         assert!(
-            b.size.width >= px(if name == "Close" { 22. } else { 36. }) && b.size.height >= px(22.),
+            b.size.width >= px(if matches!(name, "Close" | "Pin") { 22. } else { 36. }) && b.size.height >= px(22.),
             "{name} at {b:?}"
         );
         assert!(
@@ -348,13 +348,13 @@ fn a_draft_preview_grows_with_text_size_and_keeps_its_result_and_actions_whole()
         let text = p.text_size();
         let mut view = draft(&model, &mut cx);
         let frame = view.update(|w, _| w.bounds().size);
-        assert_eq!(frame, size(px(text.grow(328.)), px(text.grow(72.))), "{pixels}");
+        assert_eq!(frame, size(px(text.grow(384.)), px(text.grow(72.))), "{pixels}");
         assert!(frame.height + px(bar_strip(text, 1280.) + DOCK_HEIGHT + 8.) <= px(800.));
         view.simulate_resize(frame);
         view.run_until_parked();
         let scale = f64::from(view.update(|w, _| w.scale_factor()));
         let mut seen: Vec<Bounds<gpui::Pixels>> = vec![];
-        for name in ["Save", "Copy", "Edit", "Ask", "Close"] {
+        for name in ["Save", "Copy", "Edit", "Ask", "Pin", "Close"] {
             let b = view.debug_bounds(name).unwrap_or_else(|| panic!("{name}"));
             assert!(
                 b.left() >= px(2.)

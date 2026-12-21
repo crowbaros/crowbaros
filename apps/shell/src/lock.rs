@@ -560,6 +560,7 @@ pub(crate) fn lock_screen_changes(snapshot: &compositor::Snapshot, showing: bool
 
 /// Shows the lock screen over every display, or takes it down.
 pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App) {
+    crate::screenshot::lock_pins(locked, cx);
     if !locked {
         if let Some(w) = model.update(cx, |m, _| m.lock.take()) {
             log::info!("SHELL lock open=false");
