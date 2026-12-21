@@ -4000,6 +4000,13 @@ starts turn 1. Omit `message` to leave the thread idle. Omit `title`
 for automatic titling. A launch updates list watchers without subscribing
 the caller to the new conversation or changing the person's last pick.
 
+The [drawer](../apps/shell/README.md) offers `/launch Check the ending`
+and a project picker. From a [terminal](client/README.md), use
+`crowbar-agent launch Book "Check the ending"` or list the IDs and
+folders with `crowbar-agent projects` when names coincide. The Agent
+can [look up its project](#list-projects-and-update-project) with
+`list_projects` before calling `launch_thread`.
+
 Choose exactly one destination.
 
 - `project` accepts a project ID or unique name and uses its primary folder.

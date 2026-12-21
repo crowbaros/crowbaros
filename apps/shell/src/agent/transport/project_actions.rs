@@ -3,11 +3,15 @@
 use super::{
     ClientRequest, FramedStream, INIT_DEADLINE, MAX_FRAME, Reply, SURFACE_VERSION, read_message_before, read_reply,
 };
-use crowbar_protocol::lever::{ListProjects, ProjectScriptStatus, RunProjectScript, UpdateProject};
+use crate::agent::types::LaunchOutcome;
+use crowbar_protocol::lever::{
+    LaunchThread, ListProjects, ProjectScriptStatus, RunProjectScript, UpdateProject, thread_link,
+};
 use std::{
     collections::HashSet,
     path::Path,
     sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -34,6 +38,31 @@ impl ProjectActions {
         let mut stream = FramedStream::connect_before(&self.0, MAX_FRAME, deadline).ok()?;
         stream.handshake_before(SURFACE_VERSION, deadline).ok()?;
         Some(stream)
+    }
+
+    pub(super) fn launch(&self, launch: LaunchThread, stopped: &AtomicBool) -> LaunchOutcome {
+        let start = Instant::now() + INIT_DEADLINE;
+        let Some(mut stream) = self.connect(start) else {
+            return LaunchOutcome::Unconfirmed;
+        };
+        if stopped.load(Ordering::Acquire) {
+            return LaunchOutcome::Refused("Launch stopped.".into());
+        }
+        let project = launch.project.clone();
+        let request = ClientRequest::LaunchThread(launch);
+        match exchange(&mut stream, &request, start + Duration::from_secs(180)) {
+            Some(Reply::ThreadLaunched(receipt))
+                if receipt.project_id == project
+                    && thread_link(&receipt.thread_id, &receipt.title).as_deref() == Some(&receipt.link) =>
+            {
+                LaunchOutcome::Started {
+                    thread: receipt.thread_id,
+                    title: receipt.title,
+                }
+            }
+            Some(Reply::Error { message, .. }) => LaunchOutcome::Refused(message),
+            _ => LaunchOutcome::Unconfirmed,
+        }
     }
 
     pub(crate) fn list(&self, count: usize) -> Option<Vec<Arc<SavedAction>>> {

@@ -95,6 +95,27 @@ impl AgentController {
                 | AgentEvent::Recovered(_)
         );
         let mut effects = match event {
+            AgentEvent::LaunchFinished { key, outcome } => {
+                let mut effects = vec![AgentEffect::NotifyDrawer];
+                if let Some(mut failure) = self.in_hand.launch.finish(&key, outcome) {
+                    if let Some(mut draft) = failure.draft {
+                        if self.composer_visible()
+                            && !self.project.is_open()
+                            && self.asks.pending_question.is_none()
+                            && self.current_draft().is_empty()
+                            && failure.owner == self.current_draft_key()
+                        {
+                            self.set_composer_text(draft.text, &mut effects);
+                        } else {
+                            draft.id = self.composer.allocate_unsent();
+                            self.composer.unsent_threads.insert(0, draft);
+                            failure.reason.push_str(" Find the draft in Threads.");
+                        }
+                    }
+                    self.refuse(failure.reason, &mut effects);
+                }
+                effects
+            }
             AgentEvent::Forked { key, thread, origin } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);

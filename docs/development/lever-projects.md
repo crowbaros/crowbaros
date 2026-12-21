@@ -256,6 +256,16 @@ alone gives no control over another thread.
 A harness's native helpers stay within its lifecycle. Super+Escape
 stops all Agent work.
 
+- **P22. Independent launch.** In the drawer, type `/launch` with an
+  optional first message and choose a destination by name or folder.
+  From a terminal use `crowbar-agent launch "My book" "Check the ending"`.
+  When names coincide, choose the row by folder or use the ID from
+  `crowbar-agent projects`. Only the person can choose another project.
+  A verified main session can [launch](../../lever/README.md#launch-thread)
+  in its own project or explicitly choose **No project**. Resolve explicit
+  choices before destination preferences and Lever Settings. Retry a lost
+  reply with the same request and key to recover one link. Keep the
+  source's history, Shares and allowances with it.
 - **P54. Fork.** Offer **Fork** in the thread menu and command palette.
   Open an independent thread in the same project, or without one if the
   source has none. Focus its empty message box and link to the reply it
