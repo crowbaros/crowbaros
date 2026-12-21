@@ -425,6 +425,34 @@ fn reviewing_the_destination_keeps_back_paste_and_undo_within_a_short_drawer(cx:
 }
 
 #[gpui::test]
+fn pressing_a_disabled_project_action_cannot_retry_a_failed_request(cx: &mut TestAppContext) {
+    for (keys, control) in [
+        ("ctrl-shift-m down enter enter", "move-conversation"),
+        ("ctrl-shift-p up enter enter", "confirm-recovery"),
+    ] {
+        let (view, win) = opened(cx, 427., 920.);
+        win.simulate_keystrokes(keys);
+        let saving = |win: &mut VisualTestContext| view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving);
+        assert!(saving(win), "{control}");
+        let point = control_bounds(&view, win, control).unwrap().center();
+        win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+        deliver(
+            &view,
+            win,
+            json!({"reply":"error","code":"project-error","message":"Folder is missing."}),
+        );
+        assert!(!saving(win));
+        assert!(control_bounds(&view, win, control).unwrap().contains(&point));
+        win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert!(!saving(win), "{control}");
+        assert!(has(win, Role::Alert, "Folder is missing."));
+        click_drawer_control(&view, win, control);
+        assert!(saving(win), "{control}");
+    }
+}
+
+#[gpui::test]
 fn retry_locate_and_change_remain_reachable_with_errors_and_back(cx: &mut TestAppContext) {
     let (view, win) = opened(cx, 360., 620.);
     win.simulate_keystrokes("ctrl-shift-p");

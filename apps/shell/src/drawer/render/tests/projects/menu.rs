@@ -156,6 +156,65 @@ fn a_folder_refresh_keeps_the_chosen_app_and_path_in_view(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn receiving_a_folder_list_during_a_click_does_not_open_the_replacement(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-p enter");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work","home":"/home/person","entries":[
+            {"name":"Atlas","path":"/work/Atlas"}
+        ]}),
+    );
+    win.simulate_keystrokes("enter");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().browse_loading));
+    let before = "project-dir:/work/Atlas";
+    let after = "project-dir:/work/Atlas/Maps";
+    let point = control_bounds(&view, win, before).unwrap().center();
+    win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work/Atlas","home":"/home/person","entries":[
+            {"name":"Maps","path":"/work/Atlas/Maps"}
+        ]}),
+    );
+    assert!(control_bounds(&view, win, after).unwrap().contains(&point));
+    win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.project().browse_loading));
+    click_drawer_control(&view, win, after);
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().browse_loading));
+}
+
+#[gpui::test]
+fn a_press_before_the_folder_arrives_cannot_save_it_as_a_project(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-p enter");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work/Atlas","parent":"/work","home":"/home/person"}),
+    );
+    win.simulate_keystrokes("enter");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().browse_loading));
+    let control = "project-use-folder";
+    let point = control_bounds(&view, win, control).unwrap().center();
+    win.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    deliver(
+        &view,
+        win,
+        json!({"reply":"dirs","path":"/work","parent":"/","home":"/home/person"}),
+    );
+    assert!(control_bounds(&view, win, control).unwrap().contains(&point));
+    win.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+    click_drawer_control(&view, win, control);
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+}
+
+#[gpui::test]
 fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppContext) {
     let (view, win) = project_menu(cx);
     win.simulate_keystrokes("ctrl-p up");

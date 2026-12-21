@@ -753,6 +753,7 @@ impl AgentSurface {
                     );
                 }
                 let on = self.project_row.highlighted(&items);
+                let enabled = !busy && (state.connected() || proj.picking_destination());
                 let mut rows = div()
                     .id("project-options")
                     .role(Role::List)
@@ -769,10 +770,7 @@ impl AgentSurface {
                     .gap(px(2.));
                 for (at, item) in items.into_iter().enumerate() {
                     let id = item.id();
-                    let key = match item.folder_key {
-                        Some(folder) => ElementId::from((ElementId::from(folder), id.clone())),
-                        None => ElementId::from(id.clone()),
-                    };
+                    let key = gpui::hash(&(&id, item.folder_key, enabled));
                     let title = format!("{}, {}", item.name, item.detail);
                     let selected = at == on;
                     let direct = matches!(
@@ -796,10 +794,9 @@ impl AgentSurface {
                     let target = item.folder_action().filter(|_| multiple_folders);
                     let short_name = target.and_then(|path| folder_names.get(path).copied());
                     let show_detail = !inspecting || (target.is_some() && short_name.is_none());
-                    let enabled = !busy && (state.connected() || proj.picking_destination());
                     rows = rows.child(
                         div()
-                            .id(key)
+                            .id(("project-option", key))
                             .role(Role::Button)
                             .aria_label(title.clone())
                             .aria_disabled(!enabled)
@@ -823,8 +820,7 @@ impl AgentSurface {
                             })
                             .when(!enabled, |r| r.opacity(0.5))
                             .when(enabled, |r| {
-                                r.cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                                r.hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                             })
                             .child(div().flex_none().child(icon(item.glyph, p.text, 18.)))
                             .child(
@@ -879,11 +875,10 @@ impl AgentSurface {
                             .child(self.visible_control(id))
                             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                            .on_click(cx.listener(move |this, _, w, cx| {
-                                if enabled {
-                                    item.activate(this, w, cx);
-                                }
-                            })),
+                            .when(enabled, |r| {
+                                r.cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, w, cx| item.activate(this, w, cx)))
+                            }),
                     );
                 }
                 card = card.child(rows);
@@ -981,7 +976,7 @@ impl AgentSurface {
                     for (at, (name, up, path)) in listed.iter().enumerate() {
                         rows = rows.child(self.folder_row(
                             FolderRowSpec {
-                                id: SharedString::from(format!("project-dir-{at}")),
+                                id: SharedString::from(format!("project-dir-{at}:{path}")),
                                 name: name.clone(),
                                 note: up.then_some("up one folder"),
                                 action: ThreadAction::BrowseProjectDir(path.clone()),
@@ -1021,6 +1016,8 @@ impl AgentSurface {
                     } else {
                         "Open this folder"
                     };
+                    let identity = proj.browse_identity.as_ref().map(|dir| &dir.0);
+                    let use_key = gpui::hash(&(&dir, identity, button, can_use));
                     card = card
                         .child(
                             div()
@@ -1059,7 +1056,7 @@ impl AgentSurface {
                                 .gap(px(10.))
                                 .child(
                                     div()
-                                        .id("project-use-folder")
+                                        .id(("project-use-folder", use_key))
                                         .role(Role::Button)
                                         .aria_label(format!("{button}: {dir}"))
                                         .aria_keyshortcuts("Control+Enter")
@@ -1125,7 +1122,7 @@ impl AgentSurface {
                 {
                     card = card.child(div().w_full().px(px(6.)).py(px(6.)).child(self.folder_row(
                         FolderRowSpec {
-                            id: "retry-project-folder".into(),
+                            id: SharedString::from(format!("retry-project-folder:{path}")),
                             name,
                             note: None,
                             action: ThreadAction::BrowseProjectDir(path),
