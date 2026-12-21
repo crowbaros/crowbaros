@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+//! Choosing a display, a window or a region of a captured display.
+//!
+//! A view that captures hosts a [`Picker`]. It brings a [`Setup`] with its modes, switches and
+//! words, draws the picker with [`Picker::view`] and hears what the person chose as an [`Event`].
+mod aim;
+mod controls;
+mod input;
+mod precision;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use gpui::{Context, Entity, Keystroke, Window};
+
+use crate::{
+    capture::{FrozenOutput, LastRegion, PixelRect, Selection},
+    capture_ui::{FreshPress, Repeat, Shortcut, Shortcuts},
+    compositor::Target,
+    model::Model,
+};
+use aim::Aim;
+pub(crate) use aim::Mode;
+pub(crate) use view::{Around, Aside, taller_tools};
+
+/// What one use of the picker offers.
+pub(crate) struct Setup {
+    /// The accessible name of the controls.
+    pub(crate) name: &'static str,
+    /// The mode the picker opens in.
+    pub(crate) opens_in: Mode,
+    pub(crate) modes: &'static [Mode],
+    pub(crate) switches: &'static [Switch],
+    /// Whether turning one switch on turns the others off.
+    pub(crate) one_switch: bool,
+    /// The caller's words for what to do next, where the picker's own do not serve.
+    pub(crate) prompt: fn(&Picker, small: bool, large_text: bool) -> Option<&'static str>,
+    pub(crate) confirm: fn(&Picker) -> Confirm,
+    pub(crate) shortcuts: fn(narrow: bool) -> &'static [Shortcut],
+}
+
+/// A choice the caller adds beside the mode.
+pub(crate) struct Switch {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) label: &'static str,
+    /// The label on a small display.
+    pub(crate) short: &'static str,
+    pub(crate) hint: &'static str,
+    pub(crate) keys: &'static str,
+    pub(crate) pressed: fn(&Keystroke) -> bool,
+    pub(crate) look: Look,
+    pub(crate) starts_on: bool,
+    /// Whether choosing it takes the selection when one is already made.
+    pub(crate) takes: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Look {
+    /// A checkbox of this width, and of this one on a small display.
+    Check {
+        width: f32,
+        small: f32,
+    },
+    Button,
+}
+
+/// The button that takes the selection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Confirm {
+    pub(crate) id: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) description: &'static str,
+}
+
+/// What the person did that the host answers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Event {
+    /// They started to aim.
+    Began,
+    /// They took this part of [`Picker::target`].
+    Took(Selection),
+    /// They asked for the color under the pointer.
+    Sampled(u32),
+    Cancelled,
+}
+
+/// A view that shows a picker.
+pub(crate) trait Host: Sized + 'static {
+    fn model(&self) -> &Entity<Model>;
+    fn picker(&mut self) -> Option<&mut Picker>;
+    /// Whether the picker takes input, so not while the host works or covers it.
+    fn ready(&self) -> bool;
+    fn picked(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>);
+}
+
+enum Sheet {
+    Shortcuts(Shortcuts),
+    Modes(Mode),
+}
+
+pub(crate) struct Picker {
+    setup: &'static Setup,
+    aim: Aim,
+    frozen: Arc<FrozenOutput>,
+    on: Vec<bool>,
+    sheet: Option<Sheet>,
+    repeat: Repeat,
+    fresh: FreshPress,
+}
+
+impl Picker {
+    pub(crate) fn new(setup: &'static Setup, target: Target, frozen: Arc<FrozenOutput>, w: &Window) -> Self {
+        let pointer = target
+            .pointer
+            .unwrap_or_else(|| input::coords(&target, w.mouse_position(), w));
+        Self {
+            setup,
+            aim: Aim::new(target, setup.opens_in, pointer),
+            frozen,
+            on: setup.switches.iter().map(|switch| switch.starts_on).collect(),
+            sheet: None,
+            repeat: Repeat::default(),
+            fresh: FreshPress::default(),
+        }
+    }
+
+    pub(crate) fn target(&self) -> &Target {
+        &self.aim.target
+    }
+
+    pub(crate) fn frozen(&self) -> &Arc<FrozenOutput> {
+        &self.frozen
+    }
+
+    pub(crate) fn mode(&self) -> Mode {
+        self.aim.mode
+    }
+
+    pub(crate) fn is_on(&self, id: &str) -> bool {
+        self.setup
+            .switches
+            .iter()
+            .zip(&self.on)
+            .any(|(switch, on)| switch.id == id && *on)
+    }
+
+    pub(crate) fn dragging(&self) -> bool {
+        self.aim.dragging()
+    }
+
+    pub(crate) fn tools_at_top(&self) -> bool {
+        self.aim.tools_at_top
+    }
+
+    /// The native pixels the selection covers now.
+    pub(crate) fn pixels(&self) -> Option<PixelRect> {
+        self.aim.selection().and_then(|s| self.frozen.pixel_rect(s))
+    }
+
+    pub(crate) fn toggle_shortcuts(&mut self) {
+        if !self.dragging() {
+            self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
+                None
+            } else {
+                Some(Sheet::Shortcuts(Shortcuts::default()))
+            });
+        }
+    }
+
+    pub(crate) fn hold_loupe(&mut self, held: bool) {
+        self.aim.loupe.hold(held);
+    }
+
+    fn set_sheet(&mut self, sheet: Option<Sheet>) {
+        self.repeat.reset();
+        self.sheet = sheet;
+        if self.sheet.is_some() {
+            self.fresh.require();
+        }
+    }
+
+    fn take(&self, selection: Selection) -> Option<Event> {
+        self.frozen.pixel_rect(selection).map(|_| Event::Took(selection))
+    }
+
+    fn turn(&mut self, index: usize, on: bool) {
+        if self.setup.one_switch {
+            self.on.fill(false);
+        }
+        self.on[index] = on;
+    }
+
+    fn last_region(&self, selection: Selection) -> Option<LastRegion> {
+        matches!(selection, Selection::Region { .. }).then(|| LastRegion {
+            output: self.aim.target.output.clone(),
+            size: (self.aim.target.width, self.aim.target.height),
+            selection,
+        })
+    }
+}

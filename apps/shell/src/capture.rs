@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Select pixels from the same frozen output the screenshot overlay shows.
+//! Select pixels from the same frozen output the picker shows.
 
 pub(crate) use crowbar_markup::PixelRect;
 use crowbar_markup::{Document, Region};
@@ -21,6 +21,7 @@ pub(crate) enum Selection {
     Display,
 }
 
+#[derive(Clone)]
 pub(crate) struct LastRegion {
     pub(crate) output: String,
     pub(crate) size: (i32, i32),
@@ -179,6 +180,10 @@ impl FrozenOutput {
                 logical_size,
             },
         )
+    }
+
+    pub(crate) fn preview(&self) -> &Arc<RenderImage> {
+        &self.preview
     }
 
     fn native(&self, position: (f64, f64)) -> (f64, f64) {

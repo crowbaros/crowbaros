@@ -137,7 +137,7 @@ fn a_guide_press_before_the_card_redraw_cannot_leave_a_drag_armed(cx: &mut TestA
     win.simulate_keystrokes("escape");
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("unexpected capture")
         };
         assert!(!picker.dragging());
@@ -192,9 +192,9 @@ fn a_repeat_click_on_the_ratio_cycles_it_again(cx: &mut TestAppContext) {
     win.run_until_parked();
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("unexpected capture")
         };
-        assert_eq!(picker.aspect.label(), "3:4");
+        assert_eq!(picker.aspect_label(), "3:4");
     });
 }
