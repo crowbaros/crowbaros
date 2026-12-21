@@ -55,8 +55,8 @@ impl GlobalQuotePopover {
                 .with_aria_label("Find a project, thread or draft")
                 .with_style(TextInputStyle::Bare)
                 .with_text_size(14.)
-                .with_line_height(palette.interface.px(20.).into())
-                .with_inner_height(palette.grow(24.).into())
+                .with_line_height(20.)
+                .with_inner_height(24.)
                 .with_inner_padding(4.)
                 .with_submit_cancel_keys(false);
             field.set_palette(palette);

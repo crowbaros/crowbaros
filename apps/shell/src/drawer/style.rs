@@ -58,8 +58,8 @@ impl Field {
         let mut input = input
             .with_style(crowbar_ui::TextInputStyle::Bare)
             .with_text_size(self.text)
-            .with_line_height(p.interface.px(Self::LINE).into())
-            .with_inner_height(p.grow(self.height).into())
+            .with_line_height(Self::LINE)
+            .with_inner_height(self.height)
             .with_inner_padding(self.padding);
         input.set_palette(p);
         input
