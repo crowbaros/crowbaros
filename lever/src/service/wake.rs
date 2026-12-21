@@ -115,6 +115,8 @@ impl Service {
             self.next_compaction_wait(),
             self.next_harness_timeout(),
             self.next_orphan_archive_wait(),
+            self.next_secret_expiry(),
+            self.next_secret_request(),
         ]
         .into_iter()
         .flatten()
@@ -167,6 +169,8 @@ impl Service {
             effects.broadcasts.extend(self.recover_recorded_thread(&thread_id, log));
         }
         self.sweep_expired_captures();
+        self.secret_files().expire(super::secrets::boottime());
+        effects.broadcasts.extend(self.expire_secret_requests(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
         let wait_effects = self.process_waits();
@@ -501,6 +505,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.secret_files().clear(None);
         self.pending_actions.shutdown_capabilities();
         self.take_deferred_broadcasts();
         self.pending_actions.shutdown_scripts();

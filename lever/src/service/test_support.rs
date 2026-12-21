@@ -265,6 +265,10 @@ impl Service {
         self.share_request_timeout = share_request_timeout;
     }
 
+    pub fn set_secret_runtime_dir_for_test(&mut self, dir: PathBuf) {
+        self.secret_files().set_runtime(dir);
+    }
+
     /// Overrides the volatile capture runtime root (for tests running in
     /// environments without `$XDG_RUNTIME_DIR`).
     pub fn set_capture_runtime_dir_for_test(&mut self, dir: PathBuf) {

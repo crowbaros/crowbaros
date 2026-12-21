@@ -3,6 +3,7 @@
 mod changes;
 
 use super::compaction::{COMPACT, Candidate};
+use super::secrets::{OutputRedactor, Secrets};
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
@@ -13,8 +14,8 @@ use super::wire::{
 use super::{HarnessKey, Service};
 use crate::log::Log;
 use crate::store::{
-    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, StreamingPngRedactor,
-    SubagentRecord, ThreadMeta,
+    CommitThreadMove, HandoffKind, NewThreadMove, QueuedRecord, RequestRecord, RetiredSession, SubagentRecord,
+    ThreadMeta,
 };
 use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
@@ -294,6 +295,7 @@ pub(super) struct PendingDelete {
 
 #[derive(Default)]
 pub(super) struct TurnTracker {
+    secrets: Secrets,
     queued_deliveries: HashMap<String, Box<ThreadDelivery>>,
     retired_allowances: Vec<crate::wayland::AllowanceCheck>,
     working_turns: HashMap<String, WorkingTurn>,
@@ -309,9 +311,9 @@ pub(super) struct TurnTracker {
     /// (`(thread_id, "")` for main answers; `(thread_id, "{sub_id}:{role}")`
     /// for subagent messages) so a base64 PNG split across streamed chunks
     /// never reaches SQLite or its WAL.
-    text_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    thought_redactors: HashMap<(String, String), StreamingPngRedactor>,
-    act_output_redactors: HashMap<(String, String), StreamingPngRedactor>,
+    text_redactors: HashMap<(String, String), OutputRedactor>,
+    thought_redactors: HashMap<(String, String), OutputRedactor>,
+    act_output_redactors: HashMap<(String, String), OutputRedactor>,
     act_output_fences: HashMap<(String, String), crate::fulcrum::StreamingShareFenceStripper>,
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
     live_act_output: HashMap<(String, String), String>,
@@ -352,6 +354,14 @@ pub(super) struct TurnTracker {
 }
 
 impl TurnTracker {
+    pub(super) fn secrets(&self) -> &Secrets {
+        &self.secrets
+    }
+
+    pub(super) fn secrets_mut(&mut self) -> &mut Secrets {
+        &mut self.secrets
+    }
+
     /// What the shares part keeps, to be read.
     pub(super) fn shares(&self) -> &ShareLedger {
         &self.shares
@@ -384,13 +394,14 @@ impl TurnTracker {
         self.child_thought_bytes.remove(thread_id);
     }
 
-    pub(super) fn thought_redactor(&mut self, thread_id: &str, key: &str) -> &mut StreamingPngRedactor {
+    pub(super) fn redact_thought(&mut self, thread_id: &str, key: &str, text: &str) -> String {
         self.thought_redactors
             .entry((thread_id.to_string(), key.to_string()))
             .or_default()
+            .push(&self.secrets, thread_id, text)
     }
 
-    pub(super) fn drain_thought_redactors(&mut self, thread_id: &str) -> Vec<(String, StreamingPngRedactor)> {
+    pub(super) fn drain_thought_redactors(&mut self, thread_id: &str) -> Vec<(String, OutputRedactor)> {
         let mut keys: Vec<(String, String)> = self
             .thought_redactors
             .keys()
@@ -406,13 +417,14 @@ impl TurnTracker {
             .collect()
     }
 
-    pub(super) fn act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> &mut StreamingPngRedactor {
+    pub(super) fn redact_output(&mut self, thread_id: &str, act_id: &str, text: &str) -> String {
         self.act_output_redactors
             .entry((thread_id.to_string(), act_id.to_string()))
             .or_default()
+            .push(&self.secrets, thread_id, text)
     }
 
-    pub(super) fn take_act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> Option<StreamingPngRedactor> {
+    pub(super) fn take_act_output_redactor(&mut self, thread_id: &str, act_id: &str) -> Option<OutputRedactor> {
         self.act_output_redactors
             .remove(&(thread_id.to_string(), act_id.to_string()))
     }
@@ -713,17 +725,20 @@ impl TurnTracker {
     }
 
     /// The redactor of one stream of a thread's text, begun when it has none.
-    pub(super) fn text_redactor(&mut self, stream: (String, String)) -> &mut StreamingPngRedactor {
-        self.text_redactors.entry(stream).or_default()
+    pub(super) fn redact_text(&mut self, thread: &str, stream: String, text: &str) -> String {
+        self.text_redactors
+            .entry((thread.to_owned(), stream))
+            .or_default()
+            .push(&self.secrets, thread, text)
     }
 
-    pub(super) fn take_text_redactor(&mut self, stream: &(String, String)) -> Option<StreamingPngRedactor> {
+    pub(super) fn take_text_redactor(&mut self, stream: &(String, String)) -> Option<OutputRedactor> {
         self.text_redactors.remove(stream)
     }
 
     /// Every stream of text that has a redactor: its thread, and which of
     /// the thread's streams it is.
-    pub(super) fn text_redactor_streams(&self) -> hash_map::Keys<'_, (String, String), StreamingPngRedactor> {
+    pub(super) fn text_redactor_streams(&self) -> hash_map::Keys<'_, (String, String), OutputRedactor> {
         self.text_redactors.keys()
     }
 
@@ -1659,6 +1674,7 @@ impl Service {
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
         if current {
+            self.turns.secrets_mut().clear(Some(thread_id));
             self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
         }
         let cancelled_actions =

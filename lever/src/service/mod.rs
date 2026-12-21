@@ -31,6 +31,7 @@ mod record;
 mod record_parts;
 mod requests;
 mod root_asks;
+mod secrets;
 mod share_audit_state;
 mod share_cards;
 mod share_ledger;
@@ -54,6 +55,7 @@ mod wire;
 
 pub use captures::sweep_stale_captures_dir;
 pub use discovery::DEFAULT_DISCOVERY_DEBOUNCE;
+pub(crate) use secrets::sweep_stale_secrets;
 
 #[cfg(test)]
 mod tests {
@@ -1095,6 +1097,14 @@ impl Service {
         self.reply_later_all(cancelled_images);
         let cancelled_actions = self.pending_actions.cancel_for_turn(thread_id, Some(turn), action_why);
         self.reply_later_all(cancelled_actions);
+    }
+
+    fn secret_files(&mut self) -> &mut secrets::Secrets {
+        self.turns.secrets_mut()
+    }
+
+    fn next_secret_expiry(&self) -> Option<Duration> {
+        self.turns.secrets().next_expiry()
     }
 
     /// A thread's record as it is to be read.

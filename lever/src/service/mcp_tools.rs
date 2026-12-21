@@ -9,6 +9,7 @@ mod launch;
 mod make_project;
 mod project_actions;
 mod reviews;
+mod secrets;
 
 use super::decode::McpCall;
 use super::instances::ProjectCaller;
@@ -27,6 +28,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 enum Confirmation {
+    Secret(Box<secrets::PendingSecret>),
     Action(ConfirmedAction),
     Image(Box<images::PendingImage>),
     Launch(Box<launch::PendingLaunch>),
@@ -456,6 +458,9 @@ impl Service {
             if meta_session.is_none() {
                 return mcp_error("Could not identify the calling thread for this tool call.");
             }
+        }
+        if tool == mcp::TOOL_REQUEST_SECRET {
+            return self.request_secret(peer_id, thread_id, caller_session, is_subagent, &call, log);
         }
         if tool == mcp::TOOL_GENERATE_IMAGE {
             return self.agent_generate_image(peer_id, thread_id, caller_session, is_subagent, &call, log);

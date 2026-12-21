@@ -1,0 +1,356 @@
+#[cfg(test)]
+mod tests;
+
+use crate::mcp::secret::Prompt;
+use crate::store::StreamingPngRedactor;
+use crate::{runtime_dir, sys};
+use crowbar_ipc::secret::Secret;
+use crowbar_protocol::lever::{MAX_SECRET_FIELD_BYTES, SECRET_FILE_TTL_SECONDS, SecretValue, valid_secret_field};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, fstatfs, openat, statat};
+use serde_json::json;
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+const MIN_REDACT_BYTES: usize = 6;
+const TTL: Duration = Duration::from_secs(SECRET_FILE_TTL_SECONDS);
+
+pub(super) fn boottime() -> Duration {
+    rustix::time::clock_gettime(rustix::time::ClockId::Boottime)
+        .try_into()
+        .unwrap_or(Duration::MAX)
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Origin {
+    pub thread: String,
+    pub turn: u64,
+    pub subagent: Option<String>,
+}
+
+struct PrivateFile {
+    directory: Arc<OwnedFd>,
+    name: String,
+    file: File,
+    pattern: Option<Secret>,
+}
+
+fn erase(directory: BorrowedFd<'_>, name: &str, file: &File) {
+    let Ok(stat) = fstat(file) else { return };
+    if stat.st_size > 0 {
+        let count = (stat.st_size as usize).min(MAX_SECRET_FIELD_BYTES);
+        let _ = file.write_all_at(&[0; MAX_SECRET_FIELD_BYTES][..count], 0);
+    }
+    if statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|entry| entry.st_ino == stat.st_ino && entry.st_dev == stat.st_dev)
+    {
+        runtime_dir::unlink_at(directory, name);
+    }
+}
+
+impl Drop for PrivateFile {
+    fn drop(&mut self) {
+        erase(self.directory.as_fd(), &self.name, &self.file);
+    }
+}
+
+fn names(dir: BorrowedFd<'_>) -> Vec<String> {
+    let Ok(entries) = Dir::read_from(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str().ok()?;
+            crate::attachments::is_plain_thread_id(name).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+fn in_memory(fd: BorrowedFd<'_>) -> bool {
+    fstatfs(fd).is_ok_and(|stat| stat.f_type == libc::TMPFS_MAGIC)
+}
+
+fn sweep(runtime: &Path) {
+    let uid = sys::current_uid();
+    let Some(root) = runtime_dir::open_verified_lever_subdir(runtime, uid, "secrets", false) else {
+        return;
+    };
+    for thread in names(root.as_fd()) {
+        let Some(directory) = runtime_dir::open_verified_subdir(root.as_fd(), &thread, uid, None) else {
+            continue;
+        };
+        for name in names(directory.as_fd()) {
+            if !name
+                .strip_prefix("secret-")
+                .is_some_and(|suffix| suffix.len() == 32 && suffix.bytes().all(|digit| digit.is_ascii_hexdigit()))
+            {
+                continue;
+            }
+            let flags = OFlags::WRONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+            if let Ok(fd) = openat(&directory, &name, flags, Mode::empty())
+                && let Ok(stat) = fstat(&fd)
+                && stat.st_uid == uid
+                && stat.st_nlink == 1
+                && FileType::from_raw_mode(stat.st_mode as _) == FileType::RegularFile
+            {
+                erase(directory.as_fd(), &name, &File::from(fd));
+            }
+        }
+    }
+}
+
+pub(crate) fn sweep_stale_secrets() {
+    if let Some(root) = runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
+        sweep(&root);
+    }
+}
+
+struct Delivery {
+    origin: Origin,
+    expires: Duration,
+    files: Vec<PrivateFile>,
+    retry: Option<(Prompt, Result<String, &'static str>)>,
+}
+
+#[derive(Default)]
+pub(super) struct Secrets {
+    active: Vec<Delivery>,
+    #[cfg(any(test, feature = "test-support"))]
+    runtime: Option<PathBuf>,
+}
+
+impl Secrets {
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_runtime(&mut self, root: PathBuf) {
+        self.runtime = Some(root);
+    }
+
+    fn runtime(&self) -> Option<PathBuf> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(path) = &self.runtime {
+            return runtime_dir::normalize_abs_dir(path);
+        }
+        runtime_dir::volatile_runtime_root(std::env::var_os("XDG_RUNTIME_DIR").as_deref())
+    }
+
+    pub(super) fn clear(&mut self, thread: Option<&str>) {
+        self.active
+            .retain(|entry| thread.is_some_and(|thread| entry.origin.thread != thread));
+    }
+
+    pub(super) fn end_turn(&mut self, thread: &str, turn: u64) {
+        self.active.retain_mut(|entry| {
+            if entry.origin.thread == thread && entry.origin.turn == turn {
+                entry.retry = None;
+                return !entry.files.is_empty();
+            }
+            true
+        });
+    }
+
+    pub(super) fn expire(&mut self, now: Duration) {
+        self.active.retain(|entry| entry.expires > now);
+    }
+
+    pub(super) fn next_expiry(&self) -> Option<Duration> {
+        self.active
+            .iter()
+            .map(|entry| entry.expires)
+            .min()
+            .map(|at| at.saturating_sub(boottime()).min(Duration::from_secs(60)))
+    }
+
+    pub(super) fn retry(&self, origin: &Origin, prompt: &Prompt) -> Option<Result<String, &'static str>> {
+        prompt.key.as_ref()?;
+        let (prior, result) = self
+            .active
+            .iter()
+            .filter(|entry| entry.origin == *origin)
+            .filter_map(|entry| entry.retry.as_ref())
+            .find(|(previous, _)| previous.key == prompt.key)?;
+        Some(if prior == prompt {
+            result.clone()
+        } else {
+            Err("This request ID belongs to a different prompt.")
+        })
+    }
+
+    pub(super) fn refuse(&mut self, origin: Origin, prompt: Prompt, message: &'static str) {
+        if prompt.key.is_some() {
+            self.active.push(Delivery {
+                origin,
+                expires: boottime().saturating_add(TTL),
+                files: Vec::new(),
+                retry: Some((prompt, Err(message))),
+            });
+        }
+    }
+
+    pub(super) fn provide(
+        &mut self,
+        origin: &Origin,
+        prompt: &Prompt,
+        values: BTreeMap<String, SecretValue>,
+    ) -> Result<String, &'static str> {
+        if values.keys().any(|name| !prompt.fields.iter().any(|f| &f.name == name))
+            || prompt.fields.iter().any(|field| {
+                let value = values.get(&field.name).map_or("", SecretValue::as_str);
+                (!field.optional && value.is_empty()) || !valid_secret_field(value)
+            })
+        {
+            return Err("Fill in every required field with one line of at most 8192 bytes.");
+        }
+        let unavailable = "Lever could not create private temporary files in the runtime directory.";
+        let runtime = self.runtime().ok_or(unavailable)?;
+        let (directory, base) = private_directory(&runtime, &origin.thread).ok_or(unavailable)?;
+        let directory = Arc::new(directory);
+        let mut paths = BTreeMap::new();
+        let mut files = Vec::new();
+        for (key, value) in values {
+            let bytes = value.as_str().as_bytes();
+            if bytes.is_empty() {
+                continue;
+            }
+            let name = format!("secret-{}", sys::random_hex(16));
+            let path = base.join(&name);
+            let path = path.to_str().ok_or(unavailable)?;
+            let file = runtime_dir::open_private_file_at(directory.as_fd(), &name).map_err(|_| unavailable)?;
+            let mut private = PrivateFile {
+                directory: directory.clone(),
+                name,
+                file,
+                pattern: None,
+            };
+            private.file.write_all(bytes).map_err(|_| unavailable)?;
+            if bytes.len() >= MIN_REDACT_BYTES {
+                let mut pattern = Secret::zeroed(bytes.len());
+                pattern.as_mut_slice().copy_from_slice(bytes);
+                private.pattern = Some(pattern);
+            }
+            paths.insert(key, path.to_owned());
+            files.push(private);
+        }
+        let result = if prompt.fields.len() == 1 && !paths.is_empty() {
+            json!({"file": paths.into_values().next().ok_or(unavailable)?})
+        } else {
+            json!({"files": paths})
+        }
+        .to_string();
+        self.active.push(Delivery {
+            origin: origin.clone(),
+            expires: boottime().saturating_add(TTL),
+            files,
+            retry: prompt.key.as_ref().map(|_| (prompt.clone(), Ok(result.clone()))),
+        });
+        Ok(result)
+    }
+
+    fn patterns<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = &'a [u8]> + Clone {
+        self.active
+            .iter()
+            .filter(move |entry| entry.origin.thread == thread)
+            .flat_map(|entry| entry.files.iter())
+            .filter_map(|file| file.pattern.as_ref().map(Secret::as_bytes))
+    }
+
+    pub(super) fn redact<'t>(&self, thread: &str, text: &'t str) -> Cow<'t, str> {
+        if self.patterns(thread).next().is_none() {
+            return Cow::Borrowed(text);
+        }
+        Cow::Owned(redact(text, self.patterns(thread), false).0)
+    }
+
+    fn still_pending(&self, thread: &str, prefix: &SecretValue) -> bool {
+        self.patterns(thread)
+            .any(|pattern| pattern.starts_with(prefix.as_str().as_bytes()))
+    }
+}
+
+fn private_directory(runtime: &Path, thread: &str) -> Option<(OwnedFd, PathBuf)> {
+    if !crate::attachments::is_plain_thread_id(thread) {
+        return None;
+    }
+    let uid = sys::current_uid();
+    let root = runtime_dir::open_verified_lever_subdir(runtime, uid, "secrets", true)?;
+    let directory = runtime_dir::open_verified_subdir(root.as_fd(), thread, uid, Some(0o700))?;
+    in_memory(directory.as_fd()).then(|| (directory, runtime.join("crowbar-lever/secrets").join(thread)))
+}
+
+fn redact<'a>(
+    mut text: &str,
+    patterns: impl Iterator<Item = &'a [u8]> + Clone,
+    streaming: bool,
+) -> (String, Option<SecretValue>) {
+    if patterns.clone().next().is_none() {
+        return (text.to_owned(), None);
+    }
+    let mut result = String::with_capacity(text.len());
+    while !text.is_empty() {
+        let mut matched = 0;
+        for pattern in patterns.clone() {
+            if text.as_bytes().starts_with(pattern) {
+                matched = matched.max(pattern.len());
+            } else if streaming && pattern.starts_with(text.as_bytes()) {
+                return (result, Some(SecretValue::new(text)));
+            }
+        }
+        if matched > 0 {
+            result.push_str("[redacted]");
+            text = &text[matched..];
+        } else if let Some(ch) = text.chars().next() {
+            result.push(ch);
+            text = &text[ch.len_utf8()..];
+        }
+    }
+    (result, None)
+}
+
+#[derive(Default)]
+pub(super) struct OutputRedactor {
+    images: StreamingPngRedactor,
+    prefix: Option<SecretValue>,
+}
+
+impl OutputRedactor {
+    pub(super) fn push(&mut self, secrets: &Secrets, thread: &str, text: &str) -> String {
+        if self.prefix.is_none() && secrets.patterns(thread).next().is_none() {
+            return self.images.push(text);
+        }
+        let joined;
+        let input = if let Some(prefix) = self.prefix.take() {
+            let start = if secrets.still_pending(thread, &prefix) {
+                prefix.as_str()
+            } else {
+                "[redacted]"
+            };
+            joined = SecretValue::new(format!("{start}{text}"));
+            joined.as_str()
+        } else {
+            text
+        };
+        let (safe, prefix) = redact(input, secrets.patterns(thread), true);
+        self.prefix = prefix;
+        self.images.push(&safe)
+    }
+
+    pub(super) fn flush(&mut self, secrets: &Secrets, thread: &str) -> String {
+        let mut text = if let Some(prefix) = self.prefix.take() {
+            if secrets.still_pending(thread, &prefix) {
+                self.images.push(&secrets.redact(thread, prefix.as_str()))
+            } else {
+                self.images.push("[redacted]")
+            }
+        } else {
+            String::new()
+        };
+        text.push_str(&self.images.flush());
+        text
+    }
+}

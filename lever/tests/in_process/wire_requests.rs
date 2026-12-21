@@ -50,6 +50,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Stop { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
+        | ClientRequest::AnswerSecret { .. }
         | ClientRequest::AnswerShare { .. }
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
@@ -271,6 +272,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             request: "no-such-request".into(),
             answer: "allow".into(),
             responses: None,
+        },
+        ClientRequest::AnswerSecret {
+            thread: thread(),
+            request: "no-such-request".into(),
+            values: None,
         },
         ClientRequest::AnswerShare {
             thread: thread(),

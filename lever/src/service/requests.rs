@@ -53,6 +53,12 @@ impl Service {
                 "Only the person can answer a request in a child.",
             );
         }
+        if waiting.record.secret.is_some() {
+            return error_outcome(
+                ErrorCode::InvalidAnswer,
+                "Use the private input fields or decline the request.",
+            );
+        }
         let handle = match waiting.target {
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {

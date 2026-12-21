@@ -76,6 +76,24 @@ pub(super) fn live_mode(service: &Service, thread: &str, meta: &ThreadMeta) -> b
         && !harness.is_planning()
 }
 
+pub(super) fn writable_turn(service: &Service, thread: &str, turn: u64) -> Option<String> {
+    let recorded = service.recorded();
+    let meta = recorded.meta(thread).ok()??;
+    let writable = matches!(
+        meta.mode.as_str(),
+        "ask-first" | "accept-edits" | "auto" | "full-access"
+    ) || AccessMode::parse(&meta.mode)
+        .is_some_and(|mode| mode.writes != crowbar_protocol::lever::WriteScope::ReadOnly);
+    (writable
+        && recorded.read_only_thread(thread).ok()?.is_none()
+        && !recorded.being_deleted(thread)
+        && !service.session_change_pending(thread)
+        && meta.working_turn == Some(turn)
+        && recorded.working_mode(thread, turn)? == meta.mode
+        && live_mode(service, thread, &meta))
+    .then_some(meta.mode)
+}
+
 pub(super) fn within(mode: &str, current: &str) -> bool {
     match (AccessMode::parse(mode), AccessMode::parse(current)) {
         (Some(next), Some(prior)) => next.within(prior),

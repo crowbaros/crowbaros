@@ -2455,6 +2455,7 @@ impl Service {
                     && let Some(waiting) = self.recorded().waiting_request(&request.id)
                 {
                     request.detail.clone_from(&waiting.record.detail);
+                    request.secret.clone_from(&waiting.record.secret);
                 }
             }
         }
