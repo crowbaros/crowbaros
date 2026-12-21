@@ -220,7 +220,8 @@ fn item_details(
                         .font_weight(p.interface.emphasis())
                         .text_ellipsis()
                         .when(
-                            compact && matches!(item.kind, ItemKind::Project { .. }),
+                            matches!(item.kind, ItemKind::Thread { .. })
+                                || compact && matches!(item.kind, ItemKind::Project { .. }),
                             gpui::Styled::text_ellipsis_middle,
                         )
                         .child(title),
@@ -498,9 +499,10 @@ impl Launcher {
                 },
                 |d, status| {
                     let tint = match status {
-                        super::items::Status::Ask | super::items::Status::Waiting => p.accent,
-                        super::items::Status::Working => p.focus,
-                        super::items::Status::Done => p.muted,
+                        super::items::Status::Ask | super::items::Status::Waiting => p.warning(),
+                        super::items::Status::Working | super::items::Status::Queued => p.focus,
+                        super::items::Status::Failed | super::items::Status::Interrupted => p.danger(),
+                        super::items::Status::Stopping | super::items::Status::Result(_) => p.muted,
                     };
                     d.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tint)))
                 },

@@ -509,7 +509,7 @@ impl AgentController {
         }
     }
 
-    fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
+    pub(crate) fn unsent_drafts(&self) -> &[UnsentThreadDraft] {
         &self.composer.unsent_threads
     }
 

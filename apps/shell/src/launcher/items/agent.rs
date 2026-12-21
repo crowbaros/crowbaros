@@ -2,6 +2,7 @@
 
 use super::{ItemKind, LauncherItem, Model};
 use crate::drawer;
+use crowbar_protocol::lever::{ThreadState, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,7 +10,11 @@ pub(in crate::launcher) enum Status {
     Ask,
     Waiting,
     Working,
-    Done,
+    Stopping,
+    Queued,
+    Failed,
+    Interrupted,
+    Result(&'static str),
 }
 
 impl Status {
@@ -18,7 +23,29 @@ impl Status {
             Self::Ask => "Ask pending",
             Self::Waiting => "Waiting for you",
             Self::Working => "Working",
-            Self::Done => "Done",
+            Self::Stopping => "Stopping",
+            Self::Queued => "Queued",
+            Self::Failed => "Failed",
+            Self::Interrupted => "Interrupted",
+            Self::Result(label) => label,
+        }
+    }
+
+    fn recent(row: &ThreadSummary, watching: bool) -> Self {
+        if !watching && row.waiting {
+            return Self::Waiting;
+        }
+        if !watching && (row.working || row.state == ThreadState::Working) {
+            return Self::Working;
+        }
+        if row.queued {
+            return Self::Queued;
+        }
+        match row.state {
+            ThreadState::Failed => Self::Failed,
+            ThreadState::Interrupted => Self::Interrupted,
+            ThreadState::Working => Self::Result("Updating"),
+            _ => Self::Result(drawer::rows::result_label(&row.state)),
         }
     }
 }
@@ -26,6 +53,7 @@ impl Status {
 pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
     let state = m.agent.state();
     let rows = state.threads();
+    let numbers = drawer::rows::thread_numbers(&m.agent);
     let by_id: HashMap<_, _> = rows.iter().map(|row| (row.thread.as_str(), row)).collect();
     let mut activity = HashMap::new();
     for (threads, status) in [
@@ -52,15 +80,20 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
         if row.is_some_and(|r| r.archived) {
             continue;
         }
-        let status = activity.get(id.as_str()).copied().unwrap_or_else(|| {
-            if !state.watching() && row.is_some_and(|r| r.waiting) {
-                Status::Waiting
-            } else if !state.watching() && row.is_some_and(|r| r.working) {
-                Status::Working
-            } else {
-                Status::Done
+        let status = match activity.get(id.as_str()).copied() {
+            Some(live) => live,
+            None => {
+                let Some(row) = row else { continue };
+                Status::recent(row, state.watching())
             }
-        });
+        };
+        let status = if matches!(status, Status::Ask | Status::Waiting | Status::Working)
+            && m.agent.stopping_threads().contains(id)
+        {
+            Status::Stopping
+        } else {
+            status
+        };
         let title = row
             .map(|r| r.title.trim())
             .filter(|s| !s.is_empty())
@@ -75,7 +108,7 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
         if let Some(harness) = row.and_then(|r| r.harness_name.as_ref().or(r.instance.as_ref())) {
             details.push(harness.clone());
         }
-        items.push(LauncherItem::new(
+        let mut item = LauncherItem::new(
             format!("crowbaros:thread/{id}"),
             title.to_owned(),
             details.join(" · "),
@@ -86,7 +119,13 @@ pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
                 if status == Status::Ask { "request waiting" } else { "" }
             ),
             ItemKind::Thread { id: id.clone(), status },
-        ));
+        );
+        if let Some(number) = numbers.get(id.as_str()) {
+            let suffix = format!(" #{number}");
+            item.title.push_str(&suffix);
+            item.aliases.push_str(&suffix);
+        }
+        items.push(item);
     }
 }
 

@@ -382,8 +382,7 @@ impl AgentSurface {
         };
         let shared = shared_sources(&choices, |_| None);
         let identifiers = shared_sources(&choices, harness);
-        let snapshot = agent.render_snapshot();
-        let numbers = rows::thread_numbers(&snapshot);
+        let numbers = rows::thread_numbers(agent);
         for choice in &mut choices {
             if let Some(number) = numbers.get(choice.target.thread()) {
                 let label = match choice.target {

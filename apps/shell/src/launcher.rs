@@ -356,7 +356,14 @@ impl Launcher {
         }
     }
 
+    fn offers_ask(&self) -> bool {
+        self.matches
+            .first()
+            .is_some_and(|hit| matches!(self.items[hit.index].kind, ItemKind::Ask { .. }))
+    }
+
     fn refresh_ranking(&mut self, items: Option<Vec<LauncherItem>>, cx: &mut Context<Self>) {
+        let offered_ask = self.offers_ask();
         let selected = self
             .selected_item()
             .filter(|_| self.navigated || self.menu.is_some() || self.busy)
@@ -368,6 +375,9 @@ impl Launcher {
             }
         }
         self.rank(cx);
+        if !offered_ask && self.offers_ask() {
+            self.matches.remove(0);
+        }
         if let Some(id) = selected
             && let Some(index) = self.matches.iter().position(|hit| self.items[hit.index].id == id)
         {

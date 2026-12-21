@@ -309,8 +309,11 @@ historical behavior evidence, not a current Fedora workflow.
   `snip` also finds Screenshot.
 - Start with `>` for commands or `@` for Agent threads, projects and
   their named actions. Search by thread title, project, harness or
-  activity. **Ask pending**, **Waiting for you**, **Working** and
-  **Done** follow the thread. Enter opens it in the Agent's surface.
+  activity. Threads with the same title in one project have the same
+  numbers as in the Agent's surface. Search for a number with `@#2`.
+  Each result shows the current activity or how the turn ended, such as
+  **Waiting for you**, **Stopping**, **Failed** or **Done**. Enter opens
+  the thread in the Agent's surface.
   Use `:` for Settings pages. For example, `:resolution` finds Displays
   and `:windows` finds Windows in Studio Settings. Use `:harnesses` for
   Harnesses in Lever Settings.
@@ -322,7 +325,9 @@ historical behavior evidence, not a current Fedora workflow.
   text in a new thread with your usual starting choices. A leading
   scope character stays in the launcher. In **Themes**, Ctrl+Enter sends
   the filter text and closes the preview without saving it. Typing makes
-  no Model calls.
+  no Model calls. If a match disappears while you type, the launcher
+  waits for you to edit the search before offering **Ask Agent** in its
+  place.
 - To edit before sending, press Shift+Ctrl+Enter. On **Ask Agent** you
   can also press Shift+Enter or choose **Draft in Agent…** from Tab.
   If Lever is offline or a harness needs setup, the text stays unsent.
