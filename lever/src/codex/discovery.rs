@@ -264,6 +264,7 @@ impl Turn {
                             state: if kind == "failed" { "failed" } else { "done" }.into(),
                             error: None,
                             prompt: None,
+                            ..ImportedSubagent::default()
                         });
                     }
                     continue;

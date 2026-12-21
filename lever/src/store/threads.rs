@@ -8,7 +8,7 @@ mod sides;
 
 use super::Store;
 use super::records::*;
-use crate::harness::{STARTING_MODE, SessionHistory};
+use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -248,6 +248,11 @@ fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
         independent: row.get("independent")?,
         activity: None,
     })
+}
+
+enum ActOwner<'a> {
+    Turn(i64),
+    Subagent(&'a str),
 }
 
 impl Store {
@@ -1979,6 +1984,56 @@ impl Store {
         Ok(updates)
     }
 
+    fn import_acts(
+        &self,
+        thread_id: &str,
+        owner: ActOwner<'_>,
+        seq: &mut i64,
+        acts: &[ImportedAct],
+        answer: &str,
+        kept: &str,
+    ) -> Result<(), String> {
+        let (sql, owner) = match owner {
+            ActOwner::Turn(turn) => (
+                "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                SqlValue::Integer(turn),
+            ),
+            ActOwner::Subagent(id) => (
+                "INSERT OR IGNORE INTO subagent_acts (id, thread_id, subagent_id, harness_call_id, kind, title, state, detail, seq, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                SqlValue::Text(id.to_owned()),
+            ),
+        };
+        for act in acts {
+            *seq += 1;
+            let title = super::strip_base64_png_payloads(&act.title);
+            let detail = super::sanitize_act_detail_for_storage(
+                act.detail
+                    .as_deref()
+                    .filter(|_| !crate::mcp::private_tool_detail(&act.kind, &title)),
+            );
+            self.conn
+                .execute(
+                    sql,
+                    params![
+                        format!("act-{}", sys::random_hex(6)),
+                        thread_id,
+                        owner,
+                        act.harness_call_id,
+                        act.kind,
+                        title.as_ref(),
+                        act.state,
+                        detail,
+                        *seq,
+                        act.at.map(|at| place_in_kept(answer, kept, at) as i64),
+                    ],
+                )
+                .map_err(|e| format!("could not insert imported act: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Atomically writes an imported [`SessionHistory`] into a discovered
     /// thread's record and clears `needs_history`. All turns, acts, notes, and
     /// subagents are committed together or rolled back on failure.
@@ -2043,31 +2098,15 @@ impl Store {
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
 
-                for act in turn.acts.iter().filter(|_| !turn.in_progress) {
-                    act_seq += 1;
-                    let act_id = format!("act-{}", sys::random_hex(6));
-                    let safe_title = super::strip_base64_png_payloads(&act.title);
-                    let safe_detail = super::sanitize_act_detail_for_storage(
-                        act.detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&act.kind, &safe_title)),
-                    );
-                    self.conn
-                        .execute(
-                            "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                            params![
-                                act_id,
-                                thread_id,
-                                turn_number,
-                                act.harness_call_id,
-                                act.kind,
-                                safe_title.as_ref(),
-                                act.state,
-                                safe_detail.as_deref(),
-                                act_seq,
-                                act.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
-                            ],
-                        )
-                        .map_err(|e| format!("could not insert imported act: {e}"))?;
+                if !turn.in_progress {
+                    self.import_acts(
+                        thread_id,
+                        ActOwner::Turn(turn_number),
+                        &mut act_seq,
+                        &turn.acts,
+                        &turn.answer,
+                        &safe_answer,
+                    )?;
                 }
 
                 for (raw_json, plain_text) in &turn.notes {
@@ -2102,8 +2141,8 @@ impl Store {
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                             params![
                                 sub_id,
                                 thread_id,
@@ -2116,20 +2155,34 @@ impl Store {
                                 created_at,
                                 turn_time,
                                 sub_seq,
+                                sub.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
                             ],
                         )
                         .map_err(|e| format!("could not insert imported subagent: {e}"))?;
-                    if inserted > 0
-                        && let Some(prompt) = sub.prompt.as_deref().filter(|p| !p.is_empty())
-                    {
-                        let safe_prompt = super::strip_base64_png_payloads(prompt);
-                        self.conn
-                            .execute(
-                                "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, 'prompt', ?2, 1)",
-                                params![sub_id, safe_prompt.as_ref()],
-                            )
-                            .map_err(|e| format!("could not insert imported subagent prompt: {e}"))?;
+                    if inserted == 0 {
+                        continue;
                     }
+                    let safe_prompt = super::strip_base64_png_payloads(sub.prompt.as_deref().unwrap_or_default());
+                    let safe_reply = super::strip_base64_png_payloads(&sub.answer);
+                    for (seq, role, text) in [(1, "prompt", &safe_prompt), (2, "answer", &safe_reply)] {
+                        if !text.is_empty() {
+                            self.conn
+                                .execute(
+                                    "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, ?2, ?3, ?4)",
+                                    params![sub_id, role, text.as_ref(), seq],
+                                )
+                                .map_err(|e| format!("could not insert imported subagent message: {e}"))?;
+                        }
+                    }
+                    let mut child_seq = 0;
+                    self.import_acts(
+                        thread_id,
+                        ActOwner::Subagent(&sub_id),
+                        &mut child_seq,
+                        &sub.acts,
+                        &sub.answer,
+                        &safe_reply,
+                    )?;
                 }
             }
 

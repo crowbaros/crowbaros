@@ -420,12 +420,32 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some("Inspect".to_string()),
+                answer: "Read the manifest".to_string(),
+                at: Some(5),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-1".to_string(),
+                    kind: "read".to_string(),
+                    title: "Cargo.toml".to_string(),
+                    state: "done".to_string(),
+                    detail: Some("Contents".to_string()),
+                    at: Some(4),
+                }],
             }],
             origin: None,
         }],
         model: Some("stub/stub-1".to_string()),
         effort: Some("high".to_string()),
     };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refused BEFORE INSERT ON subagent_acts BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    assert!(store.import_thread_history("t-ext1", &history, None, 105).is_err());
+    assert!(store.thread_meta("t-ext1").unwrap().unwrap().needs_history);
+    assert!(store.get_thread("t-ext1").unwrap().unwrap().turns.is_empty());
+    store.conn.execute_batch("DROP TRIGGER refused").unwrap();
     store.import_thread_history("t-ext1", &history, None, 105).unwrap();
 
     let meta = store.thread_meta("t-ext1").unwrap().unwrap();
@@ -465,7 +485,13 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert_eq!(rec.turns[0].acts.len(), 1);
     assert_eq!(rec.turns[0].acts[0].title, "ls");
     assert_eq!(rec.turns[0].subagents.len(), 1);
-    assert_eq!(rec.turns[0].subagents[0].title, "Helper");
+    let helper = &rec.turns[0].subagents[0];
+    assert_eq!(helper.title, "Helper");
+    assert_eq!(helper.at, Some(5));
+    assert_eq!(helper.messages[0].text, "Inspect");
+    assert_eq!(helper.messages[1].text, "Read the manifest");
+    assert_eq!(helper.acts[0].title, "Cargo.toml");
+    assert_eq!(helper.acts[0].at, Some(4));
 
     let (_, ignored_after) = store.known_harness_sessions("opencode").unwrap();
     assert!(ignored_after.contains("ses-sub-2"));
@@ -668,6 +694,16 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some(format!("inspect {png_b64}")),
+                answer: format!("look at {png_b64}"),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-child".to_string(),
+                    kind: "read".to_string(),
+                    title: format!("open {png_b64}"),
+                    state: "done".to_string(),
+                    detail: Some(format!("output={png_b64}")),
+                    at: Some(4),
+                }],
+                at: Some(0),
             }],
             origin: None,
         }],

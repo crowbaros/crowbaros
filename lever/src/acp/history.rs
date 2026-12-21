@@ -318,6 +318,7 @@ impl HistoryBuilder {
                     state: state.to_string(),
                     error: error.map(str::to_string),
                     prompt: None,
+                    ..ImportedSubagent::default()
                 });
             }
             Ok(SessionUpdate::SessionMessage(msg)) => {
@@ -389,6 +390,7 @@ impl HistoryBuilder {
             state,
             error: None,
             prompt,
+            ..ImportedSubagent::default()
         });
         self.launcher_calls.insert(call_id.to_string(), (turn_idx, sub_idx));
     }

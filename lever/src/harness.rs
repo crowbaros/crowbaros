@@ -376,17 +376,20 @@ pub struct ImportedAct {
 }
 
 /// One imported subagent within a turn read from a harness's history.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedSubagent {
     pub harness_session_id: String,
     pub title: String,
     pub state: String,
     pub error: Option<String>,
     pub prompt: Option<String>,
+    pub answer: String,
+    pub acts: Vec<ImportedAct>,
+    pub at: Option<u64>,
 }
 
 /// One imported turn read from a harness's history into Lever's record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedTurn {
     pub reference: Option<String>,
     pub in_progress: bool,
