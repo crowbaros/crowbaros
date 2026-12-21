@@ -1047,8 +1047,8 @@ impl Render for AgentSurface {
                                             .text_color(rgb(p.text))
                                             .child(err),
                                     )
-                                    .when_some(controller.draft_recovery.clone(), |body, request| {
-                                        body.child(self.recovery_button(request, p, cx))
+                                    .when_some(controller.draft_recovery.clone(), |body, recovery| {
+                                        body.child(self.recovery_button(recovery, p, cx))
                                     }),
                             ),
                     ),

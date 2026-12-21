@@ -5,7 +5,7 @@ use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
 
 impl AgentController {
-    pub(super) fn draft_recovery(&self) -> Option<Box<crowbar_protocol::lever::RecoverProjectFolder>> {
+    pub(super) fn draft_recovery(&self) -> Option<DraftRecovery> {
         if self.can_change_destination() && self.can_open_project_panel() && !self.fetches.checking_start() {
             self.project.draft_recovery(&self.state)
         } else {
@@ -345,20 +345,21 @@ impl AgentController {
                     self.project.recover_folder(&path, effects);
                 }
             }
-            ThreadAction::RecoverDraftFolder(request) => {
-                if self.draft_recovery().as_ref() != Some(&request) {
+            ThreadAction::RecoverDraft(recovery) => {
+                if self.draft_recovery().as_ref() != Some(&recovery) {
                     return false;
                 }
-                self.shares.close_share_menu();
-                self.fetches.picker_put_away();
-                self.project.open(
-                    ProjectPanel::Recover {
+                let panel = match recovery {
+                    DraftRecovery::ChooseDestination(_) => ProjectPanel::Destination { new_thread: false },
+                    DraftRecovery::Folder(request) => ProjectPanel::Recover {
                         request,
                         locate: false,
                         from_draft: true,
                     },
-                    effects,
-                );
+                };
+                self.shares.close_share_menu();
+                self.fetches.picker_put_away();
+                self.project.open(panel, effects);
             }
             ThreadAction::BrowseRecovery { locate } => {
                 if self.can_open_project_panel() {

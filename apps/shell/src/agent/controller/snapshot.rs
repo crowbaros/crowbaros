@@ -29,7 +29,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) retryable_receipt: Option<String>,
     pub(crate) receipt_elsewhere: bool,
     pub(crate) can_change_destination: bool,
-    pub(crate) draft_recovery: Option<Box<crowbar_protocol::lever::RecoverProjectFolder>>,
+    pub(crate) draft_recovery: Option<DraftRecovery>,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
     pub(crate) removed_quotes: usize,

@@ -3351,6 +3351,7 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         deliver(&view, win, list.clone());
         assert_send(win, true, "Send message · Enter");
         assert!(!has(win, Role::Alert, warning));
+        assert!(!has(win, Role::Button, "Choose destination"));
         let (target, folder) = match change {
             "removed" => {
                 list["projects"].as_array_mut().unwrap().pop();
@@ -3368,6 +3369,8 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
         deliver(&view, win, list);
         assert_send(win, false, warning);
         assert!(has(win, Role::Alert, warning));
+        assert!(has(win, Role::Button, "Choose destination"));
+        assert!(!has(win, Role::Button, "Recover folder"));
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         win.simulate_keystrokes("enter");
         model.read_with(win, |m, _| {
@@ -3376,10 +3379,21 @@ fn a_changed_destination_blocks_send_before_enter_until_the_person_chooses_again
             assert_eq!(m.agent.state().cwd(), Some("/other/Books"));
             assert_eq!(m.agent.current_draft(), "Keep this draft");
         });
-        win.simulate_keystrokes("ctrl-shift-p");
+        click_drawer_control(&view, win, "choose-draft-destination");
+        assert!(control_bounds(&view, win, &format!("destination:{target}")).is_some());
+        win.simulate_keystrokes("escape");
+        assert!(has(win, Role::Alert, warning));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        if change == "replaced" {
+            assert_eq!(super::focus_button(win, "Choose destination"), 1);
+            win.simulate_keystrokes("enter");
+        } else {
+            win.simulate_keystrokes("ctrl-shift-p");
+        }
         click_drawer_control(&view, win, &format!("destination:{target}"));
         deliver(&view, win, models);
         assert!(!has(win, Role::Alert, warning));
+        assert!(!has(win, Role::Button, "Choose destination"));
         assert_send(win, true, "Send message · Enter");
         win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         model.read_with(win, |m, _| {

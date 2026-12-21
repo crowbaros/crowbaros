@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::controller::DraftRecovery;
 
 const LOG_LINE: f32 = 17.;
 const LOG_INSET: f32 = 6.;
@@ -188,7 +189,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::StartFresh => "start-fresh".into(),
         ThreadAction::UndoMove => "undo-move".into(),
         ThreadAction::RecoverFolder(path) => format!("recover-folder:{path}"),
-        ThreadAction::RecoverDraftFolder(_) => "recover-draft-folder".into(),
+        ThreadAction::RecoverDraft(DraftRecovery::Folder(_)) => "recover-draft-folder".into(),
+        ThreadAction::RecoverDraft(DraftRecovery::ChooseDestination(_)) => "choose-draft-destination".into(),
         ThreadAction::BrowseRecovery { locate: true } => "locate-folder".into(),
         ThreadAction::BrowseRecovery { locate: false } => "change-folder".into(),
         ThreadAction::ConfirmRecovery => "confirm-recovery".into(),
@@ -656,19 +658,22 @@ impl AgentSurface {
         )
     }
 
-    pub(super) fn recovery_button(
-        &self,
-        request: Box<crowbar_protocol::lever::RecoverProjectFolder>,
-        p: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let key = gpui::hash(&(&request.project, &request.path, &request.identity.0, &request.shared));
+    pub(super) fn recovery_button(&self, recovery: DraftRecovery, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, label) = match &recovery {
+            DraftRecovery::Folder(request) => {
+                let key = gpui::hash(&(&request.project, &request.path, &request.identity.0, &request.shared));
+                (("recover-draft-folder", key), "Recover folder")
+            }
+            DraftRecovery::ChooseDestination(project) => {
+                (("choose-draft-destination", gpui::hash(project)), "Choose destination")
+            }
+        };
         let colors = recovery_colors(p);
         self.button_with(
             ButtonSpec {
-                id: ("recover-draft-folder", key).into(),
-                label: "Recover folder".into(),
-                action: ThreadAction::RecoverDraftFolder(request),
+                id: id.into(),
+                label: label.into(),
+                action: ThreadAction::RecoverDraft(recovery),
                 enabled: true,
                 colors,
                 strong: true,
@@ -754,7 +759,7 @@ impl AgentSurface {
                     | ThreadAction::OpenClone
                     | ThreadAction::FindDestination { .. }
                     | ThreadAction::InspectProject(_)
-                    | ThreadAction::RecoverDraftFolder(_)
+                    | ThreadAction::RecoverDraft(_)
                     | ThreadAction::AskMove(_)
                     | ThreadAction::AskChooseProject
                     | ThreadAction::ConfirmMakeProject

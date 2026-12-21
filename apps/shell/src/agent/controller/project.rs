@@ -102,15 +102,20 @@ impl ProjectFormState {
             .filter(|project| same_destination(Some(saved), Some(project)))
     }
 
-    pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
-        let project = state.draft_project()?;
+    fn pending_folder_check(&self) -> Option<&'static str> {
         if !self.received_projects {
             Some("Loading projects…")
         } else if self.browse_loading || self.saving {
             Some("Wait for the folder check to finish, then send again.")
         } else {
-            self.destination(project).is_none().then_some(DESTINATION_CHANGED)
+            None
         }
+    }
+
+    pub(super) fn draft_blocker(&self, state: &AgentState) -> Option<&'static str> {
+        let project = state.draft_project()?;
+        self.pending_folder_check()
+            .or_else(|| self.destination(project).is_none().then_some(DESTINATION_CHANGED))
     }
 
     pub(crate) fn is_open(&self) -> bool {

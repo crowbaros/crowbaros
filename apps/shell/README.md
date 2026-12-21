@@ -1379,6 +1379,8 @@ historical behavior evidence, not a current Fedora workflow.
   `project-options:<id>`, with `project-details:<id>` when expanded.
   The project menu has `thread-menu:project-settings`. Each unsent row keeps its
   `draft:<number>` control across restarts. An open draft has `draft-destination`.
+  The warning for an unavailable folder offers `recover-draft-folder`.
+  If the saved destination changes, it offers `choose-draft-destination`.
   The destination picker offers `destination:<id>` and `destination:none`.
   The project picker adds `project-source:new`, `project-source:folder`,
   `project-source:add-folder`, `project-back`, `project-close`, `project-search`,
@@ -1694,9 +1696,9 @@ historical behavior evidence, not a current Fedora workflow.
   is temporarily unavailable, restore it and choose **Check & send**
   or press Enter. To check a saved folder without sending, choose
   **Recover folder** in the warning, then **Try again**. Escape returns
-  to the draft. If you locate or change the folder, choose the new
-  destination before sending. If the folder picker is still waiting for a listing, let
-  it finish and send again.
+  to the draft. If you locate or change the folder, use **Choose destination**
+  in the warning to confirm where the draft belongs before sending.
+  If the folder picker is still waiting for a listing, let it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   If a project moves in the list, the keyboard highlight follows it.
   Changing the search starts at the first match. If the folder under a

@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::controller::DraftRecovery;
 use crowbar_protocol::lever::{DirectoryIdentity, FolderRecovery, MoveToProject};
 
 fn verified(id: &str, path: &str, identity: &str) -> ProjectSummary {
@@ -249,8 +250,10 @@ fn a_draft_rechecks_the_recovered_folder_only_when_the_person_sends_again() {
             request: None,
         },
     )));
-    let request = ctrl.render_snapshot().draft_recovery.unwrap();
-    let action = ThreadAction::RecoverDraftFolder(request.clone());
+    let DraftRecovery::Folder(request) = ctrl.render_snapshot().draft_recovery.unwrap() else {
+        panic!("expected a folder check");
+    };
+    let action = ThreadAction::RecoverDraft(DraftRecovery::Folder(request.clone()));
     let mut other = destinations();
     other.push(verified("shared", "/home/person/Code", "1:1"));
     ctrl.handle_event(AgentEvent::Projects(other, None));
@@ -266,7 +269,14 @@ fn a_draft_rechecks_the_recovered_folder_only_when_the_person_sends_again() {
     assert!(!has_command(&act(&mut ctrl, ThreadAction::ConfirmRecovery), |_| true));
     assert!(!ctrl.project().saving);
     act(&mut ctrl, ThreadAction::CancelMakeProject);
+    let choose = ctrl.render_snapshot().draft_recovery.unwrap();
+    assert_eq!(choose, DraftRecovery::ChooseDestination("one".into()));
     ctrl.handle_event(AgentEvent::Projects(destinations(), None));
+    assert!(!has_command(
+        &act(&mut ctrl, ThreadAction::RecoverDraft(choose)),
+        |_| true
+    ));
+    assert!(!ctrl.project_form_open());
     assert!(!has_command(&act(&mut ctrl, action), |_| true));
     let retry = act(&mut ctrl, ThreadAction::ConfirmRecovery);
     assert!(has_command(

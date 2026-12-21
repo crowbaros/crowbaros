@@ -1,7 +1,7 @@
 use super::{
     AgentCommand, AgentEffect, AgentState, MoveToProject, ProjectFormState, ProjectPanel, RecoverProjectFolder,
 };
-use crate::agent::controller::types::{NewStagedQuote, QuoteTarget};
+use crate::agent::controller::types::{DraftRecovery, NewStagedQuote, QuoteTarget};
 use crowbar_protocol::lever::{FolderRecovery, ThreadLocation};
 
 impl ProjectFormState {
@@ -149,12 +149,19 @@ impl ProjectFormState {
         })
     }
 
-    pub(in super::super) fn draft_recovery(&self, state: &AgentState) -> Option<Box<RecoverProjectFolder>> {
-        if self.is_open() || !state.showing_project_error() || self.draft_blocker(state).is_some() {
+    pub(in super::super) fn draft_recovery(&self, state: &AgentState) -> Option<DraftRecovery> {
+        if self.is_open() || self.pending_folder_check().is_some() {
             return None;
         }
         let project = state.draft_project()?;
-        self.recovery(&project.id, &project.primary).map(Box::new)
+        if self.destination(project).is_none() {
+            return Some(DraftRecovery::ChooseDestination(project.id.clone()));
+        }
+        if !state.showing_project_error() {
+            return None;
+        }
+        let request = self.recovery(&project.id, &project.primary)?;
+        Some(DraftRecovery::Folder(Box::new(request)))
     }
 
     pub(in super::super) fn recover_folder(&mut self, path: &str, effects: &mut Vec<AgentEffect>) {
