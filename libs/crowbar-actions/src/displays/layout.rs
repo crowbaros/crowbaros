@@ -11,6 +11,10 @@ pub const MAX_SCALE: i32 = 360;
 /// The step between scales, in 120ths.
 pub const SCALE_STEP: i32 = 6;
 
+/// The farthest a display may reach from the desktop's origin, in logical
+/// pixels.
+pub const PLACE_LIMIT: i32 = 1_000_000;
+
 /// A scale in 120ths as a percentage.
 pub fn scale_percent(scale_120: i32) -> i64 {
     (i64::from(scale_120) * 100 + 60) / 120
@@ -31,7 +35,7 @@ pub fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Area {
+pub(super) struct Area {
     x: i64,
     y: i64,
     width: i64,
@@ -56,6 +60,11 @@ impl Area {
             && other.y < self.y + self.height
     }
 
+    fn in_range(self) -> bool {
+        let limit = i64::from(PLACE_LIMIT);
+        self.x >= -limit && self.y >= -limit && self.x + self.width <= limit && self.y + self.height <= limit
+    }
+
     fn seen_from(self, other: Self) -> Self {
         Self {
             x: self.x - other.x,
@@ -65,9 +74,7 @@ impl Area {
     }
 }
 
-/// The areas displays cover once Fulcrum has taken each draft in order. One
-/// that changes width moves every display right of it along.
-fn settled(live: &[OutputInfo], drafts: &[OutputDraft]) -> Vec<Area> {
+pub(super) fn settled(live: &[OutputInfo], drafts: &[OutputDraft]) -> Vec<Area> {
     let mut areas: Vec<Area> = live
         .iter()
         .map(|output| Area::of(&OutputDraft::from_output(output)))
@@ -93,23 +100,26 @@ fn settled(live: &[OutputInfo], drafts: &[OutputDraft]) -> Vec<Area> {
     areas
 }
 
-/// Refuses drafts that would put a display over another, naming both.
-/// Displays that already overlap may move together.
-pub(super) fn check_places(live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<(), String> {
+pub(super) fn check_places(live: &[OutputInfo], drafts: &[OutputDraft], placed: Option<usize>) -> Result<(), String> {
     let before = settled(live, &[]);
     let after = settled(live, drafts);
+    for ((output, before), after) in live.iter().zip(&before).zip(&after) {
+        if before.in_range() && !after.in_range() {
+            return Err(format!(
+                "{} would reach more than {PLACE_LIMIT} pixels from the desktop's origin.",
+                output.name
+            ));
+        }
+    }
     for (index, (output, draft)) in live.iter().zip(drafts).enumerate() {
-        if !draft.moves(output) {
+        if !draft.moves(output) && placed != Some(index) {
             continue;
         }
         for (other, neighbor) in live.iter().enumerate() {
             let as_before = after[index].seen_from(after[other]) == before[index].seen_from(before[other])
                 && (after[other].width, after[other].height) == (before[other].width, before[other].height);
             if other != index && !as_before && after[index].overlaps(after[other]) {
-                return Err(format!(
-                    "{} at {},{} would overlap {}.",
-                    output.name, draft.x, draft.y, neighbor.name
-                ));
+                return Err(format!("{} would overlap {}.", output.name, neighbor.name));
             }
         }
     }
@@ -155,7 +165,7 @@ mod tests {
             (drafts[0].x, drafts[0].y) = (x, y);
             let moved: std::collections::HashSet<_> = cells(Area::of(&drafts[0])).collect();
             let covered = drafts[1..].iter().any(|other| cells(Area::of(other)).any(|cell| moved.contains(&cell)));
-            prop_assert_eq!(check_places(&live, &drafts).is_err(), covered);
+            prop_assert_eq!(check_places(&live, &drafts, None).is_err(), covered);
         }
 
         #[test]
@@ -169,14 +179,14 @@ mod tests {
                     OutputDraft { x: draft.x + dx, y: draft.y + dy, ..draft }
                 })
                 .collect();
-            prop_assert_eq!(check_places(&live, &drafts), Ok(()));
+            prop_assert_eq!(check_places(&live, &drafts, None), Ok(()));
         }
 
         #[test]
         fn a_scale_alone_is_never_refused_for_its_place(live in screens(), scale in 20..=60_i32) {
             let mut drafts: Vec<_> = live.iter().map(OutputDraft::from_output).collect();
             drafts[0].scale = scale * SCALE_STEP;
-            prop_assert_eq!(check_places(&live, &drafts), Ok(()));
+            prop_assert_eq!(check_places(&live, &drafts, None), Ok(()));
         }
     }
 
@@ -198,24 +208,51 @@ mod tests {
         drafts[0].scale = 240;
         drafts[0].x = 3200;
         assert_eq!(settled(&live, &drafts)[1].x, 1280);
-        assert_eq!(check_places(&live, &drafts), Ok(()));
+        assert_eq!(check_places(&live, &drafts, None), Ok(()));
         drafts[0].x = 3199;
         assert_eq!(
-            check_places(&live, &drafts),
-            Err("DP-1 at 3199,0 would overlap DP-2.".into())
+            check_places(&live, &drafts, None),
+            Err("DP-1 would overlap DP-2.".into())
         );
     }
 
     #[test]
-    fn places_at_the_edge_of_the_coordinate_range_are_judged_without_overflow() {
-        let live = [
-            output(0, (1920, 1080, 0, 0, 20)),
-            output(1, (1920, 1080, i32::MAX, 0, 20)),
-        ];
+    fn a_place_kept_under_a_larger_scale_is_judged_when_it_was_asked_for() {
+        let live = [output(0, (1920, 1080, 0, 0, 40)), output(1, (1920, 1080, 0, 540, 20))];
         let mut drafts = live.each_ref().map(OutputDraft::from_output);
-        drafts[0].x = i32::MIN;
-        assert_eq!(check_places(&live, &drafts), Ok(()));
-        drafts[0].x = i32::MAX - 1;
-        assert!(check_places(&live, &drafts).is_err());
+        drafts[0].scale = MIN_SCALE;
+        assert_eq!(check_places(&live, &drafts, None), Ok(()));
+        assert_eq!(
+            check_places(&live, &drafts, Some(0)),
+            Err("DP-1 would overlap DP-2.".into())
+        );
+    }
+
+    #[test]
+    fn no_change_carries_a_display_past_the_limit_but_one_already_there_can_come_back() {
+        let edge = PLACE_LIMIT - 1920;
+        let live = [output(0, (1920, 1080, 0, 0, 40)), output(1, (1920, 1080, edge, 0, 20))];
+        let drafts = live.each_ref().map(OutputDraft::from_output);
+        for (x, y, taken) in [
+            (-PLACE_LIMIT, 0, true),
+            (-PLACE_LIMIT - 1, 0, false),
+            (i32::MAX, 0, false),
+            (i32::MIN, 0, false),
+            (0, i32::MAX, false),
+        ] {
+            let mut drafts = drafts.clone();
+            (drafts[0].x, drafts[0].y) = (x, y);
+            assert_eq!(check_places(&live, &drafts, None).is_ok(), taken, "{x},{y}");
+        }
+        let mut pushes = drafts.clone();
+        pushes[0].scale = MIN_SCALE;
+        assert!(check_places(&live, &pushes, None).is_err());
+
+        let stray = [output(0, (1920, 1080, i32::MAX, 0, 20))];
+        let home = OutputDraft {
+            x: 0,
+            ..OutputDraft::from_output(&stray[0])
+        };
+        assert_eq!(check_places(&stray, &[home], None), Ok(()));
     }
 }

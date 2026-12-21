@@ -614,7 +614,8 @@ fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
         [
             outputs,
             outputs,
-            r#"{"reply":"output_trial","name":"DP-1","deadline_ns":42}"#,
+            r#"{"reply":"output_trial","name":"DP-1","deadline_ns":9007199254740993}"#,
+            r#"{"reply":"ok"}"#,
             r#"{"reply":"ok"}"#,
             outputs,
             r#"{"reply":"ok"}"#,
@@ -647,9 +648,14 @@ fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
     assert!(listed.contains("covering 2048x1152"), "{listed}");
     assert!(!listed.contains('\u{1b}'), "{listed:?}");
     let trying = run(&["displays", "configure", "DP-1", "--mode", "1920x1080@60"]);
-    assert!(trying.contains("crowbar displays keep DP-1 42"), "{trying}");
-    let kept: Value = serde_json::from_str(&run(&["displays", "keep", "DP-1", "42", "--json"])).unwrap();
+    assert!(
+        trying.contains("crowbar displays keep DP-1 9007199254740993"),
+        "{trying}"
+    );
+    let kept: Value = serde_json::from_str(&run(&["displays", "keep", "DP-1", "9007199254740993", "--json"])).unwrap();
     assert_eq!(kept, serde_json::json!({"name":"DP-1","kept":true}));
+    let ended = run(&["displays", "revert", "DP-1", "9007199254740993"]);
+    assert_eq!(ended.trim(), "That trial on DP-1 has ended.");
     let moved = run(&[
         "displays",
         "configure",
@@ -672,10 +678,11 @@ fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
 
     let seen = server.join().unwrap();
     assert_eq!(
-        [&seen[2], &seen[3], &seen[5]],
+        [&seen[2], &seen[3], &seen[4], &seen[6]],
         [
             &serde_json::json!({"op":"trial_output","name":"DP-1","width":1920,"height":1080,"refresh":60000}),
-            &serde_json::json!({"op":"confirm_output","name":"DP-1","deadline_ns":42}),
+            &serde_json::json!({"op":"confirm_output","name":"DP-1","deadline_ns":9_007_199_254_740_993_i64}),
+            &serde_json::json!({"op":"revert_output","name":"DP-1","deadline_ns":9_007_199_254_740_993_i64}),
             &serde_json::json!({"op":"configure_output","name":"DP-1","x":-1920,"y":40,"scale":180}),
         ]
     );
@@ -690,6 +697,16 @@ fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
     for args in [
         vec!["displays", "configure", "--scale", "150"],
         vec!["displays", "configure", "DP-1", "--mode", "wide"],
+        vec!["displays", "configure", "DP-1", "--mode", "0x0"],
+        vec![
+            "displays",
+            "configure",
+            "DP-1",
+            "--mode",
+            "2560x1440@60",
+            "--mode",
+            "1920x1080",
+        ],
         vec!["displays", "configure", "DP-1", "--place", "5"],
         vec!["displays", "configure", "DP-1", "--colour", "blue"],
         vec!["displays", "keep", "DP-1"],

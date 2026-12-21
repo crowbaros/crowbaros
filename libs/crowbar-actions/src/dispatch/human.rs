@@ -558,7 +558,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     if done.kept {
                         format!("{name} keeps its new mode.")
                     } else {
-                        format!("{name} is no longer trying a mode.")
+                        format!("That trial on {name} has ended.")
                     }
                 },
             ),
@@ -993,7 +993,6 @@ fn hertz(refresh: i32) -> String {
     format!("{}", f64::from(refresh) / 1000.)
 }
 
-/// Each display's settings, then the modes it has as `--mode` takes them.
 fn format_displays(list: &DisplayList) -> String {
     if list.displays.is_empty() {
         return "No displays are connected.".to_string();
@@ -1029,9 +1028,9 @@ fn format_configured(done: &DisplayConfigured) -> String {
     let name = printable(&done.name);
     match &done.trial {
         Some(trial) => format!(
-            "{name} is trying the new mode for {} seconds.\nKeep it:   crowbar displays keep {name} {deadline}\nEnd it now: crowbar displays revert {name} {deadline}",
+            "{name} is trying the new mode. Seconds left: {}\nKeep it:    crowbar displays keep {name} {trial_id}\nEnd it now: crowbar displays revert {name} {trial_id}",
             trial.expires_in_seconds,
-            deadline = trial.deadline_ns
+            trial_id = printable(&trial.trial_id)
         ),
         None if done.changed => format!("{name} is set."),
         None => format!("{name} already has these settings."),

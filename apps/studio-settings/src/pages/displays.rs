@@ -1843,6 +1843,46 @@ mod tests {
         }
     }
 
+    struct FullRow(Vec<OutputInfo>);
+
+    impl FulcrumControl for FullRow {
+        fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
+            Ok(self.0.clone())
+        }
+
+        fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
+            crate::fulcrum::SocketFulcrumControl::at("/nonexistent/displays").apply_outputs(live, drafts)
+        }
+    }
+
+    #[test]
+    fn a_position_already_taken_by_a_third_screen_is_refused_by_name_and_the_page_keeps_the_layout() {
+        let row = [
+            output("DP-1", 120),
+            at(output("DP-2", 120), 1920),
+            at(output("DP-3", 120), 3840),
+        ];
+        let fulcrum = FullRow(row.to_vec());
+        let mut state = DisplaysState::new();
+        state.finish_refresh(fulcrum.fetch_outputs(), Some("DP-3"));
+        let request = state.begin_apply_position(RelativeSide::Right).unwrap();
+        let outcome = run_apply_with_fresh_outputs(&fulcrum, &request.cached_live, |live| {
+            let mut drafts: Vec<_> = live.iter().map(OutputDraft::from_output).collect();
+            arrange_relative(&mut drafts, 2, request.side);
+            Some(drafts)
+        });
+        let refused = state.finish_immediate_apply(
+            outcome.result,
+            Some(&outcome.live),
+            &outcome.attempted,
+            request.selected_name.as_deref(),
+            "",
+        );
+        assert_eq!(refused, Err("DP-3 would overlap DP-2.".into()));
+        assert_eq!(state.footer_status(), "Display changes not applied.");
+        assert_eq!(state.async_state.value().unwrap().outputs, row);
+    }
+
     #[test]
     fn displays_state_surfaces_unavailable_desktop_cleanly() {
         let mut state = DisplaysState::new();

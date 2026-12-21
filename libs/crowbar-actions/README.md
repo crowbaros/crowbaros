@@ -548,7 +548,7 @@ crowbar displays list
 crowbar displays configure DP-1 --scale 150
 crowbar displays configure DP-2 --place 2560,0
 crowbar displays configure DP-1 --mode 1920x1080@59.951
-crowbar displays keep DP-1 DEADLINE_NS
+crowbar displays keep DP-1 TRIAL_ID
 ```
 
 `displays list` gives each display's connector and monitor, its mode, place
@@ -559,15 +559,24 @@ of 5. Places and the desktop a display covers are in logical pixels.
 `displays configure` changes the fields it is given and leaves the rest. It
 reads the displays first. A display that is not connected, a mode the
 display does not have, a scale between steps or a place that would overlap
-another display is `invalid-input` and Fulcrum hears no change. If Fulcrum
+another display is `invalid-input` and Fulcrum hears no change. So is a
+place that carries a display more than 1,000,000 pixels from the origin. If Fulcrum
 itself refuses, as when the display has just been unplugged or a trial is
 running, the error is `conflict`. A place or a scale is saved at once.
-`changed` is false when the display already had what was asked.
+`changed` is false when the display already had the mode and place asked
+for. A named scale is always saved, since Fulcrum otherwise picks a scale of
+its own when the mode changes.
+
+The check covers a place that was asked for. A larger scale or a new mode
+moves the displays to the right along and can still cover one below. Two
+callers that change displays at the same moment are each judged against the
+layout they read.
 
 A new size or rate starts Fulcrum's 15-second trial and saves nothing. A
-size without a rate takes its highest one. Send a mode on its own, since a
-trial restores only the mode. The answer's `trial` has the `deadline_ns`
-that `displays keep` and `displays revert` take with the display's name.
+new size without a rate takes its highest one. Send a mode on its own, since
+a trial restores only the mode. Until it ends, `displays list` gives the
+mode on trial as the current one and asking for it again changes nothing.
+The answer's `trial` has the `trial_id` that `displays keep` and `displays revert` take with the display's name.
 Without a keep in time, Fulcrum restores the old mode, even if the caller
 has gone. A trial that ran out or lost its display cannot be kept.
 

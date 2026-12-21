@@ -104,7 +104,7 @@ pub struct DisplaysConfigureArgs {
 /// A mode on trial, which Fulcrum takes back unless `displays keep` names it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayTrial {
-    pub deadline_ns: i64,
+    pub trial_id: String,
     pub expires_in_seconds: u64,
 }
 
@@ -112,25 +112,27 @@ pub struct DisplayTrial {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayConfigured {
     pub name: String,
-    /// Whether Fulcrum was asked for anything the display did not have.
+    /// Whether Fulcrum was asked to save or try anything. A named scale always
+    /// is, since that fixes a scale Fulcrum chose itself.
     pub changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<DisplayTrial>,
 }
 
 /// Typed arguments for `displays keep` and `displays revert`: the display and
-/// the deadline `displays configure` answered.
+/// the trial `displays configure` answered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DisplayTrialArgs {
     pub name: String,
-    pub deadline_ns: i64,
+    pub trial_id: String,
 }
 
 /// Typed answer returned by `displays keep` and `displays revert`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DisplayDecided {
     pub name: String,
+    /// Whether this call saved the mode.
     pub kept: bool,
 }
 
@@ -155,7 +157,7 @@ pub fn configure_with(
     args: &DisplaysConfigureArgs,
     fulcrum: &dyn FulcrumBridge,
 ) -> Result<DisplayConfigured, ActionError> {
-    let scale = args.scale()?;
+    let scale = args.validate()?;
     let live = fetch_outputs(fulcrum).map_err(refused)?;
     let index = live
         .iter()
@@ -163,37 +165,38 @@ pub fn configure_with(
         .ok_or_else(|| not_connected(&args.name, &live))?;
     let output = &live[index];
     let mode = args.mode(output)?;
-    let current = OutputDraft::from_output(output);
-    let draft = OutputDraft {
-        x: args.x.unwrap_or(output.x),
-        y: args.y.unwrap_or(output.y),
-        scale: scale.unwrap_or(output.scale),
-        pin_scale: scale.is_some(),
-        ..current.clone()
-    };
     let configured = |changed, trial| DisplayConfigured {
         name: args.name.clone(),
         changed,
         trial,
     };
+    let placed = args.x.is_some() || args.y.is_some();
+    let current = OutputDraft::from_output(output);
     if mode != current.mode() {
-        if draft.moves(output) || draft.pin_scale {
+        if placed || scale.is_some() {
             return Err(ActionError::invalid_input(
                 "Change the mode on its own. Once it is kept, set the place or scale.",
             ));
         }
         let trial = trial_output(fulcrum, &args.name, mode).map_err(refused)?;
+        let left = trial_remaining(&trial).as_millis().div_ceil(1000);
         return Ok(configured(
             true,
             Some(DisplayTrial {
-                deadline_ns: trial.deadline_ns,
-                expires_in_seconds: trial_remaining(&trial).as_secs(),
+                trial_id: trial.deadline_ns.to_string(),
+                expires_in_seconds: u64::try_from(left).unwrap_or(u64::MAX),
             }),
         ));
     }
     let mut drafts: Vec<_> = live.iter().map(OutputDraft::from_output).collect();
-    drafts[index] = draft;
-    layout::check_places(&live, &drafts).map_err(ActionError::invalid_input)?;
+    drafts[index] = OutputDraft {
+        x: args.x.unwrap_or(output.x),
+        y: args.y.unwrap_or(output.y),
+        scale: scale.unwrap_or(output.scale),
+        pin_scale: scale.is_some(),
+        ..current
+    };
+    layout::check_places(&live, &drafts, placed.then_some(index)).map_err(ActionError::invalid_input)?;
     let applied = send_drafts(fulcrum, &live, &drafts).map_err(|stopped| refused(stopped.error))?;
     Ok(configured(!applied.is_empty(), None))
 }
@@ -213,14 +216,15 @@ fn decide(
     decision: OutputDecision,
     fulcrum: &dyn FulcrumBridge,
 ) -> Result<DisplayDecided, ActionError> {
-    if args.name.is_empty() || args.deadline_ns <= 0 {
+    let deadline_ns = args.trial_id.parse().ok().filter(|deadline: &i64| *deadline > 0);
+    let (false, Some(deadline_ns)) = (args.name.is_empty(), deadline_ns) else {
         return Err(ActionError::invalid_input(
-            "Give the display's name and the deadline_ns displays configure answered.",
+            "Give the display's name and the trial_id displays configure answered.",
         ));
-    }
+    };
     let trial = OutputTrial {
         name: args.name.clone(),
-        deadline_ns: args.deadline_ns,
+        deadline_ns,
     };
     decide_output(fulcrum, &trial, decision).map_err(refused)?;
     Ok(DisplayDecided {
@@ -239,7 +243,7 @@ fn not_connected(name: &str, live: &[OutputInfo]) -> ActionError {
 }
 
 impl DisplaysConfigureArgs {
-    fn scale(&self) -> Result<Option<i32>, ActionError> {
+    fn validate(&self) -> Result<Option<i32>, ActionError> {
         if self.name.is_empty() {
             return Err(ActionError::invalid_input("Name the display to configure."));
         }
@@ -256,6 +260,21 @@ impl DisplaysConfigureArgs {
                 "Provide at least one setting to change: width, height, refresh, x, y, or scale_percent.",
             ));
         }
+        if self.width.is_some_and(|width| width < 1)
+            || self.height.is_some_and(|height| height < 1)
+            || self.refresh.is_some_and(|refresh| refresh < 0)
+        {
+            return Err(ActionError::invalid_input(
+                "A mode's width and height are at least 1 and its refresh is not negative.",
+            ));
+        }
+        let limit = -layout::PLACE_LIMIT..=layout::PLACE_LIMIT;
+        if [self.x, self.y].iter().flatten().any(|at| !limit.contains(at)) {
+            return Err(ActionError::invalid_input(format!(
+                "A place is within {} pixels of the desktop's origin.",
+                layout::PLACE_LIMIT
+            )));
+        }
         self.scale_percent
             .map(|percent| {
                 layout::scale_from_percent(percent).ok_or_else(|| {
@@ -269,23 +288,22 @@ impl DisplaysConfigureArgs {
 
     fn mode(&self, output: &OutputInfo) -> Result<DisplayMode, ActionError> {
         let current = OutputDraft::from_output(output).mode();
+        if self.width.is_none() && self.height.is_none() && self.refresh.is_none() {
+            return Ok(current);
+        }
         let width = self.width.unwrap_or(current.width);
         let height = self.height.unwrap_or(current.height);
         let resized = (width, height) != (current.width, current.height);
-        if !resized && self.refresh.is_none_or(|refresh| refresh == current.refresh) {
-            return Ok(current);
-        }
+        let refresh = self.refresh.or((!resized).then_some(current.refresh));
         output
             .modes
             .iter()
             .copied()
             .filter(|mode| (mode.width, mode.height) == (width, height))
-            .filter(|mode| self.refresh.is_none_or(|refresh| mode.refresh == refresh))
+            .filter(|mode| refresh.is_none_or(|refresh| mode.refresh == refresh))
             .max_by_key(|mode| mode.refresh)
             .ok_or_else(|| {
-                let rate = self
-                    .refresh
-                    .map_or_else(String::new, |refresh| format!(" at {refresh} mHz"));
+                let rate = refresh.map_or_else(String::new, |refresh| format!(" at {refresh} mHz"));
                 ActionError::invalid_input(format!(
                     "{} has no mode {width}x{height}{rate}. displays list names the modes it has.",
                     output.name

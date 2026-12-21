@@ -253,7 +253,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => format!(
-            "Usage: crowbar displays {} <name> <deadline_ns> [--json] [--input <json|->]\n\n{}\n",
+            "Usage: crowbar displays {} <name> <trial_id> [--json] [--input <json|->]\n\n{}\n",
             id.act(),
             desc.description
         ),

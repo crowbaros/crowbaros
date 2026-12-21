@@ -4,7 +4,6 @@ use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
 use serde_json::{Map, Value, json};
 
-/// Millihertz from a rate in hertz with up to three decimals.
 fn millihertz(rate: &str) -> Option<i32> {
     let (whole, part) = rate.split_once('.').unwrap_or((rate, "0"));
     let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
@@ -21,7 +20,8 @@ fn mode(value: &str) -> Option<(i32, i32, Option<i32>)> {
         None => (value, None),
     };
     let (width, height) = size.split_once('x')?;
-    Some((width.parse().ok()?, height.parse().ok()?, rate))
+    let pixels = |text: &str| text.parse::<i32>().ok().filter(|pixels| *pixels > 0);
+    Some((pixels(width)?, pixels(height)?, rate))
 }
 
 fn place(value: &str) -> Option<(i32, i32)> {
@@ -48,6 +48,14 @@ pub(super) fn configure_flags(flags: &[String]) -> Result<Value, ActionError> {
         let value = inline
             .or_else(|| rest.next().map(String::as_str))
             .ok_or_else(|| ActionError::invalid_input(format!("Missing value for {flag}.")))?;
+        let key = match flag {
+            "--mode" => "width",
+            "--place" => "x",
+            _ => "scale_percent",
+        };
+        if map.contains_key(key) {
+            return Err(ActionError::invalid_input(format!("Give {flag} once.")));
+        }
         match flag {
             "--mode" => {
                 let (width, height, refresh) = mode(value).ok_or_else(|| {
@@ -83,15 +91,14 @@ pub(super) fn configure_flags(flags: &[String]) -> Result<Value, ActionError> {
 pub(super) fn trial_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     let usage = || {
         ActionError::invalid_input(format!(
-            "Use crowbar displays {} <name> <deadline_ns>, as displays configure printed it.",
+            "Use crowbar displays {} <name> <trial_id>, as displays configure printed it.",
             id.act()
         ))
     };
-    let [name, deadline] = flags else {
-        return Err(usage());
-    };
-    let deadline = deadline.parse::<i64>().map_err(|_| usage())?;
-    Ok(json!({"name": name, "deadline_ns": deadline}))
+    match flags {
+        [name, trial_id] => Ok(json!({"name": name, "trial_id": trial_id})),
+        _ => Err(usage()),
+    }
 }
 
 #[cfg(test)]

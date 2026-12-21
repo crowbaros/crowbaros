@@ -345,15 +345,15 @@ over the existing settings bridge, within Fulcrum's 4096-byte request limit.
 
 Studio Settings and the `crowbar displays` actions share one client,
 [`crowbar_actions::displays`](../libs/crowbar-actions/README.md#displays).
-It refuses a mode the display lacks or a place over another display before
-Fulcrum is asked to change anything.
+It refuses a place over another display before Fulcrum is asked to change
+anything. `displays configure` also refuses a mode the display lacks.
 
 For resolution and refresh changes, that client sends `trial_output`
 with the connector and exact mode. Fulcrum switches without saving, starts
 a 15-second timer and replies with the output name and a deadline in
 nanoseconds on `CLOCK_MONOTONIC`. Settings uses that deadline for its
-countdown and `displays configure` returns it. Both echo the two fields in
-`confirm_output` or `revert_output`.
+countdown and `displays configure` returns it as the trial's ID. Both echo the two fields
+in `confirm_output` or `revert_output`.
 Fulcrum saves the new placement only on confirmation before the deadline.
 It restores the previous mode on Revert or expiry, even if the client
 exits. If the driver repeatedly refuses that mode, Fulcrum tries other

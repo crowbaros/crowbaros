@@ -4,6 +4,7 @@ use crate::error::{ActionError, ErrorKind};
 use crate::fulcrum::SocketFulcrumBridge;
 use crate::input::InputSettings;
 use crate::power::PowerSettings;
+use proptest::prelude::*;
 use std::sync::Mutex;
 
 struct Desk {
@@ -37,12 +38,23 @@ impl Desk {
                     return Err(refusal("confirm or revert the display mode first"));
                 }
                 let output = self.output(&wanted.name)?;
+                let right = output.x + logical_size(output.width, output.height, output.scale).0;
+                output.scale = wanted.scale.map_or(output.scale, |scale| scale as i32);
+                let shift = output.x + logical_size(output.width, output.height, output.scale).0 - right;
+                for other in self.outputs.iter_mut().filter(|other| other.name != wanted.name) {
+                    if other.x >= right {
+                        other.x += shift;
+                    }
+                }
+                let output = self.output(&wanted.name)?;
                 output.x = wanted.x.map_or(output.x, |x| x as i32);
                 output.y = wanted.y.map_or(output.y, |y| y as i32);
-                output.scale = wanted.scale.map_or(output.scale, |scale| scale as i32);
                 Ok(json!(Reply::Ok))
             }
             Request::TrialOutput(wanted) => {
+                if self.trial.is_some() {
+                    return Err(refusal("confirm or revert the display mode first"));
+                }
                 let output = self.output(&wanted.name)?;
                 let before = OutputDraft::from_output(output).mode();
                 (output.width, output.height, output.refresh) =
@@ -149,7 +161,7 @@ impl FakeFulcrum {
 fn trial_args(name: &str, trial: &DisplayTrial) -> DisplayTrialArgs {
     DisplayTrialArgs {
         name: name.into(),
-        deadline_ns: trial.deadline_ns,
+        trial_id: trial.trial_id.clone(),
     }
 }
 
@@ -165,7 +177,7 @@ fn a_mode_place_scale_or_display_that_cannot_be_had_is_refused_before_fulcrum_is
             "DP-1 has no mode 2560x1440 at 75000 mHz.",
         ),
         (json!({"name":"DP-1","width":1920}), "DP-1 has no mode 1920x1440."),
-        (json!({"name":"DP-2","x":2559}), "DP-2 at 2559,0 would overlap DP-1."),
+        (json!({"name":"DP-2","x":2559}), "DP-2 would overlap DP-1."),
         (
             json!({"name":"DP-1","x":0,"y":0,"scale_percent":104}),
             "in steps of 5, not 104",
@@ -221,7 +233,7 @@ fn with_no_fulcrum_every_action_is_unavailable() {
         };
         let trial = DisplayTrialArgs {
             name: "DP-1".into(),
-            deadline_ns: 1,
+            trial_id: "1".into(),
         };
         for error in [
             list_with(&fulcrum).unwrap_err(),
@@ -268,7 +280,7 @@ fn a_new_size_takes_its_highest_rate_and_is_only_tried_until_it_is_kept() {
         .configure(json!({"name":"DP-1","width":1920,"height":1080}))
         .unwrap();
     let trial = done.trial.unwrap();
-    assert!((13..=15).contains(&trial.expires_in_seconds));
+    assert!((14..=15).contains(&trial.expires_in_seconds));
     assert_eq!(
         fulcrum.writes(),
         [json!({"op":"trial_output","name":"DP-1","width":1920,"height":1080,"refresh":120_000})]
@@ -332,6 +344,100 @@ fn drafts_that_would_cover_another_display_send_nothing() {
     drafts[1].x = 0;
     let stopped = apply_outputs(&fulcrum, &live, &drafts).unwrap_err();
     assert_eq!(stopped.applied, Vec::<String>::new());
-    assert_eq!(stopped.error, refusal("DP-2 at 0,0 would overlap DP-1."));
+    assert_eq!(stopped.error, refusal("DP-2 would overlap DP-1."));
     assert!(fulcrum.writes().is_empty());
+}
+
+#[test]
+fn a_mode_the_monitor_no_longer_offers_is_refused_even_while_it_shows() {
+    let fulcrum = FakeFulcrum::two_screens();
+    fulcrum.0.lock().unwrap().outputs[1].modes.remove(0);
+    let named = json!({"name":"DP-2","width":2560,"height":1440,"x":3000});
+    assert_eq!(fulcrum.configure(named).unwrap_err().kind, ErrorKind::InvalidInput);
+    assert!(fulcrum.writes().is_empty());
+    assert!(fulcrum.configure(json!({"name":"DP-2","x":3000})).unwrap().changed);
+}
+
+#[test]
+fn a_place_named_with_a_larger_scale_is_refused_when_the_display_grows_over_another() {
+    let fulcrum = FakeFulcrum::two_screens();
+    {
+        let mut desk = fulcrum.0.lock().unwrap();
+        desk.outputs[0].scale = 240;
+        (desk.outputs[1].x, desk.outputs[1].y) = (0, 720);
+    }
+    let grown = json!({"name":"DP-1","x":0,"y":0,"scale_percent":100});
+    assert_eq!(
+        fulcrum.configure(grown).unwrap_err().message,
+        "DP-1 would overlap DP-2."
+    );
+    assert!(fulcrum.writes().is_empty());
+    assert!(
+        fulcrum
+            .configure(json!({"name":"DP-1","scale_percent":100}))
+            .unwrap()
+            .changed
+    );
+}
+
+#[test]
+fn an_old_trial_cannot_end_a_newer_one_and_a_trial_needs_its_name_and_id() {
+    let fulcrum = FakeFulcrum::two_screens();
+    let start = || {
+        let args = json!({"name":"DP-1","width":1920,"height":1080});
+        trial_args("DP-1", &fulcrum.configure(args).unwrap().trial.unwrap())
+    };
+    let old = start();
+    revert_with(&old, &fulcrum).unwrap();
+    let new = start();
+    revert_with(&old, &fulcrum).unwrap();
+    assert_eq!(fulcrum.outputs()[0].width, 1920);
+    assert_eq!(keep_with(&old, &fulcrum).unwrap_err().kind, ErrorKind::Conflict);
+    for (name, trial_id) in [
+        ("", new.trial_id.as_str()),
+        ("DP-1", ""),
+        ("DP-1", "0"),
+        ("DP-1", "-1"),
+        ("DP-1", "x"),
+    ] {
+        let args = DisplayTrialArgs {
+            name: name.into(),
+            trial_id: trial_id.into(),
+        };
+        assert_eq!(keep_with(&args, &fulcrum).unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+    assert!(keep_with(&new, &fulcrum).unwrap().kept);
+}
+
+#[test]
+fn with_no_display_connected_the_list_is_empty_and_a_name_is_refused() {
+    let fulcrum = FakeFulcrum::two_screens();
+    fulcrum.0.lock().unwrap().outputs.clear();
+    assert!(list_with(&fulcrum).unwrap().displays.is_empty());
+    let error = fulcrum.configure(json!({"name":"DP-1","x":0})).unwrap_err();
+    assert_eq!(error.message, "No display is named \"DP-1\". None is connected.");
+}
+
+proptest! {
+    #[test]
+    fn the_places_judged_are_the_places_fulcrum_leaves(
+        screens in proptest::collection::vec((1..9_i32, 1..9_i32, -9..9_i32, -9..9_i32, 20..=60_i32), 1..4),
+        wanted in proptest::collection::vec((-9..9_i32, -9..9_i32, 20..=60_i32, any::<bool>(), any::<bool>()), 4),
+    ) {
+        let live: Vec<_> = screens.iter().enumerate().map(|(index, &(width, height, x, y, scale))| OutputInfo {
+            name: format!("DP-{index}"), identity: String::new(), refresh: 60_000, modes: Vec::new(),
+            width: width * 100, height: height * 100, x: x * 100, y: y * 100, scale: scale * SCALE_STEP,
+        }).collect();
+        let drafts: Vec<_> = live.iter().zip(wanted).map(|(output, (x, y, scale, moves, scales))| {
+            let mut draft = OutputDraft::from_output(output);
+            if moves { (draft.x, draft.y) = (x * 100, y * 100); }
+            if scales { draft.scale = scale * SCALE_STEP; }
+            draft
+        }).collect();
+        let fulcrum = FakeFulcrum(Mutex::new(Desk {
+            outputs: live.clone(), trial: None, writes: Vec::new(), unplugged_before_write: None,
+        }));
+        send_drafts(&fulcrum, &live, &drafts).unwrap();
+        prop_assert_eq!(layout::settled(&live, &drafts), layout::settled(&fulcrum.outputs(), &[]));
+    }
 }

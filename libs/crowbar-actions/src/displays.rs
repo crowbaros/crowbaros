@@ -14,7 +14,7 @@ pub use actions::{
     Display, DisplayConfigured, DisplayDecided, DisplayList, DisplayTrial, DisplayTrialArgs, DisplaysConfigureArgs,
     DisplaysListArgs, configure_with, keep_with, list_with, revert_with,
 };
-pub use layout::{MAX_SCALE, MIN_SCALE, SCALE_STEP, logical_size, scale_from_percent, scale_percent};
+pub use layout::{MAX_SCALE, MIN_SCALE, PLACE_LIMIT, SCALE_STEP, logical_size, scale_from_percent, scale_percent};
 
 use crate::fulcrum::{FulcrumBridge, FulcrumError};
 use crowbar_protocol::settings_bridge::{ConfigureOutput, Outputs, Reply, ReplyKind, Request, TrialOutput};
@@ -198,14 +198,14 @@ pub struct ApplyStopped {
 
 /// Brings `live` to `drafts`, paired in order, with one `configure_output`
 /// request for each display whose draft differs from it. Sends nothing when a
-/// draft would put its display over another, and stops at the first request
+/// draft would put its display over another or past [`PLACE_LIMIT`], and stops at the first request
 /// that fails. Returns the names of the displays it configured.
 pub fn apply_outputs(
     fulcrum: &dyn FulcrumBridge,
     live: &[OutputInfo],
     drafts: &[OutputDraft],
 ) -> Result<Vec<String>, ApplyStopped> {
-    layout::check_places(live, drafts).map_err(|message| ApplyStopped {
+    layout::check_places(live, drafts, None).map_err(|message| ApplyStopped {
         applied: Vec::new(),
         error: FulcrumError::Rejected(message),
     })?;
