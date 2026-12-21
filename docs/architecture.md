@@ -1994,8 +1994,8 @@ it. Where no check does, a reviewer holds it.
       the service scripts state too, [Base's tests](#bases-tests). No check
       holds the person's launcher-entry, program, and icon folders
       (`PERSONAL_APPLICATIONS`, `PERSONAL_BIN`, and `PERSONAL_ICONS` in
-      `crowbar_actions::apps`) or their screenshots
-      folder (`crowbar_fs::screenshot::dir`), which are named the same way.
+      `crowbar_actions::apps`) or their captures' folders
+      (`crowbar_fs::capture::Kind::dir`), which are named the same way.
 11. **`unsafe` code is in a file named for it.** Outside `compositor/`, put
     it in a small module behind a safe interface, declare it with
     `#[expect(unsafe_code, reason = "...")]`, and name the file in

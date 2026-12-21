@@ -5,7 +5,9 @@
 //! - Byte-preserving `file://` URI decoding and percent-encoding.
 //! - A non-blocking Linux `inotify` instance, with every call into the kernel interface behind it.
 //! - A watcher of directories that may not exist yet, on that instance.
+//! - The folders and names of the person's captures, and saving one without replacing another.
 
+pub mod capture;
 pub mod config;
 mod destination;
 #[cfg(target_os = "linux")]
@@ -14,7 +16,6 @@ pub mod dir_watcher;
 pub mod inotify;
 pub mod placement;
 pub mod read;
-pub mod screenshot;
 pub mod trash;
 pub mod uri;
 

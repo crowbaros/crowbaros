@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: MIT
+//! Save captures of the screen in the person's folders: whole or not at all, and
+//! never over a file that is already there.
+use std::{
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+/// The largest PNG [`save_screenshot`] accepts. It does not bound a [`Draft`].
+pub const MAX_SCREENSHOT_BYTES: u64 = 512 << 20;
+
+const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+const NAMES_PER_STAMP: usize = 1000;
+
+/// What was captured, which decides its folder and its file names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Screenshot,
+    Recording,
+}
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Screenshot => "screenshot",
+            Self::Recording => "recording",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Screenshot => "png",
+            Self::Recording => "mp4",
+        }
+    }
+
+    /// The folder under the person's home directory that holds captures of this kind.
+    pub fn dir(self, home: &Path) -> PathBuf {
+        home.join(match self {
+            Self::Screenshot => "Pictures/Screenshots",
+            Self::Recording => "Videos/Recordings",
+        })
+    }
+
+    fn filename(self, stamp: &str, n: usize) -> String {
+        let (noun, extension) = (self.noun(), self.extension());
+        if n == 0 {
+            format!("{noun}-{stamp}.{extension}")
+        } else {
+            format!("{noun}-{stamp}-{n}.{extension}")
+        }
+    }
+
+    /// Whether `name` has the form of a published capture of this kind:
+    /// `<kind>-YYYYMMDD-HHMMSS.<extension>`, with an optional suffix of one to
+    /// three digits after the time.
+    pub fn valid_filename(self, name: &str) -> bool {
+        let Some(stem) = name
+            .strip_prefix(self.noun())
+            .and_then(|rest| rest.strip_prefix('-'))
+            .and_then(|rest| rest.strip_suffix(self.extension()))
+            .and_then(|rest| rest.strip_suffix('.'))
+        else {
+            return false;
+        };
+        if let Some((stamp, suffix)) = stem.rsplit_once('-')
+            && valid_stamp(stamp)
+        {
+            return !suffix.is_empty() && suffix.len() <= 3 && suffix.bytes().all(|b| b.is_ascii_digit());
+        }
+        valid_stamp(stem)
+    }
+
+    /// Start a capture taken at `stamp` (`YYYYMMDD-HHMMSS`) in this kind's folder
+    /// under `home`, making the folder if it is missing. A malformed stamp is
+    /// refused before anything is created.
+    pub fn draft(self, home: &Path, stamp: &str) -> io::Result<Draft> {
+        if !valid_stamp(stamp) {
+            return Err(io::Error::other(format!("Invalid {} timestamp", self.noun())));
+        }
+        let dir = self.dir(home);
+        crate::ensure_dir(&dir, 0o700)?;
+        let (temp, file) = crate::create_private_temp(&dir, self.noun(), 0o600)?;
+        Ok(Draft {
+            kind: self,
+            dir,
+            stamp: stamp.to_owned(),
+            temp,
+            file,
+        })
+    }
+}
+
+fn valid_stamp(stamp: &str) -> bool {
+    stamp.len() == 15
+        && stamp
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| if i == 8 { b == b'-' } else { b.is_ascii_digit() })
+}
+
+/// A capture being written to a private temporary file in its kind's folder.
+///
+/// It appears under its own name only through [`Draft::publish`]. Dropping it
+/// removes the temporary file.
+#[derive(Debug)]
+pub struct Draft {
+    kind: Kind,
+    dir: PathBuf,
+    stamp: String,
+    temp: PathBuf,
+    file: File,
+}
+
+impl Draft {
+    /// Sync what was written and give it the first free name for its time, which
+    /// is returned. An entry that already has a name keeps it. On an error nothing
+    /// is published.
+    pub fn publish(self) -> io::Result<String> {
+        self.file.sync_all()?;
+        for n in 0..NAMES_PER_STAMP {
+            let name = self.kind.filename(&self.stamp, n);
+            let dest = self.dir.join(&name);
+            match fs::hard_link(&self.temp, &dest) {
+                Ok(()) => {
+                    let _ = crate::sync_parent_dir(&dest);
+                    return Ok(name);
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::other(format!(
+            "Too many {}s in one second",
+            self.kind.noun()
+        )))
+    }
+}
+
+impl Write for Draft {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Drop for Draft {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temp);
+    }
+}
+
+/// Save the PNG of exactly `len` bytes that `input` starts with, and return its name.
+///
+/// The stamp, the length and the PNG signature are checked before the folder is
+/// made. An `input` that ends early publishes nothing.
+pub fn save_screenshot(home: &Path, stamp: &str, len: u64, input: &mut impl Read) -> io::Result<String> {
+    let signature_len = PNG_SIGNATURE.len() as u64;
+    if !valid_stamp(stamp) || !(signature_len..=MAX_SCREENSHOT_BYTES).contains(&len) {
+        return Err(io::Error::other("Invalid screenshot timestamp or length"));
+    }
+    let mut signature = [0; PNG_SIGNATURE.len()];
+    input.read_exact(&mut signature)?;
+    if signature != PNG_SIGNATURE {
+        return Err(io::Error::other("Expected PNG data"));
+    }
+    let mut draft = Kind::Screenshot.draft(home, stamp)?;
+    draft.write_all(&signature)?;
+    let rest = len - signature_len;
+    if io::copy(&mut input.take(rest), &mut draft)? != rest {
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Incomplete screenshot"));
+    }
+    draft.publish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::{collection::vec, prelude::*, sample::Index};
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    const STAMP: &str = "20261204-203040";
+    const KINDS: [Kind; 2] = [Kind::Screenshot, Kind::Recording];
+
+    #[derive(Clone, Debug)]
+    enum Taken {
+        File(Vec<u8>),
+        Directory,
+        Symlink,
+        DanglingSymlink,
+    }
+
+    impl Taken {
+        fn place(&self, path: &Path, home: &Path) {
+            match self {
+                Self::File(bytes) => fs::write(path, bytes).unwrap(),
+                Self::Directory => {
+                    fs::create_dir(path).unwrap();
+                    fs::write(path.join("inside"), b"kept").unwrap();
+                }
+                Self::Symlink => symlink(home.join("target"), path).unwrap(),
+                Self::DanglingSymlink => symlink(home.join("missing"), path).unwrap(),
+            }
+        }
+
+        fn is_kept(&self, path: &Path, home: &Path) -> bool {
+            match self {
+                Self::File(bytes) => fs::symlink_metadata(path).unwrap().is_file() && fs::read(path).unwrap() == *bytes,
+                Self::Directory => fs::read(path.join("inside")).unwrap() == b"kept",
+                Self::Symlink => {
+                    fs::read_link(path).unwrap() == home.join("target")
+                        && fs::read(home.join("target")).unwrap() == b"target"
+                }
+                Self::DanglingSymlink => {
+                    fs::read_link(path).unwrap() == home.join("missing") && !home.join("missing").exists()
+                }
+            }
+        }
+    }
+
+    fn kinds() -> impl Strategy<Value = Kind> {
+        prop_oneof![Just(Kind::Screenshot), Just(Kind::Recording)]
+    }
+
+    fn other(kind: Kind) -> Kind {
+        match kind {
+            Kind::Screenshot => Kind::Recording,
+            Kind::Recording => Kind::Screenshot,
+        }
+    }
+
+    fn stamps() -> impl Strategy<Value = String> {
+        (0..100_000_000_u32, 0..1_000_000_u32).prop_map(|(date, time)| format!("{date:08}-{time:06}"))
+    }
+
+    fn chunks() -> impl Strategy<Value = Vec<Vec<u8>>> {
+        vec(vec(any::<u8>(), 0..600), 0..6)
+    }
+
+    fn taken() -> impl Strategy<Value = Vec<Option<Taken>>> {
+        let entry = prop_oneof![
+            vec(any::<u8>(), 0..40).prop_map(Taken::File),
+            Just(Taken::Directory),
+            Just(Taken::Symlink),
+            Just(Taken::DanglingSymlink),
+        ];
+        vec(prop::option::weighted(0.8, entry), 0..12)
+    }
+
+    fn png(body: &[u8]) -> Vec<u8> {
+        [&PNG_SIGNATURE, body].concat()
+    }
+
+    fn entries(dir: &Path) -> usize {
+        fs::read_dir(dir).unwrap().count()
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn a_dropped_draft_leaves_nothing(kind in kinds(), stamp in stamps(), chunks in chunks()) {
+            let home = tempfile::tempdir().unwrap();
+            let mut draft = kind.draft(home.path(), &stamp).unwrap();
+            for chunk in &chunks {
+                draft.write_all(chunk).unwrap();
+            }
+            let published = fs::read_dir(kind.dir(home.path()))
+                .unwrap()
+                .filter(|entry| kind.valid_filename(entry.as_ref().unwrap().file_name().to_str().unwrap()))
+                .count();
+            prop_assert_eq!(published, 0);
+            drop(draft);
+            prop_assert_eq!(entries(&kind.dir(home.path())), 0);
+        }
+
+        #[test]
+        fn a_truncated_screenshot_leaves_nothing(
+            stamp in stamps(), body in vec(any::<u8>(), 0..2000), cut in any::<Index>(),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let bytes = png(&body);
+            let cut = cut.index(bytes.len());
+            let error = save_screenshot(home.path(), &stamp, bytes.len() as u64, &mut &bytes[..cut]).unwrap_err();
+            prop_assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+            let dir = Kind::Screenshot.dir(home.path());
+            prop_assert_eq!(dir.exists(), cut >= PNG_SIGNATURE.len());
+            prop_assert!(!dir.exists() || entries(&dir) == 0);
+        }
+
+        #[test]
+        fn publishing_takes_the_first_free_name_and_keeps_every_earlier_entry(
+            kind in kinds(), stamp in stamps(), taken in taken(), bytes in vec(any::<u8>(), 0..600),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            fs::write(home.join("target"), b"target").unwrap();
+            let dir = kind.dir(home);
+            fs::create_dir_all(&dir).unwrap();
+            let placed: Vec<_> = taken
+                .iter()
+                .enumerate()
+                .filter_map(|(n, entry)| Some((dir.join(kind.filename(&stamp, n)), entry.as_ref()?)))
+                .collect();
+            for (path, entry) in &placed {
+                entry.place(path, home);
+            }
+            let free = taken.iter().position(Option::is_none).unwrap_or(taken.len());
+
+            let mut draft = kind.draft(home, &stamp).unwrap();
+            draft.write_all(&bytes).unwrap();
+            let name = draft.publish().unwrap();
+
+            prop_assert_eq!(&name, &kind.filename(&stamp, free));
+            prop_assert!(kind.valid_filename(&name));
+            prop_assert_eq!(fs::read(dir.join(&name)).unwrap(), bytes);
+            for (path, entry) in &placed {
+                prop_assert!(entry.is_kept(path, home), "{} changed", path.display());
+            }
+            prop_assert_eq!(entries(&dir), placed.len() + 1);
+        }
+
+        #[test]
+        fn a_published_capture_is_private_and_holds_what_was_written(
+            kind in kinds(), stamp in stamps(), chunks in chunks(),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let mut draft = kind.draft(home.path(), &stamp).unwrap();
+            for chunk in &chunks {
+                draft.write_all(chunk).unwrap();
+            }
+            let name = draft.publish().unwrap();
+            let dir = kind.dir(home.path());
+            prop_assert!(kind.valid_filename(&name));
+            prop_assert!(!other(kind).valid_filename(&name));
+            prop_assert_eq!(fs::read(dir.join(&name)).unwrap(), chunks.concat());
+            prop_assert_eq!(mode(&dir.join(&name)), 0o600);
+            prop_assert_eq!(mode(&dir), 0o700);
+            prop_assert_eq!(entries(&dir), 1);
+        }
+
+        #[test]
+        fn a_saved_screenshot_is_exactly_the_announced_bytes(
+            stamp in stamps(), body in vec(any::<u8>(), 0..2000), after in vec(any::<u8>(), 0..40),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let bytes = png(&body);
+            let sent = [&bytes[..], &after].concat();
+            let mut input = &sent[..];
+            let name = save_screenshot(home.path(), &stamp, bytes.len() as u64, &mut input).unwrap();
+            prop_assert_eq!(fs::read(Kind::Screenshot.dir(home.path()).join(name)).unwrap(), bytes);
+            prop_assert_eq!(input, &after[..]);
+        }
+    }
+
+    #[test]
+    fn each_kind_has_its_folder_and_names() {
+        for (kind, folder, first, second) in [
+            (
+                Kind::Screenshot,
+                "Pictures/Screenshots",
+                "screenshot-20261204-203040.png",
+                "screenshot-20261204-203040-1.png",
+            ),
+            (
+                Kind::Recording,
+                "Videos/Recordings",
+                "recording-20261204-203040.mp4",
+                "recording-20261204-203040-1.mp4",
+            ),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            for name in [first, second] {
+                assert_eq!(kind.draft(home.path(), STAMP).unwrap().publish().unwrap(), name);
+                assert!(home.path().join(folder).join(name).is_file());
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_names_are_refused() {
+        for kind in KINDS {
+            let (noun, extension) = (kind.noun(), kind.extension());
+            assert!(kind.valid_filename(&format!("{noun}-{STAMP}-999.{extension}")));
+            for name in [
+                String::new(),
+                format!("../{noun}-{STAMP}.{extension}"),
+                format!("{noun}-{STAMP}/../x.{extension}"),
+                format!("{noun}-{STAMP}.gif"),
+                format!("{noun}-{STAMP}{extension}"),
+                format!("{noun}{STAMP}.{extension}"),
+                format!("{noun}-{STAMP}-.{extension}"),
+                format!("{noun}-{STAMP}-1000.{extension}"),
+                format!("{noun}-{STAMP}-1-1.{extension}"),
+                format!("{noun}-2026-1204203040.{extension}"),
+            ] {
+                assert!(!kind.valid_filename(&name), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_stamp_creates_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        for stamp in ["", "20261204", "20261204_203040", "20261204-20304x", "../261204-203040"] {
+            for kind in KINDS {
+                let error = kind.draft(home.path(), stamp).unwrap_err();
+                assert_eq!(error.to_string(), format!("Invalid {} timestamp", kind.noun()));
+            }
+            let error = save_screenshot(home.path(), stamp, 8, &mut &PNG_SIGNATURE[..]).unwrap_err();
+            assert_eq!(error.to_string(), "Invalid screenshot timestamp or length");
+        }
+        assert_eq!(entries(home.path()), 0);
+    }
+
+    #[test]
+    fn a_refused_screenshot_creates_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        for len in [0, 7, MAX_SCREENSHOT_BYTES + 1] {
+            let mut input = &PNG_SIGNATURE[..];
+            let error = save_screenshot(home.path(), STAMP, len, &mut input).unwrap_err();
+            assert_eq!(error.to_string(), "Invalid screenshot timestamp or length");
+            assert_eq!(input, PNG_SIGNATURE);
+        }
+        let error = save_screenshot(home.path(), STAMP, 12, &mut &b"not a PNG..."[..]).unwrap_err();
+        assert_eq!(error.to_string(), "Expected PNG data");
+        assert_eq!(entries(home.path()), 0);
+    }
+
+    #[test]
+    fn a_second_with_no_free_name_publishes_nothing() {
+        for (kind, message) in [
+            (Kind::Screenshot, "Too many screenshots in one second"),
+            (Kind::Recording, "Too many recordings in one second"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = kind.dir(home.path());
+            fs::create_dir_all(&dir).unwrap();
+            for n in 0..NAMES_PER_STAMP {
+                fs::write(dir.join(kind.filename(STAMP, n)), b"").unwrap();
+            }
+            let error = kind.draft(home.path(), STAMP).unwrap().publish().unwrap_err();
+            assert_eq!(error.to_string(), message);
+            assert_eq!(entries(&dir), NAMES_PER_STAMP);
+        }
+    }
+}

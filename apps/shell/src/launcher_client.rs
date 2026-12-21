@@ -13,6 +13,7 @@ pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
+use crowbar_fs::capture;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
@@ -237,7 +238,7 @@ impl LauncherClient {
             .read_line(&mut line)?;
         match serde_json::from_str(&line)? {
             Reply::Accepted(ScreenshotSaved { name }) => Some(name)
-                .filter(|name| crowbar_fs::screenshot::valid_filename(name))
+                .filter(|name| capture::Kind::Screenshot.valid_filename(name))
                 .context("Invalid screenshot filename"),
             Reply::Refused(error) => bail!("Could not save screenshot: {error}"),
         }
@@ -248,7 +249,7 @@ impl LauncherClient {
     }
 
     pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
-        if !crowbar_fs::screenshot::valid_filename(name) {
+        if !capture::Kind::Screenshot.valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
         self.done(&Request::OpenScreenshot { name: name.to_owned() })
