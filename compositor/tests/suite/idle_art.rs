@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-    io::{IoSliceMut, Read},
+    io::{IoSliceMut, Read, Write},
     mem::MaybeUninit,
     os::unix::net::{UnixListener, UnixStream},
     sync::{Arc, Mutex},
@@ -38,6 +38,8 @@ const SEA: u32 = 0xff20_7090;
 const SKY: u32 = 0xff80_aac0;
 const OFFER: Duration = Duration::from_millis(80);
 const WAIT: Duration = Duration::from_secs(4);
+const START: &str = r#"{"op":"start_screensaver"}"#;
+const KEYBOARD_ONLY: &[u8] = include_bytes!("../fixtures/idle-art/keyboard-only");
 
 fn small_display() -> Compositor {
     Compositor::start_with(own_uid(), own_uid(), |state| {
@@ -59,6 +61,14 @@ fn offered(listener: &UnixListener, timeout: Duration) -> bool {
 }
 
 fn invitation(listener: &UnixListener) -> (UnixStream, UnixStream) {
+    receive_invitation(listener, false)
+}
+
+fn manual_invitation(listener: &UnixListener) -> (UnixStream, UnixStream) {
+    receive_invitation(listener, true)
+}
+
+fn receive_invitation(listener: &UnixListener, manual: bool) -> (UnixStream, UnixStream) {
     assert!(offered(listener, WAIT));
     let (stream, _) = listener.accept().unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
@@ -73,7 +83,12 @@ fn invitation(listener: &UnixListener) -> (UnixStream, UnixStream) {
     )
     .unwrap();
     let mut contract = Contract::of("idle-art");
-    assert_eq!(&data[..reply.bytes], contract.file("invite").as_bytes());
+    let automatic_tag = contract.file("invite");
+    let manual_tag = contract.file("manual");
+    assert_ne!(manual_tag, automatic_tag);
+    assert_eq!(KEYBOARD_ONLY, contract.file("keyboard-only").as_bytes());
+    let tag = if manual { manual_tag } else { automatic_tag };
+    assert_eq!(&data[..reply.bytes], tag.as_bytes());
     contract.every_file_was_read();
     let mut fds = Vec::new();
     for msg in control.drain() {
@@ -164,6 +179,207 @@ fn gesture_client(compositor: &Compositor, kind: GestureKind) -> (Client, u32) {
     .unwrap();
     app.roundtrip().unwrap();
     (app, gesture.0)
+}
+
+#[test]
+fn a_manual_visit_follows_the_launcher_key_release_and_never_pretends_to_be_idle() {
+    let compositor = small_display();
+    let (mut app, _) = desktop(&compositor);
+    let mut control = Control::connect(&compositor);
+    assert!(control.ask(START).contains("error"));
+    let path = compositor.dir.join("idle");
+    let listener = UnixListener::bind(&path).unwrap();
+    compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
+    compositor.key(28, true);
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    assert!(!offered(&listener, OFFER));
+    compositor.key(28, false);
+    assert_eq!(keys_heard(&mut app), [28, 28]);
+    let (permission, stream) = manual_invitation(&listener);
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 0, SEA);
+    assert!(control.ask(START).contains("error"));
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(SEA));
+    compositor.chord(&[1]);
+    ended(permission);
+    assert!(keys_heard(&mut app).is_empty());
+    assert!(!offered(&listener, OFFER * 2));
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
+}
+
+#[test]
+fn pointer_motion_during_a_manual_start_keeps_the_desktop_responsive_until_the_first_picture() {
+    let compositor = small_display();
+    let (mut app, _) = desktop(&compositor);
+    app.listen_to_pointer().unwrap();
+    compositor.pointer(65, 65);
+    app.take_pointer_events().unwrap();
+    let path = compositor.dir.join("idle");
+    let listener = UnixListener::bind(&path).unwrap();
+    compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
+    let mut control = Control::connect(&compositor);
+    compositor.with(|state| state.pointer_button(0x110, true, 0));
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    compositor.pointer(66, 65);
+    compositor.with(|state| state.pointer_button(0x110, false, 0));
+    let (permission, stream) = manual_invitation(&listener);
+    let mut player = Client::new(stream).unwrap();
+    app.take_pointer_events().unwrap();
+    compositor.pointer(70, 65);
+    assert!(
+        app.take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "motion")
+    );
+    display(&mut player, 0, SEA);
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(SEA));
+    compositor.pointer(75, 65);
+    ended(permission);
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
+
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    let (permission, _stream) = manual_invitation(&listener);
+    compositor.click(75, 65);
+    ended(permission);
+    assert!(
+        app.take_pointer_events()
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "button")
+    );
+}
+
+#[test]
+fn keyboard_only_absorbs_pointer_activity_and_the_wake_key_without_acting_on_the_app() {
+    let compositor = small_display();
+    let (mut app, _) = desktop(&compositor);
+    app.listen_to_pointer().unwrap();
+    compositor.pointer(65, 65);
+    app.take_pointer_events().unwrap();
+    let listener = listen(&compositor);
+    let (mut permission, stream) = invitation(&listener);
+    permission.write_all(KEYBOARD_ONLY).unwrap();
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 0, SEA);
+    compositor.pointer(80, 65);
+    compositor.with(|state| {
+        state.pointer_button(0x111, false, 0);
+        state.pointer_button(0x110, true, 0);
+        state.pointer_button(0x110, false, 0);
+        state.pointer_axis_from(InputSource::Human, 1.0, 3.0, 0);
+        state.pointer_button(0x111, true, 0);
+    });
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(SEA));
+    compositor.chord(&[30]);
+    ended(permission);
+    compositor.with(|state| state.pointer_button(0x111, false, 0));
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
+    assert!(keys_heard(&mut app).is_empty());
+    assert!(
+        app.take_pointer_events()
+            .unwrap()
+            .iter()
+            .all(|ev| !matches!(ev.name, "motion" | "axis" | "button"))
+    );
+    compositor.click(80, 65);
+    assert!(app.take_pointer_events().unwrap().iter().any(|ev| ev.name == "button"));
+}
+
+#[test]
+fn keyboard_only_keeps_touchpad_gestures_out_of_the_desktop_until_a_key() {
+    for kind in [GestureKind::Pinch, GestureKind::Swipe] {
+        let compositor = Compositor::start();
+        let (mut app, gesture) = gesture_client(&compositor, kind);
+        let listener = listen(&compositor);
+        let (mut permission, stream) = invitation(&listener);
+        permission.write_all(KEYBOARD_ONLY).unwrap();
+        let mut player = Client::new(stream).unwrap();
+        display(&mut player, 0, SEA);
+        compositor.with(move |state| {
+            state.pointer_gesture(10, Gesture::Begin { kind, fingers: 2 });
+            state.pointer_gesture(11, Gesture::End { kind, cancelled: false });
+        });
+        app.roundtrip().unwrap();
+        assert!(app.take_event(gesture, "begin").is_none());
+        assert_eq!(compositor.screen(0).pixel(64, 64), Some(SEA));
+        compositor.chord(&[1]);
+        ended(permission);
+        compositor.with(move |state| state.pointer_gesture(12, Gesture::Begin { kind, fingers: 2 }));
+        app.roundtrip().unwrap();
+        assert!(app.take_event(gesture, "begin").is_some());
+    }
+}
+
+#[test]
+fn mouse_activity_during_manual_playback_cannot_delay_lock_or_escape_the_lock_screen() {
+    let compositor = small_display();
+    let (_app, _) = desktop(&compositor);
+    let mut control = Control::connect(&compositor);
+    let path = compositor.dir.join("idle");
+    let listener = UnixListener::bind(&path).unwrap();
+    compositor.with(move |state| {
+        state.offer_idle_art(path, Duration::from_secs(120));
+        state.lock_after_idle(Some(Duration::from_millis(600)));
+    });
+    assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+    let (mut permission, stream) = manual_invitation(&listener);
+    permission.write_all(KEYBOARD_ONLY).unwrap();
+    let mut player = Client::new(stream).unwrap();
+    display(&mut player, 0, SEA);
+    let deadline = Instant::now() + WAIT;
+    while !compositor.with(|state| state.locked()) {
+        assert!(Instant::now() < deadline);
+        compositor.pointer(78, 63);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ended(permission);
+    assert_eq!(compositor.screen(0).pixel(64, 64), Some(LOCKED_BACKGROUND));
+    assert_eq!(control.message(), r#"{"event":"locked"}"#);
+    assert!(control.ask(START).contains("error"));
+    assert!(!offered(&listener, OFFER * 2));
+}
+
+#[test]
+fn a_protected_ask_or_new_key_cancels_an_unfinished_manual_request() {
+    for covered in [false, true] {
+        let compositor = small_display();
+        let path = compositor.dir.join("idle");
+        let listener = UnixListener::bind(&path).unwrap();
+        compositor.with(move |state| state.offer_idle_art(path, Duration::from_secs(120)));
+        let mut control = Control::connect(&compositor);
+        assert!(
+            control
+                .ask(r#"{"op":"start_screensaver","program":"other"}"#)
+                .contains("error")
+        );
+        compositor.key(28, true);
+        assert_eq!(control.ask(START), r#"{"reply":"ok"}"#);
+        if covered {
+            compositor.with(|state| state.ask_set_covered(true));
+            assert!(control.ask(START).contains("error"));
+            compositor.with(|state| state.ask_set_covered(false));
+        } else {
+            compositor.chord(&[1]);
+        }
+        compositor.key(28, false);
+        assert!(!offered(&listener, OFFER * 2));
+    }
+}
+
+#[test]
+fn a_repeated_or_unknown_wake_message_ends_only_its_own_visit() {
+    for message in [b"X".as_slice(), b"KK", b"K\n"] {
+        let compositor = small_display();
+        let listener = listen(&compositor);
+        let (mut permission, _player) = shown(&compositor, &listener);
+        permission.write_all(message).unwrap();
+        ended(permission);
+        compositor.pointer(64, 64);
+        let (next, _player) = shown(&compositor, &listener);
+        compositor.pointer(70, 70);
+        ended(next);
+    }
 }
 
 #[test]
@@ -308,6 +524,7 @@ fn an_inhibitor_even_under_the_picture_keeps_the_desktop_awake() {
         });
         assert!(!offered(&listener, OFFER * 3));
         assert!(compositor.with(|state| state.idle_inhibited()));
+        assert!(Control::connect(&compositor).ask(START).contains("error"));
         assert_eq!(compositor.screen(0).pixel(64, 64), Some(BACKGROUND));
         app.request(inhibitor, zwp_idle_inhibitor_v1::Request::Destroy).unwrap();
         app.roundtrip().unwrap();
@@ -650,6 +867,7 @@ fn a_screenshot_stops_the_visit_and_closing_the_picker_allows_another() {
             .contains(r#""reply":"screenshot""#)
     );
     ended(permission);
+    assert!(control.ask(START).contains("error"));
     assert!(!offered(&listener, OFFER * 2));
     let picker = shell
         .open_layer(

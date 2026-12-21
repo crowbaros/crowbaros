@@ -20,13 +20,17 @@ pub(crate) const SCALE_SCROLL_DETENT: f64 = 15.0;
 impl State {
     pub fn pointer_gesture(&mut self, time: u32, gesture: fulcrum_sys::libinput::Gesture) {
         crate::timing::note_input();
-        let woke_idle_art = self.input_seen();
-        if self.locked() || self.ask_takes_pointer() || self.dragging() || self.grab.is_some() {
+        if self.pointer_input_seen()
+            || self.locked()
+            || self.ask_takes_pointer()
+            || self.dragging()
+            || self.grab.is_some()
+        {
             self.cancel_pointer_gesture();
             return;
         }
         if let fulcrum_sys::libinput::Gesture::Begin { kind, fingers } = gesture {
-            if woke_idle_art || self.seat.any_key_withheld(&MODIFIERS) {
+            if self.seat.any_key_withheld(&MODIFIERS) {
                 self.cancel_pointer_gesture();
                 return;
             }
@@ -83,7 +87,7 @@ impl State {
 
     pub fn pointer_moved_at(&mut self, x: f64, y: f64, time: u32) {
         crate::timing::note_input();
-        if self.input_seen() {
+        if self.pointer_motion_seen() {
             return;
         }
         let (x, y) = self.clamp_to_outputs(x, y);
@@ -124,7 +128,15 @@ impl State {
     pub fn pointer_button_from(&mut self, source: InputSource, button: u32, pressed: bool, time: u32) {
         if source == InputSource::Human {
             crate::timing::note_input();
-            if (self.input_seen() || self.seat.any_key_withheld(&MODIFIERS)) && pressed {
+            if self.ignore_pointer_for_art() {
+                if pressed {
+                    self.seat.withhold_button(button);
+                } else {
+                    self.seat.release_withheld_button(button);
+                }
+                return;
+            }
+            if (self.key_or_button_seen(pressed) || self.seat.any_key_withheld(&MODIFIERS)) && pressed {
                 self.seat.withhold_button(button);
                 return;
             }
@@ -299,7 +311,7 @@ impl State {
     pub fn pointer_axis_from(&mut self, source: InputSource, horizontal: f64, vertical: f64, time: u32) {
         if source == InputSource::Human {
             crate::timing::note_input();
-            if self.input_seen() || self.seat.any_key_withheld(&MODIFIERS) {
+            if self.pointer_input_seen() || self.seat.any_key_withheld(&MODIFIERS) {
                 return;
             }
         }

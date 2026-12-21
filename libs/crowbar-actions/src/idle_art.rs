@@ -40,6 +40,10 @@ pub enum Profile {
 pub struct IdleArtSettings {
     #[serde(default = "schema_version")]
     pub schema_version: u32,
+    #[serde(default = "on")]
+    pub enabled: bool,
+    #[serde(default = "on")]
+    pub wake_on_mouse: bool,
     pub profile: Profile,
     pub fixed: bool,
     pub gentle: bool,
@@ -50,6 +54,7 @@ pub struct IdleArtSettings {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IdleArtSetArgs {
+    pub wake_on_mouse: Option<bool>,
     pub profile: Option<Profile>,
     pub fixed: Option<bool>,
     pub gentle: Option<bool>,
@@ -59,17 +64,21 @@ pub struct IdleArtSetArgs {
 
 impl IdleArtSetArgs {
     pub fn is_empty(&self) -> bool {
-        self.profile.is_none()
-            && self.fixed.is_none()
-            && self.gentle.is_none()
-            && self.dim.is_none()
-            && self.natural.is_none()
+        self.wake_on_mouse.is_none() && !self.changes_playback()
+    }
+
+    fn changes_playback(&self) -> bool {
+        self.profile.is_some()
+            || self.fixed.is_some()
+            || self.gentle.is_some()
+            || self.dim.is_some()
+            || self.natural.is_some()
     }
 
     pub fn validate(&self) -> Result<(), ActionError> {
         if self.is_empty() {
             return Err(ActionError::invalid_input(
-                "Provide at least one setting to change: profile, fixed, gentle, dim or natural.",
+                "Choose at least one of profile, fixed, gentle, dim, natural or wake_on_mouse.",
             ));
         }
         Ok(())
@@ -86,7 +95,6 @@ pub struct IdleArtDisableArgs {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdleArtState {
-    pub enabled: bool,
     pub installed: bool,
     #[serde(flatten)]
     pub settings: IdleArtSettings,
@@ -96,10 +104,16 @@ const fn schema_version() -> u32 {
     IDLE_ART_SCHEMA_VERSION
 }
 
+const fn on() -> bool {
+    true
+}
+
 impl Default for IdleArtSettings {
     fn default() -> Self {
         Self {
             schema_version: IDLE_ART_SCHEMA_VERSION,
+            enabled: true,
+            wake_on_mouse: true,
             profile: Profile::Automatic,
             fixed: false,
             gentle: false,
@@ -110,6 +124,13 @@ impl Default for IdleArtSettings {
 }
 
 impl IdleArtSettings {
+    pub fn manual() -> Self {
+        Self {
+            enabled: false,
+            ..Self::default()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), ActionError> {
         if self.schema_version != IDLE_ART_SCHEMA_VERSION {
             return Err(ActionError::invalid_input(format!(
@@ -174,24 +195,25 @@ fn lock(paths: &IdleArtPaths) -> Result<fs::File, ActionError> {
     settings_store::open_and_acquire_lock(&IDLE_ART_SPEC, paths.config_dir(), &paths.lock_path())
 }
 
-fn state(saved: Option<IdleArtSettings>) -> IdleArtState {
+fn state(settings: IdleArtSettings) -> IdleArtState {
     IdleArtState {
-        enabled: saved.is_some(),
         installed: installed(),
-        settings: saved.unwrap_or_default(),
+        settings,
     }
 }
 
 pub fn get(paths: &IdleArtPaths) -> Result<IdleArtState, ActionError> {
-    Ok(state(load_saved(paths)?))
+    Ok(state(load_saved(paths)?.unwrap_or_else(IdleArtSettings::manual)))
 }
 
 pub fn set_with(paths: &IdleArtPaths, args: &IdleArtSetArgs) -> Result<IdleArtState, ActionError> {
     args.validate()?;
     let guard = lock(paths)?;
-    let current = load_saved(paths)?.unwrap_or_default();
+    let current = load_saved(paths)?.unwrap_or_else(IdleArtSettings::manual);
     let settings = IdleArtSettings {
         schema_version: IDLE_ART_SCHEMA_VERSION,
+        enabled: current.enabled || args.changes_playback(),
+        wake_on_mouse: args.wake_on_mouse.unwrap_or(current.wake_on_mouse),
         profile: args.profile.unwrap_or(current.profile),
         fixed: args.fixed.unwrap_or(current.fixed),
         gentle: args.gentle.unwrap_or(current.gentle),
@@ -200,26 +222,23 @@ pub fn set_with(paths: &IdleArtPaths, args: &IdleArtSetArgs) -> Result<IdleArtSt
     };
     commit(paths, &settings)?;
     drop(guard);
-    Ok(state(Some(settings)))
+    Ok(state(settings))
 }
 
 pub fn save_if_unchanged(
     paths: &IdleArtPaths,
     expected: &IdleArtState,
-    next: Option<&IdleArtSettings>,
+    next: &IdleArtSettings,
 ) -> Result<IdleArtState, ActionError> {
     let guard = lock(paths)?;
-    if load_saved(paths)?.as_ref() != expected.enabled.then_some(&expected.settings) {
+    if load_saved(paths)?.unwrap_or_else(IdleArtSettings::manual) != expected.settings {
         return Err(ActionError::conflict(
             "Idle art settings changed. Review the latest choices and try again.",
         ));
     }
-    match next {
-        Some(settings) => commit(paths, settings)?,
-        None => remove(paths)?,
-    }
+    commit(paths, next)?;
     drop(guard);
-    Ok(state(next.cloned()))
+    Ok(state(next.clone()))
 }
 
 pub fn set(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<IdleArtSettings, ActionError> {
@@ -230,6 +249,9 @@ pub fn set(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<IdleArtSe
 
 fn commit(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<(), ActionError> {
     settings.validate()?;
+    if settings == &IdleArtSettings::manual() {
+        return remove(paths);
+    }
     settings_store::commit_staged_json(
         &IDLE_ART_SPEC,
         paths.config_dir(),
@@ -242,7 +264,15 @@ fn commit(paths: &IdleArtPaths, settings: &IdleArtSettings) -> Result<(), Action
 
 pub fn disable(paths: &IdleArtPaths) -> Result<(), ActionError> {
     let _guard = lock(paths)?;
-    remove(paths)
+    match load_saved(paths) {
+        Ok(Some(mut settings)) => {
+            settings.enabled = false;
+            commit(paths, &settings)
+        }
+        Ok(None) => Ok(()),
+        Err(error) if error.kind == crate::error::ErrorKind::CorruptState => remove(paths),
+        Err(error) => Err(error),
+    }
 }
 
 fn remove(paths: &IdleArtPaths) -> Result<(), ActionError> {
@@ -267,6 +297,9 @@ mod tests {
         let root = tempdir().unwrap();
         let paths = IdleArtPaths::in_home(root.path());
         assert_eq!(load_saved(&paths).unwrap(), None);
+        set(&paths, &IdleArtSettings::default()).unwrap();
+        disable(&paths).unwrap();
+        assert!(!paths.idle_path().exists());
         let expected = IdleArtSettings {
             profile: Profile::Eco,
             fixed: true,
@@ -276,7 +309,13 @@ mod tests {
         assert_eq!(set(&paths, &expected).unwrap(), expected);
         assert_eq!(load_saved(&paths).unwrap(), Some(expected.clone()));
         disable(&paths).unwrap();
-        assert_eq!(load_saved(&paths).unwrap(), None);
+        assert_eq!(
+            load_saved(&paths).unwrap(),
+            Some(IdleArtSettings {
+                enabled: false,
+                ..expected
+            })
+        );
     }
 
     #[test]
@@ -317,7 +356,7 @@ mod tests {
         assert!(second.settings.fixed && second.settings.dim);
         assert_eq!(get(&paths).unwrap(), second);
         disable(&paths).unwrap();
-        assert!(!get(&paths).unwrap().enabled);
+        assert!(!get(&paths).unwrap().settings.enabled);
     }
 
     #[test]
@@ -345,6 +384,10 @@ mod tests {
                 natural: Some(true),
                 ..Default::default()
             },
+            IdleArtSetArgs {
+                wake_on_mouse: Some(false),
+                ..Default::default()
+            },
         ];
         let start = std::sync::Barrier::new(edits.len());
         std::thread::scope(|scope| {
@@ -358,6 +401,7 @@ mod tests {
         let merged = load_saved(&paths).unwrap().unwrap();
         assert_eq!(merged.profile, Profile::Eco);
         assert!(merged.fixed && merged.dim && merged.gentle && merged.natural);
+        assert!(merged.enabled && !merged.wake_on_mouse);
     }
 
     #[test]
@@ -365,7 +409,7 @@ mod tests {
         let root = tempdir().unwrap();
         let paths = IdleArtPaths::in_home(root.path());
         let off = get(&paths).unwrap();
-        let enabled = save_if_unchanged(&paths, &off, Some(&IdleArtSettings::default())).unwrap();
+        let enabled = save_if_unchanged(&paths, &off, &IdleArtSettings::default()).unwrap();
         let external = set_with(
             &paths,
             &IdleArtSetArgs {
@@ -375,13 +419,13 @@ mod tests {
         )
         .unwrap();
         for stale in [&off, &enabled] {
-            for next in [None, Some(&enabled.settings)] {
+            for next in [&off.settings, &enabled.settings] {
                 assert!(save_if_unchanged(&paths, stale, next).is_err());
                 assert_eq!(get(&paths).unwrap(), external);
             }
         }
-        assert_eq!(save_if_unchanged(&paths, &external, None).unwrap(), off);
-        assert!(save_if_unchanged(&paths, &external, Some(&external.settings)).is_err());
+        assert_eq!(save_if_unchanged(&paths, &external, &off.settings).unwrap(), off);
+        assert!(save_if_unchanged(&paths, &external, &external.settings).is_err());
         assert_eq!(get(&paths).unwrap(), off);
     }
 

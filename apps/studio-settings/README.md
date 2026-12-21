@@ -43,20 +43,27 @@ and focus moves to **Save changes** when available.
 
 ## Fjord idle art
 
-On a fresh install, **Fjord idle art** starts enabled on **Automatic**.
-Open **Power** to turn it off or adjust playback. The switch appears on
-images with a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
-If a different image lacks Fjord, turn off **Use Fjord when available**
-to remove a saved choice before returning to an image that includes it.
-The screensaver starts after two minutes without input. Waking input
-dismisses the picture. Set **Screen lock** separately to require a password
-when you return. A lock due at the same time or sooner takes priority.
+Under **Power**, **Start Fjord when idle** plays the silent screensaver
+after two minutes without input. Fresh homes have it on with **Automatic**
+playback. Press Super, search for **Start Screensaver** and press Enter to
+play it once, even with the timer off.
+
+A key dismisses the picture. With **Wake on mouse** on, moving the pointer,
+clicking, scrolling or using a touchpad gesture also dismisses it. Turn it
+off to use only the keyboard. Neither the wake key nor ignored mouse input
+reaches the app underneath. Set **Screen lock** separately to require a
+password when you return. Lock and suspend take priority.
+
+These controls need a [verified player and offline pack](../../base/README.md#murmuration-idle-art).
+On an image without Fjord, **Use Fjord when available** lets you turn
+off a saved automatic start.
 
 Choose **Automatic** to use Eco on a discharging system battery and Balanced
 otherwise. Eco caps playback at 30 fps and Balanced at 60 fps. **Fixed
 camera** holds the view still. **Gentle motion** reduces movement, **Dim
-scene** lowers brightness and **Natural flight** omits spectacles. Turning
-Fjord off removes these saved choices. The page follows changes made with
+scene** lowers brightness and **Natural flight** omits spectacles. Manual
+and timed visits use the same choices. Turning off automatic starts keeps
+those choices for manual playback. The page follows changes made with
 `crowbar idle-art` or by the Agent. Studio and the launcher share
 `~/.config/murmuration/idle.json` even when a terminal sets
 `XDG_CONFIG_HOME`. If another save arrives first, review the updated

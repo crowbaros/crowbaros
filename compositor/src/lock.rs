@@ -73,6 +73,27 @@ impl State {
         self.arm_idle_timer();
     }
 
+    pub(crate) fn start_screensaver(&mut self) -> Result<(), &'static str> {
+        if !self.may_show_idle_art() || self.lock.idle_ran_out() == Some(true) {
+            return Err("The desktop cannot show the screensaver right now.");
+        }
+        self.lock.request_screensaver()?;
+        self.arm_idle_timer();
+        Ok(())
+    }
+
+    pub(crate) fn manual_screensaver(&mut self) -> Option<PathBuf> {
+        if !self.lock.manual_pending() {
+            return None;
+        }
+        let eligible = self.may_show_idle_art() && self.lock.idle_ran_out() != Some(true);
+        let path = self.lock.take_manual_offer(eligible, self.has_input_held());
+        if !self.lock.manual_pending() {
+            self.arm_idle_timer();
+        }
+        path
+    }
+
     pub(crate) fn reconcile_idle_art(&mut self) {
         if self.lock.idle_client().is_some() && !self.may_show_idle_art() {
             self.defer_idle_art();
@@ -80,7 +101,7 @@ impl State {
     }
 
     pub(crate) fn defer_idle_art(&mut self) {
-        if self.lock.idle_client().is_some() {
+        if self.lock.idle_client().is_some() || self.lock.manual_pending() {
             self.end_idle_art();
             self.lock.defer_idle_offer();
             self.arm_idle_timer();
@@ -190,6 +211,29 @@ impl State {
     pub(crate) fn input_seen(&mut self) -> bool {
         self.lock.input_seen();
         self.reset_idle_art()
+    }
+
+    pub(crate) fn key_or_button_seen(&mut self, pressed: bool) -> bool {
+        if !pressed && self.lock.manual_pending() {
+            self.lock.input_seen();
+            return false;
+        }
+        self.input_seen()
+    }
+
+    pub(crate) fn ignore_pointer_for_art(&self) -> bool {
+        self.lock.keyboard_only() && self.showing_idle_art()
+    }
+
+    pub(crate) fn pointer_input_seen(&mut self) -> bool {
+        self.ignore_pointer_for_art() || self.input_seen()
+    }
+
+    pub(crate) fn pointer_motion_seen(&mut self) -> bool {
+        if self.lock.manual_pending() || (self.lock.manual_visit() && !self.showing_idle_art()) {
+            return false;
+        }
+        self.pointer_input_seen()
     }
 
     /// Sets the idle timer in place of the one there was, or none while the

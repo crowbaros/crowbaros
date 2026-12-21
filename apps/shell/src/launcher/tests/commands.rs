@@ -286,6 +286,11 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
             ),
             ("shield", Command::Yolo(on), if on { "Active" } else { "Off" }),
             ("lock", Command::Lock, "password"),
+            ("screensaver", Command::Screensaver, "Fjord"),
+            ("screen saver", Command::Screensaver, "Fjord"),
+            (">start screensaver", Command::Screensaver, "Press any key"),
+            ("fjord", Command::Screensaver, "once"),
+            ("murmuration", Command::Screensaver, "Fjord"),
             ("power off", Command::Power(PowerAct::Off), "confirmation"),
             ("reboot", Command::Power(PowerAct::Restart), "confirmation"),
             ("next wallpaper", Command::Wallpaper, "background"),
@@ -322,6 +327,31 @@ fn commands_respect_device_presence_and_keep_broad_settings_searches_visible(cx:
                 .unwrap();
         }
     }
+}
+
+#[gpui::test]
+fn wake_on_mouse_opens_power_and_start_screensaver_remains_a_separate_choice(cx: &mut TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    for text in ["wake on mouse", ":screensaver"] {
+        query(&mut win, text);
+        handle
+            .read_with(cx, |v, _| {
+                assert_eq!(v.selected_item().unwrap().id, "crowbar-studio-settings://power");
+            })
+            .unwrap();
+    }
+    query(&mut win, "screensaver");
+    handle
+        .read_with(cx, |v, _| {
+            assert_eq!(v.selected_item().unwrap().kind, ItemKind::Command(Command::Screensaver));
+            assert!(
+                v.matches
+                    .iter()
+                    .take(8)
+                    .any(|hit| v.items[hit.index].id == "crowbar-studio-settings://power")
+            );
+        })
+        .unwrap();
 }
 
 #[gpui::test]
@@ -552,7 +582,9 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_picker(cx: &mut TestAppContext) {
+fn lock_screensaver_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_picker(
+    cx: &mut TestAppContext,
+) {
     let (model, _, mut win) = opened(cx);
     let (tx, rx) = crate::events::channel();
     model.update(cx, |m, _| m.tx = tx);
@@ -561,7 +593,11 @@ fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_pick
     win.run_until_parked();
     cx.update(|cx| crate::handle_events(&model, vec![rx.try_recv().unwrap()], cx));
     assert!(model.read_with(cx, |m, _| m.popover::<crate::yolo::YoloPopover>().is_some()));
-    for (text, op) in [("lock", r#"{"op":"lock"}"#), ("shield", r#"{"op":"yolo_mode_off"}"#)] {
+    for (text, op) in [
+        ("lock", r#"{"op":"lock"}"#),
+        ("screensaver", r#"{"op":"start_screensaver"}"#),
+        ("shield", r#"{"op":"yolo_mode_off"}"#),
+    ] {
         let (model, _, mut win) = opened(cx);
         let (tx, rx) = crate::events::channel();
         model.update(cx, |m, _| m.tx = tx);
@@ -591,6 +627,34 @@ fn lock_and_turning_off_yolo_use_fulcrum_while_turning_it_on_only_opens_the_pick
         model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
         peer.join().unwrap();
     }
+}
+
+#[gpui::test]
+fn an_unavailable_screensaver_leaves_the_launcher_open_with_the_reason(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let (adapter, peer) = scripted(vec![(
+        r#"{"op":"start_screensaver"}"#,
+        &[r#"{"reply":"error","message":"The screensaver is unavailable in this image."}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    query(&mut win, "fjord");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    handle
+        .read_with(cx, |v, _| {
+            assert!(!v.busy);
+            assert!(
+                v.error
+                    .as_ref()
+                    .is_some_and(|e| e.contains("unavailable in this image"))
+            );
+        })
+        .unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    model.update(cx, |m, _| m.compositor = CompositorClient::disconnected());
+    peer.join().unwrap();
 }
 
 #[gpui::test]

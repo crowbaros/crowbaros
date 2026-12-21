@@ -1678,6 +1678,41 @@ fn appearance_sync_repairs_only_the_latest_choice_and_never_creates_a_revision()
 }
 
 #[test]
+fn mouse_wake_is_independent_of_the_timer_and_legacy_preferences_keep_it_on() {
+    let home = TempHome::new("idle-art-wake");
+    let call = |args: &[&str]| -> Value {
+        let out = home.run(&[&["idle-art"][..], args, &["--json"]].concat(), None);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let off = call(&["get"]);
+    assert_eq!(off["wake_on_mouse"], true);
+    assert_eq!(off["enabled"], false);
+    let manual = call(&["set", "--wake-on-mouse=false"]);
+    assert_eq!(manual["wake_on_mouse"], false);
+    assert_eq!(manual["enabled"], false);
+    let timed = call(&["set", "--profile", "automatic"]);
+    assert_eq!(timed["wake_on_mouse"], false);
+    assert_eq!(timed["enabled"], true);
+    assert_eq!(call(&["disable"]), manual);
+    assert_eq!(call(&["set", "--wake-on-mouse", "true"]), off);
+    let file = home.root.join(".config/murmuration/idle.json");
+    assert!(!file.exists());
+    std::fs::write(
+        file,
+        r#"{"profile":"eco","fixed":true,"gentle":false,"dim":false,"natural":true}"#,
+    )
+    .unwrap();
+    let old = call(&["get"]);
+    assert_eq!(old["enabled"], true);
+    assert_eq!(old["wake_on_mouse"], true);
+    assert_eq!(old["profile"], "eco");
+    assert_eq!(call(&["set", "--wake-on-mouse", "false"])["enabled"], true);
+    assert_eq!(call(&["disable"])["fixed"], true);
+    assert_eq!(call(&["get"])["wake_on_mouse"], false);
+}
+
+#[test]
 fn idle_art_preserves_choices_and_reports_installation() {
     let home = TempHome::new("idle-art");
     let file = home.root.join(".config/murmuration/idle.json");
@@ -1717,6 +1752,7 @@ fn idle_art_preserves_choices_and_reports_installation() {
         (&["--profile"][..], "Missing value"),
         (&["--profile", "fast"][..], "Invalid value"),
         (&["--gentle", "sometimes"][..], "--gentle"),
+        (&["--wake-on-mouse", "maybe"][..], "--wake-on-mouse"),
         (&[][..], "at least one"),
     ] {
         let out = home.run(&[&["idle-art", "set"][..], args].concat(), None);
@@ -1725,8 +1761,10 @@ fn idle_art_preserves_choices_and_reports_installation() {
         assert!(message.contains(diagnostic), "{message}");
         assert_eq!(json(&["idle-art", "get", "--json"]), next);
     }
-    assert_eq!(json(&["idle-art", "disable", "--json"]), off);
-    assert!(!file.exists());
+    let mut manual = next;
+    manual["enabled"] = Value::Bool(false);
+    assert_eq!(json(&["idle-art", "disable", "--json"]), manual);
+    assert_eq!(json(&["idle-art", "get", "--json"]), manual);
 }
 
 #[test]
@@ -1762,7 +1800,13 @@ fn idle_art_uses_the_launchers_account_file_across_shells() {
         assert_eq!(idle_art::load_saved(&paths).unwrap(), Some(original.clone()));
     }
     assert_eq!(run(&["idle-art", "disable", "--json"], first)["enabled"], false);
-    assert_eq!(idle_art::load_saved(&paths).unwrap(), None);
+    assert_eq!(
+        idle_art::load_saved(&paths).unwrap(),
+        Some(IdleArtSettings {
+            enabled: false,
+            ..original
+        })
+    );
     assert_eq!(fs::read(stray).unwrap(), unrelated);
     assert!(!second.exists());
     for invalid in ["", "relative"] {

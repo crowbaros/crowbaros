@@ -219,12 +219,18 @@ impl Launcher {
                     .spawn(async move { client.power_action(act).map(|()| None) });
                 self.command_result(choice, true, task, window, cx);
             }
-            Command::Lock => {
+            Command::Lock | Command::Screensaver => {
                 let client = model.compositor.clone();
                 let task = cx.background_executor().spawn(async move {
                     client
                         .adapter()
-                        .and_then(|compositor| compositor.lock(true))
+                        .and_then(|compositor| {
+                            if command == Command::Screensaver {
+                                compositor.start_screensaver()
+                            } else {
+                                compositor.lock(true)
+                            }
+                        })
                         .map(|()| None)
                         .map_err(|e| e.to_string())
                 });

@@ -346,6 +346,12 @@ historical behavior evidence, not a current Fedora workflow.
   **New Incognito Window**. Search for these by name or choose them
   from the app's actions. Base reads the declared action from the app's
   desktop entry and runs it through GIO.
+- **Start Screensaver** plays [The Fjord](../../base/README.md#murmuration-idle-art)
+  once. Search for `screensaver`, `screen saver`, `fjord` or `murmuration`, then
+  press Enter. A key returns to the desktop. Search for `wake on mouse`
+  or `:screensaver` to open **Power** in Studio Settings. Turn off
+  **Wake on mouse** for keyboard-only dismissal.
+  Manual starts work with the idle timer off. Lock and suspend take priority.
 - **Lock Screen** locks immediately. **Sleep** asks Base to suspend.
   For **Restart** or **Shut Down**, press Enter once to see the question
   and again to confirm. Escape, changing the selection or editing the

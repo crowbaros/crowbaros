@@ -8,6 +8,7 @@ use crowbar_ui::Icon;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::launcher) enum Command {
     Lock,
+    Screensaver,
     Power(PowerAct),
     Screenshot,
     Clipboard,
@@ -39,6 +40,12 @@ impl Command {
     fn details(self) -> (&'static str, &'static str, &'static str, Icon) {
         match self {
             Self::Lock => ("lock", "Lock Screen", "lock security session power", Icon::Lock),
+            Self::Screensaver => (
+                "screensaver",
+                "Start Screensaver",
+                "screen saver murmuration flock idle art",
+                Icon::Image,
+            ),
             Self::Power(PowerAct::Sleep) => ("sleep", "Sleep", "suspend standby power", Icon::Suspend),
             Self::Power(PowerAct::Restart) => ("restart", "Restart", "reboot power", Icon::Reboot),
             Self::Power(PowerAct::Off) => ("shutdown", "Shut Down", "shutdown power off halt", Icon::Power),
@@ -163,6 +170,15 @@ impl Command {
             Self::Wifi(_) => matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi"),
             Self::Bluetooth(_) => phrase == "bt",
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
+            Self::Screensaver => matches!(
+                phrase,
+                "screensaver"
+                    | "screen saver"
+                    | "start screensaver"
+                    | "start screen saver"
+                    | crowbar_actions::idle_art::PLAYER
+                    | "murmuration"
+            ),
             Self::Power(PowerAct::Off) => matches!(phrase, "shutdown" | "shut down" | "power off" | "halt"),
             Self::Power(PowerAct::Sleep) => matches!(phrase, "sleep" | "suspend"),
             Self::Power(PowerAct::Restart) => matches!(phrase, "restart" | "reboot"),
@@ -246,6 +262,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
     let yolo = model.agent.state().yolo_mode();
     items.extend([
         Command::Lock.item("Require your password to return"),
+        Command::Screensaver.item("Play The Fjord once · Press any key to return"),
         Command::Power(PowerAct::Sleep).item("Suspend this session"),
         Command::Power(PowerAct::Restart).item("Restart this machine after confirmation"),
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),

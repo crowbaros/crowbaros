@@ -963,6 +963,7 @@ pub(super) enum ControlRequest<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         cursor_size: Option<crowbar_theme::cursor::Size>,
     },
+    StartScreensaver,
     Lock,
     Unlock,
     FocusAgent,
@@ -1060,6 +1061,7 @@ pub(crate) trait Adapter: Send + Sync {
     fn closed(&self) -> bool;
     /// Asks the compositor to lock the session, or to unlock it.
     fn lock(&self, locked: bool) -> Result<()>;
+    fn start_screensaver(&self) -> Result<()>;
     /// Asks the compositor to give the Agent's surface the keyboard, or to
     /// give it back to the window that had it.
     fn agent_keyboard(&self, to_surface: bool) -> Result<()>;

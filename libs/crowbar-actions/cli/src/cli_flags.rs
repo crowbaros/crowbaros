@@ -675,9 +675,9 @@ fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
                 }
                 map.insert("profile".into(), Value::from(value));
             }
-            "--fixed" | "--gentle" | "--dim" | "--natural" => {
+            "--fixed" | "--gentle" | "--dim" | "--natural" | "--wake-on-mouse" => {
                 map.insert(
-                    flag.trim_start_matches("--").into(),
+                    flag.trim_start_matches("--").replace('-', "_"),
                     Value::from(parse_bool(flag, &take_val(&mut i)?)?),
                 );
             }
@@ -691,7 +691,7 @@ fn parse_idle_art_set_flags(flags: &[String]) -> Result<Value, ActionError> {
     }
     if map.is_empty() {
         return Err(ActionError::invalid_input(
-            "Provide at least one setting to change: --profile, --fixed, --gentle, --dim or --natural.",
+            "Choose at least one of --profile, --fixed, --gentle, --dim, --natural or --wake-on-mouse.",
         ));
     }
     Ok(Value::Object(map))

@@ -45,12 +45,18 @@ an invitation.
 
 ### Choosing playback
 
-Base enables **Fjord idle art** on Automatic when it creates a fresh home
-with the player and pack. The person can turn it off in Studio Settings
-under **Power** or with `crowbar idle-art disable`, which removes the
-preference. Login leaves it off. Use `crowbar idle-art set --profile automatic`
-to enable it again. `crowbar idle-art get` reports the saved choice and
-whether the installed pair verifies.
+Base enables **Start Fjord when idle** and **Wake on mouse** with Automatic
+playback when it creates a fresh home with the player and pack. Set both
+switches in Studio Settings under **Power**. **Start Screensaver** in the
+command launcher requests one visit through Fulcrum, even with the timer
+off. Starting a visit leaves the saved choices alone.
+
+- `crowbar idle-art get` reports the saved choices and whether the pair verifies.
+- `crowbar idle-art set --wake-on-mouse false` selects keyboard-only dismissal
+  without changing automatic starts. Use `true` to restore mouse wake.
+- `crowbar idle-art disable` turns off automatic starts. Manual visits
+  keep the saved playback and wake choices.
+- `crowbar idle-art set --profile automatic` enables automatic starts again.
 
 The launcher reads `~/.config/murmuration/idle.json` before launch and
 again after the player greets it. The launcher starts before the person's
@@ -58,17 +64,18 @@ shell. It uses the home directory in the account record. Studio Settings
 and `crowbar idle-art` use the same file under `$HOME`, even when a terminal
 sets `XDG_CONFIG_HOME`.
 
-The record contains the five choices below and an optional
-`schema_version` of 1, in at most 1,024 bytes. A missing, malformed or
-symlinked file leaves playback off.
+A record can take at most 1,024 bytes. A missing file means manual only
+with the default choices. An invalid or symlinked file prevents playback.
+Older records without `enabled` or `wake_on_mouse` default each to true.
+The optional `schema_version` defaults to 1.
 
 ```json
-{"schema_version":1,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
+{"schema_version":1,"enabled":true,"wake_on_mouse":true,"profile":"automatic","fixed":false,"gentle":false,"dim":false,"natural":false}
 ```
 
 Choose `eco` for a 30 fps cap or `balanced` for 60 fps. `automatic` selects
 Eco on a discharging system battery and Balanced otherwise. Device
-batteries do not count. The four switches hold the camera, reduce motion,
+batteries do not count. The four comfort switches hold the camera, reduce motion,
 dim the scene and omit spectacles. Desktop v1 specifies silent playback.
 The launcher starts the player with a clean environment, no session bus
 or desktop settings socket, and the PipeWire and PulseAudio server paths

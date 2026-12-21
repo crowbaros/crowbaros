@@ -307,6 +307,10 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::Launching).map(drop)
     }
 
+    fn start_screensaver(&self) -> Result<()> {
+        self.request(&ControlRequest::StartScreensaver).map(drop)
+    }
+
     fn lock(&self, locked: bool) -> Result<()> {
         let request = if locked {
             ControlRequest::Lock

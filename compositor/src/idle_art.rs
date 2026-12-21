@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-    io::{self, IoSlice},
+    io::{self, IoSlice, Read},
     mem::MaybeUninit,
     os::{fd::AsFd, unix::net::UnixStream},
     path::Path,
@@ -15,9 +15,8 @@ use rustix::net::{
 
 use crate::{State, event_loop::TimerKey, model::ids::ClientId};
 
-const INVITE: &[u8] = b"1";
-
-pub(crate) fn invite(path: &Path, display: &UnixStream) -> io::Result<UnixStream> {
+pub(crate) fn invite(path: &Path, display: &UnixStream, manual: bool) -> io::Result<UnixStream> {
+    let tag = if manual { b"M" } else { b"1" };
     let socket = socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
@@ -29,7 +28,7 @@ pub(crate) fn invite(path: &Path, display: &UnixStream) -> io::Result<UnixStream
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut ancillary = SendAncillaryBuffer::new(&mut space);
     if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors))
-        || sendmsg(&socket, &[IoSlice::new(INVITE)], &mut ancillary, SendFlags::NOSIGNAL)? != INVITE.len()
+        || sendmsg(&socket, &[IoSlice::new(tag)], &mut ancillary, SendFlags::NOSIGNAL)? != tag.len()
     {
         return Err(io::Error::other("incomplete idle invitation"));
     }
@@ -37,6 +36,18 @@ pub(crate) fn invite(path: &Path, display: &UnixStream) -> io::Result<UnixStream
 }
 
 impl State {
+    pub(crate) fn idle_permission_ready(&mut self, client: ClientId) {
+        let Some(visit) = self.idle_visit_mut().as_mut().filter(|visit| visit.client == client) else {
+            return;
+        };
+        let mut message = [0; 2];
+        match visit.permission.read(&mut message) {
+            Ok(1) if message[0] == b'K' && !visit.keyboard_only => visit.keyboard_only = true,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
+            _ => self.end_idle_art(),
+        }
+    }
+
     pub(crate) fn idle_art_ended(&mut self, client: ClientId) {
         if self
             .idle_visit_mut()
