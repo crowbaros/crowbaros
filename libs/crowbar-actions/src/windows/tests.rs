@@ -197,6 +197,61 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
 }
 
 #[test]
+fn a_launch_from_the_shell_brings_a_running_app_out_of_an_agents_workspace() {
+    let window = |id: &str, workspace: u32, display: Option<&str>, minimized: bool| WindowInfo {
+        id: id.into(),
+        app_id: "com.crowbaros.LeverSettings".into(),
+        title: "Lever Settings".into(),
+        workspace,
+        display: display.map(str::to_string),
+        focused: false,
+        minimized,
+        geometry: None,
+    };
+    let token = ("XDG_ACTIVATION_TOKEN", "0123456789abcdef");
+    let thread = ("CROWBAR_THREAD_ID", "t-1");
+    let unseen = window("0x10", AGENT_WORKSPACE, None, false);
+    let hidden = window("0x10", AGENT_WORKSPACE, None, true);
+    let visited = window("0x10", AGENT_WORKSPACE, Some("DP-1"), false);
+    let elsewhere = window("0x20", 5, Some("DP-1"), true);
+    for (windows, env, moved, focused) in [
+        (vec![unseen.clone()], vec![token], true, "0x10"),
+        (vec![hidden], vec![token], true, "0x10"),
+        (vec![visited], vec![token], false, "0x10"),
+        (vec![unseen.clone(), elsewhere], vec![token], false, "0x20"),
+        (vec![unseen.clone()], vec![], false, "0x10"),
+        (vec![unseen.clone()], vec![("XDG_ACTIVATION_TOKEN", "")], false, "0x10"),
+        (vec![unseen], vec![token, thread], false, "0x10"),
+    ] {
+        let mut port = FakeWindows::answering(Answer::Done(()));
+        let case = format!("{windows:?} {env:?}");
+        port.list = Ok(Answer::Done(WindowList { workspace: 3, windows }));
+        let var = |name: &str| {
+            env.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(value))
+        };
+        let shown = show_running_app(&port, "com.crowbaros.LeverSettings", var).unwrap();
+        assert_eq!(shown.unwrap().window, focused, "{case}");
+        let mut expected = vec![WindowOp::FocusWindow { window: focused.into() }];
+        if moved {
+            expected.insert(
+                0,
+                WindowOp::MoveWindow {
+                    window: focused.into(),
+                    workspace: 3,
+                },
+            );
+        }
+        assert_eq!(*port.seen.borrow(), expected, "{case}");
+        assert_eq!(
+            show_running_app(&port, "com.crowbaros.StudioSettings", var).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
 fn a_close_says_whether_the_window_is_still_open_and_names_its_dialog() {
     let args = WindowsCloseArgs { window: "0x2a".into() };
     let mut port = FakeWindows::answering(Answer::Done(()));

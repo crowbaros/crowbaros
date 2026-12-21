@@ -13,7 +13,7 @@ mod view;
 mod tree_tests;
 
 use backend::{LeverBackend, LiveLeverBackend};
-use crowbar_actions::windows::{SocketWindows, focus_app_window};
+use crowbar_actions::windows::{SocketWindows, show_running_app};
 use crowbar_protocol::settings::{
     ControlReply, ControlRequest, LeverSettingsTarget, SettingsApp, parse_lever_settings_arg,
 };
@@ -145,7 +145,7 @@ fn main() -> std::process::ExitCode {
             Ok(AcquireOutcome::Forwarded(reply)) => {
                 return match reply {
                     ControlReply::Ok { .. } => {
-                        let _ = focus_app_window(&SocketWindows::from_env(), APP_ID);
+                        let _ = show_running_app(&SocketWindows::from_env(), APP_ID, |name| std::env::var_os(name));
                         std::process::ExitCode::SUCCESS
                     }
                     ControlReply::Error { message } => {

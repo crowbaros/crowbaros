@@ -22,6 +22,9 @@ pub mod placement;
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsString;
+
+use crowbar_protocol::launcher::ActivationToken;
 use fulcrum_wire::protocol::crowbar_windows_v1::crowbar_windows_op_v1;
 use serde::{Deserialize, Serialize};
 
@@ -360,16 +363,21 @@ pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<W
     })
 }
 
+/// The first open window matching `app_id`, preferring a person workspace over
+/// an Agent workspace.
+fn app_window<'a>(listed: &'a WindowList, app_id: &str) -> Option<&'a WindowInfo> {
+    let mut windows = listed.windows.iter().filter(|w| w.app_id.eq_ignore_ascii_case(app_id));
+    windows
+        .clone()
+        .find(|w| w.workspace != AGENT_WORKSPACE)
+        .or_else(|| windows.next())
+}
+
 /// Focuses the first open window matching `app_id` (preferring a person
 /// workspace over an Agent workspace), returning `Ok(None)` when none matches.
 pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<WindowFocused>, ActionError> {
     let listed = list(port)?;
-    let Some(target) = listed
-        .windows
-        .iter()
-        .find(|w| w.app_id.eq_ignore_ascii_case(app_id) && w.workspace != AGENT_WORKSPACE)
-        .or_else(|| listed.windows.iter().find(|w| w.app_id.eq_ignore_ascii_case(app_id)))
-    else {
+    let Some(target) = app_window(&listed, app_id) else {
         return Ok(None);
     };
     focus_window(
@@ -379,6 +387,40 @@ pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<W
         },
     )
     .map(Some)
+}
+
+/// Shows the person the app that already runs, after a second start handed it
+/// over. A start the shell launched carries an activation token in
+/// `XDG_ACTIVATION_TOKEN`, read through `var`: a window out of sight in an
+/// Agent's workspace then moves to the workspace that shows before
+/// [`focus_app_window`]. The token itself is not spent, so one that has
+/// expired still brings the window. A start with no token, or a thread's,
+/// only focuses the window.
+pub fn show_running_app(
+    port: &dyn WindowsPort,
+    app_id: &str,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Result<Option<WindowFocused>, ActionError> {
+    let thread = var(crate::root_helper::ENV_THREAD_ID).is_some_and(|id| !id.is_empty());
+    let launched = var("XDG_ACTIVATION_TOKEN")
+        .and_then(|token| token.into_string().ok())
+        .is_some_and(|token| ActivationToken::try_from(token).is_ok());
+    if launched && !thread {
+        let listed = list(port)?;
+        if let Some(window) = app_window(&listed, app_id)
+            && window.workspace == AGENT_WORKSPACE
+            && window.display.is_none()
+        {
+            move_window(
+                port,
+                &WindowsMoveArgs {
+                    window: window.id.clone(),
+                    workspace: listed.workspace,
+                },
+            )?;
+        }
+    }
+    focus_app_window(port, app_id)
 }
 
 /// `windows close`: asks a window to close, as its own close would, and
