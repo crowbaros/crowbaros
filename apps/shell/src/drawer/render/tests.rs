@@ -4088,9 +4088,10 @@ fn an_open_quotes_picture_keeps_its_shape_and_the_tray_stops_growing_under_half_
     assert_eq!(picture_size(100, 4000, 120.), (72., 120.));
     assert_eq!(picture_size(100, 0, 120.), (120., 120.));
 
-    assert_eq!(tray_height(1000., false), 450.);
-    assert_eq!(tray_height(1000., true), 550.);
-    assert_eq!(tray_height(400., false), 200.);
+    let p = crate::theme::Palette::default();
+    assert_eq!(tray_height(1000., false, p), 450.);
+    assert_eq!(tray_height(1000., true, p), 550.);
+    assert_eq!(tray_height(400., false, p), 200.);
 
     assert_eq!(scroll_thumb(300., 0., 0.), None);
     assert_eq!(scroll_thumb(300., 300., 0.), Some((0., 150.)));

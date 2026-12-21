@@ -363,7 +363,7 @@ impl AgentSurface {
         let limit = if controller.staged_quotes.is_empty() {
             188.
         } else {
-            tray_height(height, self.quote_editing_id().is_some())
+            tray_height(height, self.quote_editing_id().is_some(), p)
         };
         let tallest = if constrained {
             compact_limit(height)
