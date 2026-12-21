@@ -1689,13 +1689,6 @@ impl AgentSurface {
         self.quotes.popover.clone()
     }
 
-    pub(crate) fn selection_thread_area(&self) -> Option<Bounds<Pixels>> {
-        self.quotes
-            .last_frame
-            .borrow()
-            .area_for(self.quotes.popover.as_ref().and_then(|p| p.anchor))
-    }
-
     pub(crate) fn selection_pill_snapshot(&self) -> Option<selection::SelectionPillSnapshot> {
         if self.quotes.selecting || self.quotes.popover.is_some() {
             return None;
@@ -1703,7 +1696,7 @@ impl AgentSurface {
         let sel = self.quotes.selection.as_ref().filter(|s| !s.is_empty())?;
         let frame = self.quotes.last_frame.borrow();
         let extracted = frame.extract(sel)?;
-        let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel))?;
+        let anchor = frame.selection_bounds(sel)?;
         Some(selection::SelectionPillSnapshot {
             in_parent: sel.scope.starts_with("parent-"),
             quotable: frame.quotable(sel),
@@ -2037,16 +2030,8 @@ impl AgentSurface {
 
     /// Opens the floating Quote comment popover for the active thread text selection.
     pub(crate) fn open_quote_popover_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(sel) = self.quotes.selection.as_ref().filter(|s| !s.is_empty()) else {
+        let Some(quote) = self.selection_quote(self.model.read(cx).agent.state()) else {
             return false;
-        };
-        let (quote, anchor) = {
-            let frame = self.quotes.last_frame.borrow();
-            let Some(quote) = frame.quote(sel, self.model.read(cx).agent.state()) else {
-                return false;
-            };
-            let anchor = frame.top_selection_rect(sel).or_else(|| frame.selection_bounds(sel));
-            (quote, anchor)
         };
         self.close_picker(false, window, cx);
         let selection::SelectedQuote { extracted, place } = quote;
@@ -2058,7 +2043,6 @@ impl AgentSurface {
             markdown: extracted.markdown,
             is_code: extracted.is_code,
             code_language: extracted.code_language,
-            anchor,
         });
         self.quotes.card.begin(String::new(), cx);
         self.quotes.card.focus_comment(window, cx);
@@ -2086,7 +2070,6 @@ impl AgentSurface {
             markdown: quote.markdown.clone(),
             is_code: quote.is_code,
             code_language: quote.code_language.clone(),
-            anchor: None,
         });
         self.quotes.card.begin(quote.comment.clone(), cx);
         self.focus_quote_edit(window, cx);
@@ -2228,11 +2211,10 @@ impl AgentSurface {
     }
 
     fn suspend_quote(&mut self, cx: &mut Context<Self>) {
-        if let Some(mut popover) = self.quotes.popover.take() {
+        if let Some(popover) = self.quotes.popover.take() {
             self.quotes.save_after_paste = None;
             self.quotes.comment_blur = None;
             self.input.update(cx, |input, _| input.trap_tab = false);
-            popover.anchor = None;
             let comment = self.quote_comment_entity();
             comment.update(cx, Composer::close_context_menu);
             self.model.update(cx, |m, _| {

@@ -132,7 +132,6 @@ pub(crate) struct QuotePopoverState {
     pub(crate) markdown: String,
     pub(crate) is_code: bool,
     pub(crate) code_language: Option<String>,
-    pub(crate) anchor: Option<Bounds<Pixels>>,
 }
 
 pub(crate) struct Model {

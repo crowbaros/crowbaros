@@ -614,23 +614,6 @@ impl SelectionFrame {
         combined
     }
 
-    /// Bounding box of the first (top-most) visual highlight rectangle of `selection`.
-    pub(crate) fn top_selection_rect(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
-        if selection.is_empty() {
-            return None;
-        }
-        let segs = self.scope_segments(&selection.scope);
-        for seg in segs {
-            let Some(range) = selection.range_for_segment(&seg.scope, seg.segment_ix, &seg.display_text) else {
-                continue;
-            };
-            if let Some(first) = selection_rects(&seg.layout, range).into_iter().next() {
-                return Some(first);
-            }
-        }
-        None
-    }
-
     /// Hit-tests `position` within `scope`, handling points above, below, or between segments,
     /// as well as side-by-side segments such as table cells on the same row.
     pub(crate) fn hit_test_in_scope(&self, scope: &str, position: Point<Pixels>) -> Option<SelectionPoint> {

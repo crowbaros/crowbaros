@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod interaction;
+
 use super::{click_drawer_control, review_drawer};
 use crate::{
     agent::{

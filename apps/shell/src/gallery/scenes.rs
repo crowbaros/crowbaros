@@ -154,6 +154,20 @@ pub(super) fn scene(name: &str) -> Scene {
                 then: Vec::new(),
             }
         }
+        "quote-comment" => {
+            let mut thread = settled();
+            thread.turns[0] = turn(
+                1,
+                "Can I use Chrome just for my account?",
+                "Yes. Open **Settings → Default Apps → Web Browser** and choose **Google Chrome**. Other accounts keep their own settings.",
+                TurnState::Done,
+                (60, 41),
+            );
+            Scene {
+                events: with(thread),
+                then: vec![Then::CommentQuote("Settings → Default Apps → Web Browser")],
+            }
+        }
         "quotes-sent" | "quotes-sent-details" => {
             let mut thread = settled();
             let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";

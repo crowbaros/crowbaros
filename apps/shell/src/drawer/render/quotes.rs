@@ -12,14 +12,6 @@ const PILL_HEIGHT: f32 = 34.;
 const PILL_BUTTON: f32 = 26.;
 const PILL_MARGIN: f32 = 8.;
 const POPOVER_WIDTH: f32 = 380.;
-const POPOVER_EST_HEIGHT: f32 = 228.;
-const POPOVER_TITLE: f32 = 24.;
-const POPOVER_PREVIEW_LINE: f32 = 18.;
-const POPOVER_PREVIEW_LINES: usize = 4;
-const POPOVER_HINT_LINE: f32 = 14.;
-const POPOVER_COMMENT_BOX: f32 = 28.;
-const POPOVER_ROWS: f32 = POPOVER_TITLE + style::CONTROL;
-const POPOVER_EST_ROWS: f32 = POPOVER_ROWS + POPOVER_PREVIEW_LINE * POPOVER_PREVIEW_LINES as f32 + POPOVER_COMMENT_BOX;
 
 use crate::quote_card::{ExcerptFit, quote_words};
 pub(crate) use crate::quote_card::{preview_snippet, quote_preview};
@@ -481,7 +473,10 @@ impl AgentSurface {
             .filter(|popover| popover.editing_id.is_none())?;
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
-        let area = self.selection_thread_area().unwrap_or_else(|| {
+        let selection = self.quote_selection();
+        let frame = selection.last_frame.borrow();
+        let anchor = selection.selection.as_ref().and_then(|sel| frame.selection_bounds(sel));
+        let area = frame.area_for(anchor).unwrap_or_else(|| {
             Bounds::from_corners(
                 point(px(0.), p.grow(AGENT_HEADER_HEIGHT)),
                 point(px(within.0), px(within.1)),
@@ -490,24 +485,7 @@ impl AgentSurface {
         let area_width: f32 = area.size.width.into();
         let width = POPOVER_WIDTH.min((area_width - 2. * PILL_MARGIN).max(240.));
         let grown = |designed: f32| f32::from(p.grow(designed));
-        let preview_line = p.interface.line(POPOVER_PREVIEW_LINE);
-        let hint_line = p.interface.line(POPOVER_HINT_LINE);
-        let rows = grown(POPOVER_TITLE) + grown(style::CONTROL).max(2. * f32::from(hint_line));
-        let estimate = POPOVER_EST_HEIGHT - POPOVER_EST_ROWS
-            + rows
-            + f32::from(preview_line) * POPOVER_PREVIEW_LINES as f32
-            + f32::from(composer::box_height(1, p));
-        let (left, top) = if let Some(anchor) = popover.anchor {
-            place_in_rect(anchor, (width, estimate), area)
-        } else {
-            let area_left: f32 = area.left().into();
-            let left = (area_left + (area_width - width) / 2.).max(area_left + PILL_MARGIN);
-            let top = (within.1 - estimate - 120.).max(grown(AGENT_HEADER_HEIGHT) + PILL_MARGIN);
-            (left, top)
-        };
-        let top = top.min(within.1 - estimate - PILL_MARGIN).max(PILL_MARGIN);
-        let available = within.1 - top - PILL_MARGIN;
-        let card = Card {
+        let mut card = Card {
             excerpt: Excerpt {
                 text: if popover.place.is_some() {
                     popover.preview.clone()
@@ -531,17 +509,34 @@ impl AgentSurface {
             },
             mark: Some(self.control_mark()),
             width,
-            room: available,
             tallest: within.1 - 2. * PILL_MARGIN,
             ..Card::default()
         };
+        let height = card.estimated_height(1, p);
+        let (left, top) = if let Some(anchor) = anchor {
+            place_selection_actions(anchor, (width, height), area, viewport.height)
+        } else {
+            let area_left: f32 = area.left().into();
+            let left = (area_left + (area_width - width) / 2.).max(area_left + PILL_MARGIN);
+            let top = (within.1 - height - 120.).max(grown(AGENT_HEADER_HEIGHT) + PILL_MARGIN);
+            (left, top)
+        };
+        let top = top.min(within.1 - height - PILL_MARGIN).max(PILL_MARGIN);
+        let above = anchor.is_some_and(|anchor| px(top + height) <= anchor.top());
+        card.room = if above { top + height } else { within.1 - top } - PILL_MARGIN;
         let report = self.quote_card_report(cx);
         let card = self
             .quote_card()
             .render(card, p, window, cx, report)
             .absolute()
             .left(px(left))
-            .top(px(top));
+            .map(|card| {
+                if above {
+                    card.bottom(px(within.1 - top - height))
+                } else {
+                    card.top(px(top))
+                }
+            });
 
         let outside = |this: &mut Self, _: &gpui::MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
             w.prevent_default();

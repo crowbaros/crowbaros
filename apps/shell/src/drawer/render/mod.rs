@@ -1784,7 +1784,7 @@ impl Render for AgentSurface {
                         let prev_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                            .and_then(|sel| last.selection_bounds(sel));
                         let prev_area = last.area_for(prev_anchor);
                         std::mem::swap(&mut *next, &mut *last);
                         next.clear();
@@ -1792,7 +1792,7 @@ impl Render for AgentSurface {
                         let next_anchor = active_sel
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .and_then(|sel| last.top_selection_rect(sel).or_else(|| last.selection_bounds(sel)));
+                            .and_then(|sel| last.selection_bounds(sel));
                         let anchor_changed = valid
                             && active_sel.as_ref().is_some_and(|s| !s.is_empty())
                             && (prev_anchor != next_anchor || prev_area != last.area_for(next_anchor));

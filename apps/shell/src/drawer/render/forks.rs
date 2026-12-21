@@ -49,7 +49,12 @@ fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div>
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
         })
         .child(div().flex_1().min_w_0().text_ellipsis().child(label))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+            if !enabled {
+                w.prevent_default();
+            }
+            cx.stop_propagation();
+        })
 }
 
 impl AgentSurface {
@@ -193,6 +198,7 @@ impl AgentSurface {
                 }
             }),
         );
+        let can_open = state.connected() && !state.is_busy() && self.quote_send_blocker(cx).is_none();
         for child in state.threads().iter().filter(|child| {
             !child.archived
                 && child
@@ -207,18 +213,18 @@ impl AgentSurface {
                 relation(
                     &id,
                     format!("Fork · {}", child.title.trim_start_matches("Fork · ")),
-                    state.connected() && !state.is_busy(),
+                    can_open,
                     p,
                 )
-                .when(state.connected() && !state.is_busy(), |d| {
-                    reveal_on_focus(d, &[scroll], window, cx)
-                })
                 .child(self.thread_control(id))
-                .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                    cx.stop_propagation();
-                    this.open_thread_link(keyboard.clone(), None, w, cx);
-                }))
-                .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), None, w, cx))),
+                .when(can_open, |d| {
+                    reveal_on_focus(d, &[scroll], window, cx)
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.open_thread_link(keyboard.clone(), None, w, cx);
+                        }))
+                        .on_click(cx.listener(move |this, _, w, cx| this.open_thread_link(thread.clone(), None, w, cx)))
+                }),
             );
         }
         view.reading.message(point, group)
@@ -246,7 +252,8 @@ impl AgentSurface {
         };
         let id = controls::control_id(&action);
         let keyboard = action.clone();
-        let enabled = source.is_some() && state.connected() && !state.is_busy();
+        let enabled =
+            source.is_some() && state.connected() && !state.is_busy() && self.quote_send_blocker(cx).is_none();
         Some(
             div()
                 .flex_none()
@@ -259,17 +266,13 @@ impl AgentSurface {
                     relation(&id, label, enabled, p)
                         .flex_1()
                         .child(self.control(id, false))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            if enabled {
+                        .when(enabled, |d| {
+                            d.on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
                                 this.action(keyboard.clone(), w, cx);
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if enabled {
-                                this.action(action.clone(), w, cx);
-                            }
-                        })),
+                            }))
+                            .on_click(cx.listener(move |this, _, w, cx| this.action(action.clone(), w, cx)))
+                        }),
                 )
                 .when(fork.native, |d| {
                     d.child(
