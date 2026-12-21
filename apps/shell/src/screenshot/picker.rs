@@ -75,7 +75,7 @@ struct Press {
     offset: Position,
     dragged: bool,
     anchor: Anchor,
-    slide: Option<Position>,
+    slide: Option<(Region, Position)>,
 }
 
 impl Press {
@@ -89,15 +89,18 @@ impl Press {
         }
     }
 
-    fn translate(&mut self, end: Position, to: Position, size: Position, unit: Position) -> Position {
+    fn translate(&mut self, to: Position, size: Position) -> Position {
+        let Some((Region { start, end }, unit)) = self.slide else {
+            return to;
+        };
         let shift = |a: f64, b: f64, to: f64, limit: f64, pixel: f64| {
             let back = (a.min(b).max(0.) / pixel + 1e-9).floor();
             let forward = ((limit - a.max(b)).max(0.) / pixel + 1e-9).floor();
             ((to - b) / pixel).round().clamp(-back, forward) * pixel
         };
-        let dx = shift(self.start.0, end.0, to.0, size.0, unit.0);
-        let dy = shift(self.start.1, end.1, to.1, size.1, unit.1);
-        self.start = (self.start.0 + dx, self.start.1 + dy);
+        let dx = shift(start.0, end.0, to.0, size.0, unit.0);
+        let dy = shift(start.1, end.1, to.1, size.1, unit.1);
+        self.start = (start.0 + dx, start.1 + dy);
         (end.0 + dx, end.1 + dy)
     }
 }
@@ -242,9 +245,7 @@ impl Picker {
         let size = self.target.logical_size();
         let mut position = (position.0.clamp(0., size.0), position.1.clamp(0., size.1));
         if let Some(press) = &mut self.pressed {
-            if let Some(unit) = press.slide {
-                position = press.translate(self.pointer, position, size, unit);
-            }
+            position = press.translate(position, size);
             let (width, height) = Region {
                 start: press.start,
                 end: position,
@@ -316,12 +317,25 @@ impl Picker {
         self.selection()
     }
 
+    pub(super) fn cycle_aspect(&mut self, reverse: bool, frozen: &FrozenOutput) {
+        self.aspect.cycle(reverse);
+        if self.pressed.is_some_and(|press| press.slide.is_some()) {
+            self.space(true, frozen);
+        }
+    }
+
     pub(super) fn space(&mut self, held: bool, frozen: &FrozenOutput) {
         let corner = self.crosshair();
         if let Some(press) = &mut self.pressed {
             if matches!(self.mode, Mode::Smart | Mode::Region) {
                 self.pointer = corner;
-                press.slide = held.then(|| frozen.pixel_size());
+                press.slide = held.then(|| {
+                    let region = Region {
+                        start: press.start,
+                        end: corner,
+                    };
+                    (region, frozen.pixel_size())
+                });
                 self.track_corner();
             }
         } else if held {
@@ -423,6 +437,7 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn picker() -> Picker {
         Picker::new(
@@ -505,6 +520,70 @@ mod tests {
         p.move_to((340., 430.));
         assert!(p.release((250.5, 251.)).is_none());
         assert_eq!(original, p.selection());
+    }
+
+    fn frozen(width: u32, height: u32, logical_size: Position) -> FrozenOutput {
+        let pixels = vec![0; (width * height * 4) as usize];
+        let preview = crowbar_ui::render_image_from_bgra(width, height, pixels).unwrap();
+        FrozenOutput::from_bgra(preview, logical_size).unwrap()
+    }
+
+    #[test]
+    fn sliding_to_one_pixel_from_the_edge_keeps_the_crop_at_125_percent() {
+        let mut p = picker();
+        let output = frozen(1000, 750, p.target.logical_size());
+        p.set_mode(Mode::Region);
+        p.press((100., 100.));
+        p.move_to((200., 200.));
+        p.space(true, &output);
+        let to = (101., 200.);
+        p.move_to(to);
+        let moved = output.pixel_rect(p.selection().unwrap()).unwrap();
+        assert_eq!((moved.x, moved.y, moved.width, moved.height), (1, 125, 125, 125));
+        p.space(false, &output);
+        p.release(to);
+        assert_eq!(output.pixel_rect(p.selection().unwrap()), Some(moved));
+    }
+
+    proptest! {
+        #[test]
+        fn sliding_in_whole_native_pixels_never_resizes_a_region(
+            width in 80u32..=240,
+            height in 60u32..=180,
+            left in 0u32..160,
+            top in 0u32..120,
+            w in 12u32..=40,
+            h in 12u32..=30,
+            reverse_x in any::<bool>(),
+            reverse_y in any::<bool>(),
+            moves in prop::collection::vec((0u32..=80, 0u32..=60), 1..30),
+        ) {
+            let mut p = picker();
+            p.target.width = 80;
+            p.target.height = 60;
+            let output = frozen(width, height, p.target.logical_size());
+            let (dx, dy) = output.pixel_size();
+            let span = |from: u32, length: u32, step: f64, reverse: bool| {
+                let start = f64::from(from) / 4.;
+                let (a, b) = (start * step, (start + f64::from(length)) * step);
+                if reverse { (b, a) } else { (a, b) }
+            };
+            let (x1, x2) = span(left, w, dx, reverse_x);
+            let (y1, y2) = span(top, h, dy, reverse_y);
+            let expected = (w + u32::from(left % 4 != 0), h + u32::from(top % 4 != 0));
+            p.press((x1, y1));
+            p.move_to((x2, y2));
+            p.space(true, &output);
+            for (x, y) in moves {
+                p.move_to((f64::from(x), f64::from(y)));
+                let rect = output.pixel_rect(p.selection().unwrap()).unwrap();
+                prop_assert_eq!((rect.width, rect.height), expected);
+            }
+            p.space(false, &output);
+            let selection = p.release(p.last_mouse).unwrap();
+            let rect = output.pixel_rect(selection).unwrap();
+            prop_assert_eq!((rect.width, rect.height), expected);
+        }
     }
 
     #[test]

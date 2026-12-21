@@ -108,7 +108,7 @@ impl FrozenOutput {
         let axis = |logical: f64, extent: f64, pixels: u32| {
             let scaled = logical * f64::from(pixels) / extent;
             let nearest = scaled.round();
-            if (scaled - nearest).abs() <= 4. * f64::EPSILON * scaled.abs() {
+            if (scaled - nearest).abs() <= 4. * f64::EPSILON * f64::from(pixels) {
                 nearest
             } else {
                 scaled

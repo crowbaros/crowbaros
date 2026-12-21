@@ -223,9 +223,9 @@ impl Overlay {
                         if !event.is_keyboard()
                             && s.sheet.is_none()
                             && !s.busy
-                            && let Screen::Pick(picker, _) = &mut s.screen
+                            && let Screen::Pick(picker, frozen) = &mut s.screen
                         {
-                            picker.aspect.cycle(false);
+                            picker.cycle_aspect(false, frozen);
                             cx.notify();
                         }
                     }));

@@ -385,6 +385,31 @@ fn space_slides_both_drag_corners_and_release_keeps_the_nudged_corner(cx: &mut T
 }
 
 #[gpui::test]
+fn sliding_after_a_ratio_change_moves_only_along_the_nudged_axis(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = super::show(&model, cx);
+    win.simulate_keystrokes("r");
+    let end = point(px(200.), px(140.));
+    win.simulate_mouse_down(point(px(100.), px(100.)), MouseButton::Left, Default::default());
+    win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+    let space = gpui::Keystroke::parse("space").unwrap();
+    win.simulate_event(gpui::KeyDownEvent {
+        keystroke: space.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    win.simulate_keystrokes("tab");
+    let mut expected = selected(&mut win);
+    assert_eq!((expected.width, expected.height), (150, 150));
+    win.simulate_keystrokes("right");
+    expected.x += 1;
+    assert_eq!(selected(&mut win), expected);
+    win.simulate_event(gpui::KeyUpEvent { keystroke: space });
+    win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+    assert_eq!(selected(&mut win), expected);
+}
+
+#[gpui::test]
 fn scrolling_below_four_hides_the_loupe_even_while_alt_is_held(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let mut win = super::show(&model, cx);

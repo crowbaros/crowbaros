@@ -412,7 +412,7 @@ impl Overlay {
                     "h" if !picker.dragging() && !self.model.read(cx).screenshots.recent().is_empty() => {
                         self.set_sheet(Some(Sheet::Recents(0)));
                     }
-                    "tab" => picker.aspect.cycle(modifiers.shift),
+                    "tab" => picker.cycle_aspect(modifiers.shift, frozen),
                     "e" | "a" => picker.toggle_edit(),
                     "r" => picker.restore(self.model.read(cx).last_region.as_ref()),
                     "d" => picker.set_mode(Mode::Display),
