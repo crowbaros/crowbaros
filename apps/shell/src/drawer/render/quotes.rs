@@ -5,6 +5,7 @@ use super::{
     tray::Tray,
     turn::field_fill,
 };
+use crate::agent::quote_place::QuotePlace;
 use crate::quote_card::{Actions, Button, Card, Excerpt, Keys, Parts, Report, Stop};
 
 const PILL_HEIGHT: f32 = 34.;
@@ -12,6 +13,7 @@ const PILL_MARGIN: f32 = 8.;
 const POPOVER_WIDTH: f32 = 380.;
 const POPOVER_EST_HEIGHT: f32 = 228.;
 
+use crate::quote_card::quote_words;
 pub(crate) use crate::quote_card::{preview_snippet, quote_preview};
 
 /// Whether `anchor` vertically intersects `area` (used to hide floating pills scrolled out of view).
@@ -228,6 +230,7 @@ impl AgentSurface {
     ) -> Option<Deferred> {
         let super::super::selection::SelectionPillSnapshot {
             in_parent,
+            quotable,
             extracted,
             anchor,
             thread_area,
@@ -250,13 +253,14 @@ impl AgentSurface {
         let has_md = extracted.has_markdown;
         let side_action = state
             .thread()
-            .filter(|_| state.connected() && !state.is_busy() && !state.list_view())
+            .filter(|_| quotable && state.connected() && !state.is_busy() && !state.list_view())
             .and_then(|thread| {
                 let quote = Box::new(crate::agent::controller::SideQuote {
-                    preview: extracted.plain,
-                    markdown: extracted.markdown,
-                    is_code: extracted.is_code,
-                    code_language: extracted.code_language,
+                    preview: String::new(),
+                    markdown: String::new(),
+                    is_code: false,
+                    code_language: None,
+                    place: None,
                 });
                 if state.side().is_some()
                     && !in_parent
@@ -306,14 +310,14 @@ impl AgentSurface {
         let button_width = |label| measure(label, face.clone(), text_size) + 16.;
         let copy_width = button_width("Copied") + 18.;
         let markdown_width = has_md.then(|| button_width("Copied Markdown"));
-        let quote_width =
-            button_width("Quote") + 17. + measure("Super+Q", literal_font(p.mono), p.mono.px(style::META));
+        let quote_width = quotable
+            .then(|| button_width("Quote") + 17. + measure("Super+Q", literal_font(p.mono), p.mono.px(style::META)));
         let side_width = side_action.as_ref().map(|(label, _)| button_width(*label));
         let available = f32::from(area.size.width) - 2. * PILL_MARGIN;
         let mut line = 0.;
         let mut width = 0_f32;
         let mut height = PILL_HEIGHT;
-        for button in [Some(copy_width), markdown_width, Some(quote_width), side_width]
+        for button in [Some(copy_width), markdown_width, quote_width, side_width]
             .into_iter()
             .flatten()
         {
@@ -414,22 +418,28 @@ impl AgentSurface {
             .text_size(p.mono.px(style::META))
             .text_color(rgb(p.muted))
             .child("Super+Q");
-        pill = pill.child(activate_once(
-            button("selection-quote", "Quote", quote_width)
-                .child("Quote")
-                .child(shortcut),
-            |this, w, cx| {
-                this.close_thread_menu(cx);
-                this.open_quote_popover_from_selection(w, cx);
-            },
-            cx,
-        ));
+        if let Some(quote_width) = quote_width {
+            pill = pill.child(activate_once(
+                button("selection-quote", "Quote", quote_width)
+                    .child("Quote")
+                    .child(shortcut),
+                |this, w, cx| {
+                    this.close_thread_menu(cx);
+                    this.open_quote_popover_from_selection(w, cx);
+                },
+                cx,
+            ));
+        }
         if let Some(((label, action), width)) = side_action.zip(side_width) {
             pill = pill.child(activate_once(
                 button(&controls::control_id(&action), label, width)
                     .text_color(rgb(evidence::link_ink(p)))
                     .child(label),
-                move |this, w, cx| this.action(action.clone(), w, cx),
+                move |this, w, cx| {
+                    if let Some(action) = this.with_selection_place(action.clone(), cx) {
+                        this.action(action, w, cx);
+                    }
+                },
                 cx,
             ));
         }
@@ -469,6 +479,8 @@ impl AgentSurface {
         let card = Card {
             excerpt: Excerpt {
                 text: preview_snippet(&popover.preview, 220),
+                place: popover.place.clone(),
+                code: popover.is_code,
             },
             code_language: popover.code_language,
             actions: Actions {
@@ -686,9 +698,19 @@ impl Tray<'_, '_> {
             QuoteLine::Excerpt(words) | QuoteLine::Source(words) => (words, false),
             QuoteLine::Code(words) => (words, true),
         };
+        let around = quote
+            .source
+            .as_ref()
+            .and_then(|source| source.thread.as_ref())
+            .filter(|_| wraps)
+            .map(|place| (place, quote_preview(&quote.preview, None, 160)));
+        let shown = around.as_ref().map_or_else(
+            || words.clone(),
+            |(place, quoted)| format!("{}{quoted}{}", place.shown_before(), place.shown_after()),
+        );
         let description = comment
             .as_deref()
-            .map_or_else(|| words.clone(), |c| format!("{words} · {c}"));
+            .map_or_else(|| shown.clone(), |c| format!("{shown} · {c}"));
         let edit = self
             .action(
                 format!("staged-quote:{q_id}"),
@@ -721,7 +743,10 @@ impl Tray<'_, '_> {
                             .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
-                            .child(words),
+                            .child(match &around {
+                                Some((place, quoted)) => quote_words(place, quoted, mono, p).into_any_element(),
+                                None => words.into_any_element(),
+                            }),
                     )
                     .child(
                         div()
@@ -844,10 +869,22 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let q_id = quote.id;
-        let from = quote
-            .source
-            .as_ref()
-            .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label);
+        let place = quote.source.as_ref().and_then(|source| source.thread.as_ref());
+        let from = match place {
+            Some(place) => self.quote_source_link(place, q_id, p, window, cx),
+            None => div()
+                .min_w_0()
+                .text_ellipsis()
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.muted))
+                .child(
+                    quote
+                        .source
+                        .as_ref()
+                        .map_or_else(|| "This thread".to_string(), agent::QuoteSource::card_label),
+                )
+                .into_any_element(),
+        };
         let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
         let beside = height >= 100.
             && words.is_empty()
@@ -984,6 +1021,9 @@ impl AgentSurface {
 
         let report = self.quote_card_report(cx);
         let parts = Parts {
+            source: place
+                .and_then(|place| self.quote_source_target(place, cx))
+                .is_some_and(|(_, opens)| opens),
             remove: true,
             disabled: self.quote_card().pasting(cx),
             ..Parts::default()
@@ -1010,17 +1050,19 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_ellipsis()
-                                .text_size(px(style::SMALL))
-                                .text_color(rgb(p.muted))
-                                .child(match self.quote_comment_entity().read(cx).comment_paste_status() {
-                                    Some(status) => format!("{status} · {from}"),
-                                    None => from,
-                                }),
+                        .when_some(
+                            self.quote_comment_entity().read(cx).comment_paste_status(),
+                            |row, status| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(style::SMALL))
+                                        .text_color(rgb(p.muted))
+                                        .child(format!("{status} ·")),
+                                )
+                            },
                         )
+                        .child(from)
                         .when_some(quote.code_language.clone(), |row, language| {
                             row.child(
                                 div()
@@ -1052,7 +1094,10 @@ impl AgentSurface {
                         .text_color(rgb(p.text))
                         .line_clamp(4)
                         .text_ellipsis()
-                        .child(words),
+                        .child(match place {
+                            Some(place) => quote_words(place, &words, quote.is_code, p).into_any_element(),
+                            None => words.into_any_element(),
+                        }),
                 )
             })
             .children(field)
@@ -1115,6 +1160,51 @@ impl AgentSurface {
                     ),
             );
         self.quote_card().keys(card, keys, report, window, cx)
+    }
+
+    fn quote_source_link(
+        &self,
+        place: &QuotePlace,
+        q_id: u64,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let line = |name: String| div().min_w_0().text_ellipsis().text_size(px(style::SMALL)).child(name);
+        let Some((name, opens)) = self.quote_source_target(place, cx) else {
+            return line(format!("{} · Unavailable", place.name()))
+                .text_color(rgb(p.muted))
+                .into_any_element();
+        };
+        if !opens {
+            return line(name).text_color(rgb(p.muted)).into_any_element();
+        }
+        let id = format!("staged-quote-source-{q_id}");
+        let label = format!("Open {name}");
+        let link = div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(|| "staged-quote-source".into())
+            .role(Role::Link)
+            .aria_label(label.clone())
+            .relative()
+            .min_w_0()
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
+            .text_color(rgb(super::evidence::link_ink(p)))
+            .hover(move |s| s.text_color(rgb(p.text)))
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
+            .child(line(name))
+            .child(self.visible_control(id));
+        let card = self.quote_card();
+        let handle = card.handle(Stop::Source, cx);
+        let link = card.stop(link, Stop::Source, &self.quote_card_report(cx), cx);
+        let (link, focus) = track_picker_focus_with(link, Some(&handle), window, cx);
+        link.when(focus.reveal, |d| {
+            d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
+        })
+        .into_any_element()
     }
 
     /// Full-size in-shell image lightbox when clicking a thumbnail in the tray or thread.

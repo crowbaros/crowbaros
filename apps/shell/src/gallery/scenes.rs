@@ -157,10 +157,17 @@ pub(super) fn scene(name: &str) -> Scene {
         "quotes-sent" | "quotes-sent-details" => {
             let mut thread = settled();
             let from = "From Chromium \u{2014} images - Google Search (window id: 0xc66, app_id: chromium, workspace: 1, url: https://www.google.com/search?q=images&oq=images&sourceid=chrome&ie=UTF-8):";
+            let reply = chrome_reply_place(
+                "I'll check which browser is the default now, and where that is set.\n\n",
+                "Chromium is the default browser on Base",
+                ", because the image ships it in /etc/xdg/mimeapps.list.",
+            )
+            .and_then(|place| place.header())
+            .unwrap_or_default();
             thread.turns.push(turn(
                 2,
                 &format!(
-                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\nAnd tidy the page while you are there."
+                    "{from}\n\nUse this one for the header\n\n{from}\n\nWhat is this?\n\nFrom Terminal \u{2014} ~/Code/site (window id: 0x2a, app_id: foot, workspace: 1):\n> error[E0382]: borrow of moved value: `pages`\n\nWhy does this fail?\n\n{reply}\n> Chromium is the default browser on Base\n\nIs that still so after the update?\n\nAnd tidy the page while you are there."
                 ),
                 "The first picture suits the header: it is wide enough to crop.",
                 TurnState::Done,
@@ -170,6 +177,21 @@ pub(super) fn scene(name: &str) -> Scene {
                 let from = "Chromium \u{b7} images - Google Search";
                 sent.images = vec![sent_picture("p-1", "dusk", from), sent_picture("p-2", "chart", from)];
             }
+            let command = "xdg-settings set default-web-browser google-chrome.desktop";
+            let code = chrome_reply_place(
+                "Base includes xdg-utils, so this does the same thing:\n\n",
+                command,
+                "\n\nRestart the browser.",
+            )
+            .and_then(|place| place.header())
+            .unwrap_or_default();
+            thread.turns.push(turn(
+                3,
+                &format!("{code}\n```sh\n{command}\n```\n\nDoes this need sudo?"),
+                "No. It changes your own settings.",
+                TurnState::Done,
+                (20, 9),
+            ));
             Scene {
                 events: with(thread),
                 then: if name == "quotes-sent-details" {

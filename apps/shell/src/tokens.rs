@@ -76,6 +76,14 @@ pub(crate) fn accent_ink(p: Palette) -> u32 {
     }
 }
 
+/// Behind text the person selected, and behind the words a quote takes
+/// where its card shows them among the text around them.
+pub(crate) fn selection_fill(p: Palette) -> Hsla {
+    let mut fill: Hsla = rgb(p.focus).into();
+    fill.a = if p.is_dark() { 0.34 } else { 0.24 };
+    fill
+}
+
 /// The fill of a field to write in.
 pub(crate) fn field_fill(p: Palette) -> u32 {
     if p.is_dark() {

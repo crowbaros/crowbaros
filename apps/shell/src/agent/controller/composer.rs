@@ -979,6 +979,8 @@ pub(crate) fn compose_message_with_quotes(quotes: &[StagedQuote], draft: &str) -
         } else {
             Some(blockquote_lines(quote.markdown.trim_end()))
         };
+        let from_thread = quote.source.as_ref().is_some_and(|source| source.thread.is_some());
+        let header = header.filter(|_| body.is_some() || !from_thread);
         let comment = quote.comment.trim();
         let mut parts: Vec<String> = Vec::new();
         match (header, body) {

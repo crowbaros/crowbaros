@@ -11,6 +11,10 @@ fn parent() -> Value {
 }
 
 fn setup(cx: &mut TestAppContext, side: bool) -> Entity<crate::model::Model> {
+    setup_with(cx, side, parent())
+}
+
+fn setup_with(cx: &mut TestAppContext, side: bool, record: Value) -> Entity<crate::model::Model> {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
     let model = review_drawer(cx);
@@ -39,7 +43,7 @@ fn setup(cx: &mut TestAppContext, side: bool) -> Entity<crate::model::Model> {
                     "side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"},
                     "instance":"work","model":"example","effort":"high","mode":"read-only+never",
                     "turns":[{"turn":1,"message":"Which week?","answer":"The first week of May.","state":"working"}]}),
-                json!({"reply":"review-parent","thread":"parent","parent":parent()}),
+                json!({"reply":"review-parent","thread":"parent","parent":record}),
             ] {
                 m.agent.handle_event(parse_agent_event(&frame).unwrap());
             }
@@ -335,4 +339,118 @@ fn an_older_parent_stays_selected_and_on_the_first_page_beside_its_side() {
         assert!(group.threads.iter().any(|t| t.thread == "parent"));
         assert_eq!(group.threads.len(), 6);
     });
+}
+
+#[gpui::test]
+fn the_parent_beside_side_shows_a_sent_thread_quote_as_the_conversation_does(cx: &mut TestAppContext) {
+    let sent = "From thread \"Plan\" (message: crowbar-thread://t-5ce#turn-1-reply, \
+                text before: \"Our \", text after: \" is late\"):\n> meeting\n\nWhen?";
+    let mut record = parent();
+    record["turns"][0]["message"] = json!(sent);
+    let model = setup_with(cx, true, record);
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 1400., false, cx));
+    win.simulate_resize(size(px(1024.), px(860.)));
+    win.run_until_parked();
+    let shown = view.read_with(win, |v, _| {
+        v.quotes
+            .last_frame
+            .borrow()
+            .scope_segments("parent-user-1")
+            .iter()
+            .map(|segment| segment.display_text.clone())
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    assert!(shown.contains("Our meeting is late"), "{shown}");
+    assert!(shown.contains("When?"), "{shown}");
+    assert!(!shown.contains("text before"), "{shown}");
+}
+
+#[gpui::test]
+fn a_quote_from_the_parent_beside_side_names_the_parent_thread_and_its_message(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::ForkMessage;
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let parent = json!({"thread":"t-9a","title":"Plan","cwd":"/work","working":false,
+        "instance":"work","model":"example","effort":"high",
+        "turns":[{"turn":1,"message":"Check dates","answer":"Our meeting is on Monday.","state":"done",
+            "steered":[{"text":"Only weekdays","at":0,"order":2}]}]});
+    model.update(cx, |m, _| {
+        let rows = json!([
+            {"thread":"t-9a","title":"Plan","turns":1,"cwd":"/work","instance":"work","model":"example","effort":"high"},
+            {"thread":"t-9b","title":"Question","working":true,
+             "side":{"thread":"t-9a","turn":1,"independent":false,"context":"handoff"}}
+        ]);
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"threads","threads":rows})).unwrap());
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("t-9b".into())));
+        for frame in [
+            json!({"reply":"resumed","thread":"t-9b","cwd":"/work","working":true,
+                "side":{"thread":"t-9a","turn":1,"independent":false,"context":"handoff"},
+                "instance":"work","model":"example","effort":"high","mode":"read-only+never",
+                "turns":[{"turn":1,"message":"Which week?","answer":"May.","state":"working"}]}),
+            json!({"reply":"review-parent","thread":"t-9a","parent":parent}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&frame).unwrap());
+        }
+    });
+    let surface = model.clone();
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(surface, "Virtual-1".into(), 0., 1400., false, cx));
+    win.simulate_resize(size(px(1024.), px(860.)));
+    win.run_until_parked();
+    let scopes: Vec<String> = view.read_with(win, |v, _| {
+        let mut scopes: Vec<String> = v
+            .quotes
+            .last_frame
+            .borrow()
+            .segments
+            .iter()
+            .map(|s| s.scope.clone())
+            .filter(|scope| scope.starts_with("parent-"))
+            .collect();
+        scopes.dedup();
+        scopes
+    });
+    let mut seen = Vec::new();
+    for scope in scopes {
+        let segment = view.read_with(win, |v, _| {
+            v.quotes.last_frame.borrow().scope_segments(&scope)[0].clone()
+        });
+        win.update(|_, cx| {
+            view.update(cx, |v, _| {
+                let at = crate::drawer::selection::SelectionPoint {
+                    segment: segment.segment_ix,
+                    offset: 0,
+                };
+                v.quotes.selection = Some(crate::drawer::selection::ThreadSelection {
+                    scope: scope.clone(),
+                    anchor: at,
+                    head: crate::drawer::selection::SelectionPoint {
+                        offset: segment.display_text.len(),
+                        ..at
+                    },
+                    granularity: Default::default(),
+                    anchor_word: 0..0,
+                    anchor_snippet: None,
+                    tail_snippet: None,
+                });
+            });
+        });
+        let quote = view.read_with(win, |v, cx| v.selection_quote(v.model.read(cx).agent.state()).unwrap());
+        let place = quote.place.unwrap_or_else(|| panic!("no place for {scope}"));
+        assert_eq!(place.thread, "t-9a", "{scope}");
+        seen.push((quote.extracted.plain, place.point.map(|point| point.message)));
+        assert_eq!(place.point.map(|point| point.turn), Some(1), "{scope}");
+    }
+    for expected in [
+        ("Check dates".to_string(), Some(ForkMessage::Message)),
+        ("Only weekdays".to_string(), Some(ForkMessage::Steer(0))),
+        ("Our meeting is on Monday.".to_string(), Some(ForkMessage::Reply)),
+    ] {
+        assert!(seen.contains(&expected), "{seen:?}");
+    }
 }

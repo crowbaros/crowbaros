@@ -190,7 +190,7 @@ impl GlobalQuotePopover {
             }
             CardEvent::Attach => self.toggle_snapshot(window, cx),
             CardEvent::RemovePicture(id) => self.remove_image(id, window, cx),
-            CardEvent::Remove => {}
+            CardEvent::Remove | CardEvent::OpenSource => {}
         }
     }
 
@@ -210,6 +210,7 @@ impl GlobalQuotePopover {
         } else {
             Excerpt {
                 text: quote_card::quote_preview(&self.text, Some(&self.source), 220),
+                ..Excerpt::default()
             }
         };
         let has_images = !self.images.is_empty();
@@ -727,6 +728,7 @@ pub(crate) fn enrich_quote_source(
         timestamp_end_ms: metadata.timestamp_end_ms,
         region: metadata.region,
         from_clipboard: false,
+        thread: None,
     };
     (source, output)
 }

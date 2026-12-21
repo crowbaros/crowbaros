@@ -1005,6 +1005,15 @@ historical behavior evidence, not a current Fedora workflow.
   can only open a thread already in your list. A missing, archived or deleted
   thread shows **Unavailable** in muted text. Following a link gives the Agent
   no access to another thread.
+- A quote from a thread tells the Agent where it came from: the thread,
+  the message and up to 32 characters of that message on each side of
+  the selection. The quote shows that text dimmed around the marked
+  words while you write its comment, in its row and card while it is
+  staged, and after you send it, so you see everything the Agent gets.
+  The parent beside a Side shows sent quotes the same way. A staged or sent quote
+  names its message and opens it, and shows **Unavailable** once the
+  thread is archived, deleted or missing. **Ask in Side** and **Add to
+  conversation** carry the same place.
 - An answer shows Markdown paragraphs, headings, lists, quotes, strong and
   emphasised words, links, inline code, fenced code in the mono face and
   tables as rows of cells. The drawer keeps line breaks in paragraphs,

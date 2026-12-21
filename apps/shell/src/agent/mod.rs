@@ -4,6 +4,7 @@
 //! commands of the Agent's surface.
 
 pub(crate) mod controller;
+pub(crate) mod quote_place;
 pub(crate) mod slash;
 pub(crate) mod state;
 pub(crate) mod transport;

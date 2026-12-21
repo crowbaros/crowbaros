@@ -3,7 +3,8 @@ use std::borrow::Cow;
 
 use super::super::selection::{BlockKind, DisplaySpan, Link, SelectableSegmentSpec, SelectionRenderCtx};
 use super::*;
-use crowbar_protocol::lever::{ForkMessage, ForkPoint, LinkTarget, ThreadState, ThreadSummary};
+use crate::agent::quote_place::{QuotePlace, message_name};
+use crowbar_protocol::lever::{LinkTarget, ThreadState, ThreadSummary};
 
 pub(super) fn bubble_fill(p: Palette) -> u32 {
     if p.is_dark() {
@@ -72,7 +73,12 @@ pub(crate) fn quote_pictures(
 /// person's own message. After the last quote the comment is the first
 /// paragraph and the message whatever follows it.
 pub(crate) fn bubble_quotes(blocks: Vec<BubbleBlock>) -> Vec<(Option<usize>, BubbleBlock)> {
-    let begins = |block: &BubbleBlock| matches!(block, BubbleBlock::Source { .. } | BubbleBlock::Quote(_));
+    let begins = |block: &BubbleBlock| {
+        matches!(
+            block,
+            BubbleBlock::Source { .. } | BubbleBlock::Thread(_) | BubbleBlock::Quote(_)
+        )
+    };
     let last = blocks.iter().rposition(begins);
     let mut out: Vec<(Option<usize>, BubbleBlock)> = Vec::with_capacity(blocks.len() + 1);
     let mut quote = None;
@@ -80,7 +86,7 @@ pub(crate) fn bubble_quotes(blocks: Vec<BubbleBlock>) -> Vec<(Option<usize>, Bub
     let mut sourced = false;
     for (at, block) in blocks.into_iter().enumerate() {
         match block {
-            BubbleBlock::Source { .. } => {
+            BubbleBlock::Source { .. } | BubbleBlock::Thread(_) => {
                 quote = Some(quote.map_or(0, |n| n + 1));
                 open = true;
                 sourced = true;
@@ -131,6 +137,8 @@ pub(crate) enum BubbleBlock {
         label: String,
         details: Vec<(String, String)>,
     },
+    /// Where in a thread a quote came from.
+    Thread(Box<QuotePlace>),
 }
 
 /// The names Lever's message gives the parts of a quote's place, in the
@@ -182,6 +190,18 @@ pub(crate) fn quote_source_line(line: &str) -> Option<(String, Vec<(String, Stri
     Some((label, details))
 }
 
+fn fence_ticks(line: &str) -> Option<usize> {
+    let ticks = line.bytes().take_while(|b| *b == b'`').count();
+    (ticks >= 3 && !line[ticks..].contains('`')).then_some(ticks)
+}
+
+fn thread_header(lines: &[&str], at: usize) -> Option<QuotePlace> {
+    let quoted = lines
+        .get(at + 1)
+        .is_some_and(|next| *next == ">" || next.starts_with("> ") || fence_ticks(next).is_some());
+    quoted.then(|| QuotePlace::parse_header(lines[at])).flatten()
+}
+
 /// Splits a person's message into plain text, `>` blockquotes, and fenced code
 /// blocks so quoted excerpts render cleanly inside message bubbles while plain
 /// messages stay unchanged.
@@ -210,14 +230,17 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
         text_buf.clear();
     };
 
-    let has_structured = lines
-        .iter()
-        .any(|l| l.starts_with("```") || *l == ">" || l.starts_with("> ") || quote_source_line(l).is_some());
+    let has_structured = lines.iter().enumerate().any(|(at, l)| {
+        fence_ticks(l).is_some()
+            || *l == ">"
+            || l.starts_with("> ")
+            || quote_source_line(l).is_some()
+            || thread_header(&lines, at).is_some()
+    });
 
     while i < lines.len() {
         let line = lines[i];
-        let ticks = line.bytes().take_while(|b| *b == b'`').count();
-        if ticks >= 3 && !line[ticks..].contains('`') {
+        if let Some(ticks) = fence_ticks(line) {
             flush_text(&mut text_buf, &mut blocks, has_structured);
             let lang = line[ticks..].trim();
             let language = (!lang.is_empty()).then(|| lang.to_string());
@@ -255,6 +278,12 @@ pub(crate) fn parse_bubble_blocks(text: &str) -> Vec<BubbleBlock> {
                 }
             }
             blocks.push(BubbleBlock::Quote(quote_lines.join("\n")));
+            continue;
+        }
+        if let Some(place) = thread_header(&lines, i) {
+            flush_text(&mut text_buf, &mut blocks, has_structured);
+            blocks.push(BubbleBlock::Thread(Box::new(place)));
+            i += 1;
             continue;
         }
         if let Some((label, details)) = quote_source_line(line) {
@@ -335,6 +364,13 @@ pub(super) fn inline_code_colors(p: Palette, ink: u32) -> (u32, u32) {
 }
 
 fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> AnyElement {
+    styled_segment(spec, sel).map_or_else(|| div().into_any_element(), |(segment, _)| sel.selectable(segment))
+}
+
+fn styled_segment(
+    spec: StyledLineSpec<'_>,
+    sel: &SelectionRenderCtx<'_>,
+) -> Option<(SelectableSegmentSpec, Vec<TextRun>)> {
     let StyledLineSpec {
         scope,
         line,
@@ -345,7 +381,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         join_markdown,
     } = spec;
     if line.text.is_empty() {
-        return div().into_any_element();
+        return None;
     }
     let plain = |weight: FontWeight| {
         let mut face = literal_font(p.interface);
@@ -417,14 +453,7 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
             let row = target.thread_id().and_then(|id| sel.linked_thread(id));
             let point = target.point();
             let base_title = row.map(|t| t.title.trim()).filter(|s| !s.is_empty()).unwrap_or(chunk);
-            let title: Cow<'_, str> = match (row, point) {
-                (Some(_), Some(ForkPoint { turn, message })) => Cow::Owned(match message {
-                    ForkMessage::Message => format!("{base_title} · turn {turn}"),
-                    ForkMessage::Steer(index) => format!("{base_title} · turn {turn}, follow-up {}", index + 1),
-                    ForkMessage::Reply => format!("{base_title} · reply {turn}"),
-                }),
-                _ => Cow::Borrowed(base_title),
-            };
+            let title = message_name(base_title, row.and(point));
             let (status, dot) = row.map_or(("Unavailable", p.muted), |t| thread_status(t, p));
             let active = row.filter(|row| sel.can_follow(row, point.is_some()));
             let ink = if active.is_some() {
@@ -503,17 +532,21 @@ fn styled_selectable(spec: StyledLineSpec<'_>, sel: &SelectionRenderCtx<'_>) -> 
         display.push_str(chunk);
         runs.push(run(chunk.len(), None));
     }
-    let text = StyledText::new(display.clone()).with_runs(runs);
-    sel.selectable(SelectableSegmentSpec {
-        scope: scope.to_string(),
-        text,
-        display_text: display,
-        spans: display_spans,
-        block_kind,
-        join_plain,
-        join_markdown,
-        links,
-    })
+    let text = StyledText::new(display.clone()).with_runs(runs.clone());
+    Some((
+        SelectableSegmentSpec {
+            scope: scope.to_string(),
+            text,
+            display_text: display,
+            spans: display_spans,
+            labels: Vec::new(),
+            block_kind,
+            join_plain,
+            join_markdown,
+            links,
+        },
+        runs,
+    ))
 }
 
 fn push_plain_with_thread_links(
@@ -728,6 +761,187 @@ fn quote_source(
         .children(pictures)
 }
 
+fn thread_source(
+    scope: &str,
+    place: &QuotePlace,
+    join: Cow<'static, str>,
+    p: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> AnyElement {
+    let name = place.name().to_string();
+    let line = markdown::Line {
+        spans: place
+            .link()
+            .map(|link| markdown::Span {
+                range: 0..name.len(),
+                look: markdown::Look {
+                    link: Some(link),
+                    ..markdown::Look::default()
+                },
+            })
+            .into_iter()
+            .collect(),
+        text: name,
+    };
+    let source = styled_segment(
+        StyledLineSpec {
+            scope,
+            line: &line,
+            palette: p,
+            weight: FontWeight::MEDIUM,
+            block_kind: BlockKind::Plain,
+            join_plain: join.clone(),
+            join_markdown: join,
+        },
+        sel,
+    )
+    .map(|(mut segment, _)| {
+        segment.labels = std::iter::once(0..segment.display_text.len()).collect();
+        sel.selectable(segment)
+    });
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(6.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
+        .child(div().flex_none().pt(px(2.)).child(icon("quote", p.muted, 13.)))
+        .child(div().flex_1().min_w_0().children(source))
+        .into_any_element()
+}
+
+fn thread_excerpt(
+    scope: &str,
+    place: &QuotePlace,
+    quoted: &str,
+    join: Cow<'static, str>,
+    p: Palette,
+    sel: &SelectionRenderCtx<'_>,
+) -> AnyElement {
+    let words = markdown::line(quoted);
+    let before = place.shown_before();
+    let after = place.shown_after();
+    let line = markdown::Line {
+        text: format!("{before}{}{after}", words.text),
+        spans: words
+            .spans
+            .into_iter()
+            .map(|span| markdown::Span {
+                range: span.range.start + before.len()..span.range.end + before.len(),
+                look: span.look,
+            })
+            .collect(),
+    };
+    let excerpt = styled_segment(
+        StyledLineSpec {
+            scope,
+            line: &line,
+            palette: p,
+            weight: FontWeight::NORMAL,
+            block_kind: BlockKind::Quote,
+            join_plain: join.clone(),
+            join_markdown: join,
+        },
+        sel,
+    )
+    .map(|(mut segment, runs)| {
+        let words = before.len()..segment.display_text.len() - after.len();
+        segment.labels = vec![0..words.start, words.end..segment.display_text.len()];
+        segment.text =
+            StyledText::new(segment.display_text.clone()).with_runs(crate::quote_card::around_runs(runs, words, p));
+        sel.selectable(segment)
+    });
+    div()
+        .w_full()
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.px(18.))
+        .children(excerpt)
+        .into_any_element()
+}
+
+fn thread_code(place: &QuotePlace, code: CodeBlock<'_>, p: Palette, sel: &SelectionRenderCtx<'_>) -> AnyElement {
+    let around = |text: String| {
+        (!text.trim().is_empty()).then(|| {
+            div()
+                .w_full()
+                .text_size(p.interface.px(style::SMALL))
+                .line_height(p.interface.px(18.))
+                .text_color(rgb(p.muted))
+                .child(text)
+        })
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .children(around(place.shown_before()))
+        .child(code_card(code, p, sel))
+        .children(around(place.shown_after()))
+        .into_any_element()
+}
+
+struct CodeBlock<'a> {
+    scope: &'a str,
+    block_id: String,
+    language: Option<String>,
+    text: &'a str,
+    join: &'static str,
+    fill: u32,
+}
+
+fn code_card(code: CodeBlock<'_>, p: Palette, sel: &SelectionRenderCtx<'_>) -> Div {
+    let CodeBlock {
+        scope,
+        block_id,
+        language,
+        text,
+        join,
+        fill,
+    } = code;
+    let (styled_code, full) = colored_code_styled_text(language.as_deref(), text, p);
+    let lang_label = code::language_label(language.as_deref());
+    let code_el = sel.selectable(SelectableSegmentSpec {
+        scope: scope.to_string(),
+        text: styled_code,
+        display_text: full,
+        spans: Vec::new(),
+        labels: Vec::new(),
+        block_kind: BlockKind::CodeLine { block_id, language },
+        join_plain: Cow::Borrowed(join),
+        join_markdown: Cow::Borrowed(join),
+        links: Vec::new(),
+    });
+    div()
+        .w_full()
+        .rounded(px(style::RADIUS_S))
+        .bg(rgb(fill))
+        .px(px(10.))
+        .py(px(7.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .when_some(lang_label, |card, lang| {
+            card.child(
+                div()
+                    .font(literal_font(p.mono))
+                    .text_size(p.mono.px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(lang),
+            )
+        })
+        .child(
+            div()
+                .w_full()
+                .font(literal_font(p.mono))
+                .text_size(p.mono.px(style::SMALL))
+                .line_height(p.mono.px(18.))
+                .text_color(rgb(p.text))
+                .child(code_el),
+        )
+}
+
 pub(super) fn message_bubble(
     scope: &str,
     text: String,
@@ -784,6 +998,7 @@ pub(super) fn message_bubble_with(
     let mut said_words = false;
     let mut unit: Option<(usize, Div, Vec<AnyElement>)> = None;
     let mut from_outside = None;
+    let mut from_thread: Option<(usize, Box<QuotePlace>)> = None;
     let whole = |quoted: Div, comment: Vec<AnyElement>| {
         div()
             .w_full()
@@ -805,8 +1020,35 @@ pub(super) fn message_bubble_with(
         if matches!(block, BubbleBlock::Source { .. }) {
             from_outside = quote;
         }
+        if let (BubbleBlock::Thread(place), Some(of)) = (&block, quote) {
+            from_thread = Some((of, place.clone()));
+        }
         let as_written = quote.is_some() && from_outside == quote;
+        let around = from_thread
+            .as_ref()
+            .filter(|(of, _)| quote == Some(*of))
+            .map(|(_, place)| place.as_ref());
         let piece: AnyElement = match block {
+            BubbleBlock::Thread(place) => thread_source(scope, &place, Cow::Borrowed(block_join), within, sel),
+            BubbleBlock::Quote(quoted) if let Some(place) = around => {
+                thread_excerpt(scope, place, &quoted, Cow::Borrowed(block_join), within, sel)
+            }
+            BubbleBlock::Code {
+                language,
+                text: code_text,
+            } if let Some(place) = around => thread_code(
+                place,
+                CodeBlock {
+                    scope,
+                    block_id: format!("{scope}-code-{block_ix}"),
+                    language,
+                    text: &code_text,
+                    join: block_join,
+                    fill: style::mix(bubble_fill(p), p.canvas, 0.55),
+                },
+                within,
+                sel,
+            ),
             BubbleBlock::Source { label, details } => quote_source(
                 format!("{scope}-source-{block_ix}"),
                 label,
@@ -885,52 +1127,19 @@ pub(super) fn message_bubble_with(
             BubbleBlock::Code {
                 language,
                 text: code_text,
-            } => {
-                let (styled_code, full) = colored_code_styled_text(language.as_deref(), &code_text, within);
-                let block_id = format!("{scope}-code-{block_ix}");
-                let code_el = sel.selectable(SelectableSegmentSpec {
-                    scope: scope.to_string(),
-                    text: styled_code,
-                    display_text: full,
-                    spans: Vec::new(),
-                    block_kind: BlockKind::CodeLine {
-                        block_id,
-                        language: language.clone(),
-                    },
-                    join_plain: Cow::Borrowed(block_join),
-                    join_markdown: Cow::Borrowed(block_join),
-                    links: Vec::new(),
-                });
-                let lang_label = code::language_label(language.as_deref());
-                div()
-                    .w_full()
-                    .rounded(px(style::RADIUS_S))
-                    .bg(rgb(style::mix(bubble_fill(p), p.canvas, 0.55)))
-                    .px(px(10.))
-                    .py(px(7.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .when_some(lang_label, |card, lang| {
-                        card.child(
-                            div()
-                                .font(literal_font(p.mono))
-                                .text_size(p.mono.px(style::META))
-                                .text_color(rgb(p.muted))
-                                .child(lang),
-                        )
-                    })
-                    .child(
-                        div()
-                            .w_full()
-                            .font(literal_font(p.mono))
-                            .text_size(p.mono.px(style::SMALL))
-                            .line_height(p.mono.px(18.))
-                            .text_color(rgb(p.text))
-                            .child(code_el),
-                    )
-                    .into_any_element()
-            }
+            } => code_card(
+                CodeBlock {
+                    scope,
+                    block_id: format!("{scope}-code-{block_ix}"),
+                    language,
+                    text: &code_text,
+                    join: block_join,
+                    fill: style::mix(bubble_fill(p), p.canvas, 0.55),
+                },
+                within,
+                sel,
+            )
+            .into_any_element(),
         };
         match quote {
             Some(of) => {
@@ -1056,6 +1265,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
         text: styled_code,
         display_text: full,
         spans: Vec::new(),
+        labels: Vec::new(),
         block_kind: BlockKind::CodeLine {
             block_id: id.clone(),
             language: language.map(str::to_string),
@@ -1373,8 +1583,7 @@ impl AgentSurface {
         p: crate::theme::Palette,
         cx: &Context<Self>,
     ) -> SelectionRenderCtx<'a> {
-        let mut highlight: Hsla = rgb(p.focus).into();
-        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
+        let highlight = crate::tokens::selection_fill(p);
         SelectionRenderCtx::new(
             cx.entity().downgrade(),
             self.quote_selection(),
