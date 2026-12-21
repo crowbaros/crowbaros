@@ -156,6 +156,55 @@ fn a_folder_refresh_keeps_the_chosen_app_and_path_in_view(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn opening_a_project_under_a_parked_pointer_only_highlights_the_keyboard_target(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_resize(size(px(427.), px(920.)));
+    win.simulate_keystrokes("ctrl-p down down down enter");
+    let target = control_bounds(&view, win, "project-new-thread:one").unwrap().center();
+    let fill = view.read_with(win, |v, cx| {
+        gpui::rgb(style::popover_row_focus(v.model.read(cx).palette())).into()
+    });
+    let highlighted = |win: &mut VisualTestContext| {
+        win.update(|w, _| {
+            w.painted_quads().into_iter().any(|quad| {
+                quad.bounds.contains(&target.scale(w.scale_factor())) && quad.background.as_solid() == Some(fill)
+            })
+        })
+    };
+    win.simulate_keystrokes("escape");
+    win.simulate_mouse_move(target, None, Default::default());
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.action(crate::agent::ThreadAction::InspectProject("one".into()), w, cx);
+        });
+    });
+    win.run_until_parked();
+    win.simulate_mouse_move(target, None, Default::default());
+    show_tip(win);
+    assert!(
+        control_bounds(&view, win, "project-new-thread:one")
+            .unwrap()
+            .contains(&target)
+    );
+    focus_outline(&view, win, "project-source:add-folder");
+    assert!(!highlighted(win));
+    let tip = "Tip: New thread in Books, /work/Books";
+    assert!(win.debug_bounds(tip).is_none());
+    let moved = target + gpui::point(px(4.), px(0.));
+    win.simulate_mouse_move(moved, None, Default::default());
+    show_tip(win);
+    assert!(highlighted(win));
+    assert!(win.debug_bounds(tip).is_some());
+    win.simulate_keystrokes("up");
+    focus_outline(&view, win, "project-terminal:one:1");
+    assert!(!highlighted(win));
+    win.simulate_mouse_move(moved, None, Default::default());
+    show_tip(win);
+    assert!(!highlighted(win));
+    assert!(win.debug_bounds(tip).is_none());
+}
+
+#[gpui::test]
 fn receiving_a_folder_list_during_a_click_does_not_open_the_replacement(cx: &mut TestAppContext) {
     let (view, win) = project_menu(cx);
     win.simulate_keystrokes("ctrl-p enter");

@@ -115,6 +115,7 @@ impl ProjectCursor {
     }
 
     pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], up: bool) {
+        self.pointer_moved = false;
         let index = stepped_row(self.highlighted(items), items.len(), up);
         self.show(items, index);
     }
@@ -569,6 +570,32 @@ impl AgentSurface {
         tail
     }
 
+    fn wait_for_project_pointer(&self, cx: &Context<Self>) -> Canvas<()> {
+        let surface = cx.weak_entity();
+        let rows = self.project_row.scroll.clone();
+        canvas(
+            |_, _, _| {},
+            move |_, (), window, _| {
+                let parked = window.mouse_position();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if event.position != parked {
+                        let _ = surface.update(cx, |this, cx| {
+                            this.project_row.pointer_moved = true;
+                            cx.notify();
+                        });
+                    } else if event.pressed_button.is_none() && rows.bounds().contains(&parked) {
+                        cx.stop_propagation();
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
+    }
+
     pub(in crate::drawer::render) fn project_popup(
         &mut self,
         controller: &AgentRenderSnapshot,
@@ -753,6 +780,7 @@ impl AgentSurface {
                     );
                 }
                 let on = self.project_row.highlighted(&items);
+                let pointer_moved = self.project_row.pointer_moved;
                 let enabled = !busy && (state.connected() || proj.picking_destination());
                 let mut rows = div()
                     .id("project-options")
@@ -819,7 +847,7 @@ impl AgentSurface {
                                     .border_color(rgb(p.focus))
                             })
                             .when(!enabled, |r| r.opacity(0.5))
-                            .when(enabled, |r| {
+                            .when(enabled && pointer_moved, |r| {
                                 r.hover(move |s| s.bg(rgb(style::popover_row_focus(p))))
                             })
                             .child(div().flex_none().child(icon(item.glyph, p.text, 18.)))
@@ -881,7 +909,9 @@ impl AgentSurface {
                             }),
                     );
                 }
-                card = card.child(rows);
+                card = card
+                    .child(rows)
+                    .when(!pointer_moved, |card| card.child(self.wait_for_project_pointer(cx)));
             }
             ProjectStep::Clone => {
                 if let ProjectPanel::Clone(stage) = &proj.panel {
