@@ -16,13 +16,13 @@ use std::{
     sync::Arc,
 };
 
-fn query(win: &mut VisualTestContext, text: &str) {
+pub(super) fn query(win: &mut VisualTestContext, text: &str) {
     win.simulate_keystrokes("ctrl-a");
     win.simulate_input(text);
     win.run_until_parked();
 }
 
-fn devices(on: bool) -> QuickStatus {
+pub(super) fn devices(on: bool) -> QuickStatus {
     let mut status = QuickStatus::default();
     status.wifi.available = true;
     status.wifi.powered = on;

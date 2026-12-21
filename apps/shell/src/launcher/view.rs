@@ -13,6 +13,7 @@ use crate::{
     theme::Palette,
     ui::{Close, DOCK_HEIGHT, LayerArea, Next, Previous, hint},
 };
+use crowbar_theme::typography::TextSize;
 use crowbar_ui::Icon;
 use crowbar_ui::{
     TextInput,
@@ -29,26 +30,30 @@ pub(super) struct Layout {
     row: f32,
     compact: bool,
     heading: f32,
+    text: TextSize,
     pub(super) rows: usize,
 }
 
 impl Layout {
-    pub(super) fn fit(size: Size<Pixels>, sections: usize) -> Self {
-        let area = LayerArea::new(size);
-        let compact = area.height < 224. || area.width < 360.;
+    pub(super) fn fit(size: Size<Pixels>, sections: usize, text: TextSize) -> Self {
+        let area = LayerArea::new(size).below_bar(text);
+        let grow = |designed| text.grow(designed);
+        let compact = area.height < grow(224.) || area.width < grow(360.);
         let (header, footer, row, margin, room) = if compact {
-            (34., 26., 30., 8., 4.)
+            (grow(34.), grow(26.), grow(30.), 8., 4.)
         } else {
-            (52., 38., ROW_HEIGHT, 12., 16.)
+            (grow(52.), grow(38.), grow(ROW_HEIGHT), 12., 16.)
         };
-        let width = area.width_inside(margin, 600.);
+        let width = area.width_inside(margin, grow(600.));
         let stride = row + ROW_GAP;
-        let heading =
-            if sections > 0 && area.usable_height() >= header + footer + room + stride * 2. + 20. * sections as f32 {
-                20.
-            } else {
-                0.
-            };
+        let heading = grow(20.);
+        let heading = if sections > 0
+            && area.usable_height() >= header + footer + room + stride * 2. + heading * sections as f32
+        {
+            heading
+        } else {
+            0.
+        };
         let fixed = header + footer + heading * sections as f32;
         let rows = area.rows(fixed + room, stride, PAGE_SIZE);
         let panel_height = fixed + rows as f32 * stride;
@@ -66,8 +71,13 @@ impl Layout {
             row,
             compact,
             heading,
+            text,
             rows,
         }
+    }
+
+    fn holds(self, designed: f32) -> bool {
+        self.width >= self.text.grow(designed)
     }
 
     pub(super) fn stride(self) -> f32 {
@@ -75,9 +85,9 @@ impl Layout {
     }
 
     pub(super) fn placeholder(self) -> &'static str {
-        if self.width < 286. {
+        if !self.holds(286.) {
             "Search…"
-        } else if self.width < 385. {
+        } else if !self.holds(385.) {
             "Search the launcher…"
         } else {
             "Search apps, commands and projects…"
@@ -85,7 +95,7 @@ impl Layout {
     }
 
     pub(super) fn answer_size(self, characters: usize) -> f32 {
-        if self.width < 252. && characters > 14 {
+        if !self.holds(252.) && characters > 14 {
             12.
         } else if self.compact {
             16.
@@ -95,7 +105,7 @@ impl Layout {
     }
 
     fn show_pin(self) -> bool {
-        self.width >= 262.
+        self.holds(262.)
     }
 
     fn row_start(self) -> f32 {
@@ -106,7 +116,7 @@ impl Layout {
         if self.compact || self.rows == 1 {
             self.row
         } else {
-            preferred
+            self.text.grow(preferred)
         }
     }
 
@@ -209,7 +219,7 @@ fn item_details(
                     div()
                         .debug_selector(|| "Application name".into())
                         .text_size(p.interface.px(13.5))
-                        .line_height(px(18.))
+                        .line_height(p.interface.px(18.))
                         .font_weight(p.interface.emphasis())
                         .text_ellipsis()
                         .child(title),
@@ -218,7 +228,7 @@ fn item_details(
                     d.child(
                         div()
                             .text_size(p.interface.px(12.))
-                            .line_height(px(16.))
+                            .line_height(p.interface.px(16.))
                             .text_color(rgb(p.muted))
                             .text_ellipsis()
                             .child(subtitle),
@@ -288,7 +298,7 @@ impl Launcher {
                         .text_ellipsis()
                         .text_size(p.interface.px(13.5))
                         .font_weight(p.interface.emphasis())
-                        .child(if menu.is_scale() && layout.width < 286. {
+                        .child(if menu.is_scale() && !layout.holds(286.) {
                             "Scale".to_owned()
                         } else {
                             menu.heading()
@@ -310,8 +320,8 @@ impl Launcher {
             .id(if clear { "launcher-clear" } else { "launcher-close" })
             .role(Role::Button)
             .aria_label(label)
-            .h(px(28.))
-            .w(px(if clear { 50. } else { 28. }))
+            .h(if clear { p.grow(28.) } else { px(28.) })
+            .w(if clear { p.grow(50.) } else { px(28.) })
             .flex_none()
             .rounded(px(7.))
             .flex()
@@ -355,7 +365,7 @@ impl Launcher {
                         .flex()
                         .items_center()
                         .gap(px(4.))
-                        .h(px(28.))
+                        .h(p.grow(28.))
                         .px(px(4.))
                         .rounded(px(6.))
                         .flex_none()
@@ -371,7 +381,13 @@ impl Launcher {
                         })),
                 )
             })
-            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .line_height(p.interface.px(22.))
+                    .child(self.input.clone()),
+            )
             .child(hint(button, label.into(), p))
     }
 
@@ -465,7 +481,7 @@ impl Launcher {
                 },
             )
             .when(
-                (selected && pinned && self.layout.show_pin()) || self.layout.width >= 420.,
+                (selected && pinned && self.layout.show_pin()) || self.layout.holds(420.),
                 |d| {
                     d.child(
                         div()
@@ -473,7 +489,7 @@ impl Launcher {
                             .px(px(8.))
                             .rounded(px(10.))
                             .bg(rgb(p.surface))
-                            .line_height(px(20.))
+                            .line_height(p.interface.px(20.))
                             .text_size(p.interface.px(11.5))
                             .text_color(rgb(p.muted))
                             .child(if pinned { "In Dock" } else { item.kind.label() }),
@@ -621,7 +637,7 @@ impl Launcher {
                         .text_ellipsis()
                         .child(label),
                 )
-                .when(matches!(action, Action::New) && layout.width >= 340., |d| {
+                .when(matches!(action, Action::New) && layout.holds(340.), |d| {
                     d.child(keycap("Shift+Enter", p.ui))
                 })
                 .when(enabled, |d| {
@@ -673,7 +689,7 @@ impl Launcher {
                         d.font(p.mono.font())
                             .text_size(p.mono.px(self.layout.answer_size(text.len())))
                     })
-                    .when(wrap, |d| d.line_height(px(16.)).line_clamp(3))
+                    .when(wrap, |d| d.line_height(p.interface.px(16.)).line_clamp(3))
                     .when(!wrap, gpui::Styled::text_ellipsis)
                     .child(text),
             )
@@ -688,7 +704,8 @@ impl Launcher {
             })
     }
 
-    fn footer(&self, width: f32, math: Option<bool>, p: Palette, cx: &App) -> Div {
+    fn footer(&self, math: Option<bool>, p: Palette, cx: &App) -> Div {
+        let layout = self.layout;
         let total = self.matches.len();
         let mut bar = div()
             .debug_selector(|| "Applications footer".into())
@@ -772,7 +789,7 @@ impl Launcher {
         if self.input.read(cx).is_composing() {
             return bar.child("Finish typing to choose");
         }
-        let show_ask = width >= 530. && !super::Query::parse(&self.query).text.is_empty();
+        let show_ask = layout.holds(530.) && !super::Query::parse(&self.query).text.is_empty();
         let ask_hint = |d: Div| {
             d.child(
                 shortcut("Ctrl+Enter", "Ask Agent", p.ui)
@@ -785,7 +802,7 @@ impl Launcher {
             let prompt = match math {
                 Some(true) => "Calculator",
                 Some(false) => "Edit the expression to try again",
-                None if width < 286. => "Try a shorter name",
+                None if !layout.holds(286.) => "Try a shorter name",
                 None => "Try a shorter name or clear your search",
             };
             return bar
@@ -794,7 +811,7 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if width < 420.
+        let count = if !layout.holds(420.)
             && let Some(super::ItemKind::Thread { status, .. }) = self.selected_item().map(|item| &item.kind)
         {
             status.label().to_owned()
@@ -837,11 +854,11 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .when(show_ask, ask_hint)
-                .when(total > 1 && width >= 355. && !show_ask, |d| {
+                .when(total > 1 && layout.holds(355.) && !show_ask, |d| {
                     d.child(shortcut("↑ ↓", "choose", p.ui))
                 })
                 .when(
-                    width >= 440.
+                    layout.holds(440.)
                         && !self
                             .selected_item()
                             .is_some_and(|item| matches!(item.kind, super::ItemKind::Themes)),
@@ -853,7 +870,7 @@ impl Launcher {
                         .role(Role::Status)
                         .aria_label(format!("Enter {label}")),
                 )
-                .when(width >= 355., |d| {
+                .when(layout.holds(355.), |d| {
                     let exit = if self.themes.parent.is_some() { "back" } else { "close" };
                     d.child(shortcut("Esc", exit, p.ui))
                 }),
@@ -872,8 +889,8 @@ impl Render for Launcher {
         } else {
             0
         };
-        let layout = Layout::fit(w.viewport_size(), sections);
         let p = self.model.read(cx).palette();
+        let layout = Layout::fit(w.viewport_size(), sections, p.text_size());
         self.input.update(cx, |input, cx| {
             input.set_palette(p.ui);
             if self.themes.parent.is_none() && layout.placeholder() != self.layout.placeholder() {
@@ -902,7 +919,7 @@ impl Render for Launcher {
             .then(|| crowbar_calc::launcher_result(&self.query))
             .flatten();
         let math = calculation.as_ref().map(Result::is_ok);
-        let wrap_error = math == Some(false) && layout.width < 340. && !self.input.read(cx).is_composing();
+        let wrap_error = math == Some(false) && !layout.holds(340.) && !self.input.read(cx).is_composing();
         let mut body = div()
             .id("launcher-body")
             .px(px(layout.inset()))
@@ -953,7 +970,7 @@ impl Render for Launcher {
                                     .pl(px(layout.row_start()))
                                     .text_color(rgb(p.muted))
                                     .text_size(p.interface.px(12.))
-                                    .line_height(px(18.))
+                                    .line_height(p.interface.px(18.))
                                     .font_weight(p.interface.emphasis())
                                     .child(label),
                             ),
@@ -990,7 +1007,7 @@ impl Render for Launcher {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.search(p, cx))
             .child(body)
-            .when(!wrap_error, |d| d.child(self.footer(layout.width, math, p, cx)));
+            .when(!wrap_error, |d| d.child(self.footer(math, p, cx)));
         div()
             .id("launcher-backdrop")
             .size_full()
