@@ -395,7 +395,7 @@ pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<W
 /// Agent's workspace then moves to the workspace that shows before
 /// [`focus_app_window`]. The token itself is not spent, so one that has
 /// expired still brings the window. A start with no token, or a thread's,
-/// only focuses the window.
+/// only focuses the window, as does one whose move is refused.
 pub fn show_running_app(
     port: &dyn WindowsPort,
     app_id: &str,
@@ -411,13 +411,13 @@ pub fn show_running_app(
             && window.workspace == AGENT_WORKSPACE
             && window.display.is_none()
         {
-            move_window(
+            let _ = move_window(
                 port,
                 &WindowsMoveArgs {
                     window: window.id.clone(),
                     workspace: listed.workspace,
                 },
-            )?;
+            );
         }
     }
     focus_app_window(port, app_id)

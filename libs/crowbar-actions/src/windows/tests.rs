@@ -252,6 +252,21 @@ fn a_launch_from_the_shell_brings_a_running_app_out_of_an_agents_workspace() {
 }
 
 #[test]
+fn a_running_app_that_cannot_be_moved_is_still_focused() {
+    let mut port = FakeWindows::answering(Answer::Done(()));
+    port.op = Err(ActionError::unavailable("no"));
+    let mut listed = sample_list();
+    listed.windows.truncate(1);
+    listed.windows[0].workspace = AGENT_WORKSPACE;
+    listed.windows[0].display = None;
+    port.list = Ok(Answer::Done(listed));
+    let var = |name: &str| (name == "XDG_ACTIVATION_TOKEN").then(|| OsString::from("0123456789abcdef"));
+    assert!(show_running_app(&port, "foot", var).is_err());
+    let focus = WindowOp::FocusWindow { window: "0x2a".into() };
+    assert_eq!(port.seen.borrow().last(), Some(&focus));
+}
+
+#[test]
 fn a_close_says_whether_the_window_is_still_open_and_names_its_dialog() {
     let args = WindowsCloseArgs { window: "0x2a".into() };
     let mut port = FakeWindows::answering(Answer::Done(()));
