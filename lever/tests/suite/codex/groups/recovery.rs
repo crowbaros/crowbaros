@@ -889,6 +889,42 @@ fn archiving_an_interrupted_child_withdraws_its_choice_and_invalidates_the_old_b
 }
 
 #[test]
+fn restoring_an_archived_child_keeps_its_partial_answer_without_reopening_the_repeat_decision() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "wait", "wait"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("the partial answer", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["recovery"]["state"], "uncertain");
+    for archived in [true, false] {
+        let request = json!({"op":"archive","thread":child,"archived":archived});
+        let reply = call(&mut peer, request);
+        assert_eq!(reply["archived"], archived, "{reply}");
+    }
+    let restored = tasks(&mut peer, &parent);
+    assert_eq!(restored[0]["recovery"]["state"], "held");
+    for task in [&held[0], &restored[0]] {
+        let repeat = decision(&parent, task, json!({"kind":"send-again","task":receipt["task"]}));
+        assert_eq!(call(&mut peer, repeat)["code"], "refused");
+    }
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 1);
+    assert_eq!(record["turns"][0]["answer"], "waiting");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let finish = decision(&parent, &restored[0], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut peer, finish)["reply"], "ok");
+    let results = report(&mut drawer, &parent, 1);
+    assert_eq!(results[0]["partial"], "waiting");
+    assert_eq!(results[0]["prompt_may_have_been_sent"], true);
+}
+
+#[test]
 fn deleting_an_interrupted_child_publishes_only_the_current_choices_for_the_remaining_group() {
     let dir = TempDir::new();
     let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
