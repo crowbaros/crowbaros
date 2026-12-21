@@ -87,8 +87,10 @@ fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy
         json!({"op":"add-project-folder","project":project,"path":notes}),
     );
     assert_eq!(added["reply"], "project-saved", "{added}");
-    let args = request(json!({"project":"Book","request_id":"once","instance":"fixture",
-        "workspace":{"type":"copy","folder":notes,"exclude":["private"]},"message":"Check the notes"}));
+    let args = request(
+        json!({"project":"Book","request_id":"once","instance":"fixture","title":"Notes review",
+        "workspace":{"type":"copy","folder":notes,"exclude":["private"]},"message":"Check the notes"}),
+    );
     let receipt = call(&mut peer, args.clone());
     assert_eq!(receipt["reply"], "thread-launched", "{receipt}");
     assert_eq!(receipt["project_id"], project);
@@ -106,6 +108,7 @@ fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy
     assert!(!path.join(".env").exists());
     assert_eq!(fs::read_to_string(path.join("text")).unwrap(), "local edits");
     let record = finished(&mut peer, id);
+    assert_eq!(record["title"], "Notes review");
     assert_eq!(record["turns"][0]["message"], "Check the notes");
     assert!(record["turns"][0].get("changes").is_none(), "{record}");
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
@@ -134,6 +137,7 @@ fn ordinary_launch_uses_the_chosen_root_and_probes_opens_and_prompts_in_the_copy
     let mut peer = handshake(&restarted.person);
     let same = call(&mut peer, args.clone());
     assert_eq!(same["thread_id"], id, "{same}");
+    assert_eq!(same["title"], "Notes review");
     assert_eq!(same["state"], "done");
     assert_eq!(same["copy_path"], receipt["copy_path"]);
     let mut conflict = args.clone();
