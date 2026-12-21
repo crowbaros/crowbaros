@@ -79,6 +79,39 @@ fn assert_send_matches_launch(
 }
 
 #[test]
+fn checking_models_distinguishes_a_missing_project_from_another_folder_at_its_path() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    register(&mut svc, &mut log, &book);
+    let query = json!({"op":"models","cwd":book.0,"instance":"fake"});
+    let saved = dir.0.join("Original");
+    std::fs::rename(&book.0, &saved).unwrap();
+    for (replacement, expected) in [
+        (
+            false,
+            "The project folder is missing. Restore it or choose Recover folder.",
+        ),
+        (
+            true,
+            "The project folder was replaced or redirected. Choose Recover folder to review it.",
+        ),
+    ] {
+        if replacement {
+            std::fs::create_dir(&book.0).unwrap();
+        }
+        let reply = svc
+            .handle_request(2, true, false, &query, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
+        assert_eq!(reply["code"], "project-error", "{reply}");
+        assert_eq!(reply["message"], expected);
+        assert_eq!(book.0.exists(), replacement);
+        assert_eq!(handle.spawns(), 0);
+    }
+}
+
+#[test]
 fn a_first_launch_and_send_agree_on_effort_in_an_additional_project_folder() {
     for (preferred, explicit, expected) in [
         (None, None, Ok(None)),

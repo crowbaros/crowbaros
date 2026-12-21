@@ -78,10 +78,16 @@ fn resolve_location(path: &Path, reserved: &[Folder]) -> Result<(PathBuf, bool),
         for saved in reserved.iter().filter(|saved| destination.starts_with(&saved.path)) {
             overlaps = true;
             let original = Path::new(&saved.path);
-            if !original.canonicalize().is_ok_and(|real| real == original)
-                || Folder::inspect(original).as_ref() != Ok(saved)
-            {
-                return Err(changed());
+            let real = original.canonicalize().map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => ProjectError::Filesystem(
+                    "The project folder is missing. Restore it or choose Recover folder.".into(),
+                ),
+                _ => changed(),
+            })?;
+            if real != original || Folder::inspect(original).as_ref() != Ok(saved) {
+                return Err(ProjectError::Filesystem(
+                    "The project folder was replaced or redirected. Choose Recover folder to review it.".into(),
+                ));
             }
         }
         let mut current = PathBuf::new();
