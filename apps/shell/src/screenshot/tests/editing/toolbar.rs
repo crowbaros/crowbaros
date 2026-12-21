@@ -191,6 +191,9 @@ fn a_selected_arrow_can_change_style_without_moving_or_losing_its_history(cx: &m
     click(&mut win, "Double");
     view.read_with(cx, |v, _| assert!(std::sync::Arc::ptr_eq(&preview, &v.preview)));
     click(&mut win, "Color 6");
+    let recolored = view.read_with(cx, |v, _| v.preview.clone());
+    click(&mut win, "Color 6");
+    view.read_with(cx, |v, _| assert!(std::sync::Arc::ptr_eq(&recolored, &v.preview)));
     click(&mut win, "Increase size");
     let mut changed = original.clone();
     changed.shape = Shape::Arrow(Arrow::Double);

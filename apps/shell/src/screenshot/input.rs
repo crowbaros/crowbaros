@@ -498,6 +498,8 @@ impl Overlay {
             return;
         }
         self.error = None;
+        let unchanged_ink = matches!(action, Action::Color(color)
+            if editor.selected_ink_layer().is_none() || color == editor.current_color());
         match action {
             Action::Export(output) => {
                 let document = editor.document.clone();
@@ -547,7 +549,7 @@ impl Overlay {
         if matches!(
             action,
             Action::Zoom(_) | Action::Fit | Action::Choose(_) | Action::InsertBand
-        ) || (matches!(action, Action::Color(_)) && editor.selected_ink_layer().is_none())
+        ) || unchanged_ink
             || (editor.selected.is_none() && (styling || matches!(action, Action::WheelSize(_) | Action::Nudge(..))))
         {
             cx.notify();
