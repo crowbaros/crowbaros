@@ -1871,12 +1871,8 @@ fn reviews(name: &str) -> Scene {
         row.parent = Some(Box::new(parent.clone()));
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
-        row.turns = if row.working || row.waiting {
-            if recovery.is_some() { 2 } else { 1 }
-        } else {
-            1
-        };
         row.working |= row.waiting;
+        row.turns = if row.working && recovery.is_some() { 2 } else { 1 };
         row.started = now - assigned_ago;
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
@@ -1905,7 +1901,8 @@ fn reviews(name: &str) -> Scene {
             activity: match recovery {
                 Some(RecoveryState::Uncertain) => Some("Running the restart tests".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
-                _ if row.working => Some("cargo test --test restart".into()),
+                Some(_) if row.working => Some("cargo test --test restart".into()),
+                _ if row.working => Some("Reading worker/retry.rs".into()),
                 _ => None,
             },
             excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),

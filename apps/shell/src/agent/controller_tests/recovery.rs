@@ -48,6 +48,10 @@ fn repeating_a_prompt_needs_a_matching_confirmation_and_preserves_the_parent_dra
     assert!(act(&mut ctrl, confirm.clone()).is_empty());
     assert!(!act(&mut ctrl, ask.clone()).contains(&send));
     assert!(ctrl.confirming_repeat());
+    for other in [RecoveryAction::ResumeRemaining {}, RecoveryAction::ReturnResults {}] {
+        assert!(act(&mut ctrl, ThreadAction::RecoverTasks(request(other))).is_empty());
+        assert!(ctrl.confirming_repeat());
+    }
     ctrl.handle_intent(AgentIntent::Dismiss);
     assert!(!ctrl.confirming_repeat());
     assert!(act(&mut ctrl, confirm.clone()).is_empty());

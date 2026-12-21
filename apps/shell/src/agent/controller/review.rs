@@ -111,7 +111,12 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn can_recover(&self, state: &AgentState, request: &RecoverTasks) -> bool {
-        if !state.connected() || state.is_busy() || state.list_view() || self.recovering.is_some() {
+        if !state.connected()
+            || state.is_busy()
+            || state.list_view()
+            || self.recovering.is_some()
+            || self.repeat.as_ref().is_some_and(|pending| pending != request)
+        {
             return false;
         }
         let beside = self.parent(state);

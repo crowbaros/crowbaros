@@ -587,10 +587,10 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.));
         if tasks.iter().any(|t| t.recovery.is_some()) {
             return self.recovery_group(controller, tasks, p, now, cx);
         }
+        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.));
         for task in tasks {
             col = col.child(self.inline_task_row(controller, task, p, now, cx));
         }
@@ -679,10 +679,16 @@ impl AgentSurface {
         for task in tasks {
             column = column.child(self.inline_task_row(controller, task, p, now, cx));
             let Some(recovery) = task.recovery else { continue };
-            let action = match recovery.state {
-                RecoveryState::Unsent => RecoveryAction::Resume { task: task.id.clone() },
-                RecoveryState::Uncertain => RecoveryAction::SendAgain { task: task.id.clone() },
-                _ => continue,
+            if recovery.state == RecoveryState::Held && task.state == TaskState::Interrupted && task.child.is_some() {
+                let reason = if task.independent {
+                    "This child is independent."
+                } else {
+                    "This assignment can’t resume. Open the child to check its work."
+                };
+                column = column.child(div().pl(px(27.)).pr(px(5.)).child(reason));
+            }
+            let Some(action) = RecoveryAction::for_task(task) else {
+                continue;
             };
             let Some(request) = action.request(thread, tasks) else {
                 continue;
@@ -896,6 +902,13 @@ impl AgentSurface {
             label.push_str(" · May be stale");
         }
 
+        let (inline, progress) = if task.recovery.is_some()
+            && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
+        {
+            (None, preview)
+        } else {
+            (preview, None)
+        };
         let body = div()
             .w_full()
             .flex()
@@ -958,7 +971,7 @@ impl AgentSurface {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(rgb(p.muted))
-                    .children(preview),
+                    .children(inline),
             )
             .when(has_draft, |row| {
                 row.child(
@@ -988,6 +1001,18 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
+        let body = if let Some(progress) = progress {
+            div().w_full().min_w_0().flex().flex_col().child(body).child(
+                div()
+                    .pl(px(26.))
+                    .text_size(p.interface.px(style::SMALL))
+                    .line_height(p.interface.line(18.))
+                    .text_color(rgb(p.muted))
+                    .child(progress),
+            )
+        } else {
+            body
+        };
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)

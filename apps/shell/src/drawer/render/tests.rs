@@ -4727,6 +4727,12 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
         task_preview(&task, None, true).as_deref(),
         Some("Score: 9/10. All checks pass.")
     );
+    task.state = TaskState::Interrupted;
+    task.activity = Some("Running cargo test".into());
+    assert_eq!(
+        task_preview(&task, None, true).as_deref(),
+        Some("Last progress · Running cargo test")
+    );
     task.state = TaskState::Failed;
     task.error = Some("Connection closed.".into());
     assert_eq!(task_preview(&task, None, true).as_deref(), Some("Connection closed."));
@@ -5687,6 +5693,85 @@ fn a_reused_child_opens_at_each_assigned_turn_and_reports_activity_only_on_its_l
             assert_eq!(m.agent.state().thread(), Some("child"));
             assert_eq!(m.agent.render_snapshot().place.unwrap().turn, expected);
         });
+    }
+}
+
+#[gpui::test]
+fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_require_a_fresh_key_press(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let tasks = ["unsent", "unsent", "uncertain"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, status)| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                "state":"interrupted","instance":"work","model":"example","purpose":format!("Check {i}"),
+                "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":1},
+                "activity":(i==2).then_some("Running cargo test"),"recovery":{"state":status,"revision":2}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let button = |label| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+        };
+        for label in [
+            "Resume · Check 0",
+            "Resume · Check 1",
+            "Resume 2 unsent",
+            "Report and close group",
+        ] {
+            assert!(button(label), "{width} {label}");
+        }
+        assert!(!button("Resume · Check 2") && !button("Send again"));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|l| l.contains("Last progress · Running cargo test"))
+        }));
+        focus_button(win, "Send again… · Check 2");
+        press_and_hold(win, "enter");
+        model.read_with(win, |m, _| {
+            assert!(m.agent.confirming_repeat());
+            assert!(m.agent.render_snapshot().recovering_group.is_none());
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.confirming_repeat());
+            assert_eq!(m.agent.state().thread(), Some("parent"));
+        });
+        click_drawer_control(&view, win, "ask-repeat:test-2");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Send again")
+            && node.description() == Some(crowbar_protocol::lever::REPEAT_WARNING)));
+        click_drawer_control(&view, win, "cancel-repeat");
+        assert!(!model.read_with(win, |m, _| m.agent.confirming_repeat()));
+        click_drawer_control(&view, win, "resume-remaining:check");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.render_snapshot().recovering_group),
+            Some("check".into())
+        );
     }
 }
 

@@ -1012,9 +1012,12 @@ impl AgentController {
                     return false;
                 }
                 self.in_hand.review.repeat = Some(request);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelRepeat => {
-                self.in_hand.review.repeat = None;
+                if self.in_hand.review.repeat.take().is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
             }
             ThreadAction::RecoverTasks(request) => {
                 if self.stopping_threads().contains(&request.thread)
@@ -1023,6 +1026,7 @@ impl AgentController {
                     return false;
                 }
                 self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
             ThreadAction::AskPromotion(thread) => {
                 if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {

@@ -50,26 +50,6 @@ Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-miss
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
 `review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
-#### Assignment recovery scenes
-
-Use the drawer gallery command above with `--width 480` and again at
-`--width 900`. Check the labels, the order of the actions under Tab and
-that the confirmation wraps without hiding **Cancel**.
-
-| Scene | What to check |
-| --- | --- |
-| `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
-| `reviews-continuing` | One review continues while another still needs a decision. |
-| `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
-| `reviews-resumed` | A long command and a question waiting for the person. |
-| `reviews-saved` | All answers are saved. Return them to the parent. |
-| `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
-| `reviews-stopped` | A saved answer remains available. No continuation or report is offered. |
-
-Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
-The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
-exercise the choices and verify which prompts reach the harness.
-
 The [gallery walkthrough](../../docs/development/lever-workflows-2026-12-15.md)
 shows the Model picker, a pending move, reviews and their evidence.
 The [keyboard and pointer checks](../../docs/development/lever-keyboard-2026-12-15.md)
@@ -147,6 +127,26 @@ The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
 shows rendering, resize, and suspend/resume for the tested setup. The earlier
 [shell validation](../../docs/development/shell-validation-2026-11-14.md) remains
 historical behavior evidence, not a current Fedora workflow.
+
+### Assignment recovery scenes
+
+Use the drawer gallery command above with `--width 480` and again at
+`--width 900`. Check the labels, the order of the actions under Tab and
+that the confirmation wraps without hiding **Cancel**.
+
+| Scene | What to check |
+| --- | --- |
+| `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
+| `reviews-continuing` | One review continues while another still needs a decision. |
+| `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
+| `reviews-resumed` | A long command and a question waiting for the person. |
+| `reviews-saved` | All answers are saved. Return them to the parent. |
+| `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
+| `reviews-stopped` | A saved answer remains available. No continuation or report is offered. |
+
+Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
+The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
+exercise the choices and verify which prompts reach the harness.
 
 ## How it behaves on the desktop
 
