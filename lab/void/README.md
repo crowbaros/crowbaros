@@ -431,7 +431,8 @@ The last three captures show a second parent with one reviewer. In 05,
 the person has made that reviewer independent. **Return pending** and
 **Stop group** refer to the report. In 06, the group has stopped and the
 reviewer is still working. In 07, the reviewer has finished. The parent
-has no new turn.
+has no new turn. In the terminal, `tasks` lists the completed child.
+Opening it with `--resume` shows the answer from 07.
 
 ### Review Side
 

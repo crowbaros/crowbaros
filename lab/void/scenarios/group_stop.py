@@ -150,7 +150,10 @@ def cancel_report(stub):
     expected = {receipt['task']: (receipt['group'], 'done', True, 'Finding 1')}
     session.wait('the independent answer arrives', lambda: in_drawer(session.agent_view(), parent, expected))
     saved = side.record(stub, parent)
+    listed = stub.crowbar_agent('tasks ' + parent)
     session.check('the independent reviewer finishes without a return',
-                  len(saved['turns']) == 1 and in_terminal(stub.crowbar_agent('tasks ' + parent), expected)
+                  len(saved['turns']) == 1 and in_terminal(listed, expected) and receipt['child'] in listed.split()
                   and side.record(stub, receipt['child'])['turns'][0]['answer'] == 'Finding 1')
+    answer = stub.crowbar_agent('--resume ' + receipt['child'] + ' </dev/null')
+    session.check('the terminal opens the independent answer from the listed child', answer.count('Finding 1') == 1)
     drawer.frame(session, 'group-07-finished', min_canvas=0.20)
