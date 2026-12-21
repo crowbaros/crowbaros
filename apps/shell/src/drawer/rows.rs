@@ -588,6 +588,9 @@ impl ThreadRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MenuItem {
     FocusProject,
+    RemoveProject,
+    ConfirmRemoval,
+    CancelRemoval,
     ProjectSettings,
     PinProject,
     RenameProject,
@@ -621,6 +624,9 @@ impl MenuItem {
     pub(crate) fn id(self) -> &'static str {
         match self {
             MenuItem::FocusProject => "focus-project",
+            MenuItem::RemoveProject => "remove-project",
+            MenuItem::CancelRemoval => "cancel-removal",
+            MenuItem::ConfirmRemoval => "confirm-removal",
             MenuItem::ProjectSettings => "project-settings",
             MenuItem::PinProject => "pin-project",
             MenuItem::RenameProject => "rename-project",
@@ -704,8 +710,18 @@ pub(crate) fn project_menu(
             entry(MenuItem::MoveDown, "Move down", can_move(1)),
             entry(MenuItem::RecentUse, "Order by recent use", manual),
         ],
-        vec![entry(MenuItem::ProjectSettings, "Project settings", true)],
+        vec![
+            entry(MenuItem::RemoveProject, "Remove project…", connected),
+            entry(MenuItem::ProjectSettings, "Project settings", true),
+        ],
     ])
+}
+
+pub(crate) fn removal_menu(connected: bool) -> Vec<Vec<MenuEntry>> {
+    vec![vec![
+        entry(MenuItem::CancelRemoval, "Cancel", true),
+        entry(MenuItem::ConfirmRemoval, "Remove from Lever", connected),
+    ]]
 }
 
 pub(crate) fn icon_menu(connected: bool) -> Vec<MenuEntry> {

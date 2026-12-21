@@ -3417,7 +3417,11 @@ explains how a choice changes what the Agent can find.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
   `projects` and the home directory in `home`. It subscribes to
-  `event: "projects"` with the latest list.
+  `event: "projects"` with the latest list. While a client watches, Lever checks
+  saved folders every three seconds. When all of a project's folders
+  are missing, the reply and event put it in the optional `missing` list
+  for folder recovery. It returns to `projects` when an original folder
+  is back at its saved path. A replacement requires explicit recovery.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
   and an optional `folders` array of additional paths. An absent `pinned`
   means false and an absent `icon` means `folder`. The
@@ -3428,6 +3432,11 @@ explains how a choice changes what the Agent can find.
 - `{"op":"update-project","project":"p-book","name":"Field notes","pinned":true,"icon":"pencil"}`
   changes the name, pin or icon. See
   [`update-project`](#list-projects-and-update-project).
+- `{"op":"remove-project","project":"p-book"}` removes a project from
+  the lists and returns `ok`. Only the person can remove a project. Lever
+  keeps its files, copies, settings and thread history. Active work continues
+  with the same project access. Opening the original folder again restores
+  the project with the same ID.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and

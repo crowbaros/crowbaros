@@ -128,15 +128,16 @@ impl ProjectFormState {
             .threads()
             .iter()
             .find(|row| state.thread() == Some(&row.thread))
-            .and_then(|row| self.get(row.project.as_deref()?))
+            .and_then(|row| self.recoverable(row.project.as_deref()?))
             .is_some_and(|project| !project.folder_identities.is_empty())
     }
 
     fn recovery(&self, id: &str, path: &str) -> Option<RecoverProjectFolder> {
-        let identity = self.get(id)?.folder_identities.get(path)?;
+        let identity = self.recoverable(id)?.folder_identities.get(path)?;
         let shared = self
             .saved
             .iter()
+            .chain(self.missing.iter())
             .filter(|p| p.id != id && p.folder_identities.get(path) == Some(identity))
             .map(|p| p.id.clone())
             .collect();
@@ -154,6 +155,15 @@ impl ProjectFormState {
             return None;
         }
         let project = state.draft_project()?;
+        if self
+            .missing
+            .iter()
+            .any(|p| super::same_destination(Some(p), Some(project)))
+        {
+            return self
+                .recovery(&project.id, &project.primary)
+                .map(|r| DraftRecovery::Folder(Box::new(r)));
+        }
         if self.destination(project).is_none() {
             return Some(DraftRecovery::ChooseDestination(project.id.clone()));
         }
@@ -252,7 +262,10 @@ impl ProjectFormState {
         let changed = *from_draft
             && !state
                 .draft_project()
-                .and_then(|project| self.destination(project))
+                .and_then(|project| {
+                    self.recoverable(&project.id)
+                        .filter(|p| super::same_destination(Some(p), Some(project)))
+                })
                 .is_some_and(|project| project.id == request.project && project.primary == request.path);
         if changed
             || !self

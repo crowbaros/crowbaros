@@ -165,6 +165,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **Projects** shows the folder and where each starting choice comes from.
   Open the project menu in the drawer and choose **Project settings** to
   go straight to that folder. The project selector has the keyboard.
+  The list updates when you choose **Remove project…** in the drawer
+  or when all of a project's folders disappear. Reopening the original
+  folder restores the project's starting choices.
   Tab to **Check choices** to refresh the list for this folder, or open a
   Model, Effort or Mode menu to look up its choices. Checking can start a
   harness probe. It sends no message to a Model.

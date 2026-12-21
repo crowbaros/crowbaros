@@ -679,6 +679,7 @@ impl PendingProject {
     fn deadline(&self) -> Option<Instant> {
         let (peer, check) = self.request.as_ref()?;
         if matches!(check, ProjectCheck::Folders(FolderJob::Match(batch)) if batch.deferred().is_some())
+            || matches!(check, ProjectCheck::Folders(FolderJob::Availability(_)))
             || (peer.is_none() && self.creating())
         {
             return None;
@@ -735,6 +736,25 @@ impl PendingProject {
 }
 
 impl Service {
+    pub(in super::super) fn watch_projects(&mut self, peer: u64) {
+        self.instances.project_watchers.insert(peer);
+        self.instances.next_project_scan.get_or_insert_with(Instant::now);
+    }
+
+    pub(in super::super) fn project_scan_due(&mut self) -> bool {
+        let now = Instant::now();
+        if self.instances.next_project_scan.is_none_or(|deadline| now < deadline) {
+            return false;
+        }
+        self.instances.next_project_scan = Some(now + Duration::from_secs(3));
+        !self.instances.projects.iter().any(|job| {
+            matches!(
+                job.request,
+                Some((_, ProjectCheck::Folders(FolderJob::Availability(_))))
+            )
+        })
+    }
+
     pub(in super::super) fn schedule_project_matches(&mut self) {
         self.instances.match_projects = true;
     }
@@ -1296,6 +1316,7 @@ impl Service {
             .projects
             .iter()
             .filter_map(PendingProject::deadline)
+            .chain(self.instances.next_project_scan)
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
             .min()
     }

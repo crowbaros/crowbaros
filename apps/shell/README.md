@@ -1450,6 +1450,14 @@ historical behavior evidence, not a current Fedora workflow.
   group. A project you use while the list stays on screen moves up the next
   time the list appears or the drawer opens. Background activity updates the
   rows without reordering projects.
+- Choose **Remove project…** and check the folder before choosing
+  **Remove from Lever**. Escape cancels. The project leaves the drawer,
+  launcher and Lever Settings. Files stay in place and work continues.
+  Find its conversations and drafts under **Other threads**. Use **Open
+  folder** on the same folder to bring the project back.
+- When all of a project's folders are missing, it leaves those lists
+  automatically. Restore a folder or press `Ctrl+P` and choose **Recover
+  missing projects** to locate it.
 - Choose **Rename project** or press `F2` on its heading. Enter saves a
   one-line name of up to 128 bytes. Escape cancels. Renaming leaves the
   folder in place. For matching names the drawer shows enough of each path

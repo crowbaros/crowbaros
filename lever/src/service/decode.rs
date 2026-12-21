@@ -258,6 +258,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::RemoveProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -857,6 +858,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "projects"
         | "open-project"
+        | "remove-project"
         | "add-project-folder"
         | "choose-project"
         | "move-to-project"
@@ -1750,6 +1752,9 @@ mod tests {
             ClientRequest::Seen { thread: thread() },
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
+            ClientRequest::RemoveProject {
+                project: "p-book".into(),
+            },
             ClientRequest::ListProjects(Default::default()),
             ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
                 project: "p-book".into(),

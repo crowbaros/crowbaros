@@ -140,7 +140,7 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
         ProjectPanel::Recover { request, .. } => {
             let names = std::iter::once(&request.project)
                 .chain(&request.shared)
-                .filter_map(|id| proj.get(id))
+                .filter_map(|id| proj.recoverable(id))
                 .map(|p| rows::project_name(p, &proj.saved))
                 .collect::<Vec<_>>()
                 .join(", ");

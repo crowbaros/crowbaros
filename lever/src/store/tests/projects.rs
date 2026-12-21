@@ -53,6 +53,7 @@ fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
         .conn
         .execute_batch(
             "ALTER TABLE projects DROP COLUMN icon;
+             ALTER TABLE projects DROP COLUMN visibility;
              UPDATE meta SET value='38' WHERE key='schema_version';",
         )
         .unwrap();
@@ -674,6 +675,49 @@ fn a_person_can_still_choose_a_verified_enclosing_project_after_a_nested_folder_
     assert!(summary_of(&store, "work").project.is_none());
     store.choose_project("work", cwd, &current, Some(&outer)).unwrap();
     assert_eq!(summary_of(&store, "work").project.as_deref(), Some(outer.as_str()));
+    store.close().unwrap();
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn only_the_last_missing_folder_hides_a_project_and_late_checks_cannot_restore_a_removed_one() {
+    let store = store_in_temp("project-availability");
+    let home = store.path().parent().unwrap().to_owned();
+    let book = home.join("Book");
+    let art = home.join("Art");
+    fs::create_dir(&book).unwrap();
+    fs::create_dir(&art).unwrap();
+    let id = store.open_project(&folder(&book), None).unwrap();
+    let check = || {
+        let job = FolderJob::Availability(store.project_paths().unwrap());
+        let CheckedFolders::Availability(changes) = job.run(&home).unwrap() else {
+            panic!()
+        };
+        changes
+    };
+    fs::rename(&book, home.join("Away")).unwrap();
+    let stale = check();
+    store.open_project(&folder(&art), Some(&id)).unwrap();
+    assert!(!store.update_missing_projects(stale).unwrap());
+    assert!(check().is_empty());
+    let original = store.projects().unwrap();
+    assert_eq!(original.len(), 1);
+    fs::remove_dir(&art).unwrap();
+    assert!(store.update_missing_projects(check()).unwrap());
+    assert!(store.projects().unwrap().is_empty());
+    assert_eq!(store.missing_projects().unwrap(), original);
+    fs::create_dir(&book).unwrap();
+    assert!(check().is_empty());
+    fs::remove_dir(&book).unwrap();
+    fs::rename(home.join("Away"), &book).unwrap();
+    let stale = check();
+    assert_eq!(stale.len(), 1);
+    store.remove_project(&id).unwrap();
+    assert!(!store.update_missing_projects(stale).unwrap());
+    assert!(store.projects().unwrap().is_empty());
+    assert!(store.missing_projects().unwrap().is_empty());
+    assert_eq!(store.open_project(&folder(&book), None).unwrap(), id);
+    assert_eq!(store.projects().unwrap(), original);
     store.close().unwrap();
     fs::remove_dir_all(home).unwrap();
 }

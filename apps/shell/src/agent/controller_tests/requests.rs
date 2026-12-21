@@ -101,6 +101,7 @@ fn a_folded_decision_is_scoped_to_the_turn_and_kind_even_when_ids_repeat() {
 fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft() {
     let mut ctrl = controller_with_two_threads();
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![ProjectSummary {
             pinned: false,
             icon: Default::default(),
@@ -1177,7 +1178,7 @@ fn returning_from_threads_requires_the_same_destination_to_still_exist() {
                 act(&mut ctrl, ThreadAction::DiscardDraft(draft.unwrap()));
             }
             "project" => {
-                ctrl.handle_event(AgentEvent::Projects(Vec::new(), None));
+                ctrl.handle_event(AgentEvent::Projects(vec![], Vec::new(), None));
             }
             _ => {
                 let AgentEvent::Threads { mut threads, finished } = threads(&[]) else {

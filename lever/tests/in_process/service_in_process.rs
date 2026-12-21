@@ -13362,6 +13362,7 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
     let path = dir.0.join("private");
     for request in [
         json!({"op":"projects","watch":true}),
+        json!({"op":"remove-project","project":"p-book"}),
         json!({"op":"set-project-start","project":"p-book","expected":{},"start":{"mode":"ask-first"}}),
         json!({"op":"send","expected_start":{},"cwd":path,"text":"start"}),
         json!({"op":"create-project-copy","project":"p-book","key":"draft"}),

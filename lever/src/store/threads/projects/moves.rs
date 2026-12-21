@@ -134,7 +134,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let thread = &request.thread;
         let previous = Membership::read(&tx, thread)?;
-        let projects = super::projects(&tx)?;
+        let projects = super::projects(&tx, None)?;
         let turns: i64 = tx.query_row("SELECT COUNT(*) FROM turns WHERE thread_id=?1", [thread], |r| r.get(0))?;
         if previous.cwd != request.from.cwd
             || previous.owner != request.from.project
@@ -222,7 +222,7 @@ impl Store {
         if folder.matches_saved(request) {
             return Ok(Vec::new());
         }
-        let projects = self.projects()?;
+        let projects = super::projects(&self.conn, None)?;
         let mut query = self.conn.prepare_cached(RECOVERY_THREADS)?;
         let mut rows = query.query(params![request.path, request.identity.0])?;
         let mut threads = Vec::new();
@@ -334,6 +334,11 @@ impl Store {
         tx.execute(
             "UPDATE threads SET project_state='pending' WHERE project_state='unavailable'",
             [],
+        )?;
+        tx.execute(
+            "UPDATE projects SET visibility='visible' WHERE visibility='missing'
+             AND id IN (SELECT project FROM project_folders WHERE path=?1 AND identity=?2)",
+            params![folder.path, folder.identity],
         )?;
         tx.commit()?;
         Ok(held)

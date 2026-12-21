@@ -94,7 +94,7 @@ impl Shares {
                     .iter()
                     .find(|t| t.thread == thread)
                     .is_some_and(|updated| updated.cwd != row.cwd || updated.project != row.project),
-                AgentEvent::Projects(projects, _) => row.project.as_ref().is_some_and(|id| {
+                AgentEvent::Projects(_, projects, _) => row.project.as_ref().is_some_and(|id| {
                     let previous = saved
                         .iter()
                         .find(|p| p.id == *id)

@@ -47,6 +47,8 @@ pub(super) struct InstanceCoordinator {
     projects: Vec<projects::PendingProject>,
     copies: Vec<projects::PendingCopy>,
     match_projects: bool,
+    project_watchers: HashSet<u64>,
+    next_project_scan: Option<std::time::Instant>,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -138,6 +140,8 @@ impl InstanceCoordinator {
             projects: Vec::new(),
             copies: Vec::new(),
             match_projects: true,
+            project_watchers: HashSet::new(),
+            next_project_scan: None,
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,
@@ -161,6 +165,9 @@ impl InstanceCoordinator {
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
         self.provider_keys.forget(peer_id);
+        if self.project_watchers.remove(&peer_id) && self.project_watchers.is_empty() {
+            self.next_project_scan = None;
+        }
         for job in &mut self.projects {
             job.forget(peer_id);
         }

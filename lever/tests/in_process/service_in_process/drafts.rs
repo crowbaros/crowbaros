@@ -181,3 +181,57 @@ fn draft_receipts_belong_to_the_drawer_and_only_to_first_sends() {
     assert!(refused.get("thread").is_none());
     assert_eq!(resolve(&mut svc, &mut log), sent["thread"]);
 }
+
+#[test]
+fn removed_projects_leave_the_catalog_and_reopen_with_the_same_identity() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let start = in_project(&dir, &mut svc, &mut log);
+    let id = &start["project"];
+    let remove = json!({"op":"remove-project","project":id});
+    let outcome = svc.handle_request(1, false, false, &remove, &mut log);
+    assert_eq!(outcome.reply.unwrap()["reply"], "ok");
+    assert_eq!(outcome.broadcasts[0].message["projects"], json!([]));
+    svc.shutdown(&mut log).unwrap();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let request = json!({"op":"projects"});
+    assert_eq!(
+        svc.handle_request(1, false, false, &request, &mut log).reply.unwrap()["projects"],
+        json!([])
+    );
+    let open = json!({"op":"open-project","path":start["cwd"]});
+    assert!(svc.handle_request(1, false, false, &open, &mut log).reply.is_none());
+    assert_eq!(&project_reply(&mut svc, &mut log, 1)["project"], id);
+}
+
+#[test]
+fn a_missing_folder_is_only_offered_for_recovery_and_returns_when_restored() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let start = in_project(&dir, &mut svc, &mut log);
+    let watch = json!({"op":"projects","watch":true});
+    let outcome = svc.handle_request(2, true, false, &watch, &mut log);
+    assert_eq!(outcome.subscribe.as_deref(), Some("@projects"));
+    let book = dir.0.join("Books");
+    let away = dir.0.join("Away");
+    for (from, to, visible, absent) in [
+        (&book, &away, "missing", "projects"),
+        (&away, &book, "projects", "missing"),
+    ] {
+        std::fs::rename(from, to).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let events = svc.on_wake(&mut log);
+            if let Some(event) = events.broadcasts.iter().find(|e| e.message["event"] == "projects") {
+                assert_eq!(event.message[visible][0]["id"], start["project"]);
+                assert!(event.message[absent].as_array().is_none_or(Vec::is_empty));
+                assert!(!from.exists());
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    svc.on_peer_gone(2);
+    assert_eq!(svc.poll_timeout_ms(), -1);
+}

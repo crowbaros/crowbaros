@@ -714,6 +714,7 @@ fn project_search_uses_all_folders_and_opens_the_chosen_project_without_retarget
     model.update(cx, |m, _| {
         m.agent = crate::agent::connected_controller();
         m.agent.handle_event(AgentEvent::Projects(
+            vec![],
             vec![
                 books("one", "/work/Books", vec!["/docs/Notes".into()]),
                 books("two", "/other/Books", vec![]),

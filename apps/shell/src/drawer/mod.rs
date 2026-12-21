@@ -1496,8 +1496,17 @@ impl AgentSurface {
                 };
                 self.action(action, window, cx);
             }
-            ProjectStep::Sources if project.from_projects && matches!(project.panel, ProjectPanel::Inspect(_)) => {
-                self.action(ThreadAction::AddProject, window, cx);
+            ProjectStep::Sources
+                if project.from_projects
+                    && matches!(project.panel, ProjectPanel::Inspect(_) | ProjectPanel::Missing) =>
+            {
+                let action = if matches!(&project.panel, ProjectPanel::Inspect(id) if project.missing.iter().any(|p| &p.id == id))
+                {
+                    ThreadAction::MissingProjects
+                } else {
+                    ThreadAction::AddProject
+                };
+                self.action(action, window, cx);
             }
             ProjectStep::Sources => self.action(ThreadAction::CancelMakeProject, window, cx),
             ProjectStep::Name | ProjectStep::Folder => {

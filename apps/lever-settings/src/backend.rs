@@ -422,7 +422,7 @@ fn live_event(event: Event) -> Option<LiveEvent> {
     match event {
         Event::Instances(snapshot) => Some(LiveEvent::Instances(Box::new(snapshot))),
         Event::Models(offer) => Some(LiveEvent::Models(Box::new(offer))),
-        Event::Projects { projects } => Some(LiveEvent::Projects(Ok(projects))),
+        Event::Projects { projects, .. } => Some(LiveEvent::Projects(Ok(projects))),
         Event::CapabilityStatus(status) => Some(LiveEvent::Providers(Box::new(status))),
         _ => None,
     }
@@ -1214,6 +1214,7 @@ mod tests {
                 .unwrap();
             stream
                 .write_all(&encode_frame(&ServerMessage::Reply(Reply::Projects {
+                    missing: vec![],
                     home: None,
                     projects: vec![],
                 })))
@@ -1230,7 +1231,14 @@ mod tests {
             };
             stream
                 .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {
-                    projects: vec![book],
+                    missing: vec![],
+                    projects: vec![book.clone()],
+                })))
+                .unwrap();
+            stream
+                .write_all(&encode_frame(&ServerMessage::Event(Event::Projects {
+                    missing: vec![book],
+                    projects: vec![],
                 })))
                 .unwrap();
             stream
@@ -1268,6 +1276,7 @@ mod tests {
         }
         assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows.is_empty()));
         assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows[0].id == "p-book"));
+        assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Projects(Ok(rows)) if rows.is_empty()));
         assert!(matches!(rx.recv_blocking().unwrap(), LiveEvent::Providers(status) if status.settings_error.is_none()));
         match rx.recv_blocking().unwrap() {
             LiveEvent::Disconnected(_) => {}

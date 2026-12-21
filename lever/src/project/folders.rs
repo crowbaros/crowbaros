@@ -11,6 +11,34 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectPaths {
+    pub(crate) folders: Vec<Folder>,
+    pub(crate) missing: bool,
+}
+
+impl ProjectPaths {
+    fn refresh(&mut self) -> bool {
+        let mut missing = true;
+        for folder in &self.folders {
+            match fs::symlink_metadata(&folder.path) {
+                Ok(info) if info.is_dir() && DirectoryIdentity::from(&info).0 == folder.identity => {
+                    missing = false;
+                    break;
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) => {}
+                Err(_) => missing = self.missing,
+            }
+        }
+        std::mem::replace(&mut self.missing, missing) != missing
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub(crate) path: String,
@@ -539,6 +567,7 @@ impl ForkChoice {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    Availability(BTreeMap<String, ProjectPaths>),
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
@@ -568,6 +597,7 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Availability(BTreeMap<String, ProjectPaths>),
     Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
     Move(Box<MoveToProject>, CheckedMove, Option<Box<CopyReturn>>),
     Copies {
@@ -682,6 +712,10 @@ impl FolderJob {
                 cwd,
                 project,
             },
+            Self::Availability(mut projects) => {
+                projects.retain(|_, project| project.refresh());
+                CheckedFolders::Availability(projects)
+            }
             Self::Match(batch) => CheckedFolders::Matches(batch.run(home)),
         })
     }

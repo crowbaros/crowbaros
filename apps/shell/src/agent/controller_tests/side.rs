@@ -586,6 +586,7 @@ fn side_drafts_in_search_show_the_parents_harness_model_effort_folder_and_projec
         let mut ctrl = connect(DraftArchive::default());
         two_harnesses(&mut ctrl, "claude");
         ctrl.handle_event(AgentEvent::Projects(
+            vec![],
             vec![crowbar_protocol::lever::ProjectSummary {
                 id: "book".into(),
                 name: "Books".into(),

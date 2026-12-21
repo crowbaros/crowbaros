@@ -211,33 +211,55 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     .iter()
                     .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone()))),
             );
+            if !proj.missing.is_empty() {
+                items.push(ProjectItem {
+                    glyph: "refresh",
+                    name: "Recover missing projects".into(),
+                    detail: "Find a folder that moved or disconnected".into(),
+                    folder_key: None,
+                    pick: Pick::Action(ThreadAction::MissingProjects),
+                });
+            }
             items
         }
+        ProjectPanel::Missing => proj
+            .missing
+            .iter()
+            .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone())))
+            .collect(),
         ProjectPanel::Inspect(id) => {
             use crowbar_protocol::launcher::FolderApp;
 
-            let Some(project) = proj.get(id) else { return Vec::new() };
-            let mut items = vec![
-                source(
-                    "add-folder",
-                    "folder-plus",
-                    "Add folder",
-                    "Include another existing folder",
-                ),
-                ProjectItem {
-                    glyph: "plus",
-                    name: format!("New thread in {}", project.name),
-                    detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
-                    folder_key: Some(folder_key(project, &project.primary)),
-                    pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
-                },
-            ];
+            let Some(project) = proj.recoverable(id) else {
+                return Vec::new();
+            };
+            let missing = proj.get(id).is_none();
+            let mut items = if missing {
+                Vec::new()
+            } else {
+                vec![
+                    source(
+                        "add-folder",
+                        "folder-plus",
+                        "Add folder",
+                        "Include another existing folder",
+                    ),
+                    ProjectItem {
+                        glyph: "plus",
+                        name: format!("New thread in {}", project.name),
+                        detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
+                        folder_key: Some(folder_key(project, &project.primary)),
+                        pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
+                    },
+                ]
+            };
             for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
                 let key = folder_key(project, path);
-                for (app, glyph, name) in [
+                let apps = [
                     (FolderApp::Files, "folder", "Open in Files"),
                     (FolderApp::Terminal, "terminal", OPEN_TERMINAL),
-                ] {
+                ];
+                for (app, glyph, name) in apps.into_iter().filter(|_| !missing) {
                     items.push(ProjectItem {
                         glyph,
                         name: name.into(),
@@ -638,9 +660,10 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
-            (ProjectStep::Sources, ProjectPanel::Inspect(id)) => {
-                proj.get(id).map_or_else(|| "Project".into(), |p| p.name.clone())
-            }
+            (ProjectStep::Sources, ProjectPanel::Missing) => "Recover missing projects".into(),
+            (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
+                .recoverable(id)
+                .map_or_else(|| "Project".into(), |p| p.name.clone()),
             (ProjectStep::Sources, panel) => moves::title(panel).unwrap_or("Projects").into(),
             (ProjectStep::Name, _) => "New project".into(),
             (ProjectStep::Clone, _) => "Clone a Git repository".into(),
@@ -658,6 +681,7 @@ impl AgentSurface {
         };
         let back = step != ProjectStep::Sources
             || (inspecting && proj.from_projects)
+            || proj.panel == ProjectPanel::Missing
             || matches!(
                 proj.panel,
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
@@ -734,7 +758,7 @@ impl AgentSurface {
                     card = card.child(info.track_scroll(self.project_review_scroll()));
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
-                    if let Some(project) = proj.get(id) {
+                    if let Some(project) = proj.recoverable(id) {
                         multiple_folders = !project.folders.is_empty();
                         if multiple_folders {
                             folder_names = short_folder_names(project, card_width, p, window);

@@ -487,3 +487,62 @@ fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppCo
         ProjectPanel::Inspect("one".into())
     );
 }
+
+#[gpui::test]
+fn removing_a_project_identifies_the_folder_and_starts_on_cancel(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-l menu");
+    assert!(has(win, Role::MenuItem, "Remove project…"));
+    click_drawer_control(&view, win, "thread-menu:remove-project");
+    assert!(has(win, Role::Label, "Remove work/Books?"));
+    assert!(has(win, Role::Label, "/work/Books"));
+    assert!(has(win, Role::Label, "Files and threads stay."));
+    assert!(has(win, Role::MenuItem, "Remove from Lever"));
+    win.simulate_keystrokes("enter");
+    assert!(!has(win, Role::Menu, "Project"));
+    win.simulate_keystrokes("menu down down down down down enter");
+    assert!(has(win, Role::MenuItem, "Cancel"));
+    win.simulate_keystrokes("down enter");
+    assert!(!has(win, Role::Menu, "Project"));
+}
+
+#[gpui::test]
+fn a_missing_project_is_only_offered_for_recovery(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    let mut list = projects();
+    let mut missing = list["projects"].as_array_mut().unwrap().remove(1);
+    missing["folder_identities"] = json!({"/other/Books":"1:3"});
+    list["missing"] = json!([missing]);
+    deliver(&view, win, list);
+    win.simulate_keystrokes("ctrl-l");
+    assert!(control_bounds(&view, win, "project-options:two").is_none());
+    assert!(control_bounds(&view, win, "project-options:one").is_some());
+    win.simulate_keystrokes("ctrl-p");
+    assert!(!has(win, Role::Button, "Books, /other/Books"));
+    win.simulate_keystrokes("up enter");
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Button, "Recover folder, /other/Books"));
+    assert!(!has(win, Role::Button, "New thread in Books, /other/Books"));
+}
+
+#[gpui::test]
+fn a_removed_project_leaves_its_threads_in_reach_without_a_stale_heading(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"kept","project":"one","title":"Keep this","cwd":"/work/Books"}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-l");
+    assert!(control_bounds(&view, win, "project-heading:one").is_some());
+    let mut list = projects();
+    list["projects"].as_array_mut().unwrap().remove(0);
+    deliver(&view, win, list);
+    assert!(control_bounds(&view, win, "project-heading:one").is_none());
+    assert!(control_bounds(&view, win, "project-heading:two").is_some());
+    assert!(has(win, Role::Button, "Other threads"));
+    assert!(control_bounds(&view, win, "thread:kept").is_some());
+}

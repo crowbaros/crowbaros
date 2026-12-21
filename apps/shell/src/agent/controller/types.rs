@@ -222,6 +222,7 @@ pub(crate) enum ThreadAction {
         up: bool,
     },
     RecentProjects,
+    RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
     FindDestination {
         new_thread: bool,
@@ -238,6 +239,7 @@ pub(crate) enum ThreadAction {
     },
     Archive,
     AddProject,
+    MissingProjects,
     CloneProject,
     ReviewClone,
     ConfirmClone,

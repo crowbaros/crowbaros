@@ -142,6 +142,7 @@ pub(crate) enum Rename {
 pub(crate) struct ThreadMenu {
     id: String,
     kind: RowKind,
+    removing_project: bool,
     reply: Option<u64>,
     message: Option<ForkPoint>,
     query: Option<String>,
@@ -1069,7 +1070,11 @@ impl AgentSurface {
                 let project = if let Some(index) = focused {
                     self.navigation().rows[index].project.clone()
                 } else {
-                    self.model.read(cx).agent.selected_project().map(str::to_owned)
+                    let agent = &self.model.read(cx).agent;
+                    agent
+                        .selected_project()
+                        .filter(|id| agent.project().get(id).is_some())
+                        .map(str::to_owned)
                 };
                 project.map_or(
                     ThreadAction::FindDestination { new_thread: true },

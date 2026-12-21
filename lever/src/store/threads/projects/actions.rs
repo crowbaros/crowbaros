@@ -93,7 +93,7 @@ impl Store {
                 next.icon.as_str()
             ],
         )?;
-        let saved = projects(&tx)?;
+        let saved = projects(&tx, Some("visible"))?;
         tx.commit()?;
         Ok(saved)
     }
@@ -107,7 +107,7 @@ impl Store {
         let mut statement = self.conn.prepare_cached(
             "SELECT p.id,COUNT(t.id)
              FROM projects p LEFT JOIN threads t ON p.id=t.project_id AND t.archived=0
-             WHERE (?1 IS NULL OR p.id=?1) AND (NOT ?2 OR p.pinned)
+             WHERE p.visibility='visible' AND (?1 IS NULL OR p.id=?1) AND (NOT ?2 OR p.pinned)
              AND (?3 IS NULL OR instr(lower(p.name), lower(?3)) OR instr(lower(p.id),lower(?3))
                  OR EXISTS(SELECT 1 FROM project_folders f WHERE f.project=p.id AND instr(lower(f.path),lower(?3))))
              GROUP BY p.id ORDER BY p.pinned DESC,MAX(t.updated_at) DESC,p.rowid DESC LIMIT ?4 OFFSET ?5",

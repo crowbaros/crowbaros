@@ -485,6 +485,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MarkUnread { .. } => "mark-unread",
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::OpenProject { .. } => "open-project",
+                AgentCommand::RemoveProject(_) => "remove-project",
                 AgentCommand::UpdateProject(_) => "update-project",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
                 AgentCommand::MoveToProject(_) => "move-to-project",
@@ -615,6 +616,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::MoveToProject(request) => ClientRequest::MoveToProject(request),
                 AgentCommand::RecoverProjectFolder(request) => ClientRequest::RecoverProjectFolder(request),
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
+                AgentCommand::RemoveProject(project) => ClientRequest::RemoveProject { project },
                 AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
                 AgentCommand::MakeProject {
                     thread,

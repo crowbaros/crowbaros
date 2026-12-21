@@ -362,7 +362,8 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
                 return effects;
             }
-            AgentEvent::Projects(mut projects, home) => {
+            AgentEvent::Projects(missing, mut projects, home) => {
+                self.project.missing = missing.into();
                 if home.is_some() {
                     self.project.browse_home = home;
                 }
@@ -374,6 +375,9 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
+                if self.project.panel == super::ProjectPanel::Missing && self.project.missing.is_empty() {
+                    self.project.open(super::ProjectPanel::Add, &mut effects);
+                }
                 self.project.received_projects = true;
                 self.composer.refresh_projects(&self.project, &self.state);
                 self.refresh_project_start(&mut effects);

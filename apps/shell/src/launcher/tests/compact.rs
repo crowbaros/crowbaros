@@ -375,6 +375,7 @@ fn a_compact_search_names_the_selected_threads_project_even_when_titles_match() 
     model.update(&mut cx, |m, _| {
         m.agent = agent::connected_controller();
         m.agent.handle_event(AgentEvent::Projects(
+            vec![],
             ["north", "south"]
                 .map(|id| ProjectSummary {
                     id: id.into(),
