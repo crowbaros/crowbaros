@@ -2,6 +2,62 @@
 use super::super::projects;
 use super::*;
 
+fn check_dialog_position(win: &mut VisualTestContext, clear: gpui::Bounds<gpui::Pixels>) {
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let dialog = tree
+        .nodes
+        .iter()
+        .find(|(_, n)| n.role() == Role::Dialog && n.label() == Some("Quote"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    assert!(
+        dialog.y1 <= f64::from(f32::from(clear.top())) * scale
+            || dialog.y0 >= f64::from(f32::from(clear.bottom())) * scale,
+        "{clear:?} {dialog:?}"
+    );
+    assert!(dialog.y0 >= 0. && dialog.y1 <= 960. * scale);
+}
+
+#[gpui::test]
+fn the_menu_and_comment_leave_a_sent_quotes_source_in_view(cx: &mut TestAppContext) {
+    cx.update(crowbar_ui::load_fonts);
+    for width in [320., 427., 760.] {
+        let sent = format!("{HEADER}\n> the second option\n\nIs this cheaper?");
+        let (view, win) = drawer_with(
+            cx,
+            json!([
+                {"turn":1,"message":"Which?","state":"done","answer":ANSWER},
+                {"turn":2,"message":sent,"state":"done","answer":"Yes."}
+            ]),
+        );
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        select_in(&view, win, "turn-user-2", "the second option");
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let (source, selected) = view.read_with(win, |v, _| {
+            let frame = v.quotes.last_frame.borrow();
+            let scope = frame.scope_segments("turn-user-2");
+            assert!(scope[0].display_text.contains("Release plan"));
+            (
+                scope[0].bounds,
+                frame.selection_bounds(v.quotes.selection.as_ref().unwrap()).unwrap(),
+            )
+        });
+        let menu = win.debug_bounds("selection-pill").unwrap();
+        assert!(
+            menu.bottom() <= source.top() || menu.top() >= selected.bottom(),
+            "{width} {menu:?} {source:?} {selected:?}"
+        );
+        win.update(|w, cx| view.update(cx, |v, cx| assert!(v.open_quote_popover_from_selection(w, cx))));
+        win.run_until_parked();
+        check_dialog_position(win, source.union(&selected));
+    }
+}
+
 #[gpui::test]
 fn a_comment_leaves_every_line_of_a_wrapped_selection_visible_when_there_is_room(cx: &mut TestAppContext) {
     cx.update(crowbar_ui::load_fonts);
@@ -45,22 +101,7 @@ fn a_comment_leaves_every_line_of_a_wrapped_selection_visible_when_there_is_room
                     .selection_bounds(v.quotes.selection.as_ref().unwrap())
                     .unwrap()
             });
-            let scale = win.update(|w, _| f64::from(w.scale_factor()));
-            let tree = crowbar_ui::capture_window_tree(win).unwrap();
-            let dialog = tree
-                .nodes
-                .iter()
-                .find(|(_, n)| n.role() == Role::Dialog && n.label() == Some("Quote"))
-                .unwrap()
-                .1
-                .bounds()
-                .unwrap();
-            assert!(
-                dialog.y1 <= f64::from(f32::from(selected.top())) * scale
-                    || dialog.y0 >= f64::from(f32::from(selected.bottom())) * scale,
-                "{width} {lines}: {selected:?} {dialog:?}"
-            );
-            assert!(dialog.y0 >= 0. && dialog.y1 <= 960. * scale);
+            check_dialog_position(win, selected);
             assert!(win.update(|w, cx| view.read(cx).quote_comment_focused(w, cx)));
         }
     }

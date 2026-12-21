@@ -44,11 +44,21 @@ pub(crate) fn place_in_rect(anchor: Bounds<Pixels>, overlay: (f32, f32), area: B
 
 pub(super) fn place_selection_actions(
     anchor: Bounds<Pixels>,
+    source: Option<Bounds<Pixels>>,
     menu: (f32, f32),
     area: Bounds<Pixels>,
     height: Pixels,
 ) -> (f32, f32) {
     let (left, top) = place_in_rect(anchor, menu, area);
+    if let Some(source) = source
+        && px(top) < source.bottom()
+        && px(top + menu.1) > source.top()
+    {
+        let (_, clear) = place_in_rect(anchor.union(&source), menu, area);
+        if px(clear + menu.1) <= source.top() || px(clear) >= anchor.bottom() {
+            return (left, clear);
+        }
+    }
     if px(top + menu.1) <= anchor.top() || px(top) >= anchor.bottom() {
         return (left, top);
     }
@@ -247,6 +257,7 @@ impl AgentSurface {
             quotable,
             extracted,
             anchor,
+            source,
             thread_area,
             copied,
         } = self.selection_pill_snapshot()?;
@@ -343,7 +354,7 @@ impl AgentSurface {
             line += if line > 0. { 2. + button } else { button };
             width = width.max(line + 10.);
         }
-        let (left, top) = place_selection_actions(anchor, (width, height), area, viewport.height);
+        let (left, top) = place_selection_actions(anchor, source, (width, height), area, viewport.height);
 
         let button = |id: &str, label: &'static str, size: f32| {
             div()
@@ -514,7 +525,11 @@ impl AgentSurface {
         };
         let height = card.estimated_height(1, p);
         let (left, top) = if let Some(anchor) = anchor {
-            place_selection_actions(anchor, (width, height), area, viewport.height)
+            let source = selection
+                .selection
+                .as_ref()
+                .and_then(|sel| frame.quote_source_bounds(sel));
+            place_selection_actions(anchor, source, (width, height), area, viewport.height)
         } else {
             let area_left: f32 = area.left().into();
             let left = (area_left + (area_width - width) / 2.).max(area_left + PILL_MARGIN);

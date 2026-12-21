@@ -52,6 +52,7 @@ pub(crate) struct SelectionPillSnapshot {
     pub(crate) quotable: bool,
     pub(crate) extracted: ExtractedSelection,
     pub(crate) anchor: Bounds<Pixels>,
+    pub(crate) source: Option<Bounds<Pixels>>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
     pub(super) copied: Option<Copied>,
 }
@@ -591,6 +592,20 @@ impl SelectionFrame {
             extracted: quoted.extracted,
             place,
         })
+    }
+
+    pub(crate) fn quote_source_bounds(&self, selection: &ThreadSelection) -> Option<Bounds<Pixels>> {
+        let previous = selection.ordered().0.segment.checked_sub(1)?;
+        self.segments
+            .iter()
+            .find(|s| {
+                s.segment_ix == previous
+                    && s.scope == selection.scope
+                    && s.labels
+                        .iter()
+                        .any(|label| label.start == 0 && label.end == s.display_text.len())
+            })
+            .map(|s| s.bounds)
     }
 
     /// Bounding box covering the selected text glyphs, used to anchor the floating pill.

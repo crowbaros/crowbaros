@@ -1702,6 +1702,7 @@ impl AgentSurface {
             quotable: frame.quotable(sel),
             extracted,
             anchor,
+            source: frame.quote_source_bounds(sel),
             thread_area: frame.area_for(Some(anchor)),
             copied: self.quotes.copied.as_ref().map(|(format, _)| *format),
         })
