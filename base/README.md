@@ -1011,9 +1011,12 @@ base/crowbar_dev.py revert shell           # restore the image's copy of crowbar
 base/crowbar_dev.py list                   # list programs, projects, and syncable layers
 ```
 
-- **Unprivileged builds, single root Ask.** Cargo runs as the person's account
-  using the pinned Rust toolchain from `config.json`. Only the final install
-  and service restart elevate through Base's root helper
+- **Unprivileged builds, single root Ask.** `setup` installs the pinned Rust
+  toolchain from `config.json` (including `clippy` and `rustfmt`) and links
+  its tools into `~/.local/bin`, so `cargo test`, `cargo clippy`, and
+  `cargo fmt` work in interactive shells, SSH commands, and Lever threads.
+  Cargo runs as the person's account, and only the final install and service
+  restart elevate through Base's root helper
   (`/run/crowbar-root-helper/socket`), raising one Fulcrum Ask on the desktop
   (or falling back to `sudo` off-desktop).
 - **Disruptive services stay safe by default.** Applying `compositor` or

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -637,6 +638,66 @@ class SetupHelpers(unittest.TestCase):
         self.assertIn("--apps-uid", custom)
         self.assertEqual(custom.count("--shell-uid"), 1)
         self.assertEqual(custom[custom.index("--shell-uid") + 1], "2000")
+
+    def test_link_rust_toolchain_links_available_tools_and_preserves_regular_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            tc1 = root / "tc1"
+            tc2 = root / "tc2"
+            for tc in (tc1, tc2):
+                (tc / "bin").mkdir(parents=True)
+                for tool in ("cargo", "rustc", "rustfmt", "cargo-clippy"):
+                    (tc / "bin" / tool).write_bytes(b"bin")
+            (home / ".local/bin").mkdir(parents=True)
+            (home / ".local/bin/cargo").write_bytes(b"custom-cargo")
+
+            link, linked, skipped = crowbar_dev.link_rust_toolchain(tc1, home=home)
+            self.assertEqual(link.resolve(), tc1.resolve())
+            self.assertEqual(skipped, ["cargo"])
+            self.assertEqual(linked, ["rustc", "rustfmt", "cargo-clippy"])
+            self.assertEqual((home / ".local/bin/cargo").read_bytes(), b"custom-cargo")
+            self.assertEqual((home / ".local/bin/rustc").resolve(), (tc1 / "bin/rustc").resolve())
+
+            link2, linked2, skipped2 = crowbar_dev.link_rust_toolchain(tc2, home=home)
+            self.assertEqual(link2.resolve(), tc2.resolve())
+            self.assertEqual(skipped2, ["cargo"])
+            self.assertEqual(linked2, ["rustc", "rustfmt", "cargo-clippy"])
+            self.assertEqual((home / ".local/bin/rustc").resolve(), (tc2 / "bin/rustc").resolve())
+
+    def test_ensure_rust_dev_components_installs_only_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tc = root / "rust-toolchain"
+            (tc / "bin").mkdir(parents=True)
+            name = crowbar_dev.CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
+            archive = root / "rust.tar.xz"
+            src = root / "src" / name
+            src.mkdir(parents=True)
+            (src / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            with tarfile.open(archive, "w:xz") as tar:
+                tar.add(src, arcname=name)
+
+            calls = []
+
+            def fake_run(*args, **kwargs):
+                calls.append(args)
+                (tc / "bin/cargo-clippy").write_bytes(b"clippy")
+                (tc / "bin/rustfmt").write_bytes(b"rustfmt")
+
+            installed = crowbar_dev.ensure_rust_dev_components(
+                tc, archive_fn=lambda: archive, runner=fake_run
+            )
+            self.assertTrue(installed)
+            self.assertEqual(len(calls), 1)
+            self.assertIn(f"--prefix={tc}", calls[0])
+            self.assertIn("--components=clippy-preview,rustfmt-preview", calls[0])
+
+            second = crowbar_dev.ensure_rust_dev_components(
+                tc, archive_fn=lambda: archive, runner=fake_run
+            )
+            self.assertFalse(second)
+            self.assertEqual(len(calls), 1)
 
 
 if __name__ == "__main__":

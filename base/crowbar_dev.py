@@ -29,6 +29,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
@@ -53,6 +54,16 @@ ROOT_HELPER_VERSION = 1
 MAX_FRAME_BYTES = 4 * 1024 * 1024
 
 LAYERS = ("assets", "skills", "services", "system", "spelling", "opencode", "packages")
+RUST_DEV_COMPONENTS = ("clippy-preview", "rustfmt-preview")
+RUST_BIN_LINKS = (
+    "cargo",
+    "rustc",
+    "rustdoc",
+    "rustfmt",
+    "cargo-fmt",
+    "cargo-clippy",
+    "clippy-driver",
+)
 VM_PACKAGES = (
     "qemu-system-amd64",
     "qemu-img",
@@ -1356,6 +1367,60 @@ def write_plan_file(plan):
     return plan_path
 
 
+def ensure_rust_dev_components(toolchain, archive_fn=None, runner=None):
+    """Install clippy and rustfmt from the pinned Rust archive into toolchain."""
+    toolchain = Path(toolchain)
+    if (toolchain / "bin/cargo-clippy").exists() and (toolchain / "bin/rustfmt").exists():
+        return False
+    name = CFG["rust_url"].rsplit("/", 1)[1].removesuffix(".tar.xz")
+    archive = (
+        archive_fn()
+        if archive_fn is not None
+        else rootfs.pinned_file(CFG["rust_url"], CFG["rust_sha256"])
+    )
+    run = runner or rootfs.run
+    with tempfile.TemporaryDirectory(prefix=toolchain.name + ".dev.", dir=toolchain.parent) as unpacked:
+        with tarfile.open(archive) as tar:
+            tar.extractall(unpacked, filter="data")
+        run(
+            "bash",
+            Path(unpacked) / name / "install.sh",
+            f"--prefix={toolchain}",
+            f"--components={','.join(RUST_DEV_COMPONENTS)}",
+            "--disable-ldconfig",
+        )
+    return True
+
+
+def link_rust_toolchain(toolchain, home=None):
+    """Link the pinned Rust toolchain under ~/.local/share/crowbaros/rust and ~/.local/bin."""
+    toolchain = Path(toolchain)
+    base_home = Path(home) if home is not None else Path.home()
+    link = base_home / ".local/share/crowbaros/rust"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(toolchain)
+
+    bin_dir = base_home / ".local/bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    linked = []
+    skipped = []
+    for tool in RUST_BIN_LINKS:
+        src = toolchain / "bin" / tool
+        if not src.exists():
+            continue
+        dest = bin_dir / tool
+        if dest.exists() and not dest.is_symlink():
+            skipped.append(tool)
+            continue
+        if dest.is_symlink():
+            dest.unlink()
+        dest.symlink_to(link / "bin" / tool)
+        linked.append(tool)
+    return link, linked, skipped
+
+
 def cmd_setup(args):
     packages = list(dict.fromkeys([*CFG["build_packages"], *(VM_PACKAGES if not args.no_vm else ())]))
     username = pwd.getpwuid(os.getuid()).pw_name
@@ -1366,7 +1431,8 @@ def cmd_setup(args):
     }
     if args.dry_run:
         print(f"[dry-run] Void packages ({len(packages)}): {' '.join(packages)}")
-        print(f"[dry-run] Pinned Rust: {CFG['rust_url']}")
+        print(f"[dry-run] Pinned Rust: {CFG['rust_url']} (+ {', '.join(RUST_DEV_COMPONENTS)})")
+        print(f"[dry-run] Link Rust tools into ~/.local/bin: {', '.join(RUST_BIN_LINKS)}")
         if not args.no_vm:
             print(f"[dry-run] Configure /etc/subuid, /etc/subgid, OVMF symlinks, and kvm group for {username}")
         return
@@ -1382,13 +1448,16 @@ def cmd_setup(args):
         plan_path.unlink(missing_ok=True)
 
     toolchain = image.rust_toolchain()
-    link = Path.home() / ".local/share/crowbaros/rust"
-    link.parent.mkdir(parents=True, exist_ok=True)
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(toolchain)
+    ensure_rust_dev_components(toolchain)
+    link, linked, skipped = link_rust_toolchain(toolchain)
     print(f"Pinned Rust ready at {toolchain} (linked at {link})")
-    print(f"Add {link / 'bin'} to PATH if you want the pinned cargo/rustc in interactive shells.")
+    if linked:
+        print(f"Linked into ~/.local/bin: {', '.join(linked)}")
+    if skipped:
+        print(
+            f"Skipped existing non-symlink files in ~/.local/bin: {', '.join(skipped)}",
+            file=sys.stderr,
+        )
 
 
 def cmd_apply(args):
