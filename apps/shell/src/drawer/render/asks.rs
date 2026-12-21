@@ -206,7 +206,7 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
                     .flex()
                     .items_center()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(20.))
+                    .line_height(p.interface.line(20.))
                     .text_color(rgb(p.muted))
                     .child(verb)
                     .child(
@@ -222,7 +222,7 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
                         .debug_selector(|| "window-share-detail".into())
                         .w_full()
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.muted))
                         .child(path.to_string()),
                 )
@@ -231,7 +231,7 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
         div()
             .w_full()
             .text_size(p.interface.px(style::UI))
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .text_color(rgb(p.text))
             .child(prompt.clone())
     };
@@ -341,7 +341,7 @@ impl AgentSurface {
                     .flex_none()
                     .w_full()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(19.))
+                    .line_height(p.interface.line(19.))
                     .text_color(rgb(p.warning()))
                     .child("A Model can receive the brief and files it reads. You can’t recall them."),
             );
@@ -352,7 +352,7 @@ impl AgentSurface {
                     .w_full()
                     .min_w_0()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(19.))
+                    .line_height(p.interface.line(19.))
                     .text_color(rgb(p.text))
                     .child(action.heading),
             );
@@ -386,7 +386,7 @@ impl AgentSurface {
                     .w_full()
                     .min_w_0()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(19.))
+                    .line_height(p.interface.line(19.))
                     .text_color(rgb(p.text))
                     .child(title.to_string()),
             );
@@ -398,7 +398,7 @@ impl AgentSurface {
                     .min_w_0()
                     .font(literal_font(p.mono))
                     .text_size(p.mono.px(style::SMALL))
-                    .line_height(p.mono.px(18.))
+                    .line_height(p.mono.line(18.))
                     .text_color(rgb(p.text))
                     .child(display_folder_path(path, self.home.as_deref())),
             );
@@ -429,7 +429,7 @@ impl AgentSurface {
             .flex_col()
             .gap(px(2.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.));
+            .line_height(p.interface.line(18.));
         for field in fields {
             let mut value = div().flex_1().min_w_0().flex().flex_col().text_color(rgb(p.text));
             for line in &field.lines {
@@ -439,7 +439,7 @@ impl AgentSurface {
                         .min_w_0()
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(style::SMALL))
-                        .line_height(p.mono.px(18.))
+                        .line_height(p.mono.line(18.))
                         .child(line.clone()),
                 );
             }
@@ -478,7 +478,7 @@ impl AgentSurface {
             .flex_col()
             .font(literal_font(p.mono))
             .text_size(p.mono.px(style::SMALL))
-            .line_height(p.mono.px(18.));
+            .line_height(p.mono.line(18.));
         if req.kind == "command" && req.state == agent::types::RequestState::Waiting {
             return Some(
                 container
@@ -546,7 +546,7 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(p.interface.px(style::UI))
-                            .line_height(p.interface.px(20.))
+                            .line_height(p.interface.line(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(p.text))
                             .child(heading.to_string()),
@@ -558,7 +558,7 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(20.))
+                    .line_height(p.interface.line(20.))
                     .text_color(rgb(p.text))
                     .child((*line).to_string()),
             );
@@ -589,7 +589,7 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.text))
                     .child(q.prompt.clone()),
             );
@@ -824,7 +824,7 @@ impl AgentSurface {
                 div()
                     .when(!compact, gpui::Styled::flex_1)
                     .when(compact, Styled::text_center)
-                    .line_height(p.interface.px(if compact { 18. } else { 22. }))
+                    .line_height(p.interface.line(if compact { 18. } else { 22. }))
                     .when_some(caption, |text, caption| {
                         text.debug_selector(move || format!("decision-caption:{caption}"))
                     })
@@ -848,7 +848,7 @@ impl AgentSurface {
                             div()
                                 .text_size(p.interface.px(style::SMALL))
                                 .font_weight(FontWeight::MEDIUM)
-                                .line_height(p.interface.px(18.))
+                                .line_height(p.interface.line(18.))
                                 .text_color(rgb(colors.note))
                                 .child(note.to_owned()),
                         )
@@ -860,7 +860,7 @@ impl AgentSurface {
                 div()
                     .flex_none()
                     .when(compact, Styled::mt_auto)
-                    .line_height(p.interface.px(16.))
+                    .line_height(p.interface.line(16.))
                     .px(px(5.))
                     .py(px(1.))
                     .rounded(px(4.))
@@ -879,7 +879,7 @@ impl AgentSurface {
         controls::scroll_panel(
             body.role(Role::Group).aria_label("Request details"),
             scroll,
-            p.interface.px(20.),
+            p.interface.line(20.),
             p,
         )
     }
@@ -978,7 +978,7 @@ impl AgentSurface {
                     .items_center()
                     .gap(px(8.))
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.text))
                     .child(tracked(&self.frame, "answer-question".into(), false))
                     .child(icon("clock", ink, 15.))
@@ -1120,7 +1120,7 @@ impl AgentSurface {
                                         .flex_1()
                                         .min_w_0()
                                         .text_size(p.interface.px(style::SMALL))
-                                        .line_height(p.interface.px(18.))
+                                        .line_height(p.interface.line(18.))
                                         .text_color(rgb(crowbar_theme::ensure_contrast(
                                             p.warning(),
                                             style::block_fill(p),
@@ -1213,7 +1213,7 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_color(rgb(p.danger()))
                             .child(err.to_string()),
                     );
@@ -1416,7 +1416,7 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .text_size(p.interface.px(if tight { style::UI } else { style::BODY }))
-                    .line_height(p.interface.px(if tight { 18. } else { style::BODY_LINE }))
+                    .line_height(p.interface.line(if tight { 18. } else { style::BODY_LINE }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
                     .child(q.prompt.clone()),
@@ -1447,7 +1447,7 @@ impl AgentSurface {
                     .flex()
                     .items_start()
                     .gap(px(6.))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .child(
                         div()
                             .flex_1()
@@ -1481,7 +1481,7 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(17.))
+                            .line_height(p.interface.line(17.))
                             .text_color(rgb(p.muted))
                             .child(desc.to_string()),
                     );
@@ -1514,7 +1514,7 @@ impl AgentSurface {
                     .flex()
                     .items_start()
                     .gap(px(8.))
-                    .child(div().h(p.interface.px(18.)).flex().items_center().child(indicator))
+                    .child(div().h(p.interface.line(18.)).flex().items_center().child(indicator))
                     .child(text_col);
 
                 let select = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
@@ -1557,7 +1557,7 @@ impl AgentSurface {
                                 .bg(rgb(p.canvas))
                                 .font(literal_font(p.mono))
                                 .text_size(p.mono.px(style::META))
-                                .line_height(p.mono.px(16.))
+                                .line_height(p.mono.line(16.))
                                 .text_color(rgb(p.muted))
                                 .child(preview.to_string()),
                         ),
@@ -1634,7 +1634,7 @@ impl AgentSurface {
                 div()
                     .w_full()
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.danger()))
                     .child(err.to_string()),
             );

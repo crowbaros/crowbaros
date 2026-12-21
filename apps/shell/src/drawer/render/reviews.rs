@@ -306,7 +306,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted));
         if source.independent {
             let mut row = row.child("Independent");
@@ -402,7 +402,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(8.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .child(Activity::Waiting.symbol(p))
                 .child(
                     div()
@@ -724,7 +724,7 @@ impl AgentSurface {
             .py(px(4.))
             .gap(px(8.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .child(
                 div()
                     .id(SharedString::from(format!("review-harness:{}", task.id)))

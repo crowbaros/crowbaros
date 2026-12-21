@@ -86,7 +86,7 @@ impl AgentSurface {
             .px(px(5.))
             .py(px(2.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.text))
             .cursor_pointer()
             .focus_visible(move |s| s.border_color(rgb(p.focus)))
@@ -276,7 +276,7 @@ impl AgentSurface {
             .px(px(style::GUTTER))
             .pt(px(16.))
             .text_size(p.interface.px(style::UI))
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .child(
                 div()
                     .flex()
@@ -300,7 +300,7 @@ impl AgentSurface {
                                     .min_w_0()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(p.interface.px(style::TITLE))
-                                    .line_height(p.interface.px(23.))
+                                    .line_height(p.interface.line(23.))
                                     .text_color(rgb(if summary.incomplete { p.warning() } else { p.text }))
                                     .child(heading),
                             )
@@ -340,7 +340,7 @@ impl AgentSurface {
             div()
                 .pt(px(24.))
                 .text_size(p.interface.px(style::UI))
-                .line_height(p.interface.px(20.))
+                .line_height(p.interface.line(20.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };
@@ -364,7 +364,7 @@ impl AgentSurface {
                 .child(
                     div()
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.muted))
                         .child(
                             "This compares the start and end of the turn. It can include edits by you or other apps.",
@@ -388,7 +388,7 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted));
         let turn = view.turn;
         let preview = view

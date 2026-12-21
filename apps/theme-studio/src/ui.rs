@@ -461,6 +461,7 @@ impl Studio {
         UiPalette {
             interface: self.palette.interface,
             mono: self.palette.mono,
+            room: self.palette.room,
             ..UiPalette::from_display(&self.samples.draft(self.palette, draft))
         }
     }

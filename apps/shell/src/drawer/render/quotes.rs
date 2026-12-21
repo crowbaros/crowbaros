@@ -485,7 +485,7 @@ impl AgentSurface {
                     .rounded_r(px(style::RADIUS_S))
                     .bg(rgb(style::block_fill(p)))
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .child(preview),
             )
@@ -921,7 +921,7 @@ impl AgentSurface {
                             .when(wraps, |d| d.line_clamp(2))
                             .text_size(p.interface.px(style::SMALL))
                             .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
-                            .line_height(p.interface.px(16.))
+                            .line_height(p.interface.line(16.))
                             .text_color(rgb(p.muted))
                             .child(words),
                     )
@@ -929,7 +929,7 @@ impl AgentSurface {
                         div()
                             .w_full()
                             .text_size(p.interface.px(style::UI))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .line_clamp(2)
                             .text_ellipsis()
                             .when(comment.is_some(), |d| {
@@ -1166,7 +1166,7 @@ impl AgentSurface {
                         .when(quote.is_code, |d| {
                             d.font(literal_font(p.mono)).text_size(p.mono.px(style::SMALL))
                         })
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.text))
                         .line_clamp(4)
                         .text_ellipsis()

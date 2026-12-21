@@ -113,7 +113,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
         .px(px(6.))
         .pb(px(6.))
         .text_size(p.mono.px(style::UI))
-        .line_height(p.mono.px(19.))
+        .line_height(p.mono.line(19.))
         .text_color(rgb(p.text))
         .font(literal_font(p.mono));
     let lines = text.lines().take(MAX_ROWS + 1).collect::<Vec<_>>();
@@ -134,7 +134,7 @@ pub(super) fn render(scope: &str, text: &str, sel: &SelectionRenderCtx<'_>, p: P
                         .py(px(7.))
                         .font(literal_font(p.interface))
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(19.))
+                        .line_height(p.interface.line(19.))
                         .text_color(rgb(p.muted))
                         .child(segment(sel, scope, label.as_deref().unwrap_or(line), "\n", [])),
                 );

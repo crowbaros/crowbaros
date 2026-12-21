@@ -779,7 +779,7 @@ impl AgentSurface {
                             .w_full()
                             .debug_selector(|| "current-thread-title".into())
                             .text_size(p.interface.px(style::UI))
-                            .line_height(p.interface.px(17.))
+                            .line_height(p.interface.line(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
                             .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
@@ -1276,7 +1276,7 @@ impl AgentSurface {
                         col.child(
                             div()
                                 .text_size(p.interface.px(style::META))
-                                .line_height(p.interface.px(15.))
+                                .line_height(p.interface.line(15.))
                                 .text_color(rgb(p.muted))
                                 .child(reason),
                         )
@@ -1803,7 +1803,7 @@ impl AgentSurface {
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .child(shimmer::shimmer_text(summary_text, p, row_phase)),
             )
@@ -1888,7 +1888,7 @@ impl AgentSurface {
                                         .child(
                                             div()
                                                 .text_size(p.interface.px(style::SMALL))
-                                                .line_height(p.interface.px(18.))
+                                                .line_height(p.interface.line(18.))
                                                 .text_color(rgb(p.text))
                                                 .text_ellipsis()
                                                 .line_clamp(2)
@@ -1897,7 +1897,7 @@ impl AgentSurface {
                                         .child(
                                             div()
                                                 .text_size(p.interface.px(style::META))
-                                                .line_height(p.interface.px(16.))
+                                                .line_height(p.interface.line(16.))
                                                 .text_color(rgb(color))
                                                 .text_ellipsis()
                                                 .child(line),
@@ -1974,7 +1974,7 @@ impl AgentSurface {
                                                 .whitespace_nowrap()
                                                 .font(literal_font(p.mono))
                                                 .text_size(p.mono.px(style::SMALL))
-                                                .line_height(p.mono.px(18.))
+                                                .line_height(p.mono.line(18.))
                                                 .text_color(rgb(p.text))
                                                 .text_ellipsis()
                                                 .child(unconfirmed.map_or_else(|| act.display_title(), str::to_owned)),
@@ -1982,7 +1982,7 @@ impl AgentSurface {
                                         .child(
                                             div()
                                                 .text_size(p.interface.px(style::META))
-                                                .line_height(p.interface.px(16.))
+                                                .line_height(p.interface.line(16.))
                                                 .text_color(rgb(p.muted))
                                                 .child(status),
                                         ),
@@ -2713,7 +2713,7 @@ impl AgentSurface {
                                                 .px(px(12.))
                                                 .pb(px(4.))
                                                 .text_size(p.interface.px(style::SMALL))
-                                                .line_height(p.interface.px(17.))
+                                                .line_height(p.interface.line(17.))
                                                 .text_color(rgb(p.muted))
                                                 .child("Messages sent to a Model can’t be recalled."),
                                         )

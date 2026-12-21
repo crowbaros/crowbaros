@@ -99,7 +99,7 @@ impl Choices {
                             .text_size(p.mono.px(style::SMALL))
                     })
                     .when(!commands, |d| d.text_size(p.interface.px(style::UI)))
-                    .when(modes && !summarize, |d| d.w(p.interface.px(88.)))
+                    .when(modes && !summarize, |d| d.w(p.grow(88.)))
                     .when(summarize, |d| d.flex_1().min_w_0())
                     .text_color(rgb(if refused { p.muted } else { p.text }))
                     .when_else(
@@ -118,7 +118,7 @@ impl Choices {
                     modes,
                     |d| {
                         d.text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(17.))
+                            .line_height(p.interface.line(17.))
                             .child(detail.clone())
                     },
                     |d| {
@@ -388,7 +388,7 @@ impl AgentSurface {
                         .px(px(10.))
                         .py(px(6.))
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.muted))
                         .child(note),
                 )

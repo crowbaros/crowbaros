@@ -52,7 +52,7 @@ impl AgentSurface {
                     .flex_col()
                     .gap(px(28.))
                     .text_size(p.interface.px(style::BODY))
-                    .line_height(p.interface.px(style::BODY_LINE));
+                    .line_height(p.interface.line(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
                         body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
@@ -192,7 +192,7 @@ impl AgentSurface {
                                         .items_center()
                                         .gap(px(8.))
                                         .text_size(p.interface.px(style::SMALL))
-                                        .line_height(p.interface.px(18.))
+                                        .line_height(p.interface.line(18.))
                                         .text_color(rgb(p.muted))
                                         .child(div().flex_none().child(icon("brain", p.muted, 14.)))
                                         .child(
@@ -219,7 +219,7 @@ impl AgentSurface {
                                         .items_center()
                                         .gap(px(8.))
                                         .text_size(p.interface.px(style::SMALL))
-                                        .line_height(p.interface.px(18.))
+                                        .line_height(p.interface.line(18.))
                                         .text_color(rgb(p.muted))
                                         .child(div().flex_none().child(icon(burst_icon.asset(), p.muted, 14.)))
                                         .child(
@@ -327,7 +327,7 @@ impl AgentSurface {
                                         .items_center()
                                         .gap(px(8.))
                                         .text_size(p.interface.px(style::SMALL))
-                                        .line_height(p.interface.px(18.))
+                                        .line_height(p.interface.line(18.))
                                         .child(div().flex_none().flex().items_center().child(harness_icon))
                                         .child(
                                             div()

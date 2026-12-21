@@ -82,7 +82,7 @@ fn line(text: impl Into<SharedString>, p: Palette) -> Div {
         .w_full()
         .min_w_0()
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
         .child(text.into())
 }

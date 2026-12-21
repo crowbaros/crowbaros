@@ -380,7 +380,7 @@ fn row_number(place: &RowPlace<'_>, p: Palette) -> Option<Stateful<Div>> {
             .flex_none()
             .text_size(p.interface.px(style::SMALL))
             .text_color(rgb(p.muted))
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .child(number)
     })
 }
@@ -428,7 +428,7 @@ fn row_label(row: &ThreadRow, place: &RowPlace<'_>, expanded: bool, number: Opti
         stand => stand.label().to_owned(),
     };
     body.flex_col()
-        .line_height(p.interface.px(20.))
+        .line_height(p.interface.line(20.))
         .child(
             div()
                 .w_full()
@@ -543,7 +543,7 @@ impl AgentSurface {
             (None, number)
         };
         let row_height = p.grow(ROW);
-        let line_height = p.interface.px(ROW_LINE);
+        let line_height = p.interface.line(ROW_LINE);
         let primary = div()
             .id(SharedString::from(format!("thread-{id}")))
             .role(Role::ListItem)
@@ -805,7 +805,7 @@ impl AgentSurface {
                             d.child(
                                 inline_harness_icon(&row.harness, p.canvas, p)
                                     .debug_selector(|| "detail-harness-icon".into())
-                                    .mt((p.interface.px(18.) - px(14.)) / 2.),
+                                    .mt((p.interface.line(18.) - px(14.)) / 2.),
                             )
                         }),
                 )
@@ -821,7 +821,7 @@ impl AgentSurface {
                         .when(matches!(key, "Model ID" | "Folder"), |d| {
                             d.font(literal_font(p.mono))
                                 .text_size(p.mono.px(style::SMALL))
-                                .line_height(p.mono.px(18.))
+                                .line_height(p.mono.line(18.))
                         })
                         .child(
                             div()
@@ -843,7 +843,7 @@ impl AgentSurface {
             .gap(px(4.))
             .text_color(rgb(p.muted))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .child(field("Harness", harness.clone(), harness))
             .when_some(row.model.as_deref(), |d, model| {
                 d.child(field("Model", model.to_owned(), format!("Model {model}")))
@@ -1478,7 +1478,7 @@ impl AgentSurface {
             return div()
                 .px(px(10.))
                 .text_size(p.interface.px(style::UI))
-                .line_height(p.interface.px(20.))
+                .line_height(p.interface.line(20.))
                 .text_color(rgb(p.muted))
                 .child(says)
                 .into_any_element();

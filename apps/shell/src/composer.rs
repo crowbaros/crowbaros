@@ -71,7 +71,7 @@ pub(crate) const MAX_LINES: usize = 8;
 const MAX_PASTE_TEXT_BYTES: usize = 256 * 1024;
 
 fn line_height(p: crate::theme::Palette) -> Pixels {
-    p.interface.px(LINE_HEIGHT)
+    p.interface.line(LINE_HEIGHT)
 }
 
 /// The height of a box that holds `lines` lines at the person's text size.
@@ -1286,7 +1286,7 @@ impl Render for Composer {
                         .border_color(rgb(self.palette.line))
                         .text_color(rgb(self.palette.muted))
                         .text_size(self.palette.interface.px(12.))
-                        .line_height(self.palette.interface.px(19.))
+                        .line_height(self.palette.interface.line(19.))
                         .cursor_pointer()
                         .hover(|d| d.text_color(rgb(self.palette.text)).bg(rgb(self.palette.surface)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

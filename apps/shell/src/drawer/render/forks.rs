@@ -324,7 +324,7 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_M))
             .bg(rgb(style::block_fill(p)))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(17.))
+            .line_height(p.interface.line(17.))
             .text_color(rgb(p.muted))
             .child(detail)
             .child("Attachments, tool activity, shares and root allowance stay with the source. The mode carries over.")
@@ -466,7 +466,7 @@ impl AgentSurface {
                     .min_h_0()
                     .overflow_y_scroll()
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(17.))
+                    .line_height(p.interface.line(17.))
                     .text_color(rgb(p.muted))
                     .when(!folder.busy(), |list| {
                         list.child(self.folder_choices(folder, connected, p, cx))

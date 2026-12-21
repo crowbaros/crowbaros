@@ -248,7 +248,7 @@ fn mode_explanation(detail: String, p: Palette) -> Div {
         .w_full()
         .px(px(8.))
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
         .child(detail)
 }
@@ -264,7 +264,7 @@ pub(crate) fn picker_panel_height(surface_height: f32) -> f32 {
 const PICKER_HEADING: f32 = 16.;
 
 fn picker_heading(p: Palette) -> f32 {
-    p.interface.px(PICKER_HEADING).into()
+    p.interface.line(PICKER_HEADING).into()
 }
 
 fn picker_row(p: Palette) -> f32 {
@@ -383,7 +383,7 @@ fn project_sources(fields: [(&str, &str); 4], p: Palette) -> Div {
         .px(px(6.))
         .pb(px(4.))
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
         .children(groups.into_iter().enumerate().map(|(i, (source, names))| {
             let info = format!("{source} · {}", names.join(", "));
@@ -421,7 +421,7 @@ fn model_sources(switch: Option<Stateful<Div>>, settings: Stateful<Div>, p: Pale
                     .w_full()
                     .px(px(6.))
                     .text_size(p.interface.px(style::META))
-                    .line_height(p.interface.px(16.))
+                    .line_height(p.interface.line(16.))
                     .text_color(rgb(p.muted))
                     .child(HOSTED_SCOPE),
             )
@@ -960,7 +960,7 @@ impl AgentSurface {
                 .px(px(8.))
                 .pb(px(4.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(PICKER_HEADING))
+                .line_height(p.interface.line(PICKER_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(p.muted))
                 .child(text)
@@ -971,7 +971,7 @@ impl AgentSurface {
                 .px(px(8.))
                 .py(px(4.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };
@@ -1023,7 +1023,7 @@ impl AgentSurface {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .child(div().w_full().truncate().text_ellipsis_middle().child(label))
                         .when_some(detail, |text, detail| {
                             text.child(
@@ -1031,7 +1031,7 @@ impl AgentSurface {
                                     .w_full()
                                     .truncate()
                                     .text_ellipsis_middle()
-                                    .line_height(p.interface.px(16.))
+                                    .line_height(p.interface.line(16.))
                                     .text_size(p.interface.px(style::SMALL))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(rgb(p.muted))
@@ -1278,7 +1278,7 @@ impl AgentSurface {
                 .aria_label(hint)
                 .flex_none()
                 .text_size(p.interface.px(style::META))
-                .line_height(p.interface.px(16.))
+                .line_height(p.interface.line(16.))
                 .text_color(rgb(p.muted))
                 .child(hint)
         };
@@ -1508,7 +1508,7 @@ impl AgentSurface {
                     .role(Role::Status)
                     .aria_label(format!("{effort_heading}, {label}"))
                     .h(p.grow(26.))
-                    .line_height(p.interface.px(26.))
+                    .line_height(p.interface.line(26.))
                     .min_w_0()
                     .px(px(8.))
                     .text_size(p.interface.px(style::SMALL))
@@ -1659,7 +1659,7 @@ impl AgentSurface {
                         .items_center()
                         .gap(px(8.))
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(18.))
+                        .line_height(p.interface.line(18.))
                         .text_color(rgb(p.text))
                         .child(div().flex_none().child(icon("swap", p.muted, 14.)))
                         .child(div().flex_1().min_w_0().child(hint)),

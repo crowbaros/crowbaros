@@ -869,7 +869,7 @@ fn two_open_logs_leave_space_for_the_conversation_on_a_short_display() {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         view.read_with(win, |v, cx| {
-            let line = f32::from(v.model.read(cx).palette().mono.px(17.));
+            let line = f32::from(v.palette(cx).mono.line(17.));
             let area = v.frame.borrow().thread_area.unwrap();
             let tails = v.live_tails().borrow();
             let upper = tails["live-act:build"].handle.bounds();
@@ -2092,12 +2092,16 @@ fn the_command_and_its_choices_follow_the_text_size() {
                     .size
                     .height
             });
-            let p = model.read_with(win, |m, _| m.palette());
-            assert_eq!(p.text_size(), super::text_size(text));
-            assert_eq!(command, p.mono.px(18.) + px(12.), "{text} at {height}");
+            let p = view.read_with(win, |v, cx| v.palette(cx));
+            let cramped = height < 560.;
+            assert_eq!(
+                p.text_size(),
+                super::text_size(if cramped { text.min(13) } else { text })
+            );
+            assert_eq!(command, p.mono.line(18.) + px(12.), "{text} at {height}");
             if let Some(prev_answer) = previous.replace(answer) {
                 assert!(
-                    answer >= prev_answer && (text != 20 || answer > prev_answer),
+                    answer >= prev_answer && (text != 20 || cramped != (answer > prev_answer)),
                     "{text} at {height}: {answer:?} after {prev_answer:?}"
                 );
             }

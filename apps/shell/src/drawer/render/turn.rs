@@ -180,7 +180,7 @@ pub(super) fn compaction_row(state: &CompactionState, p: Palette) -> Div {
         .items_center()
         .gap(px(8.))
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .text_color(rgb(color))
         .child(div().flex_none().child(icon("minimize", color, 14.)))
         .child(div().min_w_0().text_ellipsis().child(label))
@@ -205,7 +205,7 @@ pub(super) fn live_compaction_row(
         .items_center()
         .gap(px(8.))
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .text_color(rgb(p.muted))
         .child(div().flex_none().child(icon("minimize", icon_color, 14.)))
         .child(
@@ -261,7 +261,7 @@ fn failure_card_body(content: AnyElement, action: Option<Stateful<Div>>, p: Pale
                     div()
                         .w_full()
                         .text_size(p.interface.px(style::UI))
-                        .line_height(p.interface.px(20.))
+                        .line_height(p.interface.line(20.))
                         .text_color(rgb(p.text))
                         .child(content),
                 )
@@ -534,7 +534,7 @@ impl AgentSurface {
                     .bg(rgb(p.canvas))
                     .font(literal_font(p.mono))
                     .text_size(p.mono.px(style::META))
-                    .line_height(p.mono.px(17.))
+                    .line_height(p.mono.line(17.))
                     .text_color(rgb(p.text))
                     .child(sel.selectable_plain(&key, error.into(), "")),
             );
@@ -643,7 +643,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(8.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .text_color(rgb(p.muted))
                 .cursor_pointer()
                 .hover(move |s| s.bg(rgb(style::hover_fill(p))))
@@ -682,7 +682,7 @@ impl AgentSurface {
                             .rounded(px(style::RADIUS_S))
                             .bg(rgb(style::block_fill(p)))
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_color(rgb(p.muted))
                             .child(super::markdown_view::thought_text(&scope, &thought.text, p, sel)),
                     )
@@ -746,7 +746,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .text_color(rgb(p.muted))
             .child(div().flex_none().child(icon(glyph, icon_color, 14.)))
             .child(
@@ -799,7 +799,7 @@ impl AgentSurface {
                         .bg(rgb(style::block_fill(p)))
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(style::META))
-                        .line_height(p.mono.px(17.))
+                        .line_height(p.mono.line(17.))
                         .text_color(rgb(p.muted))
                         .child("Waiting for output…"),
                 };
@@ -834,7 +834,7 @@ impl AgentSurface {
                         .bg(rgb(style::block_fill(p)))
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(style::META))
-                        .line_height(p.mono.px(17.))
+                        .line_height(p.mono.line(17.))
                         .text_color(rgb(p.muted))
                         .child(sel.selectable_plain(&detail_scope, detail_text, "")),
                 );
@@ -916,7 +916,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(6.))
             .text_size(p.interface.px(style::UI))
-            .line_height(p.interface.px(20.))
+            .line_height(p.interface.line(20.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(ink))
             .when(self.reachable, |row| {
@@ -1282,7 +1282,7 @@ impl AgentSurface {
                     .bg(rgb(style::block_fill(p)))
                     .font(literal_font(p.mono))
                     .text_size(p.mono.px(style::META))
-                    .line_height(p.mono.px(17.))
+                    .line_height(p.mono.line(17.))
                     .text_color(rgb(p.muted))
                     .child(sel.selectable_plain(&detail_scope, detail_text, "")),
             );
@@ -1361,7 +1361,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(8.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .text_color(rgb(p.muted))
                 .cursor_pointer()
                 .hover(move |s| s.text_color(rgb(p.text)))
@@ -1396,7 +1396,7 @@ impl AgentSurface {
                             .rounded(px(style::RADIUS_S))
                             .bg(rgb(style::block_fill(p)))
                             .text_size(p.interface.px(style::SMALL))
-                            .line_height(p.interface.px(18.))
+                            .line_height(p.interface.line(18.))
                             .text_color(rgb(p.muted))
                             .child(super::markdown_view::thought_text(&scope, &thought.text, p, sel)),
                     )
@@ -1458,7 +1458,7 @@ impl AgentSurface {
                 .items_center()
                 .gap(px(8.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .text_color(rgb(p.muted))
                 .cursor_pointer()
                 .hover(move |s| s.text_color(rgb(p.text)))
@@ -1601,7 +1601,7 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .text_size(p.interface.px(style::SMALL))
-            .line_height(p.interface.px(18.))
+            .line_height(p.interface.line(18.))
             .child(div().flex_none().flex().items_center().child(harness_icon))
             .child(
                 div()
@@ -1783,7 +1783,7 @@ impl AgentSurface {
                         .role(Role::Heading)
                         .aria_label(title.clone())
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(17.))
+                        .line_height(p.interface.line(17.))
                         .text_color(rgb(p.muted))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
@@ -1796,7 +1796,7 @@ impl AgentSurface {
                         .role(Role::Label)
                         .aria_label(warning)
                         .text_size(p.interface.px(style::SMALL))
-                        .line_height(p.interface.px(17.))
+                        .line_height(p.interface.line(17.))
                         .text_color(rgb(p.muted))
                         .child(warning),
                 ),
@@ -1915,7 +1915,7 @@ impl AgentSurface {
                             .flex_1()
                             .min_w_0()
                             .text_size(p.interface.px(style::UI))
-                            .line_height(p.interface.px(20.))
+                            .line_height(p.interface.line(20.))
                             .text_color(rgb(p.text))
                             .child(sel.selectable_plain(
                                 &format!("turn-note-{}-{note_ix}", turn.turn),
@@ -1932,7 +1932,7 @@ impl AgentSurface {
                     div()
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(style::META))
-                        .line_height(p.mono.px(17.))
+                        .line_height(p.mono.line(17.))
                         .text_color(rgb(p.muted))
                         .child(agent::format_share_audit_line(audit)),
                 );
@@ -2522,7 +2522,7 @@ impl AgentSurface {
                     .text_align(TextAlign::Right)
                     .pl(px(4.))
                     .text_size(p.interface.px(style::META))
-                    .line_height(p.interface.px(16.))
+                    .line_height(p.interface.line(16.))
                     .text_color(rgb(p.muted))
                     .child(meta),
             );
@@ -3012,7 +3012,7 @@ fn move_divider(spec: MoveDividerSpec<'_>, p: Palette) -> Stateful<Div> {
         .flex_col()
         .gap(px(4.))
         .text_size(p.interface.px(style::SMALL))
-        .line_height(p.interface.px(18.))
+        .line_height(p.interface.line(18.))
         .child(heading)
         .child(
             div()

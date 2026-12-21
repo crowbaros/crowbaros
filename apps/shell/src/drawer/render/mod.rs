@@ -179,10 +179,11 @@ impl Render for AgentSurface {
             .header_menu
             .get_or_insert_with(|| Rc::new(HeaderMenuFocus::new(cx)))
             .clone();
+        let fitted = self.fit_palette(window, cx);
         let (p, mark_asset, controller, agent_view, mut widths, reduced_motion) = {
             let m = self.model.read(cx);
             (
-                m.palette(),
+                fitted,
                 bar_mark_asset(&m.preferences),
                 std::rc::Rc::new(m.agent.render_snapshot()),
                 m.agent_view.clone(),
@@ -454,7 +455,7 @@ impl Render for AgentSurface {
                         div()
                             .w_full()
                             .text_size(p.interface.px(style::BODY))
-                            .line_height(p.interface.px(style::BODY_LINE))
+                            .line_height(p.interface.line(style::BODY_LINE))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.text))
                             .child(title),
@@ -463,7 +464,7 @@ impl Render for AgentSurface {
                 .child(
                     div()
                         .text_size(p.interface.px(style::BODY))
-                        .line_height(p.interface.px(style::BODY_LINE))
+                        .line_height(p.interface.line(style::BODY_LINE))
                         .text_color(rgb(p.muted))
                         .child(
                             "Its messages, answers, and acts will be removed. Lever also asks the harness to delete its session. This cannot be undone.",
@@ -522,7 +523,7 @@ impl Render for AgentSurface {
                         .child(
                             div()
                                 .text_size(p.interface.px(style::UI))
-                                .line_height(p.interface.px(20.))
+                                .line_height(p.interface.line(20.))
                                 .text_color(rgb(p.muted))
                                 .child(says),
                         )
@@ -582,7 +583,7 @@ impl Render for AgentSurface {
                         .child(
                             div()
                                 .text_size(p.interface.px(style::UI))
-                                .line_height(p.interface.px(20.))
+                                .line_height(p.interface.line(20.))
                                 .text_color(rgb(p.muted))
                                 .child("Pick a thread from the list, or start a new one."),
                         )
@@ -720,7 +721,7 @@ impl Render for AgentSurface {
             let explanation = || {
                 div()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(20.))
+                    .line_height(p.interface.line(20.))
                     .text_color(rgb(p.muted))
             };
             body = body
@@ -995,7 +996,7 @@ impl Render for AgentSurface {
                                     }))
                                     .overflow_y_scroll()
                                     .text_size(p.interface.px(style::SMALL))
-                                    .line_height(p.interface.px(18.))
+                                    .line_height(p.interface.line(18.))
                                     .text_color(rgb(p.text))
                                     .child(err),
                             ),

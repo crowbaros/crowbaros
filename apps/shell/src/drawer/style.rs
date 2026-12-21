@@ -74,6 +74,22 @@ impl Field {
     }
 }
 
+/// The height below which a drawer is cramped: too short to hold larger text in taller rows.
+const CRAMPED_BELOW: f32 = 560.;
+/// The largest body text a cramped drawer draws, in pixels, in rows of their designed height.
+const CRAMPED_TEXT: u8 = 13;
+
+/// `p` as a drawer `height` tall draws it: the person's text size, capped while the drawer is cramped.
+pub(crate) fn fitted(mut p: Palette, height: Option<f32>) -> Palette {
+    let most = crowbar_theme::typography::TextSize::new(CRAMPED_TEXT);
+    if let (Some(height), Some(most)) = (height, most)
+        && height < CRAMPED_BELOW
+    {
+        p.ui = p.ui.cramped(most);
+    }
+    p
+}
+
 /// Whether a surface is shorter than `designed`, a height that holds what it
 /// must beside the default text: larger text needs more room for the same.
 pub(crate) fn shorter_than(window: &Window, designed: f32, p: Palette) -> bool {

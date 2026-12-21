@@ -9,6 +9,8 @@ use std::sync::Arc;
 pub struct Typeface {
     pub family: &'static str,
     pub text_size: TextSize,
+    /// The text size that line heights given in pixels follow.
+    pub leading: TextSize,
     pub weight: Weight,
 }
 
@@ -17,6 +19,7 @@ impl Typeface {
         Self {
             family,
             text_size: TextSize::DEFAULT,
+            leading: TextSize::DEFAULT,
             weight: Weight::Regular,
         }
     }
@@ -46,6 +49,11 @@ impl Typeface {
     /// A size designed beside 13 px body text, at the person's text size.
     pub fn px(self, designed: f32) -> Pixels {
         px(self.text_size.scale(designed))
+    }
+
+    /// A line height designed beside 13 px body text, at the size this face's lines follow.
+    pub fn line(self, designed: f32) -> Pixels {
+        px(self.leading.scale(designed))
     }
 }
 

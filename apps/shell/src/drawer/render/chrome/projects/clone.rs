@@ -31,7 +31,7 @@ impl AgentSurface {
                 .w_full()
                 .flex_none()
                 .text_size(p.interface.px(style::UI))
-                .line_height(p.interface.px(20.))
+                .line_height(p.interface.line(20.))
                 .text_color(rgb(p.muted))
                 .child(text)
         };
@@ -44,7 +44,7 @@ impl AgentSurface {
                 .flex_none()
                 .font(literal_font(p.mono))
                 .text_size(p.mono.px(style::SMALL))
-                .line_height(p.mono.px(18.))
+                .line_height(p.mono.line(18.))
                 .text_color(rgb(p.text))
                 .child(text.to_owned())
         };

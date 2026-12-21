@@ -282,6 +282,7 @@ fn bundled_weights_cover_interface_and_technical_labels_within_the_line_box() {
                     let face = Typeface {
                         family,
                         text_size,
+                        leading: text_size,
                         weight,
                     };
                     let id = system.resolve_font(&face.font());

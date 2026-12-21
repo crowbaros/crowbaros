@@ -1874,7 +1874,7 @@ fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mu
         });
         let (view, win) =
             cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 360., false, cx));
-        win.simulate_resize(size(px(360.), px(480.)));
+        win.simulate_resize(size(px(360.), px(640.)));
         win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
         deliver(&view, win, projects());
         deliver(&view, win, waiting_threads(true, true));
@@ -1897,7 +1897,7 @@ fn the_activity_chooser_scales_its_heading_and_both_lines_of_each_choice(cx: &mu
                 option.size.height
             );
         }
-        assert!(option.bottom() <= px(480.));
+        assert!(option.bottom() <= px(640.));
         previous = Some((height, option.size.height));
         win.simulate_keystrokes("end enter");
         deliver(&view, win, request_source("second"));
@@ -2574,7 +2574,7 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             });
             let (view, win) =
                 cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, popped, cx));
-            win.simulate_resize(size(px(width), px(760.)));
+            win.simulate_resize(size(px(width), px(super::text_size(20).grow(760.))));
             win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
             deliver(
                 &view,
@@ -2634,7 +2634,8 @@ fn long_names_keep_folding_start_stop_and_details_in_reach_in_each_layout_and_th
             assert_eq!(harness.left(), model_name.left());
             let id = win.debug_bounds("detail-value-Model ID").unwrap();
             let palette = model.read_with(win, |m, _| m.palette());
-            assert_eq!(harness.size.height, palette.interface.px(18.));
+            let line = palette.interface.line(18.);
+            assert!(harness.size.height >= line && harness.size.height % line == px(0.));
             assert!(id.size.height >= palette.mono.px(18.));
             assert_eq!(id.size.height % palette.mono.px(18.), px(0.));
             let mark = win.debug_bounds("detail-harness-icon").unwrap();

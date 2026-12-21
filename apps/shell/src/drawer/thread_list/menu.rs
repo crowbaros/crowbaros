@@ -198,7 +198,7 @@ impl AgentSurface {
         }
         self.dispatch_intent(AgentIntent::MenuOpened, window, cx);
         let within: f32 = window.viewport_size().width.into();
-        let measure = MenuMeasure::new(self.model.read(cx).palette());
+        let measure = MenuMeasure::new(self.palette(cx));
         let (menu_left, _) = place_menu((at.x.into(), 0.), (measure.width, 0.), (within, f32::MAX));
         let reply = (kind == RowKind::Thread)
             .then(|| {
@@ -267,7 +267,7 @@ impl AgentSurface {
             return;
         };
         let size = window.viewport_size();
-        let width = MenuMeasure::new(self.model.read(cx).palette()).width;
+        let width = MenuMeasure::new(self.palette(cx)).width;
         let at = point((size.width - px(width)) / 2., (size.height * 0.16).min(px(120.)));
         self.open_thread_menu(thread, at, window, cx);
         if let Some(menu) = &mut self.thread_menu {

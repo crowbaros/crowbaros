@@ -5,8 +5,12 @@ const LOG_LINE: f32 = 17.;
 const LOG_INSET: f32 = 6.;
 
 pub(super) fn log_size(column: f32, viewport: Pixels, p: Palette) -> Size<Pixels> {
-    let lines = ((f32::from(viewport) - 240.) / 60.).floor().clamp(4., 10.);
-    size(px(column), p.mono.px(LOG_LINE) * lines)
+    let line = p.mono.line(LOG_LINE);
+    let fewest = (4. * LOG_LINE / f32::from(line)).ceil();
+    let lines = ((viewport - p.grow(240.)) / p.interface.line(60.))
+        .floor()
+        .clamp(fewest, 10.);
+    size(px(column), line * lines)
 }
 
 pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_bottom: bool) -> impl IntoElement {
@@ -823,7 +827,7 @@ impl AgentSurface {
             .child(
                 div()
                     .min_w_0()
-                    .line_height(p.mono.px(18.))
+                    .line_height(p.mono.line(18.))
                     .font(literal_font(p.mono))
                     .text_size(p.mono.px(style::SMALL))
                     .text_color(rgb(p.text))
@@ -997,7 +1001,7 @@ impl AgentSurface {
             .bg(rgb(style::block_fill(p)))
             .font(literal_font(p.mono))
             .text_size(p.mono.px(style::META))
-            .line_height(p.mono.px(LOG_LINE))
+            .line_height(p.mono.line(LOG_LINE))
             .text_color(rgb(p.muted))
             .on_scroll(cx.listener(move |_, _, _, cx| {
                 let offset_y: f32 = scroll_handle.offset().y.into();
@@ -1017,7 +1021,7 @@ impl AgentSurface {
                 .py(px(LOG_INSET))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(style::block_fill(p)))
-                .child(scroll_panel(log, handle.clone(), p.mono.px(LOG_LINE), p)),
+                .child(scroll_panel(log, handle.clone(), p.mono.line(LOG_LINE), p)),
         );
         if !pinned {
             let control = format!("tail-live:{key}");

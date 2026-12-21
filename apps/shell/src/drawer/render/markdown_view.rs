@@ -662,7 +662,7 @@ fn quote_source(
                 .items_center()
                 .gap(px(6.))
                 .text_size(p.interface.px(style::SMALL))
-                .line_height(p.interface.px(18.))
+                .line_height(p.interface.line(18.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.muted))
                 .when(opens, |row| row.child(disclosure_icon(shown, p.muted)))
@@ -688,7 +688,7 @@ fn quote_source(
                     .flex_col()
                     .gap(px(1.))
                     .text_size(p.interface.px(style::META))
-                    .line_height(p.interface.px(16.))
+                    .line_height(p.interface.line(16.))
                     .children(details.into_iter().map(|(name, value)| {
                         let name = match name.as_str() {
                             "window id" => "Window",
@@ -718,7 +718,7 @@ fn quote_source(
                                     .min_w_0()
                                     .font(literal_font(p.mono))
                                     .text_size(p.mono.px(style::META))
-                                    .line_height(p.mono.px(16.))
+                                    .line_height(p.mono.line(16.))
                                     .text_color(rgb(p.text))
                                     .child(value),
                             )
@@ -765,7 +765,7 @@ pub(super) fn message_bubble_with(
         .flex_col()
         .gap(px(if quotes { 16. } else { 6. }))
         .text_size(p.interface.px(style::BODY))
-        .line_height(p.interface.px(style::BODY_LINE))
+        .line_height(p.interface.line(style::BODY_LINE))
         .text_color(rgb(p.text));
     let mut within = p;
     within.canvas = bubble_fill(p);
@@ -825,7 +825,7 @@ pub(super) fn message_bubble_with(
                         if had_segment {
                             pending_blanks += 1;
                         }
-                        col = col.child(div().h(p.interface.px(style::BODY_LINE)).into_any_element());
+                        col = col.child(div().h(p.interface.line(style::BODY_LINE)).into_any_element());
                     } else {
                         let join: Cow<'static, str> = if !had_segment {
                             Cow::Borrowed(block_join)
@@ -860,7 +860,7 @@ pub(super) fn message_bubble_with(
                     .flex()
                     .flex_col()
                     .text_size(p.interface.px(style::SMALL))
-                    .line_height(p.interface.px(18.))
+                    .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted));
                 let mut had_segment = false;
                 let mut pending_blanks = 0usize;
@@ -946,7 +946,7 @@ pub(super) fn message_bubble_with(
                             .w_full()
                             .font(literal_font(p.mono))
                             .text_size(p.mono.px(style::SMALL))
-                            .line_height(p.mono.px(18.))
+                            .line_height(p.mono.line(18.))
                             .text_color(rgb(p.text))
                             .child(code_el),
                     )
@@ -1147,7 +1147,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
                         .min_w_0()
                         .font(literal_font(p.mono))
                         .text_size(p.mono.px(style::META))
-                        .line_height(p.mono.px(16.))
+                        .line_height(p.mono.line(16.))
                         .text_color(rgb(p.muted))
                         .text_ellipsis()
                         .child(code::language_label(language).unwrap_or_default()),
@@ -1164,7 +1164,7 @@ fn code_block(spec: CodeBlockSpec<'_>, view: &CodeView, sel: &SelectionRenderCtx
                 .when(!wraps, gpui::StatefulInteractiveElement::overflow_x_scroll)
                 .font(literal_font(p.mono))
                 .text_size(p.mono.px(style::SMALL))
-                .line_height(p.mono.px(19.))
+                .line_height(p.mono.line(19.))
                 .text_color(rgb(p.text))
                 .child(lines),
         )
@@ -1212,7 +1212,7 @@ pub(super) fn answer_blocks_at(
         .flex_col()
         .gap(px(10.))
         .text_size(p.interface.px(size))
-        .line_height(p.interface.px(line))
+        .line_height(p.interface.line(line))
         .text_color(rgb(p.text));
     for (block_ix, block) in blocks.into_iter().enumerate() {
         let id = format!("{prefix}-{block_ix}");
@@ -1240,7 +1240,7 @@ pub(super) fn answer_blocks_at(
                     .w_full()
                     .pt(px(6.))
                     .text_size(p.interface.px(size))
-                    .line_height(p.interface.px((size * 1.35).round()))
+                    .line_height(p.interface.line((size * 1.35).round()))
                     .child(styled_selectable(
                         StyledLineSpec {
                             scope: prefix,
@@ -1335,7 +1335,7 @@ pub(super) fn answer_blocks_at(
                     .flex()
                     .flex_col()
                     .text_size(p.interface.px(style::UI))
-                    .line_height(p.interface.px(20.));
+                    .line_height(p.interface.line(20.));
                 let mut first_cell = true;
                 for (row_ix, cells) in rows.into_iter().enumerate() {
                     let head = headed && row_ix == 0;
