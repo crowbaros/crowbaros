@@ -26,7 +26,7 @@ pub(crate) use mark::{activity_mark, bar_mark_asset, render_mark_stop, render_ro
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_from_launcher, open_to_target, put_agent_surface_away, put_drawer_away,
+    handle_agent_event, open_from_launcher, open_to_target, preload_drawer, put_agent_surface_away, put_drawer_away,
     reconcile_drawer_window, spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
 };
 
@@ -3254,13 +3254,7 @@ impl AgentSurface {
         let keep = !self.popped && self.model.read(cx).agent_window == Some(window.window_handle());
         self.prepare_put_away(window, cx);
         if keep {
-            window.set_input_region(None);
-            window.set_layer_mapped(false);
-            window.blur(cx);
-            window.replace_root(cx, |_, _| EmptyView);
-            self.model.update(cx, |m, _| {
-                m.hidden_drawer = Some((self.output.clone(), window.window_handle()));
-            });
+            window::keep_layer(&self.model, self.output.clone(), window, cx);
         } else {
             window.remove_window();
         }

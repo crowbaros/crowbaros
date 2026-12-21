@@ -129,10 +129,13 @@ fn open_drawer(
     model: &Entity<Model>,
     summon: &compositor::Summon,
     display: Option<DisplayId>,
+    mapped: bool,
     cx: &mut App,
 ) -> anyhow::Result<WindowHandle<super::AgentSurface>> {
     let width = drawer_place::drawer_width(summon.width, model.read(cx).drawer_place.fraction);
-    log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
+    if mapped {
+        log::info!("SHELL agent-surface up=true output={} width={width}", summon.output);
+    }
     let build = |window: &mut Window, cx: &mut Context<super::AgentSurface>| {
         let left = (summon.width - width).max(0.);
         let observers = [
@@ -142,7 +145,8 @@ fn open_drawer(
         cx.on_release(move |_, _| drop(observers)).detach();
         super::AgentSurface::new(model.clone(), summon.output.clone(), left, summon.width, false, cx)
     };
-    if let Some((output, kept)) = model.update(cx, |m, _| m.hidden_drawer.take())
+    if mapped
+        && let Some((output, kept)) = model.update(cx, |m, _| m.hidden_drawer.take())
         && let Some(handle) = kept.downcast::<super::AgentSurface>()
         && kept
             .update(cx, |_, window, cx| {
@@ -170,7 +174,44 @@ fn open_drawer(
         KeyboardInteractivity::OnDemand,
     );
     options.display_id = display;
-    cx.open_window(options, |window, cx| cx.new(|cx| build(window, cx)))
+    cx.open_window(options, |window, cx| {
+        if !mapped {
+            window.set_layer_mapped(false);
+        }
+        cx.new(|cx| build(window, cx))
+    })
+}
+
+pub(super) fn keep_layer(model: &Entity<Model>, output: String, window: &mut Window, cx: &mut App) {
+    window.set_input_region(None);
+    window.set_layer_mapped(false);
+    window.blur(cx);
+    window.replace_root(cx, |_, _| EmptyView);
+    model.update(cx, |m, _| m.hidden_drawer = Some((output, window.window_handle())));
+}
+
+pub(crate) fn preload_drawer(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    if m.drawer_place.popped || m.agent_window.is_some() || m.hidden_drawer.is_some() || m.agent.drawer_up() {
+        return;
+    }
+    let [output] = m.displays.as_slice() else {
+        return;
+    };
+    let displays = cx.displays();
+    let [display] = displays.as_slice() else {
+        return;
+    };
+    let summon = compositor::Summon {
+        output: output.clone(),
+        width: f32::from(display.bounds().size.width).round(),
+        keyboard: false,
+    };
+    if let Err(e) = open_drawer(model, &summon, Some(display.id()), false, cx)
+        .and_then(|w| w.update(cx, |_, window, cx| keep_layer(model, summon.output, window, cx)))
+    {
+        log::warn!("Preloading the Agent drawer: {e}");
+    }
 }
 
 /// Brings the Agent's surface up, and asks the compositor to give it the
@@ -207,7 +248,7 @@ pub(super) fn show_agent_surface(
             entity
         })
     } else {
-        open_drawer(model, summon, display, cx)
+        open_drawer(model, summon, display, true, cx)
     };
     match result {
         Ok(w) => {
