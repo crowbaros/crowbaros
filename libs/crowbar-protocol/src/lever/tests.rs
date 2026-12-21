@@ -736,6 +736,17 @@ proptest::proptest! {
                 let folders: Vec<_> = env.iter().filter(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV).map(|(_, dir)| dir.as_str()).collect();
                 proptest::prop_assert_eq!(folders, [expected.as_str()]);
                 proptest::prop_assert_eq!(instance.claude_home(service), Path::new(&expected));
+                for names in [&["HOME"][..], &[CLAUDE_CONFIG_DIR_ENV][..], &["HOME", CLAUDE_CONFIG_DIR_ENV][..]] {
+                    let mut private = instance.clone();
+                    let secrets: Vec<_> = names.iter().filter_map(|&key| {
+                        private.env.remove(key).map(|value| (key.to_string(), SecretValue::new(value)))
+                    }).collect();
+                    let mut launched = private.effective_env_with_secrets(None, &secrets);
+                    launched.sort();
+                    let mut plain = env.clone();
+                    plain.sort();
+                    proptest::prop_assert_eq!(launched, plain);
+                }
             }
         }
     }

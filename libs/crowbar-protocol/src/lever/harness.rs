@@ -507,24 +507,24 @@ impl HarnessInstanceConfig {
     }
 
     pub fn codex_home(&self, home: &Path) -> PathBuf {
-        self.profile_dir(home, CODEX_HOME_ENV, ".codex")
+        self.profile_dir(home, CODEX_HOME_ENV, ".codex", &[])
     }
 
     pub fn claude_home(&self, home: &Path) -> PathBuf {
-        self.profile_dir(home, CLAUDE_CONFIG_DIR_ENV, ".claude")
+        self.profile_dir(home, CLAUDE_CONFIG_DIR_ENV, ".claude", &[])
     }
 
-    fn profile_dir(&self, home: &Path, key: &str, default: &str) -> PathBuf {
-        let home = self
-            .env
-            .get("HOME")
-            .map(Path::new)
-            .filter(|p| p.is_absolute())
-            .unwrap_or(home);
-        let dir = self
-            .env
-            .get(key)
-            .map(String::as_str)
+    fn profile_dir(&self, home: &Path, key: &str, default: &str, secrets: &[(String, SecretValue)]) -> PathBuf {
+        let value = |name: &str| {
+            secrets
+                .iter()
+                .rev()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+                .or_else(|| self.env.get(name).map(String::as_str))
+        };
+        let home = value("HOME").map(Path::new).filter(|p| p.is_absolute()).unwrap_or(home);
+        let dir = value(key)
             .or(self.config_dir.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -561,26 +561,33 @@ impl HarnessInstanceConfig {
         self.effective_env_from(std::env::var_os("HOME").as_deref(), default_opencode_config_dir)
     }
 
+    /// Resolves the launch environment with keyring values, including a
+    /// private account folder, without putting them in the instance settings.
     pub fn effective_env_with_secrets(
         &self,
         default_opencode_config_dir: Option<&Path>,
-        secrets: &[(String, super::SecretValue)],
+        secrets: &[(String, SecretValue)],
     ) -> Vec<(String, String)> {
-        if self.kind == HarnessKind::ClaudeCode
-            && secrets
-                .iter()
-                .any(|(key, _)| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
-        {
-            let mut resolved = self.clone();
-            resolved
-                .env
-                .extend(secrets.iter().map(|(key, value)| (key.clone(), value.as_str().into())));
-            return resolved.effective_env(default_opencode_config_dir);
-        }
-        let mut env = self.effective_env(default_opencode_config_dir);
+        let home = std::env::var_os("HOME");
+        let mut env = self.effective_env_from(home.as_deref(), default_opencode_config_dir);
         for (key, value) in secrets {
             env.retain(|(name, _)| name != key);
             env.push((key.clone(), value.as_str().to_owned()));
+        }
+        if self.kind == HarnessKind::ClaudeCode
+            && !secrets.is_empty()
+            && let Some((_, path)) = env.iter_mut().find(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV)
+            && !path.trim().is_empty()
+        {
+            *path = self
+                .profile_dir(
+                    Path::new(home.as_deref().unwrap_or_default()),
+                    CLAUDE_CONFIG_DIR_ENV,
+                    ".claude",
+                    secrets,
+                )
+                .to_string_lossy()
+                .into_owned();
         }
         env
     }
