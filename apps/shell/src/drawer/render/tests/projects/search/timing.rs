@@ -53,6 +53,7 @@ fn input_to_visible_passage() {
     win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
     win.simulate_keystrokes("ctrl-k");
     win.run_until_parked();
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
     let mut no_match = Vec::new();
     for trial in 0..=20 {
         assert!(!has(win, Role::Status, "No matches on this machine"));
@@ -72,7 +73,15 @@ fn input_to_visible_passage() {
                 break (ready, bounds);
             }
         };
-        assert!(bounds.x0 >= 0. && bounds.y0 >= 0. && bounds.x1 <= 427. && bounds.y1 <= 860.);
+        assert!(
+            bounds.width() > 0.
+                && bounds.height() > 0.
+                && bounds.x0 >= 0.
+                && bounds.y0 >= 0.
+                && bounds.x1 <= 427. * scale
+                && bounds.y1 <= 860. * scale,
+            "{bounds:?} at scale {scale}"
+        );
         assert!(control_bounds(&view, win, REPLY).is_none());
         assert_eq!(focused(win), "Find work or a command");
         if trial > 0 {
