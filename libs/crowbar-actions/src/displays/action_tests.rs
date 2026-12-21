@@ -393,12 +393,17 @@ fn an_old_trial_cannot_end_a_newer_one_and_a_trial_needs_its_name_and_id() {
     revert_with(&old, &fulcrum).unwrap();
     assert_eq!(fulcrum.outputs()[0].width, 1920);
     assert_eq!(keep_with(&old, &fulcrum).unwrap_err().kind, ErrorKind::Conflict);
+    let sent = fulcrum.writes().len();
+    let signed = format!("+{}", new.trial_id);
+    let padded = format!("0{}", new.trial_id);
     for (name, trial_id) in [
         ("", new.trial_id.as_str()),
         ("DP-1", ""),
         ("DP-1", "0"),
         ("DP-1", "-1"),
         ("DP-1", "x"),
+        ("DP-1", &signed),
+        ("DP-1", &padded),
     ] {
         let args = DisplayTrialArgs {
             name: name.into(),
@@ -406,6 +411,7 @@ fn an_old_trial_cannot_end_a_newer_one_and_a_trial_needs_its_name_and_id() {
         };
         assert_eq!(keep_with(&args, &fulcrum).unwrap_err().kind, ErrorKind::InvalidInput);
     }
+    assert_eq!(fulcrum.writes().len(), sent);
     assert!(keep_with(&new, &fulcrum).unwrap().kept);
 }
 

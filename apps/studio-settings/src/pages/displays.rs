@@ -172,6 +172,9 @@ impl DisplaysData {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ApplyFailure {
+    Unread {
+        error: DisplayError,
+    },
     Apply {
         applied: Vec<String>,
         error: DisplayError,
@@ -364,11 +367,18 @@ impl DisplaysState {
                 let status = data.settle_after_unread_failure(&applied, attempted, &error);
                 (error, status)
             }
+            (ApplyFailure::Unread { error }, Some(data)) => {
+                data.needs_refresh = true;
+                (error, "Display changes not applied.".into())
+            }
             (ApplyFailure::Reread { applied, error }, Some(data)) => {
                 let status = data.settle_after_unread_apply(&applied, attempted);
                 (error, status)
             }
-            (ApplyFailure::Apply { error, .. } | ApplyFailure::Reread { error, .. }, _) => (
+            (
+                ApplyFailure::Unread { error } | ApplyFailure::Apply { error, .. } | ApplyFailure::Reread { error, .. },
+                _,
+            ) => (
                 error,
                 "Could not read the displays again to tell which changes took.".into(),
             ),
@@ -984,11 +994,7 @@ fn run_apply_with_fresh_outputs(
             return ApplyOutcome {
                 live: cached_live.to_vec(),
                 attempted: Vec::new(),
-                result: Err(ApplyFailure::Apply {
-                    applied: Vec::new(),
-                    error,
-                    outputs: Some(cached_live.to_vec()),
-                }),
+                result: Err(ApplyFailure::Unread { error }),
             };
         }
     };
@@ -1929,7 +1935,9 @@ mod tests {
             );
             assert_eq!(result, Err("read timed out".into()));
             assert_eq!(state.footer_status(), "Display changes not applied.");
-            assert_eq!(state.async_state.value().unwrap().outputs, shown);
+            let data = state.async_state.value().unwrap();
+            assert_eq!(data.outputs, shown);
+            assert!(data.needs_refresh);
         }
     }
 

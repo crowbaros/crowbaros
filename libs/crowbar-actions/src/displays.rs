@@ -198,8 +198,9 @@ pub struct ApplyStopped {
 
 /// Brings `live` to `drafts`, paired in order, with one `configure_output`
 /// request for each display whose draft differs from it. Sends nothing when a
-/// draft would put its display over another or past [`PLACE_LIMIT`], and stops at the first request
-/// that fails. Returns the names of the displays it configured.
+/// draft would put its display over another or a display farther past
+/// [`PLACE_LIMIT`], and stops at the first request that fails. Returns the
+/// names of the displays it configured.
 pub fn apply_outputs(
     fulcrum: &dyn FulcrumBridge,
     live: &[OutputInfo],

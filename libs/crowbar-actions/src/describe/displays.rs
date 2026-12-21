@@ -123,7 +123,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             list_output(),
         ),
         Action::Configure => (
-            "Set a display's mode, place or scale. A new mode goes on its own and reverts after 15 seconds unless displays keep saves it, so agree on it with the person first and decide in the same turn.",
+            "Set a display's mode, place or scale. A scale change can make displays overlap. A new mode goes on its own and reverts after 15 seconds unless displays keep saves it, so agree on it with the person first and decide in the same turn.",
             "Change one connected display. A field left out stays as it is. A place or scale is saved at once. A place may not overlap another display. A scale alone can still make one overlap, so check displays list after it. A new width, height or refresh starts Fulcrum's trial, and displays keep takes the answer's trial_id. Asking again for a mode on trial changes nothing.",
             true,
             configure_input(),
