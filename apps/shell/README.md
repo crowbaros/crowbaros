@@ -821,7 +821,9 @@ historical behavior evidence, not a current Fedora workflow.
   the drawer keeps it and asks you to paste again. A new question cannot
   take the paste. Answers accept text, including paths. Wait for a paste
   to finish before adding a quote, saving a comment or submitting an answer.
-  Canceling a comment drops any paste still on the way.
+  A clock replaces **Add** or **Save** while a comment is pasting.
+  You can keep typing in the comment. Canceling drops any paste still
+  on the way.
 - Quotes, attached files and the selected delegate scroll together above
   the message. Tab or Shift+Tab to a file to open it or to its remove
   button to leave it out. Enter and Space activate the focused button.
@@ -832,6 +834,8 @@ historical behavior evidence, not a current Fedora workflow.
   paste into the comment is on the way the link waits with Save.
   Leaving the card saves the edit.
   Adding a quote from a reply returns the keyboard to the message.
+  If a question is waiting, you can keep drafting. Choose **Answer**
+  to return to the question before sending the message.
   **Clear quotes** removes all the quotes.
   After removing one or more quotes, Shift+Tab from the message reaches
   **Undo** for six seconds. It stays available while focused.

@@ -224,7 +224,9 @@ impl Asks {
         if state.task_parent().is_some_and(|task| task.kind.is_review()) && !has_quotes {
             return "Message this reviewer".to_owned();
         }
-        if has_quotes {
+        if self.question_prompt(state).is_some() {
+            "Write a follow-up".into()
+        } else if has_quotes {
             QUOTES_COMPOSER_PLACEHOLDER.to_string()
         } else if state.queues_follow_up() {
             "Queue a follow-up".into()

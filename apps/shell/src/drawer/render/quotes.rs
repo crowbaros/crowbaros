@@ -213,11 +213,14 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let card = self.quote_card();
-        let handle = card.handle(button.stop, cx);
+        let handle = button.enabled.then(|| card.handle(button.stop, cx));
         let id = button.id.clone();
         let button = card
             .action(button, p, report, cx)
             .child(self.visible_control(id.into()));
+        let Some(handle) = handle else {
+            return button.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default());
+        };
         let (button, focus) = track_picker_focus_with(button, Some(&handle), window, cx);
         button.when(focus.reveal, |d| {
             d.child(reveal_picker_row(&[&self.quote_tray_scroll()]))
@@ -1181,7 +1184,7 @@ impl AgentSurface {
                             .child(
                                 self.edit_action(
                                     Button::new(Stop::Confirm, "staged-quote-open-save", "Save")
-                                        .enabled(!self.quote_card().pasting(cx))
+                                        .enabled(!parts.disabled)
                                         .ink(field_fill(p)),
                                     p,
                                     &report,
@@ -1193,8 +1196,10 @@ impl AgentSurface {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(field_fill(p)))
                                 .focus(move |s| s.border_dashed().border_color(rgb(field_fill(p))))
-                                .hover(|s| s.opacity(0.9))
-                                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into()),
+                                .when(!parts.disabled, |b| {
+                                    b.hover(|s| s.opacity(0.9))
+                                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Enter", p)).into())
+                                }),
                             ),
                     ),
             );
