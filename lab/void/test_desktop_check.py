@@ -1483,6 +1483,28 @@ class PortalScenario(unittest.TestCase):
     def test_only_text_size_runs_the_text_size_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
 
+    @staticmethod
+    def window(width, height, text):
+        """A dark window's RGB bytes with a light bar `text` pixels wide in its middle row."""
+        rows = [bytes([36, 36, 36]) * width for _ in range(height)]
+        left = (width - text) // 2
+        rows[height // 2] = bytes([36, 36, 36]) * left + bytes([230, 230, 230]) * text + bytes([36, 36, 36]) * (width - left - text)
+        rows[0] = bytes([230, 230, 230]) * width
+        return b''.join(rows)
+
+    def test_the_width_of_text_leaves_out_the_title_bar_and_an_empty_window(self):
+        self.assertEqual(text_size.text_width(self.window(100, 20, 40), 100), 40)
+        self.assertEqual(text_size.text_width(self.window(100, 20, 0), 100), 0)
+        self.assertEqual(text_size.text_width(b'', 100), 0)
+
+    def test_a_window_is_drawn_larger_when_it_grows_or_its_text_is_wider_at_the_same_size(self):
+        small, large = self.window(100, 20, 40), self.window(100, 20, 60)
+        self.assertTrue(text_size.drawn_larger(((10, 10, 100, 20), small), ((10, 23, 100, 20), large)))
+        self.assertFalse(text_size.drawn_larger(((10, 10, 100, 20), small), ((10, 23, 100, 20), small)))
+        self.assertFalse(text_size.drawn_larger(((10, 10, 100, 20), large), ((10, 10, 100, 20), small)))
+        self.assertTrue(text_size.drawn_larger(((10, 10, 100, 20), small), ((5, 5, 150, 22), small)))
+        self.assertFalse(text_size.drawn_larger(((5, 5, 150, 22), small), ((10, 10, 100, 20), large)))
+
     def test_foot_font_lines_are_read_from_the_generated_settings(self):
         theme = '[main]\ninitial-color-theme=dark\nfont=IBM Plex Mono:size=16\n\n[colors-dark]\nbackground=080d12\n'
         self.assertEqual(text_size.foot_font(theme), ['font=IBM Plex Mono:size=16'])

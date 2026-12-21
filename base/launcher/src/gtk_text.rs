@@ -1,5 +1,5 @@
 //! GTK's text scaling in GSettings, for the apps that read it there and not
-//! from the portal: GTK 3 apps and Chromium. It is set with `gsettings`, as
+//! from the portal, as GTK 3 apps do. It is set with `gsettings`, as
 //! the person on their session bus, when the launcher starts and whenever
 //! the saved text size changes. The command goes through `CommandRunner`.
 
