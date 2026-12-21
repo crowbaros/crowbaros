@@ -169,6 +169,10 @@ choice in the Agent's surface.
    person set it, from one that asks before every act to full access, which
    asks nothing for what the person's account can do. A harness's request is
    answered in the Agent's surface.
+   When a thread needs a password or code for another service, the person
+   can provide it privately or decline. The thread gets a temporary file.
+   The value stays out of the conversation. The person's CrowbarOS
+   password belongs only in the compositor's own ask.
    What the OS guards is not the harness's to ask about. Before the Agent
    acts as root, in any mode, CrowbarOS makes it show what it will do and
    wait for the person's yes. A yes comes from the person's own hand, and the

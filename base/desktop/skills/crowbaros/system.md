@@ -16,6 +16,30 @@ unless an allowance or YOLO mode applies.
 Base includes `git`, `gh`, `rg`, `fd`, `jq`, `curl`, `python3`, `unzip`, `zip`,
 `zstd`, `patch`, `rsync`, `tree`, `strace`, `gdb`, `lsof`, `lspci`, `lsusb` and `perf`.
 
+## External credentials
+
+Use `request_secret` for a remote SSH, sudo or disk passphrase, a pairing
+code, a service login or an API key. Give the service name in `label` and
+say what you will do with the credential in `reason`. Include a public
+HTTP or HTTPS sign-in page in `url` only when it helps. Keep values out
+of the request, chat, tool arguments and any delegated brief. Never ask
+for the local CrowbarOS password. Use `run_as_root` or
+`run_as_root_in_order` for local root acts and leave the ask to Fulcrum.
+
+With `delivery` set to `file` (the default), one masked input returns
+`file`. For several inputs give `fields` with a name and label for each.
+Only mark a field `secret: false` when showing it is safe, such as a login
+name. A skipped optional field has no file. Use the returned paths in
+`files` by name. If the request is declined or times out, stop. Never ask
+the person to paste the value into chat.
+
+Read the file through the command's standard input with `< "$file"`.
+Keep tracing off. Never print the value, put it in a command line, or
+send the file to a reader that returns its contents to you. The file lasts
+at most 24 hours and other programs on this account can read it. Save a
+credential in a keyring, installer or private configuration only when the
+person's task calls for that. Check the result without displaying the value.
+
 ## Inspect files in Viewer
 
 Use the Crowbar tools with absolute local paths. For a read without a

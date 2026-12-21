@@ -627,10 +627,42 @@ invitation without waiting for the player. The launcher closes the player's
 input pipe and reaps it. A missing, failed or stalled player cannot move
 the lock or suspend deadline. Only the shell can draw the lock screen.
 
+### External credentials
+
+A writable turn or one of its native subagents can use `request_secret`
+on Lever's Crowbar bridge. A read-only review or research thread cannot.
+The tool asks for external credentials only. Local acts as root still use
+`run_as_root` or `run_as_root_in_order` and Fulcrum's protected ask.
+
+Lever keeps the reason, link and field descriptions in memory while the
+turn waits. The person answers through `answer-secret` on the surface or
+person socket. The first submission or decline settles the request for
+every attached client. The bridge waits three minutes by default and at
+most 200 seconds, within the turn. History keeps the request label,
+attribution and outcome. The answer values stay out of the thread record,
+broadcasts and logs. The bridge gets only paths.
+
+Lever writes one file per supplied field, mode `0600`, under
+`$XDG_RUNTIME_DIR/crowbar-lever/secrets/<thread-id>/` on tmpfs in a
+directory of mode `0700`. It offers no disk fallback. Lever overwrites
+the files with zeroes and unlinks them on Stop, archive, deletion, Move
+to another harness or Model, shutdown or expiry after 24 hours, whichever
+comes first. Startup clears stale files. A Fork, Side or delegated thread
+gets no file from its parent. A program can save a credential when the
+person's task calls for it. Lever cannot erase a copy that program keeps.
+
+For the lifetime of a file Lever holds a wipeable copy of values of six
+bytes or more. It replaces exact matches in the thread's text, thoughts
+and act output with `[redacted]` before saving or broadcasting, including
+matches split across chunks. This is a fallback. Short codes, transformed
+values and output sent directly to a harness can still be exposed. Use
+standard input and keep credentials out of arguments, traces and output.
+
 ### What is not separated
 
 Apps, Lever, and every harness run as the person's account, so file
 permissions separate none of them from the person's files or from each other.
+That includes the temporary files used for external credentials.
 A thread is told from another by its control group and its socket, and by no
 account of its own. The apps' socket takes any program of the person's
 account, so the shares bound what a thread is given on its own socket and

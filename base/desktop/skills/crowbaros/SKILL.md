@@ -1,6 +1,6 @@
 ---
 name: crowbaros
-description: Use for CrowbarOS actions, wallpaper requests, settings, software, GitHub sign-in, available Models, work delegated through Lever or waiting on an independent thread.
+description: Use for CrowbarOS actions, wallpaper requests, settings, software, external credentials, GitHub sign-in, available Models, work delegated through Lever or waiting on an independent thread.
 ---
 
 # CrowbarOS
@@ -12,6 +12,11 @@ the software guide. Editing a project's dependency list needs no OS guide.
 - [Software](software.md) — find, install or remove packages and vendor apps.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
 - [Delegation](delegation.md) — follow a thread or manage read-only research and reviews.
+
+Use `request_secret` for a passphrase, token or code for an external
+service. Keep it out of chat. Read the System guide for file delivery.
+Never request the person's local CrowbarOS password. For local root
+acts use `run_as_root` or `run_as_root_in_order` and let Fulcrum ask.
 
 When the person names a provider, Model or effort, use
 `list_harnesses(search="Gemini Neon 8 High")` with their words to find

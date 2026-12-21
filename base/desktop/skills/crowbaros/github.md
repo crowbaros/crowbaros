@@ -12,13 +12,19 @@ signed in, HTTPS `git clone`, `fetch`, and `push` authenticate automatically.
    the secret store is unlocked, which happens automatically on desktop unlock.
    Before first desktop unlock (for example over SSH), `gh auth status` can
    report either a locked keyring or an unexpected invalid/missing token error
-   — check whether the desktop keyring needs to be unlocked (or provide
-   `GH_TOKEN`) before asking the person to sign in again.
+   — check whether the desktop keyring needs to be unlocked before asking
+   the person to sign in again.
 3. **Not signed in:** Tell the person to run `gh auth login` in their own
    terminal. Do **not** run `gh auth login --web` inside an agent thread shell:
    threads set `CROWBAR_THREAD_ID`, which opens an isolated per-thread Chromium
-   profile without the person's GitHub session. Never ask the person to paste a
-   personal access token into chat or write tokens into files.
+   profile without the person's GitHub session.
+4. If the person wants to sign in with a token, use `request_secret` with
+   `delivery` set to `file`. Explain that GitHub CLI will save the token.
+   Check that the keyring is unlocked first, since `gh` can fall back to
+   plain text. With the returned path in `file`, run
+   `gh auth login --with-token < "$file"` with tracing off. Verify with
+   `gh auth status`. Never ask for a token in chat, print it, or make
+   another copy of the temporary file.
 
 ## Git identity and multiple accounts
 
