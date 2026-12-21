@@ -355,9 +355,11 @@ impl Service {
         replies(self.drain_peer_replies())
     }
 
-    /// As [`Service::frames_on_wake`].
+    /// As [`Service::frames_on_wake`] and [`Service::search_replies`] with every peer ready.
     pub fn on_wake(&mut self, log: &mut Log) -> Effects {
-        self.wake(log).into()
+        let mut effects = self.wake(log);
+        effects.replies.extend(self.collect_searches(|_| true));
+        effects.into()
     }
 
     /// As [`Service::frames_on_harness_readable_for`].

@@ -128,6 +128,17 @@ impl Service {
         self.wake(log)
     }
 
+    /// Rechecks saved matches for peers ready to receive a page after
+    /// ordinary replies and events have gone out.
+    pub fn search_replies(&mut self, peers: &mut [channel::Peer]) -> Vec<channel::PeerReply> {
+        self.collect_searches(|id| {
+            peers
+                .iter_mut()
+                .find(|p| p.id() == id)
+                .is_some_and(channel::Peer::ready_for_search)
+        })
+    }
+
     /// Detects any harness process that exited on its own and runs its exit
     /// teardown right away.
     pub fn reap_exited_harnesses(&mut self, log: &mut Log) -> channel::Effects {

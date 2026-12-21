@@ -18,6 +18,7 @@ struct Job {
     resume: mpsc::Sender<UnixStream>,
     cancelled: Arc<AtomicBool>,
     next: Option<HistoryQuery>,
+    waiting_for_peer: bool,
 }
 
 impl Job {
@@ -55,6 +56,7 @@ impl Job {
             resume,
             cancelled,
             next: None,
+            waiting_for_peer: false,
         })
     }
 
@@ -82,13 +84,22 @@ fn results(request: u64, page: Option<HistoryPage>) -> wire::RequestOutcome {
 
 impl Searches {
     pub(super) fn fds(&self) -> impl Iterator<Item = RawFd> {
-        self.0.iter().map(|job| job.wake.as_raw_fd())
+        self.0
+            .iter()
+            .filter(|job| !job.waiting_for_peer)
+            .map(|job| job.wake.as_raw_fd())
     }
 
     pub(super) fn cancel(&mut self, peer: u64) {
-        if let Some(job) = self.0.iter_mut().find(|job| job.peer == peer) {
-            job.cancelled.store(true, Ordering::Relaxed);
-            job.next = None;
+        let Some(index) = self.0.iter().position(|job| job.peer == peer) else {
+            return;
+        };
+        let job = &mut self.0[index];
+        job.cancelled.store(true, Ordering::Relaxed);
+        job.next = None;
+        job.waiting_for_peer = false;
+        if !matches!(job.result.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+            self.0.swap_remove(index);
         }
     }
 
@@ -115,8 +126,15 @@ impl Searches {
 }
 
 impl Service {
-    pub(in super::super) fn collect_searches(&mut self, effects: &mut wire::Effects) {
+    pub(in super::super) fn collect_searches(&mut self, mut ready: impl FnMut(u64) -> bool) -> Vec<wire::PeerReply> {
+        let mut effects = wire::Effects::default();
         for mut job in std::mem::take(&mut self.peers.searches.0) {
+            let pending = job.next.is_some() || !job.cancelled.load(Ordering::Relaxed);
+            job.waiting_for_peer = pending && !ready(job.peer);
+            if job.waiting_for_peer {
+                self.peers.searches.0.push(job);
+                continue;
+            }
             let mut page = match job.result.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
                     self.peers.searches.0.push(job);
@@ -147,5 +165,6 @@ impl Service {
             }
             effects.push_outcome(Some(peer), results(job.request, page));
         }
+        effects.replies
     }
 }

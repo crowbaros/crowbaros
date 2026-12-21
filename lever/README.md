@@ -4693,8 +4693,10 @@ reply can therefore follow replies to later requests. Use a new request
 number for each search and ignore results for older numbers. Only the
 current search needs an answer. An ordinary request waiting on its
 reply still holds subsequent requests. A completed search waits for
-that reply and for room in the output buffer. A peer that closes
-only its sending side still gets the last search result.
+that reply and for room in the output buffer. Lever then rechecks
+each match before queuing the page. If every match has gone away,
+the same scan continues until it finds one or reaches the end.
+A peer that closes only its sending side still gets the last search result.
 
 The `history-results` reply echoes `request`. Its `page.matches` holds
 up to 32 excerpts and links. For another page, send the same text and

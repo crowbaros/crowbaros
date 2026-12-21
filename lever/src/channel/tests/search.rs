@@ -37,7 +37,9 @@ fn a_search_reply_never_releases_an_unrelated_deferred_request() {
         peer.deliver_reply(&results(1), None);
         assert!(!peer.wants_write());
         if search_first {
+            assert!(!peer.ready_for_search());
             peer.deliver_reply(&results(2), None);
+            assert!(!peer.wants_write());
         }
         assert!(!peer.wants_read() && !peer.is_held());
         peer.dispatch(&mut dispatcher, &mut log);
@@ -45,11 +47,14 @@ fn a_search_reply_never_releases_an_unrelated_deferred_request() {
         let ordinary = wire::Reply::List { threads: vec![] }.into();
         peer.deliver_reply(&ordinary, Some("t-1".into()));
         assert!(peer.is_held() && peer.is_subscribed("t-1"));
+        assert!(!peer.ready_for_search());
         peer.dispatch(&mut dispatcher, &mut log);
         assert_eq!(dispatcher.seen, requests);
-        if !search_first {
-            peer.deliver_reply(&results(2), None);
-        }
+        assert!(peer.ready_for_search());
+        peer.deliver_reply(&results(1), None);
+        assert!(peer.ready_for_search());
+        peer.deliver_reply(&results(2), None);
+        assert!(!peer.ready_for_search());
         assert!(peer.on_writable());
         let mut replies = (0..3)
             .map(|_| frames::read_frame::<Value>(&mut client, SURFACE_MAX_FRAME).unwrap())
@@ -72,7 +77,7 @@ fn a_completed_search_waits_for_room_behind_a_full_reply_buffer() {
     assert!(peer.on_readable(&mut dispatcher, &mut log).0);
     let big = json!({"reply":"ok","pad":"x".repeat(WAITING_MARK)});
     let length = peer.queue(&big).unwrap();
-    peer.deliver_reply(&results(1), None);
+    assert!(!peer.ready_for_search());
     assert_eq!(peer.write_buf.len(), length);
     assert!(!peer.wants_read() && !peer.is_held());
     let reader = std::thread::spawn(move || {
@@ -86,6 +91,8 @@ fn a_completed_search_waits_for_room_behind_a_full_reply_buffer() {
         assert!(Instant::now() < deadline);
         if peer.is_held() {
             peer.dispatch(&mut dispatcher, &mut log);
+            assert!(peer.ready_for_search());
+            peer.deliver_reply(&results(1), None);
         }
         assert!(peer.on_writable());
         std::thread::yield_now();

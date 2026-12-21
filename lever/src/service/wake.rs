@@ -221,7 +221,6 @@ impl Service {
             }
         }
         effects.broadcasts.extend(self.advance_changes(log));
-        self.collect_searches(&mut effects);
         let mut starts = Vec::new();
         let mut delegate_drains = Vec::new();
         for (peer_id, check, result) in self.checked_projects() {

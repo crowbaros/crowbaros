@@ -221,7 +221,6 @@ pub struct Peer {
     /// peer stay buffered until that reply is delivered.
     waiting_reply: bool,
     pending_search: Option<u64>,
-    ready_search: Option<ReplyFrame>,
     /// The peer has closed its sending side. It is still owed the replies to
     /// what it sent.
     input_ended: bool,
@@ -270,7 +269,6 @@ impl Peer {
             held: false,
             waiting_reply: false,
             pending_search: None,
-            ready_search: None,
             input_ended: false,
             lost: false,
             subscriptions: HashSet::new(),
@@ -313,22 +311,27 @@ impl Peer {
         self.held && !self.closing && !self.waiting_reply && self.write_buf.len() < WAITING_MARK
     }
 
+    pub(crate) fn ready_for_search(&mut self) -> bool {
+        if self.pending_search.is_none() || self.closing || self.lost || self.waiting_reply {
+            return false;
+        }
+        if self.write_buf.len() >= WAITING_MARK {
+            self.held = true;
+        }
+        !self.held
+    }
+
     /// Delivers a deferred reply. Only the ordinary reply releases buffered
     /// requests. Search results are keyed by the latest accepted request.
     pub fn deliver_reply(&mut self, msg: &ReplyFrame, subscribe: Option<String>) {
         if let Some(request) = msg.search_request() {
-            if self.closing || self.pending_search != Some(request) {
+            if self.pending_search != Some(request) || !self.ready_for_search() {
                 return;
             }
             self.pending_search = None;
-            if self.waiting_reply || self.write_buf.len() >= WAITING_MARK {
-                self.ready_search = Some(msg.clone());
-                self.held = true;
-            } else {
-                self.queue(msg);
-                if self.input_ended && !self.held {
-                    self.closing = true;
-                }
+            self.queue(msg);
+            if self.input_ended {
+                self.closing = true;
             }
             return;
         }
@@ -610,10 +613,6 @@ impl Peer {
             if self.write_buf.len() >= WAITING_MARK {
                 self.held = true;
                 break;
-            }
-            if let Some(reply) = self.ready_search.take() {
-                self.queue(&reply);
-                continue;
             }
             match self.reader.next_frame() {
                 Ok(Some(mut frame)) => {
