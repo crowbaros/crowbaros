@@ -114,7 +114,7 @@ fn selection_uses_the_original_page_coordinates_and_only_the_flattened_pixels() 
     });
     let mut picture = m.editor.picture().clone();
     picture.layers.push(crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(9., 3.),
         end: Pt::from_xy(32., 24.),
         color: 0x000000,
@@ -275,7 +275,7 @@ fn exhausting_the_undo_history_keeps_the_remaining_redaction_in_the_quote() {
     for i in 0..65 {
         let mut next = doc.picture.clone();
         next.layers.push(crowbar_markup::Mark {
-            shape: crowbar_markup::Shape::Redact { mosaic: false },
+            shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
             start: Pt::zero(),
             end: Pt::from_xy(10., 10. + i as f32 / 32.),
             color: 0x000000,
@@ -619,7 +619,7 @@ fn a_deferred_markup_offer_keeps_the_redaction_and_the_native_crop(cx: &mut Test
                 height: 2,
             };
             p.layers.push(crowbar_markup::Mark {
-                shape: crowbar_markup::Shape::Redact { mosaic: false },
+                shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
                 start: Pt::from_xy(2002., 1.),
                 end: Pt::from_xy(2003., 3.),
                 color: 0,
@@ -666,7 +666,7 @@ fn quote_flattens_a_marked_native_crop_before_resizing_it() {
         height: 4,
     };
     output.picture.layers.push(crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(1965., 1.),
         end: Pt::from_xy(1970., 3.),
         color: 0,
@@ -736,7 +736,7 @@ fn redactions_crossing_streamed_bands_match_the_native_copy_and_the_quote() {
         height: 508,
     };
     output.picture.layers.push(crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(1000., 470.),
         end: Pt::from_xy(1060., 509.),
         color: 0,
@@ -770,7 +770,7 @@ fn every_native_pixel_touched_by_a_redaction_is_opaque_at_fractional_scales() {
         height: 2,
     };
     output.picture.layers.push(crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(2002., 1.),
         end: Pt::from_xy(2003., 3.),
         color: 0,
@@ -882,7 +882,7 @@ fn lasso_rounds_at_native_pixels_only_once_after_an_edit_and_a_crop() {
         end: (10.25, 0.25),
     });
     let redacted = crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(2001., 1.),
         end: Pt::from_xy(2002., 3.),
         color: 0,
@@ -972,7 +972,7 @@ fn a_large_marked_lasso_cannot_include_pixels_outside_the_native_crop() {
         end: (526., 389.5),
     });
     markup.editor.document.picture.layers.push(crowbar_markup::Mark {
-        shape: crowbar_markup::Shape::Redact { mosaic: false },
+        shape: crowbar_markup::Shape::Redact(crowbar_markup::Redaction::Solid),
         start: Pt::from_xy(40., 30.),
         end: Pt::from_xy(46., 40.),
         color: 0,

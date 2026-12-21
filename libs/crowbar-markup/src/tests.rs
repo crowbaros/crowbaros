@@ -244,19 +244,20 @@ proptest! {
     }
 
     #[test]
-    fn both_redactions_replace_every_touched_pixel_independently_of_its_contents(
+    fn all_redactions_replace_every_touched_pixel_independently_of_its_contents(
         x in 0u8..16, y in 0u8..16, w in 1u8..=16, h in 1u8..=16,
-        rgb in any::<[u8; 3]>(), mosaic in any::<bool>(),
+        rgb in any::<[u8; 3]>(), alpha in any::<u8>(),
+        style in prop::sample::select(vec![Redaction::Solid, Redaction::Blur, Redaction::Mosaic]),
     ) {
         let render = |base| {
             let mut e = editor(RgbaImage::from_pixel(32, 32, base));
-            e.mosaic = mosaic;
+            e.redaction = style;
             let a = Point::from_xy(f32::from(x) + 0.125, f32::from(y) + 0.25);
             let b = Point::from_xy(f32::from(x + w) - 0.25, f32::from(y + h) - 0.125);
             draw(&mut e, Tool::Redact, a, b);
             e.picture().render().unwrap()
         };
-        let base = Rgba([rgb[0], rgb[1], rgb[2], 255]);
+        let base = Rgba([rgb[0], rgb[1], rgb[2], alpha]);
         let image = render(base);
         let other = render(Rgba([!rgb[0], !rgb[1], !rgb[2], 255]));
         for (i, j, pixel) in image.enumerate_pixels() {
@@ -268,6 +269,29 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn blur_smooths_the_opaque_pattern_and_keeps_it_editable() {
+    let mut e = editor(RgbaImage::from_pixel(120, 80, Rgba([216, 42, 24, 255])));
+    e.redaction = Redaction::Blur;
+    draw(&mut e, Tool::Redact, Point::from_xy(120., 80.), Point::zero());
+    let covered = e.picture().render().unwrap();
+    let mut colors = std::collections::BTreeSet::new();
+    for row in covered.rows() {
+        let mut previous = None;
+        for &Rgba([r, g, b, a]) in row {
+            assert_eq!((r, r, 255), (g, b, a));
+            assert!(previous.is_none_or(|before: u8| before.abs_diff(r) < 12));
+            previous = Some(r);
+            colors.insert(r);
+        }
+    }
+    assert!(colors.len() > 12);
+    e.history(false);
+    assert_eq!(e.picture().render().unwrap(), e.picture().source);
+    e.history(true);
+    assert_eq!(e.picture().render().unwrap(), covered);
 }
 
 #[test]
