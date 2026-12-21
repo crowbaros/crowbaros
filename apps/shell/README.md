@@ -1700,6 +1700,8 @@ historical behavior evidence, not a current Fedora workflow.
   in the warning to confirm where the draft belongs before sending. The
   picker highlights the same project at its new location, or **No project**
   if the project was removed. Type to search for another destination.
+  If the selected project drops out of the search results, Enter waits
+  for a new choice. Use Up or Down, change the search or click a project.
   If the folder picker is still waiting for a listing, let it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
   If a project moves in the list, the keyboard highlight follows it.

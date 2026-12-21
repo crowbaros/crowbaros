@@ -1335,10 +1335,10 @@ impl Render for AgentSurface {
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
                         (ProjectStep::Sources, "up" | "down") => {
-                            let items =
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            let query = this.project_search.read(cx).text();
+                            let items = project_items(this.model.read(cx).agent.project(), query);
                             if !items.is_empty() {
-                                this.project_row.step_project(&items, key == "up");
+                                this.project_row.step_project(&items, query, key == "up");
                                 cx.notify();
                             }
                         }
@@ -1369,10 +1369,10 @@ impl Render for AgentSurface {
                             }
                         }
                         (ProjectStep::Sources, "enter") if plain => {
-                            let items =
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some(item) = items.get(this.project_row.highlighted(&items)) {
-                                item.activate(this, w, cx);
+                            let query = this.project_search.read(cx).text();
+                            let items = project_items(this.model.read(cx).agent.project(), query);
+                            if let Some(index) = this.project_row.highlighted(&items, query) {
+                                items[index].activate(this, w, cx);
                             }
                         }
                         (ProjectStep::Clone, "enter") if !event.is_held => {

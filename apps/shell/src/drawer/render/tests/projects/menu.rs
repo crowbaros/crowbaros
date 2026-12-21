@@ -117,6 +117,75 @@ fn clearing_search_finds_the_moved_project_and_removal_highlights_no_project(cx:
 }
 
 #[gpui::test]
+fn losing_a_filtered_destination_never_gives_enter_to_its_neighbor(cx: &mut TestAppContext) {
+    let notice = "The selected project is no longer listed. Choose another.";
+    for next in ["home", "down", "up", "type", "click", "return"] {
+        let (view, win) = project_menu(cx);
+        win.simulate_input("Keep this note");
+        win.simulate_keystrokes("ctrl-shift-p");
+        win.simulate_input(if next == "home" { "o" } else { "books" });
+        win.simulate_keystrokes("down");
+        if next == "up" {
+            deliver(&view, win, json!({"event":"projects","projects":[]}));
+            assert!(has(win, Role::Label, "Esc close"));
+            win.simulate_keystrokes("enter");
+        }
+        let mut list = projects();
+        list["projects"][1] = json!({"id":"three","name":"Books","primary":"/third/Books"});
+        deliver(&view, win, list);
+        win.simulate_keystrokes("enter enter");
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(agent.project().picking_destination(), "{next}");
+            assert!(agent.state().cwd().is_none());
+            assert_eq!(agent.current_draft(), "Keep this note");
+            assert!(!agent.state().sending());
+        });
+        assert!(has(win, Role::Status, notice));
+        assert!(has(win, Role::Label, "↑↓ move · Esc close"));
+        let expected = match next {
+            "down" => {
+                win.simulate_keystrokes("down enter");
+                "/work/Books"
+            }
+            "up" => {
+                win.simulate_keystrokes("up enter");
+                "/third/Books"
+            }
+            "type" => {
+                win.simulate_keystrokes("ctrl-a");
+                win.simulate_input("third");
+                win.simulate_keystrokes("enter");
+                "/third/Books"
+            }
+            "click" => {
+                click_drawer_control(&view, win, "destination:one");
+                "/work/Books"
+            }
+            "home" => {
+                assert!(control_bounds(&view, win, "destination:none").is_some());
+                win.simulate_keystrokes("down enter");
+                "/work/Books"
+            }
+            _ => {
+                deliver(&view, win, projects());
+                assert!(!has(win, Role::Status, notice));
+                win.simulate_keystrokes("enter");
+                "/other/Books"
+            }
+        };
+        win.simulate_input(" here");
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert!(!agent.project_form_open());
+            assert_eq!(agent.state().cwd(), Some(expected), "{next}");
+            assert_eq!(agent.current_draft(), "Keep this note here");
+            assert!(!agent.state().sending());
+        });
+    }
+}
+
+#[gpui::test]
 fn destination_tooltips_only_expand_a_clipped_name(cx: &mut TestAppContext) {
     for (tip, clipped) in [
         ("Tip: Books, /work/Books", false),

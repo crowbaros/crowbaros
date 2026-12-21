@@ -97,35 +97,40 @@ impl ProjectCursor {
         self.scroll.scroll_to_item(index);
     }
 
-    pub(in crate::drawer::render) fn highlighted(&mut self, items: &[ProjectItem]) -> usize {
+    pub(in crate::drawer::render) fn highlighted(&mut self, items: &[ProjectItem], query: &str) -> Option<usize> {
         if items.is_empty() {
-            self.reset();
-        } else if !items
+            return None;
+        }
+        if !items
             .get(self.index)
             .is_some_and(|item| item.action() == self.action.as_deref())
         {
-            let index = self
-                .action
-                .as_deref()
-                .and_then(|action| {
-                    let found = items.iter().position(|item| item.matches(action));
-                    if found.is_none() && matches!(action, ThreadAction::SetDestination(Some(_))) {
-                        items
-                            .iter()
-                            .position(|item| item.matches(&ThreadAction::SetDestination(None)))
-                    } else {
-                        found
+            let action = self.action.as_deref();
+            let found = action.and_then(|target| items.iter().position(|item| item.matches(target)));
+            let index = match (found, action) {
+                (Some(index), _) => index,
+                (None, Some(ThreadAction::SetDestination(Some(_)))) => {
+                    if !query.trim().is_empty() {
+                        return None;
                     }
-                })
-                .unwrap_or_else(|| self.index.min(items.len() - 1));
+                    items
+                        .iter()
+                        .position(|item| item.matches(&ThreadAction::SetDestination(None)))?
+                }
+                _ => self.index.min(items.len() - 1),
+            };
             self.show(items, index);
         }
-        self.index
+        Some(self.index)
     }
 
-    pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], up: bool) {
+    pub(in crate::drawer::render) fn step_project(&mut self, items: &[ProjectItem], query: &str, up: bool) {
         self.pointer_moved = false;
-        let index = stepped_row(self.highlighted(items), items.len(), up);
+        let index = match self.highlighted(items, query) {
+            Some(row) => stepped_row(row, items.len(), up),
+            None if up => items.len().saturating_sub(1),
+            None => 0,
+        };
         self.show(items, index);
     }
 }
@@ -718,6 +723,7 @@ impl AgentSurface {
             }))
             .child(bar);
 
+        let mut source_keys: &[&str] = &["↑↓ move", "Enter pick", "Esc close"];
         match step {
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
@@ -781,15 +787,26 @@ impl AgentSurface {
                     )));
                 }
                 let items = project_items(proj, &query);
-                if proj.picking_destination() && items.is_empty() {
+                let on = self.project_row.highlighted(&items, &query);
+                if proj.picking_destination() && on.is_none() {
+                    let notice = if items.is_empty() {
+                        source_keys = &["Esc close"];
+                        "No matching project. Try a name or folder path."
+                    } else {
+                        source_keys = &["↑↓ move", "Esc close"];
+                        "The selected project is no longer listed. Choose another."
+                    };
                     card = card.child(
                         div()
-                            .p(px(14.))
+                            .id("destination-status")
+                            .role(Role::Status)
+                            .aria_label(notice)
+                            .px(px(14.))
+                            .py(px(8.))
                             .text_color(rgb(p.muted))
-                            .child("No matching project. Try a name or folder path."),
+                            .child(notice),
                     );
                 }
-                let on = self.project_row.highlighted(&items);
                 let pointer_moved = self.project_row.pointer_moved;
                 let enabled = !busy && (state.connected() || proj.picking_destination());
                 let mut rows = div()
@@ -810,7 +827,7 @@ impl AgentSurface {
                     let id = item.id();
                     let key = gpui::hash(&(&id, item.folder_key, enabled));
                     let title = format!("{}, {}", item.name, item.detail);
-                    let selected = at == on;
+                    let selected = Some(at) == on;
                     let direct = matches!(
                         item.pick,
                         Pick::Action(
@@ -1217,7 +1234,7 @@ impl AgentSurface {
                 &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc back"]
             }
             ProjectStep::Sources if back => &["↑↓ move", "Enter pick", "Esc back"],
-            ProjectStep::Sources => &["↑↓ move", "Enter pick", "Esc close"],
+            ProjectStep::Sources => source_keys,
             ProjectStep::Clone => match &proj.panel {
                 ProjectPanel::Clone(CloneStep::Edit(_)) => &["Tab next", "Enter review", "Esc back"],
                 ProjectPanel::Clone(CloneStep::Review(_)) if proj.clone_available(state) => {
