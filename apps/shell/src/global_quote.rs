@@ -29,6 +29,7 @@ use crate::{
 
 const POPOVER_WIDTH: f32 = 420.;
 const CHOOSING_HEIGHT: f32 = 490.;
+const AROUND_CHOICES: f32 = 206.;
 const VIEWPORT_PAD: f32 = 14.;
 const LANDING_WIDTH: f32 = 340.;
 const LANDING_HEIGHT: f32 = 44.;
@@ -233,10 +234,10 @@ impl GlobalQuotePopover {
                 open: self.picker.is_some(),
             }),
             notice: self.notice,
-            chooser: self
-                .picker
-                .as_ref()
-                .map(|picker| self.render_picker(picker, p, tallest - 206., cx).into_any_element()),
+            chooser: self.picker.as_ref().map(|picker| {
+                self.render_picker(picker, p, tallest - f32::from(p.grow(AROUND_CHOICES)), cx)
+                    .into_any_element()
+            }),
             attach: self.snapshot.as_ref().map(|snapshot| Attach {
                 label: snapshot.label(),
                 busy: self.preparing_image(),
@@ -279,9 +280,9 @@ impl Render for GlobalQuotePopover {
         let width = POPOVER_WIDTH.min((vw - VIEWPORT_PAD * 2.).max(160.));
         let mut card = self.card_content(width, tallest, cx);
         let height = if self.picker.is_some() {
-            CHOOSING_HEIGHT
+            p.grow(CHOOSING_HEIGHT).into()
         } else {
-            card.estimated_height(2)
+            card.estimated_height(2, p)
         };
         let (left, top) = place_popover(self.pointer, (vw, vh), width, height.min(tallest));
         card.room = (vh - top - VIEWPORT_PAD).max(100.);

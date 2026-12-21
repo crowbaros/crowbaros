@@ -365,13 +365,15 @@ fn staged(
                 ("Anchor by dusk", None, ""),
                 ("Count the crew", None, ""),
             ] {
-                m.agent.handle_intent(AgentIntent::AddQuote {
-                    preview: preview.into(),
-                    markdown: preview.into(),
-                    is_code: language.is_some(),
-                    code_language: language.map(str::to_owned),
-                    comment: comment.into(),
-                });
+                m.agent
+                    .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+                        preview: preview.into(),
+                        markdown: preview.into(),
+                        is_code: language.is_some(),
+                        code_language: language.map(str::to_owned),
+                        comment: comment.into(),
+                        ..Default::default()
+                    })));
             }
         });
         let last = model.read(cx).agent.render_snapshot().staged_quotes[5].id;
@@ -621,8 +623,8 @@ impl Popover {
         let popover = Self {
             dialog: nodes.named(Role::Dialog, "Quote"),
             field: nodes.named(Role::MultilineTextInput, "Quote comment"),
-            cancel: win.debug_bounds("quote-popover-cancel").unwrap(),
-            confirm: win.debug_bounds("quote-popover-confirm").unwrap(),
+            cancel: win.debug_bounds("quote-card-cancel").unwrap(),
+            confirm: win.debug_bounds("quote-card-confirm").unwrap(),
         };
         let Self {
             dialog,
@@ -631,6 +633,7 @@ impl Popover {
             confirm,
         } = popover;
         let close = nodes.named(Role::Button, "Close quote");
+        let hint = win.debug_bounds("quote-card-hint").unwrap();
         assert!(
             inside(dialog, fit.window) && dialog.bottom() <= fit.window.bottom() - px(7.5),
             "{at}: {dialog:?} in {:?}",
@@ -639,6 +642,7 @@ impl Popover {
         let parts = [
             ("close".to_owned(), close),
             ("comment".to_owned(), field),
+            ("hint".to_owned(), hint),
             ("cancel".to_owned(), cancel),
             ("confirm".to_owned(), confirm),
         ];
@@ -673,6 +677,17 @@ impl Popover {
                 "{at}: {button:?} under {field:?} in {dialog:?}"
             );
         }
+        let hint_lines = f32::from(hint.size.height) / fit.text(14.);
+        assert!(
+            (1. ..=2.).contains(&hint_lines) && hint_lines.fract() == 0.,
+            "{at}: {hint:?} holds {hint_lines} lines"
+        );
+        let actions = fit.holds(style::CONTROL).max(2. * fit.text(14.));
+        assert!(
+            near(dialog.bottom() - field.bottom(), padding + 1. + 10. + actions + 13.),
+            "{at}: {dialog:?} ends {:?} under {field:?} for actions {actions} tall",
+            dialog.bottom() - field.bottom()
+        );
         popover
     }
 }
@@ -689,6 +704,12 @@ fn check_popover(view: &Entity<AgentSurface>, win: &mut VisualTestContext, fit: 
         confirm,
     } = Popover::shown(win, fit);
     assert_eq!(field.size.height, px(fit.text(22.) + 6.), "{at}");
+    let title = win.debug_bounds("quote-card-title").unwrap();
+    let needed = shaped(view, win, "Quote", fit.text(style::UI), FontWeight::SEMIBOLD);
+    assert!(
+        near(title.size.width, needed) && inside(title, dialog),
+        "{at}: {title:?} for {needed} in {dialog:?}"
+    );
     for (button, words, weight, inset) in [
         (cancel, "Cancel", FontWeight::MEDIUM, 20.),
         (confirm, "Add", FontWeight::SEMIBOLD, 24.),

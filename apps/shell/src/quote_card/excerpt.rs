@@ -3,7 +3,7 @@
 
 use gpui::{prelude::*, *};
 
-use super::fit::{EXCERPT_INSET, EXCERPT_LINE};
+use super::fit::{self, EXCERPT_INSET};
 use crate::{agent::QuoteSource, theme::Palette, tokens};
 
 /// The quoted words a card shows above its comment.
@@ -50,8 +50,8 @@ pub(super) fn block(excerpt: &Excerpt, lines: usize, p: Palette) -> Div {
         .border_color(rgb(tokens::accent_ink(p)))
         .rounded_r(px(tokens::RADIUS_S))
         .bg(rgb(tokens::block_fill(p)))
-        .text_size(px(tokens::SMALL))
-        .line_height(px(EXCERPT_LINE))
+        .text_size(p.interface.px(tokens::SMALL))
+        .line_height(fit::excerpt_line(p))
         .text_color(rgb(p.muted))
         .line_clamp(lines)
         .text_ellipsis()

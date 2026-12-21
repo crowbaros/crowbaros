@@ -492,7 +492,7 @@ impl AgentSurface {
                 confirm: "Add",
                 open: None,
                 enabled: true,
-                hint: if width < 360. {
+                hint: if width < grown(360.) {
                     "Shift+Enter for newline"
                 } else {
                     "Enter to add  ·  Shift+Enter for newline"
@@ -885,6 +885,7 @@ impl AgentSurface {
                 if picture_size(image.width, image.height, 96.).0 + 8. + f32::from(p.grow(144.))
                     <= width - 2. * OPEN_INSET);
         let removable = picture_removable(quote);
+        let grown = |designed: f32| f32::from(p.grow(designed));
         let frame = |image: &agent::StagedImage| {
             if beside {
                 picture_size(image.width, image.height, 96.)
@@ -996,8 +997,8 @@ impl AgentSurface {
             .when(reveal, |d| {
                 d.child(reveal_picker_row(&[&self.quote_tray_scroll()]).bottom(px(-8.) - p.grow(style::CONTROL)))
             })
-            .py(px(if height < 48. { 1. } else { 7. }))
-            .min_h(px(36_f32.min(height - 4.)))
+            .py(px(if height < grown(48.) { 1. } else { 7. }))
+            .min_h(px(grown(36.).min(height - 4.)))
             .rounded(px(style::RADIUS_S));
 
         let (media, field) = if beside {
@@ -1025,6 +1026,7 @@ impl AgentSurface {
         };
         let card = div()
             .id(SharedString::from(format!("staged-quote-open-{q_id}")))
+            .debug_selector(|| "staged-quote-open".into())
             .track_focus(self.quote_card().card_focus())
             .map(tray_row_frame)
             .mx(px(OPEN_MARGIN))
