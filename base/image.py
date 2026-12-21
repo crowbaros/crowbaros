@@ -275,12 +275,27 @@ def names_in_root(root):
     return names
 
 
-def build(force=False, lab_account=False, murmuration_pair=None, murmuration_record=None):
+def fjord_release(pair, record, without_murmuration):
+    if without_murmuration:
+        if pair is not None or record is not None:
+            raise ValueError("--without-murmuration cannot be combined with a pair or record")
+        return "", ""
+    if pair is not None or record is not None:
+        return murmuration.prepare(pair, record)
+    source = rootfs.pinned("murmuration", rootfs.CFG["murmuration_url"], rootfs.CFG["murmuration_sha256"],
+                           "pair.sha256")
+    expected = rootfs.CFG["murmuration_files_sha256"]
+    if murmuration.verify(source) != expected:
+        raise ValueError("the cached files do not match the pinned Fjord release")
+    return str(source), expected
+
+
+def build(force=False, lab_account=False, murmuration_pair=None, murmuration_record=None, without_murmuration=False):
     preflight(build=True)
     account = person_account(lab_account)
     try:
-        pair, pair_digest = murmuration.prepare(murmuration_pair, murmuration_record)
-    except (OSError, ValueError) as error:
+        pair, pair_digest = fjord_release(murmuration_pair, murmuration_record, without_murmuration)
+    except (OSError, ValueError, tarfile.TarError) as error:
         raise SystemExit(f"Murmuration pair refused: {error}") from error
     rootfs.rootfs(force)
     # Reserve groups created later by image.sh alongside existing rootfs names.

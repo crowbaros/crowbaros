@@ -131,6 +131,10 @@ if [ -n "${MURMURATION_PAIR:-}" ]; then
   for notice in LICENSE THIRD-PARTY.txt COPYRIGHT-library.html Fjord.json; do
     ln -s "../../../local/lib/murmuration/$notice" "$R/usr/share/licenses/murmuration/$notice"
   done
+  if [ ! -e "$config/murmuration/idle.json" ] && [ ! -L "$config/murmuration/idle.json" ]; then
+    chroot --userspec="$PERSON_UID:$PERSON_UID" "$R" /usr/bin/env -i HOME="/home/$PERSON" \
+      /usr/local/bin/crowbar idle-art set --profile automatic
+  fi
 fi
 sh "$REPO_ROOT/base/host/install-spelling.sh" "$R"
 install -d "$R/usr/share/crowbaros/recipes"

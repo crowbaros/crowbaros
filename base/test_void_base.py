@@ -606,6 +606,10 @@ class BuildFixture(unittest.TestCase):
 
         self.image_written = b'the new image'
         self.image_step_stops = False
+        self.release, _ = fjord_pair(Path(temporary.name))
+        self.pin = murmuration.verify(self.release)
+        self.download = self.enterContext(patch.object(rootfs, 'pinned', return_value=self.release))
+        self.enterContext(patch.dict(rootfs.CFG, murmuration_files_sha256=self.pin))
 
         def run(*args, **kw):
             self.commands.append([str(a) for a in args])
@@ -808,10 +812,37 @@ class Desktop(BuildFixture):
         self.assertNotIn('crowbar-probe', printed)
         self.assertIn('crowbar-compositor: sha256 digest\n', printed)
 
+    def test_default_image_installs_the_pinned_offline_fjord_release(self):
+        self.built()
+        _, env = self.image_step()
+        self.assertEqual(env['MURMURATION_PAIR'], str(self.release))
+        self.assertEqual(env['MURMURATION_DIGEST'], self.pin)
+        self.download.assert_called_once_with('murmuration', rootfs.CFG['murmuration_url'],
+                                              rootfs.CFG['murmuration_sha256'], 'pair.sha256')
+        self.assertNotIn('fjord', [Path(path).name for path in self.image_programs()])
+
+    def test_an_edited_cache_cannot_supply_its_own_build_record_or_notices(self):
+        self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
+        for name in ('edition.json', 'LICENSE', 'THIRD-PARTY.txt', 'COPYRIGHT-library.html'):
+            path = self.release / name
+            contents = path.read_bytes()
+            path.write_bytes(contents + b'\n')
+            with self.subTest(name=name), self.assertRaisesRegex(SystemExit, 'Murmuration pair refused'):
+                image.build()
+            self.assertEqual(self.commands, [])
+            path.write_bytes(contents)
+
+    def test_an_image_without_murmuration_skips_the_download_and_install(self):
+        self.built(without_murmuration=True)
+        self.download.assert_not_called()
+        _, env = self.image_step()
+        self.assertEqual((env['MURMURATION_PAIR'], env['MURMURATION_DIGEST']), ('', ''))
+
     def test_a_murmuration_pair_is_passed_to_the_image_step_without_becoming_a_program(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
         pair, record = fjord_pair(self.work)
         image.build(murmuration_pair=pair, murmuration_record=record)
+        self.download.assert_not_called()
         _, env = self.image_step()
         self.assertEqual(env['MURMURATION_PAIR'], str(pair))
         self.assertEqual(env['MURMURATION_DIGEST'], murmuration.verify(pair))
@@ -824,6 +855,15 @@ class Desktop(BuildFixture):
         for source, pin in [(pair, None), (None, record), (pair, record)]:
             with self.assertRaisesRegex(SystemExit, 'Murmuration pair refused'):
                 image.build(murmuration_pair=source, murmuration_record=pin)
+        self.assertEqual(self.commands, [])
+
+    def test_omitting_murmuration_cannot_silently_drop_a_local_pair_or_record(self):
+        self.work.mkdir(parents=True)
+        pair, record = fjord_pair(self.work)
+        for source, pin in [(pair, None), (None, record), (pair, record)]:
+            with self.assertRaisesRegex(SystemExit, 'without-murmuration'):
+                image.build(murmuration_pair=source, murmuration_record=pin, without_murmuration=True)
+        self.download.assert_not_called()
         self.assertEqual(self.commands, [])
 
     def test_an_account_file_does_not_bring_fulcrums_test_client(self):
@@ -1565,6 +1605,12 @@ class MurmurationPair(unittest.TestCase):
         install = script[start:script.index('\nfi', start) + 3]
         loader = r'''
 chroot() {
+    if [ "$1" = "--userspec=$PERSON_UID:$PERSON_UID" ]; then
+        test "$*" = "--userspec=$PERSON_UID:$PERSON_UID $R /usr/bin/env -i HOME=/home/$PERSON /usr/local/bin/crowbar idle-art set --profile automatic" || return 2
+        test -f "$R/usr/local/lib/murmuration/pair.sha256" || return 2
+        touch "$R/seeded"
+        return
+    fi
     test "$*" = "$R /lib64/ld-linux-x86-64.so.2 --list /usr/local/lib/murmuration/fjord" || return 2
     printf '%s\n' 'libc.so.6 => /usr/lib/libc.so.6'
     printf '%s\n' "$MISSING"
@@ -1572,22 +1618,33 @@ chroot() {
     return "$STATUS"
 }
 '''
-        for status, diagnostic, missing in [
-            (0, '', ''),
-            (0, 'GLIBC version not found', ''),
-            (127, 'missing library', ''),
-            (0, '', '\tlibmissing.so.1 => not found'),
-            (1, '', ''),
+        for status, diagnostic, missing, preference in [
+            (0, '', '', 'fresh'),
+            (0, '', '', 'saved'),
+            (0, '', '', 'symlink'),
+            (0, 'GLIBC version not found', '', 'fresh'),
+            (127, 'missing library', '', 'fresh'),
+            (0, '', '\tlibmissing.so.1 => not found', 'fresh'),
+            (1, '', '', 'fresh'),
         ]:
-            with self.subTest(status=status, diagnostic=diagnostic, missing=missing), tempfile.TemporaryDirectory() as root:
+            with self.subTest(status=status, diagnostic=diagnostic, missing=missing, preference=preference), \
+                    tempfile.TemporaryDirectory() as root:
+                config = Path(root) / 'home/ada/.config'
+                pref = config / 'murmuration/idle.json'
+                pref.parent.mkdir(parents=True)
+                if preference == 'saved':
+                    pref.write_text('existing choices')
+                if preference == 'symlink':
+                    pref.symlink_to('missing')
                 run = subprocess.run(
                     ['sh', '-eu', '-c', loader + install],
                     env=dict(os.environ, MURMURATION_PAIR=str(self.source), MURMURATION_DIGEST=self.expected,
                              REPO_ROOT=str(rootfs.ROOT), R=root, STATUS=str(status), DIAGNOSTIC=diagnostic,
-                             MISSING=missing),
+                             MISSING=missing, config=str(config), PERSON='ada', PERSON_UID=str(image.PERSON_UID)),
                     text=True, capture_output=True)
                 self.assertEqual(run.returncode == 0, status == 0 and not (diagnostic or missing), run.stderr)
                 self.assertIn(diagnostic or missing, run.stderr)
+                self.assertEqual((Path(root) / 'seeded').exists(), run.returncode == 0 and preference == 'fresh')
 
     def test_same_record_inside_the_pair_or_linked_outside_is_not_an_independent_pin(self):
         edition = self.source / 'edition.json'
@@ -1672,14 +1729,21 @@ chroot() {
             with self.subTest(field=k), self.assertRaisesRegex(ValueError, 'offline Fjord'):
                 murmuration.prepare(self.source, self.record)
 
-    def test_check_and_build_both_accept_a_separate_record_and_keep_the_normal_check_pairless(self):
+    def test_build_and_check_select_the_default_local_or_omitted_pair(self):
         for cmd, target, expected in [('build', 'image.build', (False, False)), ('check', 'check', ())]:
-            with patch.object(sys, 'argv', ['void_base.py', cmd, '--murmuration-pair', str(self.source),
-                                          '--murmuration-record', str(self.record)]), patch.object(
-                    void_base, 'guest_lock', tempfile.TemporaryDirectory), patch.object(void_base, 'running', return_value=False), patch(
-                    'void_base.' + target) as action:
-                void_base.main()
-                action.assert_called_once_with(*expected, self.source, self.record)
+            for flags, edition in [
+                ([], (None, None, False)),
+                (['--without-murmuration'], (None, None, True)),
+                (['--murmuration-pair', str(self.source), '--murmuration-record', str(self.record)],
+                 (self.source, self.record, False)),
+            ]:
+                with self.subTest(command=cmd, flags=flags), patch.object(sys, 'argv', ['void_base.py', cmd, *flags]), \
+                        patch.object(void_base, 'guest_lock', tempfile.TemporaryDirectory), \
+                        patch.object(void_base, 'running', return_value=False), patch('void_base.' + target) as action:
+                    void_base.main()
+                    action.assert_called_once_with(*expected, *edition)
+
+    def test_fjord_boot_checks_require_the_restricted_socket_and_the_persons_choice(self):
         root, person = boot_checks.murmuration_checks()
         self.assertNotIn(root[0], [name for name, *_ in boot_checks.boot_checks()])
         self.assertEqual(root[1], 'root')
@@ -1693,8 +1757,12 @@ chroot() {
         good = 'root crowbar-compositor 750\nroot crowbar-compositor 660\n--idle-art-socket\n/run/crowbar-idle/socket\n'
         self.assertTrue(root[3](good))
         self.assertFalse(root[3](good.replace('660', '666')))
-        self.assertTrue(person[3]('Fjord verified and cancelled\n'))
+        self.assertTrue(person[3]('Fjord verified and disabled\n'))
         self.assertFalse(person[3](''))
+        restarted, = boot_checks.murmuration_after_restart()
+        self.assertEqual(restarted[1], image.LAB_ACCOUNT['name'])
+        self.assertTrue(restarted[3]('true\n'))
+        self.assertFalse(restarted[3]('false\n'))
 
 
 class DesktopFontCheck(unittest.TestCase):

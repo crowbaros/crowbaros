@@ -515,9 +515,12 @@ that takes no other program's word for who is asking.
 
 ### Art on the idle desktop
 
-The person can opt in to [Murmuration](https://github.com/crowbaros/murmuration)
-on an unlocked desktop with a locally installed player and world. Fulcrum
-owns the idle clock, the waking input and the decision to show a picture.
+[Base](../base/README.md#murmuration-idle-art) bundles a pinned
+[Murmuration](https://github.com/crowbaros/murmuration) player and The Fjord
+for offline playback. The image builder sets Automatic once in the factory
+home. Login and upgrades leave the person's choices alone, including a
+missing preference after they turn the screensaver off. Fulcrum owns the
+idle clock, the waking input and the decision to show a picture.
 The [launcher](../base/launcher/README.md#idle-art) checks the person's
 preference and the installed pair and runs the player as the person.
 The launcher starts before the person's shell. Studio Settings and
