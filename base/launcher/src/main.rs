@@ -426,6 +426,16 @@ fn dispatch(
             )?;
             Ok(done())
         }
+        Request::OpenUrl { url } => {
+            crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;
+            runner.launch(
+                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
+                    .arg("open")
+                    .arg("--")
+                    .arg(url),
+            )?;
+            Ok(done())
+        }
         Request::OpenFile { path } => {
             let validated = validate_open_file_path(&path)?;
             runner.launch(
@@ -2380,6 +2390,56 @@ mod tests {
             );
             assert_eq!(reply["ok"], false);
             assert!(runner.powered.is_empty() && runner.launched.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_web_links_open_as_the_person_outside_a_thread() {
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        for (url, valid) in [
+            ("https://example.org/login?client=one&scope=two#prompt", true),
+            ("http://[::1]:3000/", true),
+            ("https://", false),
+            ("https:///missing", false),
+            ("https://?example.org", false),
+            ("https://example.org:bad", false),
+            ("https://example.org\\@elsewhere.org", false),
+            ("https://example.org/\n", false),
+            ("https://example.org/\u{7f}", false),
+            ("https://user:pass@example.org/", false),
+            ("file:///tmp/example", false),
+            ("javascript:alert(1)", false),
+            ("custom://example.org", false),
+        ] {
+            let mut runner = FakeRunner::new();
+            let line = format!("{}\n", json!({"op": "open_url", "url": url}));
+            let reply = answer(
+                SHELL_UID,
+                SHELL_UID,
+                &mut line.as_bytes(),
+                &alex,
+                home.path(),
+                &mut runner,
+            );
+            assert_eq!(reply["ok"], valid, "{url:?}");
+            assert_eq!(runner.launched.len(), usize::from(valid));
+            if let Some(command) = runner.launched.first() {
+                assert_eq!(command.program, "/usr/bin/gio");
+                assert_eq!(command.args, ["open", "--", url]);
+                assert!(
+                    command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == "HOME" && v.as_deref() == home.path().to_str())
+                );
+                assert!(
+                    !command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == crowbar_ipc::root_helper::ENV_THREAD_ID && v.is_some())
+                );
+            }
         }
     }
 

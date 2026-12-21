@@ -501,6 +501,10 @@ pub enum Request {
         /// Full path to the file.
         path: String,
     },
+    /// Open a web link in the person's default browser. Replies with [`Done`].
+    OpenUrl {
+        url: String,
+    },
     /// Open the person's desktop file picker via `org.freedesktop.portal.FileChooser`.
     /// Replies with [`PickedFiles`].
     PickFiles {
@@ -1201,7 +1205,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 51;
+    const REQUEST_VARIANTS: usize = 52;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1256,6 +1260,7 @@ mod tests {
             Request::WindowsPreferences {} => 48,
             Request::CaptureWindowPlacement { .. } => 49,
             Request::SetTextSize { .. } => 50,
+            Request::OpenUrl { .. } => 51,
         }
     }
 
@@ -1487,6 +1492,12 @@ mod tests {
                     path: "/home/alex/spec.pdf".into(),
                 },
                 json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
+            ),
+            (
+                Request::OpenUrl {
+                    url: "https://example.org/login".into(),
+                },
+                json!({"op": "open_url", "url": "https://example.org/login"}),
             ),
             (
                 Request::PickFiles {
