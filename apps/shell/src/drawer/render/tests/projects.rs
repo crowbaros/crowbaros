@@ -79,6 +79,14 @@ fn small_project_thread(cx: &mut TestAppContext) -> Entity<crate::model::Model> 
 }
 
 #[test]
+fn both_message_tools_icons_are_available() {
+    use gpui::AssetSource;
+    for icon in ["more", "chevron-up"] {
+        assert!(crate::ui::Assets.load(icon).unwrap().is_some(), "missing {icon}");
+    }
+}
+
+#[test]
 fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision() {
     let (mut cx, model) = super::large_text_drawer(small_project_thread);
     bind(&mut cx);
@@ -106,6 +114,11 @@ fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision()
     win.simulate_resize(size(px(213.), px(133.)));
     win.run_until_parked();
     click_drawer_control(&view, win, "composer-tools");
+    let thread = view.read_with(win, |v, _| v.frame.borrow().thread_area);
+    assert!(
+        thread.is_none_or(|b| b.size.height >= px(24.)),
+        "partial reply {thread:?}"
+    );
     let settings = win.debug_bounds("composer-model").unwrap();
     let files = control_bounds(&view, win, "reference-files").unwrap();
     let send = control_bounds(&view, win, "send").unwrap();
@@ -125,6 +138,67 @@ fn a_small_screen_keeps_the_draft_and_the_last_reply_together_after_a_decision()
         assert_eq!(m.agent.current_draft(), "Keep this note here");
         assert_eq!(m.agent.state().turns().len(), 1);
     });
+}
+
+#[test]
+fn a_folded_request_keeps_its_heading_and_project_above_the_draft() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let mut request = super::asks::compact_permission(false);
+    request["cwd"] = json!("/studio/Books");
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&request).unwrap());
+        m.agent.handle_intent(AgentIntent::AskToggleCollapsed);
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.run_until_parked();
+    let heading = control_bounds(&view, win, "pending-ask-toggle:ask").unwrap();
+    let send = control_bounds(&view, win, "send").unwrap();
+    let project = win.debug_bounds("thread-project-name").expect("project in view");
+    assert!(
+        heading.size.width >= px(180.)
+            && heading.top() >= project.bottom()
+            && heading.bottom() <= send.top()
+            && send.bottom() <= px(133.),
+        "{project:?}, {heading:?}, {send:?}"
+    );
+    assert!(has(win, Role::Button, "Expand Allow this command?"));
+    assert!(control_bounds(&view, win, "answer:ask:once").is_none());
+}
+
+#[test]
+fn a_short_request_leaves_the_thread_and_project_in_view_when_they_fit() {
+    let (mut cx, model) = super::large_text_drawer(small_project_thread);
+    let mut request = super::asks::compact_permission(false);
+    request["cwd"] = json!("/studio/Books");
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&request).unwrap())
+    });
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 240., false, cx));
+    for (width, height) in [(213., 180.), (256., 224.), (340., 240.), (360., 299.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        let title = win.debug_bounds("current-thread-title").expect("thread name");
+        let panel = control_bounds(&view, win, "pending-ask-toggle:ask").expect("question");
+        let command = win.debug_bounds("requested-command").unwrap();
+        let choice = control_bounds(&view, win, "answer:ask:no").expect("reject");
+        let send = control_bounds(&view, win, "send").expect("send");
+        assert!(
+            title.bottom() <= panel.top()
+                && command.top() >= panel.bottom()
+                && choice.top() >= command.bottom()
+                && send.top() >= choice.bottom()
+                && send.bottom() <= px(height),
+            "{width} × {height}: {title:?}, {panel:?}, {command:?}, {choice:?}, {send:?}"
+        );
+        if height >= 224. {
+            let project = win.debug_bounds("thread-project-name").expect("project name");
+            assert!(
+                title.bottom() <= project.top() && project.bottom() <= panel.top() && project.size.width >= px(72.),
+                "{title:?}, {project:?}, {panel:?}"
+            );
+        }
+    }
 }
 
 #[test]

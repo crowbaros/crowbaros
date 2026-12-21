@@ -2707,7 +2707,7 @@ impl AgentSurface {
                         .flex_col()
                         .gap(px(if question.is_some() {
                             0.
-                        } else if minimal {
+                        } else if minimal || folded {
                             3.
                         } else if tight {
                             4.

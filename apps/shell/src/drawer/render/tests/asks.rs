@@ -2735,7 +2735,12 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         assert_eq!(m.agent.pending_question().unwrap().question_index, 1);
     });
     let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
-    for (width, height) in [(340., 320.), (340., 384.), (360., 480.), (213., 133.)] {
+    for (width, height, whole_option) in [
+        (340., 320., true),
+        (340., 384., true),
+        (360., 480., true),
+        (213., 133., false),
+    ] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -2767,7 +2772,7 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
         let labels: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
         assert!(labels.contains(&"Collapse Question · Safeguards"), "{labels:?}");
         assert!(!labels.contains(&"Waiting for you"), "{labels:?}");
-        if height == 133. {
+        if !whole_option {
             assert!(viewport.height() >= 30. * scale, "{viewport:?}");
             let field = tree
                 .nodes

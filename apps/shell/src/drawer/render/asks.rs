@@ -1032,7 +1032,8 @@ impl AgentSurface {
             .clone();
         let available = attachments::decision_height(controller, window, p);
         let minimal = needs_room(ask, available, p);
-        let narrow = minimal && window.viewport_size().width < px(320.);
+        let small = window.viewport_size().width < px(320.);
+        let narrow = minimal && small;
         let compact = available < p.grow(620.);
         let tight = available < p.grow(448.);
         let (choice_gap, tray_bottom, detail_gap) = if tight {
@@ -1201,7 +1202,7 @@ impl AgentSurface {
                             label,
                             topic: None,
                             collapsed: ask.collapsed,
-                            collapsed_summary: summary,
+                            collapsed_summary: summary.filter(|_| !small),
                             badges,
                             dismiss: None,
                         },
@@ -1209,7 +1210,7 @@ impl AgentSurface {
                         cx,
                     )
                     .when(tight, |d| d.py(px(3.)))
-                    .when(minimal, |d| d.py_0().px(px(6.)).gap_0()),
+                    .when(minimal || (small && ask.collapsed), |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {
@@ -1312,7 +1313,7 @@ impl AgentSurface {
                             label: heading,
                             topic: None,
                             collapsed: ask.collapsed,
-                            collapsed_summary: summary,
+                            collapsed_summary: summary.filter(|_| !small),
                             badges,
                             dismiss: None,
                         },
@@ -1320,7 +1321,7 @@ impl AgentSurface {
                         cx,
                     )
                     .when(tight, |d| d.py(px(3.)))
-                    .when(minimal, |d| d.py_0().px(px(6.)).gap_0()),
+                    .when(minimal || (small && ask.collapsed), |d| d.py_0().px(px(6.)).gap_0()),
                 );
 
                 if ask.collapsed {

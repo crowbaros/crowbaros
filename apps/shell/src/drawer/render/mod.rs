@@ -874,14 +874,18 @@ impl Render for AgentSurface {
         } else {
             (None, None)
         };
-        let composer_only = composer_layout == chrome::ComposerLayout::Question
-            || composer_layout.decision()
-            || (compact_composer
-                && attachments::has_material(&controller)
-                && (ask.is_some() || self.scroll.composer_tools)
-                && style::shorter_than(window, 180., p));
+        let reviewing = composer_layout == chrome::ComposerLayout::Question || composer_layout.decision();
+        let available = attachments::decision_height(&controller, window, p);
+        let tucked =
+            compact_composer && (ask.is_some() || self.scroll.composer_tools) && style::shorter_than(window, 180., p);
+        let show_header = if reviewing {
+            available >= p.grow(180.)
+        } else {
+            !tucked || !attachments::has_material(&controller)
+        };
+        let show_thread = !reviewing && !tucked;
         let main_column = div().relative().flex_1().min_w_0().h_full().flex().flex_col();
-        let main = main_column.when(!composer_only, |main| {
+        let main = main_column.when(show_header, |main| {
             main.child(self.header(
                 &controller,
                 HeaderContext {
@@ -897,7 +901,7 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
-            .when(view != View::Form && !split, |main| {
+            .when(show_thread && view != View::Form && !split, |main| {
                 main.children(self.scope_bar(&controller, p, cx))
             })
             .when(view == View::List && !split, |main| {
@@ -917,11 +921,14 @@ impl Render for AgentSurface {
                     && (!state.in_side() || !in_thread)
                     && !self.picker_open
                     && !self.scroll.composer_tools
-                    && !(compact_composer && ask.is_some() && style::shorter_than(window, 188., p))
+                    && (!reviewing || available >= p.grow(224.))
+                    && !(tucked && ask.is_some_and(|a| matches!(a.kind, agent::PendingAskKind::QuestionPrompt { .. })))
                     && !(chrome::short_display(window, p) && controller.menu.is_some()),
                 |main| main.child(self.project_bar(&controller, column, p, window, cx)),
             )
-            .when(in_thread && !self.picker_open, |main| {
+        });
+        let main = main.when(show_thread, |main| {
+            main.when(in_thread && !self.picker_open, |main| {
                 main.children(self.fork_origin(&controller, p, cx))
             })
             .when(
@@ -1069,22 +1076,25 @@ impl Render for AgentSurface {
             })
         });
         let main = main.when(composing, |main| {
-            main.child(self.composer_area(
-                &controller,
-                chrome::ComposerView {
-                    layout: composer_layout,
-                    column,
-                    focused: composer_focused,
-                    waiting: Some(chrome::WaitingView {
-                        shimmer_phase,
-                        now,
-                        log_size: controls::log_size(column, window.viewport_size().height, p),
-                    }),
-                    palette: p,
-                },
-                window,
-                cx,
-            ))
+            main.child(
+                self.composer_area(
+                    &controller,
+                    chrome::ComposerView {
+                        layout: composer_layout,
+                        column,
+                        focused: composer_focused,
+                        waiting: Some(chrome::WaitingView {
+                            shimmer_phase,
+                            now,
+                            log_size: controls::log_size(column, window.viewport_size().height, p),
+                        }),
+                        palette: p,
+                    },
+                    window,
+                    cx,
+                )
+                .when(tucked, Styled::mt_auto),
+            )
         });
 
         let shown_ask = ask.cloned();
