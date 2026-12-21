@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::drawer::focus::{reveal_on_focus, reveal_picker_row};
+use crate::drawer::focus::{reveal_labeled_input, reveal_on_focus};
 use crowbar_protocol::launcher::web_url_host;
 
 pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Stateful<Div> {
@@ -144,13 +144,13 @@ impl AgentSurface {
                 cx,
             )));
         }
+        let reveal = form.field_to_reveal(window, cx);
         for (index, (field, input)) in secret.fields.iter().zip(&form.inputs).enumerate() {
             let label = if field.optional {
                 format!("{} (optional)", field.label)
             } else {
                 field.label.clone()
             };
-            let focused = input.focus_handle(cx).is_focused(window);
             let mut row = div().flex().items_center().gap(px(4.)).w_full().child(
                 div()
                     .relative()
@@ -195,7 +195,7 @@ impl AgentSurface {
                     .flex()
                     .flex_col()
                     .gap(px(3.))
-                    .when(focused, |d| d.child(reveal_picker_row(&[&scroll])))
+                    .when(reveal == Some(index), |d| d.child(reveal_labeled_input(&scroll)))
                     .child(
                         div()
                             .text_size(p.interface.px(style::SMALL))

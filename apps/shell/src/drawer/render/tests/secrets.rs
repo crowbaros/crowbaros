@@ -312,8 +312,38 @@ fn putting_the_drawer_away_wipes_fields_while_the_request_keeps_waiting(cx: &mut
     assert_sending(&view, win, None);
 }
 
+fn assert_visible_field(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    index: usize,
+) -> gpui::Bounds<gpui::Pixels> {
+    use super::projects::control_bounds;
+
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let clip = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Request details"))
+        .unwrap()
+        .1
+        .bounds()
+        .unwrap();
+    let field = control_bounds(view, win, &format!("secret-field:ask:{index}")).unwrap();
+    let scaled = win.update(|w, _| field.scale(w.scale_factor()));
+    assert!(
+        field.size.height >= px(24.) && f64::from(scaled.top().0) >= clip.y0 && f64::from(scaled.bottom().0) <= clip.y1,
+        "Field {index} {scaled:?} outside {clip:?}"
+    );
+    assert!(field.bottom() <= control_bounds(view, win, "secret-submit:ask").unwrap().top());
+    assert!(
+        control_bounds(view, win, "secret-decline:ask").unwrap().bottom()
+            <= win.update(|w, _| w.viewport_size().height)
+    );
+    field
+}
+
 #[gpui::test]
-fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestAppContext) {
+fn a_focused_private_field_can_be_scrolled_away_until_the_window_resizes(cx: &mut TestAppContext) {
     let fields: Vec<_> = (0..8)
         .map(|i| json!({"name":format!("field{i}"),"label":format!("Field {i}")}))
         .collect();
@@ -322,28 +352,45 @@ fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestApp
     frame(win);
     let fields = inputs(&view, win);
     win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
-    for index in 0..8 {
-        assert_focus(win, &format!("Field {index}"));
+    assert_focus(win, "Field 0");
+    frame(win);
+    let first = assert_visible_field(&view, win, 0);
+    super::visible_turns::wheel_at(win, first.center(), -1000.);
+    frame(win);
+    win.update(|w, _| w.refresh());
+    assert_focus(win, "Field 0");
+    assert_visible_field(&view, win, 7);
+    win.simulate_resize(size(px(340.), px(420.)));
+    assert_focus(win, "Field 0");
+    frame(win);
+    assert_visible_field(&view, win, 0);
+}
+
+#[gpui::test]
+fn all_eight_private_fields_scroll_into_view_on_a_short_display(cx: &mut TestAppContext) {
+    let labels: Vec<_> = (0..8)
+        .map(|i| {
+            if i == 3 {
+                "Recovery code for the service account ".repeat(6)
+            } else {
+                format!("Field {i}")
+            }
+        })
+        .collect();
+    let fields: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| json!({"name":format!("field{i}"),"label":label}))
+        .collect();
+    let (view, win) = form(cx, json!(fields), true);
+    win.simulate_resize(size(px(320.), px(400.)));
+    frame(win);
+    let fields = inputs(&view, win);
+    win.update(|w, cx| w.focus(&fields[0].focus_handle(cx), cx));
+    for (index, label) in labels.iter().enumerate() {
+        assert_focus(win, label);
         frame(win);
-        view.read_with(win, |v, _| {
-            let frame = v.frame.borrow();
-            let bounds = |name: &str| {
-                frame
-                    .controls
-                    .iter()
-                    .find(|(id, _, _)| id == name)
-                    .unwrap_or_else(|| panic!("Missing {name}"))
-                    .1
-            };
-            let field = bounds(&format!("secret-field:ask:{index}"));
-            assert!(
-                field.size.height >= px(24.)
-                    && field.top() >= px(0.)
-                    && field.bottom() <= bounds("secret-submit:ask").top(),
-                "{index} {field:?}"
-            );
-            assert!(bounds("secret-decline:ask").bottom() <= px(400.));
-        });
+        assert_visible_field(&view, win, index);
         win.simulate_input("example-value");
         win.simulate_keystrokes("enter");
     }

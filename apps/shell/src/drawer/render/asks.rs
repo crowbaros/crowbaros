@@ -658,7 +658,7 @@ impl AgentSurface {
             .relative()
             .child(tracked(&self.frame, toggle_id, false))
             .role(Role::Button)
-            .aria_label(description)
+            .aria_label(description.clone())
             .aria_expanded(!collapsed)
             .tab_index(0)
             .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.heading))
@@ -668,7 +668,7 @@ impl AgentSurface {
             .focus(style::button_focus(p))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(toggle, p)).into())
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
             .map(|button| {
                 activate_button(
                     button,

@@ -5,10 +5,11 @@ use crowbar_protocol::lever::{
 };
 use crowbar_ui::{TextInput, TextInputEvent, UiPalette};
 use gpui::{prelude::*, *};
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap};
 
 pub(super) struct SecretForm {
     pub(super) inputs: Vec<Entity<TextInput>>,
+    last_focus: Cell<Option<(usize, Size<Pixels>)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -46,6 +47,7 @@ impl SecretForm {
         }
         Some(Self {
             inputs,
+            last_focus: Cell::new(None),
             _subscriptions: subscriptions,
         })
     }
@@ -80,6 +82,14 @@ impl SecretForm {
         for input in self.inputs {
             drop(SecretValue::new(input.update(cx, TextInput::take_text)));
         }
+    }
+
+    pub(super) fn field_to_reveal(&self, window: &Window, cx: &App) -> Option<usize> {
+        let current = self.focused(window, cx).map(|index| (index, window.viewport_size()));
+        if self.last_focus.replace(current) == current {
+            return None;
+        }
+        current.map(|(index, _)| index)
     }
 
     pub(super) fn focused(&self, window: &Window, cx: &App) -> Option<usize> {
