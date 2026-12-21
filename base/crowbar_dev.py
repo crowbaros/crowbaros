@@ -985,7 +985,7 @@ def build_programs_native(repo_root, programs, profile="release", run_tests=Fals
     profile_flag = [] if profile == "dev" else ["--release"]
     profile_dir = "debug" if profile == "dev" else "release"
 
-    if needs_gpui:
+    if ws_bins:
         rootfs.run(sys.executable, repo_root / "third_party/gpui/packaging/prepare-gpui.py")
 
     built = {}
