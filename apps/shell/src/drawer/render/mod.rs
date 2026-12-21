@@ -1055,12 +1055,15 @@ impl Render for AgentSurface {
             });
 
         let shown_ask = ask.cloned();
+        let surface_focus = self.focus.clone();
         let root = div()
             .size_full()
             .relative()
             .flex()
             .key_context("AgentSurface")
-            .track_focus(&self.focus)
+            .when(!showing_project_form || controller.fork_folders.is_some(), |root| {
+                root.track_focus(&surface_focus)
+            })
             .when(!self.attachment_tips_ready(), |d| {
                 d.on_mouse_move(cx.listener(Self::resume_attachment_tips))
             })
@@ -1298,14 +1301,18 @@ impl Render for AgentSurface {
                     let mut taken = true;
                     match (this.project_step, key) {
                         (_, "escape") => this.project_back(w, cx),
-                        (ProjectStep::Sources | ProjectStep::Folder, "up" | "down") => {
-                            let rows = if this.project_step == ProjectStep::Sources {
-                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            } else {
+                        (ProjectStep::Sources, "up" | "down") => {
+                            let items =
+                                project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
+                            if !items.is_empty() {
+                                this.project_row.step_project(&items, key == "up");
+                                cx.notify();
+                            }
+                        }
+                        (ProjectStep::Folder, "up" | "down") => {
+                            let rows =
                                 folder_rows(this.model.read(cx).agent.project(), this.project_search.read(cx).text())
-                                    .len()
-                            };
+                                    .len();
                             if rows > 0 {
                                 this.project_row.index = stepped_row(this.project_row.index, rows, key == "up");
                                 this.project_row.scroll.scroll_to_item(this.project_row.index);
@@ -1331,7 +1338,7 @@ impl Render for AgentSurface {
                         (ProjectStep::Sources, "enter") if plain => {
                             let items =
                                 project_items(this.model.read(cx).agent.project(), this.project_search.read(cx).text());
-                            if let Some(item) = items.get(this.project_row.index.min(items.len().saturating_sub(1))) {
+                            if let Some(item) = items.get(this.project_row.highlighted(&items)) {
                                 item.activate(this, w, cx);
                             }
                         }
@@ -1570,7 +1577,7 @@ impl Render for AgentSurface {
         let root = if let Some(folder) = controller.fork_folders.as_ref() {
             root.child(self.fork_folder_layer(folder, state.connected(), p, window, cx))
         } else if showing_project_form {
-            root.child(self.project_popup(&controller, viewport_width, p, window, cx))
+            root.child(self.project_popup(&controller, viewport_width, p, &surface_focus, window, cx))
         } else {
             root.when_some(columns.threads, |root, list| {
                 root.child(self.sidebar(&controller, mark(), list.width, p, window, cx))
@@ -1705,7 +1712,9 @@ impl Render for AgentSurface {
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
                             let _ = moved.update(cx, |this, cx| {
-                                if this.resize_grab.is_some() {
+                                if this.pointer_still_at_close(event, cx) {
+                                    cx.stop_propagation();
+                                } else if this.resize_grab.is_some() {
                                     this.drag_width(event.position.x, event.pressed_button, window, cx);
                                 } else if this.is_selecting() {
                                     this.drag_text_selection(event.position, event.pressed_button, window, cx);

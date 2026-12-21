@@ -53,6 +53,22 @@ class ProjectDesktop(unittest.TestCase):
             body['messages'].append({'role': 'tool', 'content': 'Result'})
             self.assertIn('Result', stub_model.decide_response(script, body)['text'])
 
+    def test_project_shortcuts_wait_until_the_drawer_is_shown_and_takes_the_keyboard(self):
+        self.session.shell_log.side_effect = ['', 'SHELL launcher open=true']
+        self.session.count.side_effect = [1, 1, 2, 2]
+        self.session.snapshot.side_effect = [{'active': {'address': 'files'}}, {'active': {'address': ''}}]
+        menu = {'drawer_up': True, 'inspected_project': 'p-a', 'controls': [{'id': 'project-files:p-a:0'}]}
+        self.session.agent_view.return_value = menu
+
+        def wait(name, probe):
+            if 'saved project' in name:
+                self.assertFalse(probe())
+                self.assertFalse(probe())
+            return self.wait(name, probe)
+
+        self.session.wait.side_effect = wait
+        self.assertEqual(projects.launcher(self.stub, 'atlas', 'p-a'), menu)
+
     def folder_menu(self, recover=True):
         rows = ['project-source:add-folder', 'project-new-thread:p-a', 'project-files:p-a:0',
                 'project-terminal:p-a:0']

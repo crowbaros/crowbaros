@@ -33,6 +33,7 @@ impl ProjectMaker {
 pub(crate) enum ProjectError {
     Cancelled,
     Invalid(String),
+    MissingFolder(String),
     Filesystem(String),
     Storage(String),
 }
@@ -47,14 +48,14 @@ impl ProjectError {
             Self::Cancelled => ErrorCode::Cancelled,
             Self::Storage(_) => ErrorCode::StorageError,
             Self::Invalid(_) => ErrorCode::InvalidRequest,
-            Self::Filesystem(_) => ErrorCode::ProjectError,
+            Self::MissingFolder(_) | Self::Filesystem(_) => ErrorCode::ProjectError,
         }
     }
 
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Cancelled => "The copy was cancelled. The original is unchanged.",
-            Self::Invalid(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
+            Self::Invalid(msg) | Self::MissingFolder(msg) | Self::Filesystem(msg) | Self::Storage(msg) => msg,
         }
     }
 }

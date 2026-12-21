@@ -382,8 +382,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Search by project name or by any of its folder paths. Click the project
   or press Enter to inspect it in the Agent drawer. Opening this menu
   keeps the selected thread and draft. Choose **New thread in** the
-  project or **Open in Files** or **Open terminal here** for the folder
-  shown under the action. Use Up, Down and Enter for the same actions.
+  project, **Open in Files** or **Open terminal here**. The full paths
+  are at the top. When there are several folders, each group of actions
+  names its folder. If a name is too long or appears twice, the path
+  appears below each action. Up and Down move the highlight. Enter
+  chooses the highlighted action.
 - Type a calculation in the search field. Click the result or press Enter
   to copy it. Start with `=` to treat the input as an expression.
   [Launcher in One Light](docs/assets/launcher.webp) ·
@@ -1605,11 +1608,14 @@ historical behavior evidence, not a current Fedora workflow.
   checks the choices again. Picking a replacement Model on the same
   harness keeps the access mode you chose. If the project or its folder
   changes, choose the destination again before sending. If the folder
-  is temporarily unavailable, restore it and press Enter to check it
-  and send. The draft stays open while you fix a choice or pick another
+  is temporarily unavailable, restore it and choose **Check & send**
+  or press Enter. The draft stays open while you fix a choice or pick another
   destination. If the folder picker is still waiting for a listing, let
   it finish and send again.
 - Inspecting a project leaves the current thread and its draft in place.
+  If a project moves in the list, the keyboard highlight follows it.
+  Changing the search starts at the first match. If the folder under a
+  pressed button changes, release it and click again to use the new folder.
   When Lever finds more than one possible project for a thread, **Choose project** or
   `Ctrl+Shift+P` offers the candidates and **No project**. This choice
   keeps the thread’s working folder. Stop remains available in the picker.
