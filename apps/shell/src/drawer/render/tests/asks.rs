@@ -2803,6 +2803,48 @@ fn a_short_drawer_shows_the_first_option_and_its_explanation() {
 }
 
 #[gpui::test]
+fn revisiting_a_multi_select_question_shows_which_answers_will_be_sent(cx: &mut TestAppContext) {
+    use super::projects::{deliver, has};
+    use gpui::{Focusable, Role};
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = review_drawer(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 133., false, cx));
+    win.simulate_resize(size(px(213.), px(133.)));
+    let mut request = day_question("When?");
+    request["turns"][0]["requests"][0]["questions"] = json!([
+        {"id":"day","prompt":"When?"},
+        {"id":"sizes","prompt":"Which sizes?","multi_select":true,
+            "options":[{"id":"s","label":"Small"},{"id":"xl","label":"Extra large"}]}
+    ]);
+    deliver(&view, win, request);
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_input("Tomorrow");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    win.simulate_keystrokes("alt-2");
+    win.run_until_parked();
+    super::click_drawer_control(&view, win, "previous-question");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let q = v.model.read(cx).agent.pending_question().unwrap();
+        assert_eq!(q.selected_options, ["Extra large"]);
+        assert!(!q.sending);
+    });
+    assert!(has(win, Role::Status, "Selected · Extra large"));
+    win.simulate_keystrokes("alt-1");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, "2 selected · Extra large, Small"));
+    win.simulate_input("A custom size");
+    win.run_until_parked();
+    assert!(!has(win, Role::Status, "2 selected · Extra large, Small"));
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, "2 selected · Extra large, Small"));
+}
+
+#[gpui::test]
 fn a_long_question_scrolls_by_keyboard_without_selecting_an_option(cx: &mut TestAppContext) {
     use gpui::Focusable;
     cx.update(crate::ui::bind_keys);

@@ -154,18 +154,6 @@ pub(crate) fn tray_height(height: f32, editing: bool, p: Palette) -> f32 {
     (height * if editing { 0.55 } else { 0.45 }).max(folded)
 }
 
-/// Where the tray's scroll thumb sits and how tall it is, for a list `shown`
-/// tall with `hidden` more to scroll and `offset` scrolled: none when it all
-/// fits.
-pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32, f32)> {
-    if shown <= 0. || hidden <= 1. {
-        return None;
-    }
-    let height = (shown * shown / (shown + hidden)).max(16.).min(shown);
-    let along = (-offset / hidden).clamp(0., 1.);
-    Some(((shown - height) * along, height))
-}
-
 /// The list of staged quotes: it stops growing at `tallest` and scrolls.
 pub(crate) fn tray_stack(tallest: f32, scroll: &ScrollHandle) -> Stateful<Div> {
     div()

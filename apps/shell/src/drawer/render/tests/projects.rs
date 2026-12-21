@@ -2789,7 +2789,7 @@ fn back_from_a_request_restores_the_passage_and_keyboard_in_a_thread_with_an_uns
     }
 }
 
-fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> gpui::Quad {
+pub(super) fn focus_outline(view: &Entity<AgentSurface>, win: &mut VisualTestContext, id: &str) -> gpui::Quad {
     let center = control_bounds(view, win, id).unwrap().center();
     win.update(|w, _| {
         let point = center.scale(w.scale_factor());

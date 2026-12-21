@@ -727,10 +727,14 @@ fn the_thread_menu_fits_a_short_display_and_keeps_the_focused_item_in_view(cx: &
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         focus_more(&view, win);
-        for (key, label) in [("enter", "Fork · Through reply 2"), ("down", "Act as root")] {
+        for (key, label, target) in [
+            ("enter", "Fork · Through reply 2", "fork:source:2"),
+            ("down", "Act as root", "root-allowance"),
+        ] {
             assert_eq!(press(win, key).as_deref(), Some(label));
             win.update(gpui::Window::simulate_next_frame);
             win.run_until_parked();
+            super::projects::focus_outline(&view, win, target);
             for name in ["fork:source:2", "root-allowance", "make-project"] {
                 let b = super::projects::control_bounds(&view, win, name).unwrap();
                 assert!(

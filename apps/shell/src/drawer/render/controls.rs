@@ -21,7 +21,7 @@ pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_b
         move |bounds, (), window, _| {
             let hidden = scroll.max_offset().y;
             let offset = scroll.offset().y;
-            let Some((top, height)) = quotes::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
+            let Some((top, height)) = crate::ui::scroll_thumb(bounds.size.height.into(), hidden.into(), offset.into())
             else {
                 return;
             };

@@ -1357,10 +1357,12 @@ impl AgentSurface {
                 .role(Role::MenuItem)
                 .aria_label(label.clone())
                 .aria_disabled(!enabled)
+                .border_1()
+                .border_color(transparent_black())
                 .when(enabled, |d| {
                     d.track_focus(&focus[index])
                         .tab_index(0)
-                        .focus(move |s| s.bg(rgb(style::popover_row_focus(p))))
+                        .focus(move |s| style::button_focus(p)(s.bg(rgb(style::popover_row_focus(p)))))
                 })
                 .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .relative()
@@ -2580,7 +2582,7 @@ impl AgentSurface {
             beside_input = Some(div().flex_none().child(send));
             toolbar.flex_col().gap(px(2.)).child(settings).children(buttons)
         } else if answering {
-            toolbar.px(px(3.)).pb(px(1.)).items_center().child(send)
+            toolbar.px(px(3.)).pt(px(2.)).pb(px(1.)).items_center().child(send)
         } else if review && let Some(q) = &controller.pending_question {
             toolbar
                 .pr(px(12.))

@@ -19,6 +19,15 @@ pub(crate) const DOCK_HEIGHT: f32 = 48.;
 pub(crate) const DOCK_LAYER_HEIGHT: f32 = 76.;
 pub(crate) const DOCK_LABEL_LINE: f32 = 16.;
 
+pub(crate) fn scroll_thumb(shown: f32, hidden: f32, offset: f32) -> Option<(f32, f32)> {
+    if shown <= 0. || hidden <= 1. {
+        return None;
+    }
+    let height = (shown * shown / (shown + hidden)).max(16.).min(shown);
+    let along = (-offset / hidden).clamp(0., 1.);
+    Some(((shown - height) * along, height))
+}
+
 /// The strip the bar reserves along the top of a display `width` wide: taller beside larger text,
 /// and as designed on a cramped display.
 pub(crate) fn bar_strip(text: TextSize, width: f32) -> f32 {

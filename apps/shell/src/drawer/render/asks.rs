@@ -1634,11 +1634,21 @@ impl AgentSurface {
             );
 
         if q.multi_select {
+            let summary = match pq.selected_options.as_slice() {
+                [] => "Choose one or more".to_string(),
+                [label] => format!("Selected · {label}"),
+                labels => format!("{} selected · {}", labels.len(), labels.join(", ")),
+            };
             body = body.child(
                 div()
+                    .id("question-selection")
+                    .role(Role::Status)
+                    .aria_label(summary.clone())
+                    .w_full()
+                    .truncate()
                     .text_size(p.interface.px(style::META))
                     .text_color(rgb(p.muted))
-                    .child("Choose one or more"),
+                    .child(summary),
             );
         }
 
