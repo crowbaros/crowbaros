@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Instant};
 use tiny_skia::{Point, Rect};
 
 use super::band::Band;
-use super::document::{Adjustment, Arrow, Document, Mark, Picture, Shape, Spotlight};
+use super::document::{Adjustment, Arrow, Document, Mark, Picture, Redaction, Shape, Spotlight};
 use crate::PixelRect;
 
 pub const COLORS: [u32; 8] = [
@@ -187,7 +187,7 @@ pub struct Editor<I = ()> {
     pub width: f32,
     pub arrow: Arrow,
     pub spotlight: Spotlight,
-    pub mosaic: bool,
+    pub redaction: Redaction,
     pub filled: bool,
     pub pill: bool,
     pub insert: bool,
@@ -209,7 +209,7 @@ impl<I> Editor<I> {
             before_sample: Tool::Select,
             arrow: Arrow::Standard,
             spotlight: Spotlight::Ellipse,
-            mosaic: false,
+            redaction: Redaction::Solid,
             filled: false,
             pill: true,
             insert: false,
@@ -375,7 +375,12 @@ impl<I> Editor<I> {
                         Spotlight::Rounded => Spotlight::Ellipse,
                     }
                 }
-                Tool::Redact => self.mosaic = !self.mosaic,
+                Tool::Redact => {
+                    self.redaction = match self.redaction {
+                        Redaction::Solid => Redaction::Mosaic,
+                        Redaction::Mosaic | Redaction::Blur => Redaction::Solid,
+                    }
+                }
                 _ => {}
             }
         }
@@ -389,11 +394,16 @@ impl<I> Editor<I> {
         self.gesture = None;
     }
 
+    pub fn selected_ink_layer(&self) -> Option<usize> {
+        self.selected
+            .filter(|&index| !matches!(self.picture().layers[index].shape, Shape::Redact(_)))
+    }
+
     pub fn current_color(&self) -> u32 {
         if let Some(label) = &self.label {
             return label.color;
         }
-        self.selected
+        self.selected_ink_layer()
             .map_or(self.color, |index| self.picture().layers[index].color)
     }
 
@@ -420,7 +430,7 @@ impl<I> Editor<I> {
             return;
         }
         self.color = color;
-        if let Some(index) = self.selected {
+        if let Some(index) = self.selected_ink_layer() {
             let mut picture = self.document.picture.clone();
             if picture.layers[index].color != color {
                 picture.layers[index].color = color;
@@ -567,7 +577,7 @@ impl<I> Editor<I> {
                         Tool::Highlighter => Shape::Highlighter(Arc::new(vec![point])),
                         Tool::Rectangle => Shape::Rectangle { filled: self.filled },
                         Tool::Ellipse => Shape::Ellipse { filled: self.filled },
-                        Tool::Redact => Shape::Redact { mosaic: self.mosaic },
+                        Tool::Redact => Shape::Redact(self.redaction),
                         Tool::Spotlight => Shape::Spotlight(self.spotlight),
                         Tool::Number => Shape::Number(draft.next_number()),
                         _ => return,

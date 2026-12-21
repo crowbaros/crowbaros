@@ -373,8 +373,8 @@ historical behavior evidence, not a current Fedora workflow.
   and again to confirm. Escape, changing the selection or editing the
   query cancels. This step also applies in YOLO mode. Fulcrum handles
   any further ask.
-- **Screenshot**, **Clipboard History**, **Character Picker** and
-  **Quick Themes** open the same tools as their desktop shortcuts.
+- **Screenshot**, **Edit Last Screenshot**, **Clipboard History**, **Character
+  Picker** and **Quick Themes** open the same tools as their desktop shortcuts.
   **YOLO Mode** opens the duration picker when off. When active,
   **Turn Off YOLO Mode** turns it off with one press.
 - The launcher reads devices in the background each time it opens.
@@ -2139,8 +2139,20 @@ relative to the top left of the frozen display. The display name stays
 private. This path leaves the clipboard and screenshot folder alone. Review the destination and
 confirm before anything enters a draft.
 
+In **Smart** and **Region**, two fine lines meet at the pointer as soon as
+the display freezes. The readout shows the pixel coordinates, or the size
+of a highlighted window or region. Hold **Alt** for a closer look. Press
+`Z` to keep the loupe open, or scroll up to magnify the pixels. The
+loupe starts at 8×. Scroll to zoom from 4× to 16×, or below 4× to
+dismiss it. The center square marks the pixel whose color
+and coordinates appear below the grid. Press `C` to copy its `#RRGGBB`
+value and close the picker.
+
+![The 16× loupe beside the crosshair at the edge of the display](docs/assets/screenshot-loupe.webp)
+
 The controls start at the bottom edge. Press **Space** to move them to
-the other edge. They hide while you drag. Click the current mode or press
+the other edge. They hide while you drag. Hold **Space** during a drag
+to move the whole region without changing its size. Click the current mode or press
 `M` to see all four modes. Use the arrows or Tab to move, then
 Enter or Space to choose. Escape returns to the same selection.
 A check marks the current mode. A dashed outline follows the keyboard
@@ -2154,7 +2166,13 @@ stay out of the saved image.
 - Click the ratio or press `Tab` or `Shift+Tab` to cycle through free, square,
   3:4 and 16:9. The keys also work during a drag. The dimensions count
   native image pixels.
-- **Region** waits for a click inside the selection, **Capture**, or Enter.
+- The arrow keys in **Smart** and **Region** show the loupe and move one
+  native pixel. Hold Shift to move ten. In **Smart**, Enter captures the
+  window under the crosshair or the display in open space.
+- Choose **Region** with `M`. Press Enter to set one corner, move with
+  the arrow keys, then press Enter to capture. After a mouse drag,
+  use the arrows to adjust the last corner. Click inside the selection,
+  choose **Capture** or press Enter to confirm.
   `R` recalls the most recent region on the same display at the same size.
 - `W` chooses a window. Point at it or use the arrow keys, then press Enter.
   `D` selects the display. `Ctrl+A` captures it immediately.
@@ -2164,22 +2182,28 @@ stay out of the saved image.
 - Escape cancels a drag or dismisses the picker. Press Print again to
   close the picker. It leaves an open editor alone.
 
-![Region ready to edit](docs/assets/screenshot-region.webp)
-
 ![Choosing a capture mode on a small desktop](docs/assets/screenshot-modes.webp)
 
 ### Editing a screenshot
 
-Click the current tool or press `M` to see the drawing tools, **Fit** and
-**Shortcuts**. On a small screen, point at a tool or move to it with the
-arrow keys to see its name and shortcut. A filled tile marks the tool in
-use. A [dashed outline](docs/assets/capture-tool-focus.webp) shows
-where Enter or Space will act.
+Point at a tool in the top row to see its name and key. The row below
+offers the variants, colors and sizes that apply to the tool or selected
+mark. Use **Tab** or **Shift+Tab** to cycle through variants in either
+direction. Click a swatch, or sample a color with `I`. Use the minus and plus
+buttons to set the size. The editor remembers the last ink color and
+stroke width in image pixels for the session. Undo, Redo, **Fit** with the picture
+dimensions and **Shortcuts** follow the tools. Output actions sit below
+the picture.
 
-Click the color dot or press `P` to choose a color and size. Use `+` and
-`-` in this menu to adjust the size. While typing a label, click the dot
-to style it, then close the menu to resume typing. **Done** places the
-label and **Cancel** abandons that label edit.
+Below 640 pixels wide, click the active tool for the drawing menu or the
+color dot for the style menu. `M` opens drawing tools and `P` opens color
+and size at any width. A [dashed outline](docs/assets/capture-tool-focus.webp)
+shows where Enter or Space will act. While typing a label, choose **Pill**
+or **Plain**, a color and a size in the row above the picture. On narrow
+displays, click the dot to style the label and close the menu to resume
+typing. Color and size choices while typing apply only to that label.
+The pen keeps its settings. **Done** places the label and **Cancel**
+abandons that label edit.
 
 Right-click inside the field or press **Shift+F10** or **Menu** to edit
 the text and check spelling. Use the arrow keys and Enter to choose a
@@ -2189,13 +2213,15 @@ finished text appears in the picture, with no spelling marks or menus.
 You can still finish the label, copy the picture and save it if checking
 or saving a dictionary word fails.
 
-On a short or narrow desktop, the controls share one row below the
-picture. **Finish** (`O`) offers **Copy**, **Save**, **Copy and save**
-and **Discard**. Choose an action by clicking it, or move with the arrow
+On very small displays, the controls share one row below the picture.
+This happens below 360 pixels wide, below 192 pixels high or when the
+display is both narrower than 640 pixels and shorter than 250 pixels.
+**Finish** (`O`) offers **Ask Agent**, **Copy**, **Save**,
+**Copy and save** and **Discard**. Choose an action by clicking it, or move with the arrow
 keys or Tab and press Enter. The menu opens without a choice. Escape
 or the same menu key closes a menu and leaves the picture open.
 
-![A label and arrow on a screenshot](docs/assets/screenshot-editor.webp)
+![The grouped tools with Pointed Arrow, ink colors and stroke width](docs/assets/screenshot-editor.webp)
 
 ![Drawing tools with Duotone icons](docs/assets/icons-tools.webp)
 
@@ -2220,7 +2246,7 @@ marker to reposition it or click elsewhere to place the next one. Press
 | `A`, `L` | Draw an arrow or line. Repeat `A` to cycle standard, pointed, curved, and double arrows. |
 | `F`, `H`, `C` | Draw freehand, highlight, or place a numbered marker. |
 | `R`, `E` | Draw a rectangle or ellipse. Repeat the key to toggle fill. |
-| `S`, `D` | Spotlight an area or cover it with an opaque redaction. Repeat `S` for another shape or `D` for a mosaic independent of the hidden pixels. |
+| `S`, `D` | Spotlight an area or cover it with an opaque redaction. Repeat `S` for another shape. `D` cycles through Solid, Mosaic and Blur. The patterns use generated pixels so the original content stays hidden. |
 | `T` | Click to type a label. Enter or Escape finishes the label. Right-click outside the field cancels it. Repeat `T` before placing it to toggle the background. Double-click to edit a label, or clear it to delete it. |
 | `K`, `X`, `Ctrl+X` | Crop to a rectangle, cut a strip, or insert a transparent strip. Drag vertically for rows and horizontally for columns. |
 | `1`–`8`, `I` | Pick a color or sample one from the image to recolor a selected mark or draw the next one. |
@@ -2239,7 +2265,8 @@ one burst of wheel resizing takes one undo step.
 `~/Pictures/Screenshots/screenshot-YYYYMMDD-HHMMSS.png` through the
 person's launcher service. Same-second captures get numbered suffixes.
 If a save fails, the selection stays open for retry or **Copy**. Locking
-discards the editor, preview and remembered region.
+discards the editor, preview, remembered region and recent captures.
+Saved PNGs stay in your Screenshots folder.
 
 ### Screenshot preview
 
@@ -2252,14 +2279,28 @@ as you resize it or change scale. The app you were using keeps focus.
   captured pixels, layers and undo history. Saving another edit leaves the
   first file in place. If the editor cannot open, you can try again
   from the preview.
-- An **Unsaved draft** stays available until you save or copy it. Closing
-  the preview, starting another capture or locking the desktop discards it.
-  If Save fails, you can try again or copy the draft.
+- **Ask** opens Quote for review. You choose the destination and confirm
+  before sharing the image.
+- The preview closes after five seconds of idle time, even for an
+  **Unsaved draft**. Point at it to pause the countdown. Moving away
+  resumes it. If Save fails, you can try again or copy the draft.
 
-After a save or copy the preview closes in seven seconds. Point at it to
-keep it open. The seven seconds start again when you move away.
+![A saved screenshot with Open, Copy, Edit and Ask](docs/assets/screenshot-preview.webp)
 
-![Unsaved screenshot draft above the dock at 300% scale](docs/assets/screenshot-draft.webp)
+### Reopen a capture
+
+Press **Shift+Print** or **Super+Shift+E**, or choose **Edit Last Screenshot**
+in the launcher. The shell keeps the last five captures in memory with
+their editable marks and undo history. Press **Print** and click a thumbnail
+on the right to reopen any of them. For the same choices from the
+keyboard, press `H`, use the arrows and press Enter. The strip hides during a drag and
+collapses to **Recent** with a count when space is tight. Editing an older
+capture keeps its place in the strip. Closing a preview leaves the capture
+available here until it drops out of the last five or you lock the desktop.
+If there is no capture in memory, the shell shows **No recent screenshot**
+and leaves files on disk alone.
+
+![Five recent screenshots with keyboard focus on the newest](docs/assets/screenshot-recents.webp)
 
 ## Clipboard history and characters
 

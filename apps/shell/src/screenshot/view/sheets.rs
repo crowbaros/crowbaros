@@ -4,6 +4,7 @@ use super::{Overlay, Palette, Pt, Screen, Sheet, button, menu_item, panel};
 use crate::{
     screenshot::{
         SHORTCUT_HEIGHT,
+        editor::EditorLayout,
         menu::{Choice, EditMenu},
         picker::Mode,
     },
@@ -17,22 +18,28 @@ impl Overlay {
         let narrow = size.x < f32::from(p.grow(340.));
         let compact = size.y < f32::from(p.grow(260.)) || narrow;
         let (name, close, width) = match sheet {
-            Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", 360.),
-            Sheet::Modes(_) => ("Capture mode", "Close modes", 252.),
-            Sheet::Edit { menu, .. } => menu.heading(),
+            Sheet::Shortcuts(_) => ("Shortcuts", "Hide shortcuts", p.grow(360.)),
+            Sheet::Modes(_) => ("Capture mode", "Close modes", p.grow(252.)),
+            Sheet::Recents(_) => ("Recent screenshots", "Close recents", px(516.)),
+            Sheet::Edit { menu, .. } => {
+                let (name, close, width) = menu.heading();
+                (name, close, p.grow(width))
+            }
         };
         let padding = if compact { 5. } else { 9. };
         let button_size = if compact { 24. } else { 30. };
         let heading = f32::from(p.grow(button_size));
         let row = f32::from(p.grow(SHORTCUT_HEIGHT));
-        let available = size.y - 12. - 2. * (padding + 1.) - heading - 4.;
+        let margin = if compact { 12. } else { (size.y * 0.2).min(184.) };
+        let available = size.y - margin - 2. * (padding + 1.) - heading - 4.;
         let count = (available / row).floor().max(1.) as usize;
         let (content, scrollable) = match sheet {
             Sheet::Shortcuts(scroll) => {
-                let rows = shortcut_rows(matches!(self.screen, Screen::Edit(_)), narrow);
+                let rows = shortcut_rows(&self.screen, size, narrow, p);
                 (shortcuts(rows, scroll, count, narrow, p), count < rows.len())
             }
             Sheet::Modes(highlighted) => (self.modes(*highlighted, compact, p, cx), false),
+            Sheet::Recents(index) => (self.thumbnails(Some(*index), available.clamp(24., 68.), p, cx), false),
             Sheet::Edit { menu, cursor, .. } => (self.menu_choices(*menu, *cursor, size, p, cx), false),
         };
         let tool = match sheet {
@@ -97,7 +104,7 @@ impl Overlay {
             .aria_label(name)
             .flex_col()
             .justify_start()
-            .w(px((size.x - 12.).clamp(1., p.grow(width).into())))
+            .w(px((size.x - 12.).clamp(1., width.into())))
             .max_h(px((size.y - 12.).max(1.)))
             .p(px(padding))
             .child(header)
@@ -154,9 +161,11 @@ impl Overlay {
 
 type Shortcut = (&'static str, &'static str);
 
-fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
-    if edit {
-        &[
+fn shortcut_rows(screen: &Screen, size: Pt, narrow: bool, p: Palette) -> &'static [Shortcut] {
+    if matches!(screen, Screen::Edit(_)) {
+        const EDITOR: &[Shortcut] = &[
+            ("Top bar", "Drawing tools"),
+            ("Below tools", "Variants, ink and size"),
             ("M · P", "Tools and style"),
             ("O", "Finish"),
             ("V", "Select and move"),
@@ -165,11 +174,13 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("C · T", "Number and text"),
             ("R · E", "Rectangle and ellipse"),
             ("S · D", "Spotlight and redact"),
+            ("Redact", "Solid, Mosaic, Blur"),
             ("K · I", "Crop and sample"),
             ("X", "Cut a strip"),
             ("Ctrl+X", "Insert a strip"),
             ("1–8", "Choose color"),
-            ("Repeat tool", "Cycle style"),
+            ("Repeat tool", "Cycle tool style"),
+            ("Tab · Shift+Tab", "Cycle variants"),
             ("Shift", "Constrain shape"),
             ("Alt", "Draw from center"),
             ("Alt+D", "Duplicate mark"),
@@ -180,19 +191,34 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("Ctrl+S", "Save"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Enter", "Export or edit text"),
-        ]
+        ];
+        if EditorLayout::new(size, p.text_size()).inline {
+            EDITOR
+        } else {
+            &EDITOR[2..]
+        }
     } else if narrow {
         &[
             ("Drag", "Select a region"),
             ("Space", "Move controls"),
             ("M", "Capture mode"),
             ("Click", "Window or display"),
+            ("Space + drag", "Slide region"),
+            ("Alt · Z", "Hold or toggle loupe"),
+            ("Wheel", "Loupe 4×–16×"),
+            ("Arrows", "Aim by 1 px"),
+            ("Shift + arrows", "Aim by 10 px"),
+            ("C", "Copy hex color"),
+            ("H", "Recent screenshots"),
+            ("Shift+Print", "Edit last"),
+            ("Super+Shift+E", "Edit last"),
             ("E · A", "Edit first"),
             ("Tab", "Change ratio"),
             ("R", "Recall region"),
             ("W", "Choose window"),
             ("D", "Select display"),
             ("Ctrl+A", "Capture display"),
+            ("Enter twice", "Set corners"),
             ("Enter", "Capture selection"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),
@@ -203,12 +229,22 @@ fn shortcut_rows(edit: bool, narrow: bool) -> &'static [Shortcut] {
             ("Space", "Move controls to the other edge"),
             ("M", "Choose a capture mode"),
             ("Click", "Capture window or display"),
+            ("Space + drag", "Slide the whole region"),
+            ("Hold Alt · Z", "Show or toggle the loupe"),
+            ("Wheel", "Zoom 4×–16× or hide below 4×"),
+            ("Arrows", "Nudge 1 pixel and show loupe"),
+            ("Shift + arrows", "Nudge 10 pixels"),
+            ("C", "Copy hex color and close"),
+            ("H", "Edit a recent screenshot"),
+            ("Shift+Print", "Edit the last screenshot"),
+            ("Super+Shift+E", "Edit the last screenshot"),
             ("E · A", "Edit before saving"),
             ("Tab", "Cycle aspect ratio"),
             ("R", "Restore region or draw one"),
             ("W", "Choose window with arrows"),
             ("D", "Select the display"),
             ("Ctrl+A", "Capture the display"),
+            ("Enter twice", "Set both corners in Region"),
             ("Enter", "Capture the selection"),
             ("Ctrl+Shift+A", "Ask Agent"),
             ("Esc", "Cancel"),

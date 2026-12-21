@@ -338,15 +338,21 @@ Give the main action the strongest fill. Use short text actions for secondary ch
 
 ### Screenshot controls
 
-Keep capture mode, **Edit first**, shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Hide the controls during a drag and put the dimensions outside the region when space permits. Space moves the controls to the opposite edge.
+Keep capture mode, **Edit first**, **Ask Agent**, Shortcuts and Cancel in a fixed order along one edge of the frozen display. Give **Edit first** its own checkbox. Show the effect of a quick capture and reserve the filled button for confirming a selection. Space moves the controls to the opposite edge. Hide the controls during a drag. Holding Space during a drag moves the whole region.
+
+In Smart and Region, draw a light and dark one-pixel guide across each axis from the moment capture opens. Follow the active corner, even with an aspect ratio. Show native pixel coordinates beside the pointer. Switch to width × height in pixels for a window or drag and keep the dimensions outside the region when space permits. Hide the guides in Window and Display.
+
+Hold Alt, toggle Z or scroll up for a pixel loupe. Start at 8×, step between 4× and 16×, and hide below 4×. Keep the rounded square on screen and away from the pointer. Show the exact frozen pixels, a quiet grid at 8× and above, a box around the center pixel and a monospace readout with coordinates, a swatch and its hex value. **C** copies that color and closes capture. In Smart and Region, arrows show the loupe and move one native pixel, or ten with Shift. In Region, Enter sets a corner and Enter again captures. After a drag, arrows adjust the last corner until you confirm. In Smart, Enter captures the highlighted window or display.
+
+Show the last five session captures down the right edge, newest first. Hide them during a drag. When space is tight, **Recent (N)** opens the thumbnails. At any width, **H** opens the same choices for the arrow keys and Enter. Choose one to edit it in place, with its layers and undo history. **Shift+Print**, **Super+Shift+E** and **Edit Last Screenshot** in Command Launcher open the newest capture. When the list is empty, show **No recent screenshot** briefly in the open picker or on the display under the pointer. Clear the message when a selection starts. Lock clears the list and leaves saved files alone.
 
 Show the four modes together. Distinguish the mode in use from the one with keyboard focus. On a short desktop keep the Shortcuts heading and close control visible while the rows scroll.
 
-Give the screenshot its own opaque background in the editor. Fit the picture and its eight crop handles between the controls. Keep the active tool, color, Undo and Redo together. Separate drawing from output. On a short or narrow desktop keep one strip below the picture and put the output choices in **Finish**, with no action selected on opening. Hide the controls during a drag and show crop or strip measurements in the space below the fitted picture.
+Give the screenshot its own opaque background in the editor. Fit the picture and its eight crop handles between the controls. From 640 px wide, group the drawing tools in one top row and follow them with Undo, Redo, Fit with dimensions and Shortcuts. Each icon shows its name and key on hover. Below, show only the variants, color swatches and size stepper that apply to the current tool or selected mark. Name variants in plain words. Let Tab and Shift+Tab cycle through them in either direction. Redact covers the source completely with Solid, Mosaic or Blur. Keep the last ink and stroke width in image pixels for the session.
 
-Name each drawing tool. Where only the icons fit, show the name and key in the heading on hover or keyboard focus. Keep color and size together and return to the label after styling text.
+Keep Cancel, Ask Agent, Copy, Save and Copy and save below the picture. Below 640 px, keep the tools, style and output sheets on **M**, **P** and **O**. Where two bars cannot fit, use one bottom strip with **Finish** and leave its choices unselected on opening. Hide controls during a drag and show crop or strip measurements below the fitted picture. Return to the label after styling text.
 
-Keep the screenshot preview above the dock, on the display where the picture was taken. Show the thumbnail beside the result and one row of actions. Keep **Copy**, **Edit** and Close in place. After saving, **Open** takes the place of **Save** and needs a fresh click. Keep a draft available without taking keyboard focus.
+Keep the screenshot preview above the dock on the capture display without taking keyboard focus. Show the thumbnail beside the result and one row of actions. Keep **Copy**, **Edit**, **Ask** and Close in place. After saving, **Open** takes the place of **Save** and needs a fresh click. Ask opens Quote for review. Dismiss the preview after five idle seconds, including unsaved drafts. Pause while hovered.
 
 ### Theme choices
 

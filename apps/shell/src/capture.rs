@@ -2,8 +2,8 @@
 //! Select pixels from the same frozen output the screenshot overlay shows.
 
 pub(crate) use crowbar_markup::PixelRect;
-use crowbar_markup::Region;
-use gpui::RenderImage;
+use crowbar_markup::{Document, Region};
+use gpui::{Image, RenderImage};
 use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
 use std::sync::Arc;
 
@@ -25,6 +25,54 @@ pub(crate) struct LastRegion {
     pub(crate) output: String,
     pub(crate) size: (i32, i32),
     pub(crate) selection: Selection,
+}
+
+#[derive(Clone)]
+pub(crate) struct Saved {
+    pub(crate) document: Document,
+    pub(crate) origin: (u32, u32),
+    pub(crate) thumbnail: Arc<RenderImage>,
+    pub(crate) name: Option<String>,
+    pub(crate) image: Arc<Image>,
+    pub(crate) copied: Option<bool>,
+}
+
+impl Saved {
+    pub(crate) fn same_capture(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.document.picture.source, &other.document.picture.source)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Session {
+    recent: Vec<Saved>,
+    pub(crate) ink: Option<u32>,
+    pub(crate) width: Option<f32>,
+}
+
+impl Session {
+    pub(crate) fn recent(&self) -> &[Saved] {
+        &self.recent
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.recent.clear();
+    }
+
+    pub(crate) fn update(&mut self, saved: &Saved) -> bool {
+        if let Some(slot) = self.recent.iter_mut().find(|item| item.same_capture(saved)) {
+            *slot = saved.clone();
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn remember(&mut self, saved: &Saved) {
+        if !self.update(saved) {
+            self.recent.insert(0, saved.clone());
+            self.recent.truncate(5);
+        }
+    }
 }
 
 /// A single capture in display orientation, taken before opening the overlay.
@@ -56,6 +104,59 @@ impl FrozenOutput {
         )
     }
 
+    fn native(&self, position: (f64, f64)) -> (f64, f64) {
+        let axis = |logical: f64, extent: f64, pixels: u32| {
+            let scaled = logical * f64::from(pixels) / extent;
+            let nearest = scaled.round();
+            if (scaled - nearest).abs() <= 4. * f64::EPSILON * f64::from(pixels) {
+                nearest
+            } else {
+                scaled
+            }
+        };
+        (
+            axis(position.0, self.logical_size.0, self.width),
+            axis(position.1, self.logical_size.1, self.height),
+        )
+    }
+
+    pub(crate) fn pixel_at(&self, position: (f64, f64)) -> (u32, u32) {
+        let (x, y) = self.native(position);
+        ((x as u32).min(self.width - 1), (y as u32).min(self.height - 1))
+    }
+
+    pub(crate) fn pixel_size(&self) -> (f64, f64) {
+        (
+            self.logical_size.0 / f64::from(self.width),
+            self.logical_size.1 / f64::from(self.height),
+        )
+    }
+
+    pub(crate) fn nudge(&self, position: (f64, f64), delta: (i32, i32), edge: bool) -> (f64, f64) {
+        let (x, y) = self.native(position);
+        let unit = self.pixel_size();
+        let move_axis = |at: f64, step: i32, pixels: u32| {
+            if edge {
+                (at + f64::from(step)).clamp(0., f64::from(pixels))
+            } else {
+                f64::from((at as u32).min(pixels - 1).saturating_add_signed(step).min(pixels - 1))
+            }
+        };
+        (
+            move_axis(x, delta.0, self.width) * unit.0,
+            move_axis(y, delta.1, self.height) * unit.1,
+        )
+    }
+
+    pub(crate) fn rgb(&self, (x, y): (u32, u32)) -> Option<u32> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let offset = (y as usize * self.width as usize + x as usize) * 4;
+        let bgra = self.preview.as_bytes(0)?.get(offset..offset + 4)?;
+        Some(u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]))
+    }
+
     /// Shared by the live dimension label and final crop. Include partially
     /// selected edge pixels, but a click alone selects no region.
     pub(crate) fn pixel_rect(&self, selection: Selection) -> Option<PixelRect> {
@@ -72,7 +173,11 @@ impl FrozenOutput {
                 });
             }
         };
-        Region { start, end }.pixels(self.logical_size, (w, h))
+        Region {
+            start: self.native(start),
+            end: self.native(end),
+        }
+        .pixels((f64::from(w), f64::from(h)), (w, h))
     }
 
     pub(crate) fn pixels(&self, selection: Selection) -> Option<Arc<RgbaImage>> {
@@ -172,6 +277,29 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn a_native_pixel_step_selects_exactly_one_pixel_at_every_scale(
+            width in 1u32..=96,
+            height in 1u32..=96,
+            logical_w in 1u32..=160,
+            logical_h in 1u32..=160,
+            x in 0u32..=96,
+            y in 0u32..=96,
+            reversed in any::<bool>(),
+        ) {
+            let image = RgbaImage::from_fn(width, height, |x, y| Rgba([x as u8, y as u8, 7, 255]));
+            let preview = crowbar_ui::render_image_from_rgba(width, height, image.into_raw()).unwrap();
+            let frozen = FrozenOutput::from_bgra(preview, (f64::from(logical_w), f64::from(logical_h))).unwrap();
+            let (x, y) = (x.min(width - 1), y.min(height - 1));
+            let start = frozen.nudge((0., 0.), (x as i32, y as i32), false);
+            let end = frozen.nudge(start, (1, 1), true);
+            prop_assert_eq!(frozen.pixel_at(start), (x, y));
+            prop_assert_eq!(frozen.rgb((x, y)), Some((x << 16) | (y << 8) | 7));
+            let selected = if reversed { Selection::Region { start: end, end: start } } else { Selection::Region { start, end } };
+            prop_assert_eq!(frozen.pixel_rect(selected), Some(PixelRect { x, y, width: 1, height: 1 }));
+            prop_assert_eq!(frozen.pixel_at(frozen.nudge(end, (-1, -1), true)), (x, y));
+        }
+
         #[test]
         fn bgra_crop_matches_rgba_reference_for_arbitrary_selections(
             width in 1u32..=24,

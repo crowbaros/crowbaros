@@ -91,7 +91,7 @@ more. The last column says what such a reply is written for.
 | `snapshot` | [`snapshot.request.json`](snapshot.request.json) | [`snapshot.reply.json`](snapshot.reply.json) | Lists the windows, the workspace that shows, and the window with the keyboard | The desk |
 | `clear_window_placement` | [`clear_window_placement.request.json`](clear_window_placement.request.json) | [`clear_window_placement.reply.json`](clear_window_placement.reply.json) | Clears the global default and all app overrides | |
 | `configure_window_app` | [`configure_window_app.request.json`](configure_window_app.request.json) | [`configure_window_app.reply.json`](configure_window_app.reply.json) | Lets foot choose its own size with built-in placement | |
-| `prepare_screenshot` | [`prepare_screenshot.request.json`](prepare_screenshot.request.json) | [`prepare_screenshot.reply.json`](prepare_screenshot.reply.json) | Names the display a screenshot is of, with its windows' rectangles | The desk: `notes.md` at 48, 48 on `DP-1` |
+| `prepare_screenshot` | [`prepare_screenshot.request.json`](prepare_screenshot.request.json) | [`prepare_screenshot.reply.json`](prepare_screenshot.reply.json) | Names the display with its pointer position and window rectangles in local logical pixels | The desk: `notes.md` at 48, 48 on `DP-1` |
 | `focus_workspace` | [`focus_workspace.request.json`](focus_workspace.request.json) | [`focus_workspace.reply.json`](focus_workspace.reply.json) | Shows a workspace |  |
 | `focus_window` | [`focus_window.request.json`](focus_window.request.json) | [`focus_window.reply.json`](focus_window.reply.json) | Shows a window's workspace, unminimizes it if minimized, raises it, and gives it the keyboard |  |
 | `minimize_window` | [`minimize_window.request.json`](minimize_window.request.json) | [`minimize_window.reply.json`](minimize_window.reply.json) | Minimizes a window in place on its workspace (refused while locked) |  |
@@ -139,6 +139,7 @@ word.
 | `locked` | [`locked.event.json`](locked.event.json) | The desktop locked |
 | `unlocked` | [`unlocked.event.json`](unlocked.event.json) | The desktop unlocked |
 | `screenshot` | [`screenshot.event.json`](screenshot.event.json) | The person pressed Print |
+| `edit_last_screenshot` | [`edit_last_screenshot.event.json`](edit_last_screenshot.event.json) | The person pressed Shift+Print or Super+Shift+E |
 | `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
 | `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
 | `terminal` | [`terminal.event.json`](terminal.event.json) | The person pressed Super+Enter |

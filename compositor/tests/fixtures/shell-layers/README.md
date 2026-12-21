@@ -2,7 +2,7 @@
 
 The shell draws each of its surfaces as a layer, and names each one. Fulcrum
 recognizes the Agent's surface, the mark, the lock screen, the screenshot
-capture and its preview, the global Quote popover, and the global Quote
+capture, its preview and standalone status, the global Quote popover, and the global Quote
 landing pill. Which display each one goes on, what it may
 cover, and what the lock leaves drawn all follow from the name.
 

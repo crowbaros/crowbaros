@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod toolbar;
 
 use super::{BASE, LauncherClient, Overlay, Pt, Screen, Tool, click, clipboard, drag, editing, show, test_model};
 use crate::screenshot::editor::{COLORS, TOOLS, canvas};
@@ -54,6 +55,9 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
         (320., 200., 130.),
         (426., 266., 150.),
         (480., 400., 275.),
+        (639., 400., 275.),
+        (640., 191., 125.),
+        (640., 192., 68.),
         (640., 400., 275.),
         (800., 600., 450.),
         (1280., 800., 650.),
@@ -68,8 +72,16 @@ fn a_fitted_picture_and_its_crop_handles_have_room_between_the_controls(cx: &mut
             (view, editor.crop_handles(view))
         });
         assert!(view.size().y >= min_h, "{:?} on {width} × {height}", view.size());
-        let mut buttons = vec!["Drawing tools", "Color and size", "Undo", "Redo"];
-        if height < 250. || width < 360. {
+        let mut buttons = vec!["Undo", "Redo"];
+        let inline = width >= 640. && height >= 192.;
+        if inline {
+            buttons.extend(TOOLS.map(|tool| tool.details().0));
+            assert!(win.debug_bounds("Drawing tools").is_none());
+            assert!(win.debug_bounds("Color and size").is_none());
+        } else {
+            buttons.extend(["Drawing tools", "Color and size"]);
+        }
+        if !inline && (height < 250. || width < 360.) {
             buttons.push("Finish");
         } else {
             buttons.extend([
@@ -722,8 +734,10 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
     let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
     cx.update(crowbar_ui::load_fonts);
     let mut win = open(&mut cx);
+    win.simulate_keystrokes("a");
     let model = win.update(|w, cx| w.root::<Overlay>().unwrap().unwrap().read(cx).model.clone());
     let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    let mut layouts = Vec::new();
     for (width, height) in [(1280., 800.), (640., 400.), (320., 200.), (213., 133.)] {
         let mut rows = Vec::new();
         for pixels in text_sizes::WALK {
@@ -731,7 +745,17 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
             let text = p.text_size();
             fit(&mut win, width, height);
             let layout = EditorLayout::new(Pt::from_xy(width, height), text);
-            let mut buttons = vec!["Drawing tools", "Color and size", "Undo", "Redo"];
+            layouts.push((layout.inline, layout.single));
+            let chips = ["Standard", "Pointed", "Curved", "Double"];
+            let mut buttons = if layout.inline {
+                let mut tools: Vec<_> = TOOLS.map(|tool| tool.details().0).into();
+                tools.extend(chips);
+                tools.extend(["Color 1", "Color 8", "Decrease size", "Increase size"]);
+                tools
+            } else {
+                vec!["Drawing tools", "Color and size"]
+            };
+            buttons.extend(["Undo", "Redo"]);
             if layout.single {
                 buttons.push("Finish");
             } else {
@@ -766,8 +790,9 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
                 view = view.size()
             );
             if !layout.single {
+                let lowest = if layout.inline { "Color 1" } else { "Drawing tools" };
                 assert!(
-                    top >= bounds(&mut win, "Drawing tools").bottom(),
+                    top >= bounds(&mut win, lowest).bottom(),
                     "{pixels} at {width} × {height}"
                 );
             }
@@ -776,6 +801,26 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
                     weight: p.interface.emphasis(),
                     ..p.interface.font()
                 };
+                if layout.inline {
+                    let size = p.interface.px(if layout.icon < 28. { 12. } else { 13. });
+                    for chip in chips {
+                        let needed = text_sizes::shaped(&mut win, chip, emphasis.clone(), size);
+                        let has = f64::from(f32::from(bounds(&mut win, chip).size.width)) * scale;
+                        assert!(
+                            has >= needed,
+                            "{pixels} at {width} × {height}: {chip} needs {needed}, has {has}"
+                        );
+                    }
+                    let report = crowbar_ui::assert_window_tree(&mut win);
+                    let width = report
+                        .controls
+                        .iter()
+                        .find(|c| c.role == gpui::Role::Status && c.name.starts_with("Size "))
+                        .and_then(|c| c.bounds)
+                        .unwrap();
+                    let needed = text_sizes::shaped(&mut win, "3 px", p.mono.font(), p.mono.px(12.));
+                    assert!(width.width() >= needed, "{pixels}: {width:?} needs {needed}");
+                }
                 let label = if layout.single { "Finish" } else { "Cancel" };
                 let needed = text_sizes::shaped(&mut win, label, emphasis, size);
                 let has = f64::from(f32::from(bounds(&mut win, label).size.width)) * scale;
@@ -787,5 +832,8 @@ fn the_editor_strips_grow_and_leave_the_picture_clear_at_every_text_size() {
             rows.push(f64::from(layout.row));
         }
         assert!(text_sizes::grows(&rows), "{rows:?}");
+    }
+    for shape in [(true, false), (false, false), (false, true)] {
+        assert!(layouts.contains(&shape), "{shape:?} in {layouts:?}");
     }
 }

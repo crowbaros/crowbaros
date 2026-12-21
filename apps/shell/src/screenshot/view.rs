@@ -2,16 +2,19 @@
 mod controls;
 mod edit;
 mod menus;
+mod precision;
+mod recent;
 mod sheets;
 
 use crowbar_markup::{Point as Pt, Region, Shape};
 use gpui::{prelude::*, *};
+use std::sync::Arc;
 
 use super::{
     Overlay, Screen, Sheet,
     editor::{Editor, Tool, Viewport, canvas},
     input::window_size,
-    picker::Picker,
+    picker::{Mode, Picker},
 };
 use crate::{
     capture::{FrozenOutput, Selection},
@@ -25,6 +28,10 @@ const NARROWEST: f32 = 213.;
 
 fn cramped(size: Pt, p: Palette) -> bool {
     size.x < f32::from(p.grow(NARROWEST))
+}
+
+fn taller_tools(p: Palette) -> f32 {
+    2. * (f32::from(p.grow(TOOL_ROW)) - TOOL_ROW)
 }
 
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Div {
@@ -128,11 +135,27 @@ impl Render for Overlay {
             .text_size(p.interface.px(13.))
             .text_color(rgb(p.text))
             .when(
-                !matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Edit { cursor: Some(_), .. })),
+                !matches!(
+                    self.sheet,
+                    Some(Sheet::Modes(_) | Sheet::Recents(_) | Sheet::Edit { cursor: Some(_), .. })
+                ),
                 |el| el.track_focus(&self.focus),
             )
             .key_context("Screenshot")
             .on_key_down(cx.listener(Self::key))
+            .on_key_up(cx.listener(|s, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "space"
+                    && let Screen::Pick(picker, frozen) = &mut s.screen
+                {
+                    picker.space(false, frozen);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(|s, event: &ModifiersChangedEvent, _, cx| {
+                if let Screen::Pick(picker, _) = &mut s.screen {
+                    picker.loupe.hold(event.modifiers.alt);
+                    cx.notify();
+                }
+            }))
             .capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, _, cx| {
                 if s.sheet.is_some() != showing_sheet
                     || (!showing_popup && s.require_fresh_press && event.click_count > 1)
@@ -153,14 +176,22 @@ impl Render for Overlay {
             .when_some(
                 if self.busy {
                     Some("Preparing screenshot…")
+                } else if self.empty_recall.is_some() {
+                    Some(super::NO_RECENT)
                 } else {
                     self.error
                 },
                 |d, message| {
                     d.child(
-                        strip(true)
-                            .top(px((size.y * 0.4).min(78.)))
-                            .child(card(p).max_w(px((size.x - 12.).max(1.))).px(px(10.)).child(message)),
+                        strip(true).top(px((size.y * 0.4).min(78.))).child(
+                            card(p)
+                                .id("screenshot-status")
+                                .role(Role::Status)
+                                .aria_label(message)
+                                .max_w(px((size.x - 12.).max(1.)))
+                                .px(px(10.))
+                                .child(message),
+                        ),
                     )
                 },
             )
@@ -171,7 +202,7 @@ impl Render for Overlay {
 }
 
 impl Overlay {
-    fn picker(&self, picker: &Picker, frozen: &FrozenOutput, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
+    fn picker(&self, picker: &Picker, frozen: &Arc<FrozenOutput>, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
         let selected = picker.selection();
         let (width, height) = (size.x, size.y);
         let view = picker.target.lasso_view(size);
@@ -187,22 +218,36 @@ impl Overlay {
             None => (0., 0., 0., 0.),
         };
         let pixels = selected.and_then(|s| frozen.pixel_rect(s));
-        let label = pixels.map_or_else(
-            || "Drag to select".into(),
-            |bounds| {
-                let prefix = match selected {
-                    Some(Selection::Display) => "Display · ",
-                    Some(Selection::Window { .. }) => "Window · ",
-                    _ => "",
-                };
-                format!("{prefix}{} × {} px", bounds.width, bounds.height)
-            },
-        );
-        let pointer = view.screen(picker.pointer);
-        let label_x = (pointer.x + 16.).min(width - f32::from(p.grow(202.))).max(8.);
+        let corner = picker.crosshair();
+        let pointer = view.screen(corner);
+        let center = frozen.pixel_at(corner);
+        let aiming = matches!(picker.mode, Mode::Smart | Mode::Region);
+        let dimensions = pixels
+            .filter(|_| picker.dragging() || matches!(selected, Some(Selection::Window { .. })))
+            .map(|bounds| format!("{} × {} px", bounds.width, bounds.height));
+        let label = dimensions
+            .clone()
+            .unwrap_or_else(|| format!("{}, {}", center.0, center.1));
+        let right = if picker.dragging() || self.model.read(cx).screenshots.recent().is_empty() {
+            width - 4.
+        } else if recent::shows_thumbnails(size, self.model.read(cx).screenshots.recent().len(), p) {
+            width - 104.
+        } else {
+            width - f32::from(p.grow(104.))
+        };
+        let tight = width < f32::from(p.grow(258.));
+        let pad = if tight { 5. } else { 10. };
+        let font_size = p.mono.px(if tight { 11. } else { 12. });
+        let line = if tight { 18. } else { READOUT_LINE };
+        let label_width = 2. * (pad + 1.) + label.chars().count() as f32 * f32::from(font_size) * 0.65;
+        let label_x = if pointer.x + 16. + label_width < right {
+            pointer.x + 16.
+        } else {
+            (pointer.x - 16. - label_width).clamp(4., (right - label_width).max(4.))
+        };
         let pointer_y = pointer.y;
-        let taller = f32::from(p.grow(READOUT_LINE)) - READOUT_LINE;
-        let tools = 2. * (f32::from(p.grow(TOOL_ROW)) - TOOL_ROW);
+        let taller = f32::from(p.grow(line)) - line;
+        let tools = taller_tools(p);
         let label_y = if picker.dragging() && matches!(selected, Some(Selection::Region { .. })) {
             if b + 44. + taller <= height && (pointer_y >= t.midpoint(b) || t < 44. + taller) {
                 b + 8.
@@ -213,10 +258,14 @@ impl Overlay {
             } else {
                 4.
             }
-        } else if pointer_y > height - 60. - taller {
-            pointer_y - 44. - taller
         } else {
-            pointer_y + 18.
+            let top = if picker.tools_at_top { 86. + tools } else { 4. };
+            let bottom = (height - taller - if picker.tools_at_top { 38. } else { 120. + tools }).max(top);
+            if pointer_y + 18. > bottom {
+                (pointer_y - 44. - taller).clamp(top, bottom)
+            } else {
+                (pointer_y + 18.).max(top)
+            }
         };
         div()
             .size_full()
@@ -247,24 +296,32 @@ impl Overlay {
                     false,
                 ))
             })
-            .when(self.sheet.is_none() && !picker.dragging(), |d| {
-                d.child(self.selection_tools(picker, size, pixels, p, cx))
+            .when(self.sheet.is_none() && aiming, |d| {
+                let unit = frozen.pixel_size();
+                let sample = (f64::from(center.0) * unit.0, f64::from(center.1) * unit.1);
+                d.child(precision::guides(view.screen(sample)))
             })
             .when(
-                self.sheet.is_none()
-                    && (picker.dragging()
-                        || (matches!(selected, Some(Selection::Window { .. }))
-                            && label_y > if picker.tools_at_top { 86. + tools } else { 4. }
-                            && label_y < height - taller - if picker.tools_at_top { 40. } else { 122. + tools })),
+                self.sheet.is_none() && picker.loupe.scale().is_none() && (aiming || dimensions.is_some()),
                 |d| {
                     d.child(
                         div()
                             .absolute()
                             .id("selection-dimensions")
-                            .debug_selector(|| "Selection dimensions".to_owned())
+                            .debug_selector(|| {
+                                if dimensions.is_some() {
+                                    "Selection dimensions".to_owned()
+                                } else {
+                                    "Pointer coordinates".to_owned()
+                                }
+                            })
+                            .role(Role::Status)
+                            .aria_label(label.clone())
+                            .truncate()
                             .left(px(label_x))
                             .top(px(label_y))
-                            .px(px(10.))
+                            .max_w(px((right - label_x).max(1.)))
+                            .px(px(pad))
                             .py(px(5.))
                             .rounded(px(6.))
                             .bg(rgb(p.canvas))
@@ -272,12 +329,21 @@ impl Overlay {
                             .border_1()
                             .border_color(rgb(p.line))
                             .font(p.mono.font())
-                            .text_size(p.mono.px(12.))
-                            .line_height(p.mono.line(READOUT_LINE))
+                            .text_size(font_size)
+                            .line_height(p.mono.line(line))
                             .child(label),
                     )
                 },
             )
+            .when(self.sheet.is_none() && !picker.dragging(), |d| {
+                d.child(self.selection_tools(picker, size, pixels, p, cx))
+                    .children(self.recent_strip(picker, size, p, cx))
+            })
+            .when(self.sheet.is_none(), |d| {
+                d.when_some(picker.loupe.scale(), |d, scale| {
+                    d.child(precision::loupe(frozen, pointer, size, center, dimensions, scale, p))
+                })
+            })
     }
 
     fn editor(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {

@@ -4,10 +4,10 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use image::{GenericImageView, Pixel, RgbaImage};
 use tiny_skia::{
-    ColorU8, FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Rect, Stroke, Transform,
+    FillRule, LineCap, LineJoin, Mask, Paint, Path, PathBuilder, PixmapMut, Point, Rect, Stroke, Transform,
 };
 
-use super::document::{Arrow, Mark, Picture, Shape, Spotlight, between};
+use super::document::{Arrow, Mark, Picture, Redaction, Shape, Spotlight, between};
 use super::lettering::{Font, font_size};
 
 impl Picture {
@@ -190,13 +190,13 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point, font: Font) -> R
             let ring = spotlight(area()?, *style).context("Empty spotlight")?;
             stroke(canvas, &ring, &ink, mark.width);
         }
-        Shape::Redact { mosaic } => {
+        Shape::Redact(style) => {
             let bounds = area()?.round_out().context("Empty redaction")?;
             let mut black = paint(0, 255);
             black.anti_alias = false;
             canvas.fill_rect(bounds.to_rect(), &black, transform, None);
-            if *mosaic {
-                mosaic_fill(canvas, bounds);
+            if *style != Redaction::Solid {
+                redaction_pattern(canvas, bounds, *style)?;
             }
         }
         Shape::Number(number) => {
@@ -273,27 +273,35 @@ fn spotlight(rect: Rect, style: Spotlight) -> Option<Path> {
     path.finish()
 }
 
-fn mosaic_fill(canvas: &mut PixmapMut<'_>, bounds: tiny_skia::IntRect) {
+fn redaction_pattern(canvas: &mut PixmapMut<'_>, bounds: tiny_skia::IntRect, style: Redaction) -> Result<()> {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let left = bounds.left().max(0);
-    let top = bounds.top().max(0);
-    let right = bounds.right().min(canvas.width() as i32);
-    let bottom = bounds.bottom().min(canvas.height() as i32);
-    let width = canvas.width() as usize;
-    let pixels = canvas.pixels_mut();
-    for y in (top..bottom).step_by(10) {
-        for x in (left..right).step_by(10) {
-            let mut hasher = DefaultHasher::new();
-            (x - left, y - top).hash(&mut hasher);
-            let gray = 38 + (hasher.finish() % 110) as u8;
-            let ink = ColorU8::from_rgba(gray, gray, gray, 255).premultiply();
-            let count = 10.min(right - x) as usize;
-            for row in y..bottom.min(y + 10) {
-                let i = row as usize * width + x as usize;
-                pixels[i..i + count].fill(ink);
-            }
-        }
-    }
+    use tiny_skia::{FilterQuality, IntRect, Pattern, PixmapRef, SpreadMode};
+
+    let extent = IntRect::from_xywh(0, 0, canvas.width(), canvas.height()).context("Invalid canvas")?;
+    let Some(area) = bounds.intersect(&extent) else {
+        return Ok(());
+    };
+    let mut tiles = RgbaImage::from_fn(area.width().div_ceil(10) + 1, area.height().div_ceil(10) + 1, |x, y| {
+        let mut hasher = DefaultHasher::new();
+        (x * 10, y * 10).hash(&mut hasher);
+        let gray = 38 + (hasher.finish() % 110) as u8;
+        image::Rgba([gray, gray, gray, 255])
+    });
+    let quality = if style == Redaction::Blur {
+        tiles = image::imageops::blur(&tiles, 0.8);
+        FilterQuality::Bilinear
+    } else {
+        FilterQuality::Nearest
+    };
+    let pixels = PixmapRef::from_bytes(&tiles, tiles.width(), tiles.height()).context("Invalid redaction pattern")?;
+    let placement = Transform::from_scale(10., 10.).post_translate(area.x() as f32, area.y() as f32);
+    let fill = Paint {
+        anti_alias: false,
+        shader: Pattern::new(pixels, SpreadMode::Pad, quality, 1., placement),
+        ..Default::default()
+    };
+    canvas.fill_rect(area.to_rect(), &fill, Transform::identity(), None);
+    Ok(())
 }
 
 fn contrast(color: u32) -> u32 {

@@ -32,6 +32,7 @@ use crate::{
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
 const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
+const CAPTURE_STATUS_NAMESPACE: &str = "crowbaros-capture-status";
 
 use zwlr_layer_surface_v1::anchor as edge;
 
@@ -88,6 +89,7 @@ impl State {
                 }
                 _ => 0,
             },
+            None if namespace == CAPTURE_STATUS_NAMESPACE => self.output_for_new_window().unwrap_or(0),
             None if namespace == CAPTURE_NOTICE_NAMESPACE => match self.screenshot_output.take() {
                 Some(ScreenshotOutput::Preview(number, _) | ScreenshotOutput::Capture(number, _)) => self
                     .outputs()
@@ -538,6 +540,7 @@ mod tests {
             ("lock", LOCK_NAMESPACE),
             ("capture", CAPTURE_NAMESPACE),
             ("capture_notice", CAPTURE_NOTICE_NAMESPACE),
+            ("capture_status", CAPTURE_STATUS_NAMESPACE),
             ("quote", QUOTE_NAMESPACE),
             ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]

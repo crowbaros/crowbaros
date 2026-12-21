@@ -54,6 +54,7 @@ pub(crate) const MARK_LAYER: &str = "mark";
 pub(crate) const LOCK_LAYER: &str = "lock";
 pub(crate) const CAPTURE_LAYER: &str = "capture";
 pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
+pub(crate) const CAPTURE_STATUS_LAYER: &str = "capture-status";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
@@ -333,8 +334,8 @@ mod key_tests {
 #[cfg(test)]
 mod layer_tests {
     use super::{
-        AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER,
-        layer,
+        AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER, LOCK_LAYER, MARK_LAYER,
+        QUOTE_LANDING_LAYER, QUOTE_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -371,6 +372,7 @@ mod layer_tests {
             ("lock", LOCK_LAYER),
             ("capture", CAPTURE_LAYER),
             ("capture_notice", CAPTURE_NOTICE_LAYER),
+            ("capture_status", CAPTURE_STATUS_LAYER),
             ("quote", QUOTE_LAYER),
             ("quote_landing", QUOTE_LANDING_LAYER),
         ]
