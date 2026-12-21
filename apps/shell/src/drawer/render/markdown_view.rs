@@ -848,8 +848,8 @@ fn thread_excerpt(
     .map(|(mut segment, runs)| {
         let words = before.len()..segment.display_text.len() - after.len();
         segment.labels = vec![0..words.start, words.end..segment.display_text.len()];
-        segment.text =
-            StyledText::new(segment.display_text.clone()).with_runs(crate::quote_card::around_runs(runs, words, p));
+        segment.text = StyledText::new(segment.display_text.clone())
+            .with_runs(crate::quote_card::around_runs(runs, words, p.canvas, p));
         sel.selectable(segment)
     });
     div()
@@ -1583,7 +1583,8 @@ impl AgentSurface {
         p: crate::theme::Palette,
         cx: &Context<Self>,
     ) -> SelectionRenderCtx<'a> {
-        let highlight = crate::tokens::selection_fill(p);
+        let mut highlight: Hsla = rgb(p.focus).into();
+        highlight.a = if p.is_dark() { 0.34 } else { 0.24 };
         SelectionRenderCtx::new(
             cx.entity().downgrade(),
             self.quote_selection(),

@@ -1587,13 +1587,10 @@ pub(super) fn chrome_reply_place(
 pub(super) fn quote_of_thread(text: &str, comment: &str, code_language: Option<&str>) -> AgentIntent {
     let (before, after) = match code_language {
         Some(_) => (
-            "Base includes xdg-utils, so this does the same thing:\n\n",
-            "\n\nRestart the browser.",
+            ", so this does the same thing:\n\n",
+            "\n  x-scheme-handler/http x-schem",
         ),
-        None => (
-            "You can set Chrome in either of two ways. ",
-            " Settings changes that file.",
-        ),
+        None => ("s it in /etc/xdg/mimeapps.list. ", ", so you can set Chrome in eithe"),
     };
     AgentIntent::AddQuote(Box::new(QuoteInput {
         preview: text.into(),

@@ -13,7 +13,7 @@ const PILL_MARGIN: f32 = 8.;
 const POPOVER_WIDTH: f32 = 380.;
 const POPOVER_EST_HEIGHT: f32 = 228.;
 
-use crate::quote_card::quote_words;
+use crate::quote_card::{ExcerptFit, quote_words};
 pub(crate) use crate::quote_card::{preview_snippet, quote_preview};
 
 /// Whether `anchor` vertically intersects `area` (used to hide floating pills scrolled out of view).
@@ -183,7 +183,13 @@ pub(crate) fn quote_writing_takes_keys(writing: bool, lightbox: bool) -> bool {
 }
 
 /// A fill over the message box's own, towards the theme's line colour.
-fn tray_fill(p: Palette, strength: f32) -> u32 {
+/// The width a staged row's quoted words wrap in, in a tray `width` wide:
+/// what its insets, picture, pencil and Remove button leave.
+pub(crate) fn staged_words_width(width: f32) -> f32 {
+    width - 2. * TRAY_INSET - 4. - 3. - 26. - 2. - (2. * 3. + TILE + 8. + 8. + 14.)
+}
+
+pub(super) fn tray_fill(p: Palette, strength: f32) -> u32 {
     style::mix(field_fill(p), p.line, (strength * 3.5).min(1.))
 }
 
@@ -478,7 +484,7 @@ impl AgentSurface {
         let available = within.1 - top - PILL_MARGIN;
         let card = Card {
             excerpt: Excerpt {
-                text: preview_snippet(&popover.preview, 220),
+                text: preview_snippet(&popover.preview, if popover.place.is_some() { usize::MAX } else { 220 }),
                 place: popover.place.clone(),
                 code: popover.is_code,
             },
@@ -570,7 +576,8 @@ impl Tray<'_, '_> {
                     )
                     .into_any_element()
             } else {
-                self.staged_quote_row(quote, index + 1, height).into_any_element()
+                self.staged_quote_row(quote, index + 1, (width, height))
+                    .into_any_element()
             });
         }
     }
@@ -688,7 +695,7 @@ impl Tray<'_, '_> {
         )
     }
 
-    fn staged_quote_row(&mut self, quote: &agent::StagedQuote, number: usize, height: f32) -> Div {
+    fn staged_quote_row(&mut self, quote: &agent::StagedQuote, number: usize, (width, height): (f32, f32)) -> Div {
         let p = self.palette;
         let q_id = quote.id;
         let q_edit = quote.clone();
@@ -703,7 +710,7 @@ impl Tray<'_, '_> {
             .as_ref()
             .and_then(|source| source.thread.as_ref())
             .filter(|_| wraps)
-            .map(|place| (place, quote_preview(&quote.preview, None, 160)));
+            .map(|place| (place, quote_preview(&quote.preview, None, usize::MAX)));
         let shown = around.as_ref().map_or_else(
             || words.clone(),
             |(place, quoted)| format!("{}{quoted}{}", place.shown_before(), place.shown_after()),
@@ -738,13 +745,25 @@ impl Tray<'_, '_> {
                         div()
                             .w_full()
                             .text_ellipsis()
-                            .when(wraps, |d| d.line_clamp(2))
+                            .when(wraps, |d| d.line_clamp(if around.is_some() { 3 } else { 2 }))
                             .text_size(p.interface.px(style::SMALL))
                             .when(mono, |d| d.font(literal_font(p.mono)).text_size(p.mono.px(style::META)))
                             .line_height(px(16.))
                             .text_color(rgb(p.muted))
                             .child(match &around {
-                                Some((place, quoted)) => quote_words(place, quoted, mono, p).into_any_element(),
+                                Some((place, quoted)) => {
+                                    let fit = ExcerptFit {
+                                        ground: field_fill(p),
+                                        size: if mono {
+                                            p.mono.px(style::META)
+                                        } else {
+                                            p.interface.px(style::SMALL)
+                                        },
+                                        width: staged_words_width(width),
+                                        lines: 3,
+                                    };
+                                    quote_words(place, quoted, mono, fit, p, self.window).into_any_element()
+                                }
                                 None => words.into_any_element(),
                             }),
                     )
@@ -885,7 +904,11 @@ impl AgentSurface {
                 )
                 .into_any_element(),
         };
-        let words = quote_preview(&quote.preview, quote.source.as_ref(), 420);
+        let words = quote_preview(
+            &quote.preview,
+            quote.source.as_ref(),
+            if place.is_some() { usize::MAX } else { 420 },
+        );
         let beside = height >= 100.
             && words.is_empty()
             && matches!(quote.images.as_slice(), [image]
@@ -1021,9 +1044,10 @@ impl AgentSurface {
 
         let report = self.quote_card_report(cx);
         let parts = Parts {
-            source: place
-                .and_then(|place| self.quote_source_target(place, cx))
-                .is_some_and(|(_, opens)| opens),
+            source: !self.quote_card().pasting(cx)
+                && place
+                    .and_then(|place| self.quote_source_target(place, cx))
+                    .is_some_and(|(_, opens)| opens),
             remove: true,
             disabled: self.quote_card().pasting(cx),
             ..Parts::default()
@@ -1095,7 +1119,19 @@ impl AgentSurface {
                         .line_clamp(4)
                         .text_ellipsis()
                         .child(match place {
-                            Some(place) => quote_words(place, &words, quote.is_code, p).into_any_element(),
+                            Some(place) => {
+                                let fit = ExcerptFit {
+                                    ground: tray_fill(p, 0.07),
+                                    size: if quote.is_code {
+                                        p.mono.px(style::SMALL)
+                                    } else {
+                                        p.interface.px(style::SMALL)
+                                    },
+                                    width: width - 2. * OPEN_INSET - 12.,
+                                    lines: 4,
+                                };
+                                quote_words(place, &words, quote.is_code, fit, p, window).into_any_element()
+                            }
                             None => words.into_any_element(),
                         }),
                 )
@@ -1170,14 +1206,31 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let line = |name: String| div().min_w_0().text_ellipsis().text_size(px(style::SMALL)).child(name);
+        let named = |name: String, status: Option<&'static str>| {
+            div()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(style::SMALL))
+                .child(div().min_w_0().text_ellipsis().child(name))
+                .when_some(status, |row, status| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .debug_selector(|| "staged-quote-source-status".into())
+                            .text_color(rgb(p.muted))
+                            .child(format!("● {status}")),
+                    )
+                })
+        };
         let Some((name, opens)) = self.quote_source_target(place, cx) else {
-            return line(format!("{} · Unavailable", place.name()))
+            return named(place.name().to_string(), Some("Unavailable"))
                 .text_color(rgb(p.muted))
                 .into_any_element();
         };
-        if !opens {
-            return line(name).text_color(rgb(p.muted)).into_any_element();
+        if !opens || self.quote_card().pasting(cx) {
+            return named(name, None).text_color(rgb(p.muted)).into_any_element();
         }
         let id = format!("staged-quote-source-{q_id}");
         let label = format!("Open {name}");
@@ -1188,6 +1241,12 @@ impl AgentSurface {
             .aria_label(label.clone())
             .relative()
             .min_w_0()
+            .min_h(px(26.))
+            .my(px(-4.))
+            .ml(px(-5.))
+            .px(px(5.))
+            .flex()
+            .items_center()
             .rounded(px(style::RADIUS_S))
             .border_1()
             .border_color(transparent_black())
@@ -1195,7 +1254,7 @@ impl AgentSurface {
             .text_color(rgb(super::evidence::link_ink(p)))
             .hover(move |s| s.text_color(rgb(p.text)))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into())
-            .child(line(name))
+            .child(named(name, None))
             .child(self.visible_control(id));
         let card = self.quote_card();
         let handle = card.handle(Stop::Source, cx);

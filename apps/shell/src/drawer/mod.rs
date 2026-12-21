@@ -1695,6 +1695,9 @@ impl AgentSurface {
     /// A comment being changed is kept first, while its quote's thread is
     /// still the one open.
     pub(crate) fn open_quote_source(&mut self, place: &QuotePlace, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pasting_comment(cx) {
+            return;
+        }
         if self.quote_editing_id().is_some() {
             self.finish_quote_popover(false, window, cx);
         }

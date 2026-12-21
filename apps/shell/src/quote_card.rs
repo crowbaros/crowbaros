@@ -15,7 +15,11 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
 use gpui::{prelude::*, *};
 
-pub(crate) use excerpt::{Excerpt, around_runs, preview_snippet, quote_preview, words as quote_words};
+#[cfg(test)]
+pub(crate) use excerpt::fit_words;
+pub(crate) use excerpt::{
+    Excerpt, Fit as ExcerptFit, around_runs, fitted as quote_words, preview_snippet, quote_preview,
+};
 pub(crate) use fit::Fit;
 pub(crate) use order::{Parts, Stop};
 
@@ -657,7 +661,15 @@ impl QuoteCard {
         } else {
             let shown = !excerpt.is_empty();
             body = body
-                .when(shown, |body| body.child(excerpt::block(&excerpt, fit.excerpt_lines, p)))
+                .when(shown, |body| {
+                    body.child(excerpt::block(
+                        &excerpt,
+                        fit.excerpt_lines,
+                        width - 2. * (fit::PADDING + fit::BORDER),
+                        p,
+                        window,
+                    ))
+                })
                 .children(attach.map(|attach| self.attach_row(attach, p, &report, cx)))
                 .when(!pictures.is_empty(), |body| {
                     body.child(self.pictures(&pictures, width, tallest, p, &report, cx))

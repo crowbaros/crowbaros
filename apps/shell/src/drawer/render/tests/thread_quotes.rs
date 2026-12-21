@@ -1593,3 +1593,192 @@ fn an_empty_selection_in_a_thread_link_quotes_nothing() {
     assert!(!quotable(&segments, &selection));
     assert_eq!(quoted_words(&[("md-1", segments)], &selection), None);
 }
+
+fn paste_later(view: &Entity<AgentSurface>, win: &mut VisualTestContext, words: &'static str) {
+    let field = view.read_with(win, |v, _| v.quote_comment_entity());
+    field.update(win, |field, cx| {
+        let delay = cx.background_executor().timer(std::time::Duration::from_secs(2));
+        let read = cx.background_executor().spawn(async move {
+            delay.await;
+            Some(words.into())
+        });
+        field.receive_comment_paste(read, cx);
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn following_a_source_in_another_thread_waits_for_the_comments_paste(cx: &mut TestAppContext) {
+    for by_key in [false, true] {
+        let (view, win) = drawer(cx);
+        stage(&view, win, other_place("t-other"), "other plan");
+        let quote = view.read_with(win, |v, cx| {
+            v.model.read(cx).agent.render_snapshot().staged_quotes[0].clone()
+        });
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.edit_staged_quote(&quote, w, cx);
+                v.quotes.card.begin("Keep".into(), cx);
+            });
+        });
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        let link = view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| *id == format!("staged-quote-source-{}", quote.id))
+                .map(|(_, bounds, _)| bounds.center())
+                .expect("the source link is shown")
+        });
+        if by_key {
+            let source = view.read_with(win, |v, cx| v.quotes.card.handle(crate::quote_card::Stop::Source, cx));
+            win.update(|w, cx| w.focus(&source, cx));
+        }
+        paste_later(&view, win, " this");
+        if by_key {
+            win.simulate_keystrokes("enter");
+        } else {
+            win.simulate_click(link, gpui::Modifiers::none());
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.state().thread(), Some(THREAD), "by key {by_key}");
+            assert!(v.has_quote_popover(), "by key {by_key}");
+            assert!(
+                !v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .any(|(id, _, _)| id.starts_with("staged-quote-source-"))
+            );
+        });
+        win.executor().advance_clock(std::time::Duration::from_secs(3));
+        win.run_until_parked();
+        assert_eq!(view.read_with(win, |v, cx| v.quotes.card.comment_text(cx)), "Keep this");
+        win.update(|w, cx| view.update(cx, |v, cx| v.confirm_quote_popover(w, cx)));
+        win.run_until_parked();
+        let staged = view.read_with(win, |v, cx| v.model.read(cx).agent.render_snapshot().staged_quotes);
+        assert_eq!(staged[0].comment, "Keep this", "by key {by_key}");
+    }
+}
+
+#[gpui::test]
+fn a_long_thread_title_leaves_room_for_unavailable(cx: &mut TestAppContext) {
+    let (view, win) = drawer(cx);
+    let title = "A very long thread title that keeps going ".repeat(6);
+    let place = QuotePlace::record("Keep the other plan short.", 9..19, "t-gone", reply_point(1), &title).unwrap();
+    stage(&view, win, place, "other plan");
+    let quote = view.read_with(win, |v, cx| {
+        v.model.read(cx).agent.render_snapshot().staged_quotes[0].clone()
+    });
+    win.update(|w, cx| view.update(cx, |v, cx| v.edit_staged_quote(&quote, w, cx)));
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let area = win.debug_bounds("staged-material").unwrap();
+    let status = win
+        .debug_bounds("staged-quote-source-status")
+        .expect("the status is shown");
+    assert!(status.size.width > px(40.), "{status:?}");
+    assert!(
+        area.left() <= status.left() && status.right() <= area.right(),
+        "{status:?} {area:?}"
+    );
+}
+
+#[test]
+fn quoted_words_read_at_four_and_a_half_to_one_on_every_surface_in_every_theme() {
+    use crate::{
+        drawer::render::markdown_view::bubble_fill, drawer::render::quotes::tray_fill, theme::Palette, tokens,
+    };
+
+    let palettes = crowbar_theme::builtin_themes()
+        .into_iter()
+        .map(|theme| (theme.id, Palette::from_colors(&theme.colors)))
+        .chain([(
+            "studio".into(),
+            Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral()),
+        )]);
+    let mut lowest = (f64::MAX, String::new());
+    for (theme, p) in palettes {
+        let surfaces = [
+            ("comment card", tokens::block_fill(p)),
+            ("staged row", tokens::field_fill(p)),
+            ("edit card", tray_fill(p, 0.07)),
+            ("sent message", bubble_fill(p)),
+        ];
+        for (surface, ground) in surfaces {
+            for ink in [p.text, p.focus, crate::drawer::render::evidence::link_ink(p)] {
+                let (fill, shown) = tokens::quote_mark(p, ground, ink);
+                let ratio = crowbar_theme::contrast_ratio(shown, fill);
+                assert!(ratio >= 4.5, "{theme} {surface}: {ratio:.2}");
+                if ink == p.text && ratio < lowest.0 {
+                    lowest = (ratio, format!("{theme} {surface}"));
+                }
+                let mut selection: gpui::Hsla = gpui::rgb(p.focus).into();
+                selection.a = if p.is_dark() { 0.34 } else { 0.24 };
+                assert_ne!(gpui::Hsla::from(gpui::rgb(fill)), selection, "{theme} {surface}");
+            }
+        }
+    }
+    eprintln!("lowest {:.2} on {}", lowest.0, lowest.1);
+}
+
+#[gpui::test]
+fn a_long_selection_keeps_the_text_after_it_in_view(cx: &mut TestAppContext) {
+    use crate::quote_card::{ExcerptFit, preview_snippet};
+
+    let text = format!(
+        "Before the quoted words. {} After the quoted words.",
+        "a long run of quoted words that keeps on going ".repeat(12)
+    );
+    let start = text.find("a long run").unwrap();
+    let end = text.find(" After").unwrap();
+    let place = QuotePlace::record(&text, start..end, THREAD, reply_point(1), "Release plan").unwrap();
+    let words = preview_snippet(&text[start..end], usize::MAX);
+    let (_view, win) = drawer(cx);
+    win.simulate_resize(size(px(360.), px(800.)));
+    win.run_until_parked();
+    let p = crate::theme::Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral());
+    for (surface, width, lines) in [
+        (
+            "staged row at 360",
+            crate::drawer::render::quotes::staged_words_width(328.),
+            3,
+        ),
+        ("comment card at 360", 336. - 26. - 20., 2),
+        ("edit card at 360", 328. - 8. - 16. - 12., 4),
+    ] {
+        let fit = ExcerptFit {
+            ground: crate::tokens::block_fill(p),
+            size: p.interface.px(crate::tokens::SMALL),
+            width,
+            lines,
+        };
+        win.update(|w, _| {
+            let shown = crate::quote_card::fit_words(&place, &words, false, fit, p, w);
+            assert!(shown.len() < words.len(), "{surface}: {shown}");
+            assert!(shown.starts_with("a long run"), "{surface}: {shown}");
+            assert!(shown.ends_with("keeps on going"), "{surface}: {shown}");
+            assert!(shown.contains('…'), "{surface}: {shown}");
+            let all = format!("{}{shown}{}", place.shown_before(), place.shown_after());
+            assert!(all.ends_with("After the quoted words."), "{surface}: {all}");
+            let runs = [gpui::TextRun {
+                len: all.len(),
+                font: crate::theme::literal_font(p.interface),
+                color: gpui::rgb(p.text).into(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            }];
+            let laid = w
+                .text_system()
+                .shape_text(all.into(), fit.size, &runs, Some(px(width)), None)
+                .unwrap();
+            let used: usize = laid.iter().map(|line| line.wrap_boundaries.len() + 1).sum();
+            assert!(used <= lines, "{surface}: {used} lines");
+        });
+    }
+}
