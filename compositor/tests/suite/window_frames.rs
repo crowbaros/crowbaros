@@ -15,7 +15,7 @@ use super::{
 use crate::common::{Compositor, agent_ops::LeverOpsHarness, control::Control, own_uid, windows::WindowsClient};
 use crowbar_compositor::{
     FRAME_AGENT, State,
-    backend::{Backend, Drawn},
+    backend::{Backend, Drawn, headless::Headless},
     geometry::Rect,
     image::Image,
 };
@@ -54,22 +54,34 @@ struct Seen {
 #[derive(Clone, Default)]
 pub(super) struct Screens(Arc<Mutex<HashMap<u64, Seen>>>);
 
-impl Backend for Screens {
+/// The headless backend, with what it sends kept in `screens`.
+struct Watched {
+    screens: Screens,
+    headless: Headless,
+}
+
+impl Backend for Watched {
     fn draw(&mut self, state: &State, output: u64) -> Drawn {
-        let image = state.render_output(output).unwrap();
-        let mut screens = self.0.lock().unwrap();
+        let drawn = self.headless.draw(state, output);
+        let mut screens = self.screens.0.lock().unwrap();
         let seen = screens.entry(output).or_default();
         seen.passes += 1;
-        if seen.image.as_ref() == Some(&image) {
-            return Drawn::Nothing;
+        if matches!(drawn, Drawn::Sent) {
+            seen.image = state.render_output(output);
+            seen.frames += 1;
         }
-        seen.image = Some(image);
-        seen.frames += 1;
-        Drawn::Sent
+        drawn
     }
 }
 
 impl Screens {
+    pub(super) fn watch(&self, state: &mut State) {
+        state.set_backend(Watched {
+            screens: self.clone(),
+            headless: Headless::default(),
+        });
+    }
+
     fn stale(&self, compositor: &Compositor) -> Option<u64> {
         let screens = self.clone();
         compositor.with(move |state| {
@@ -116,7 +128,7 @@ impl Room {
         let screens = Screens::default();
         let backend = screens.clone();
         let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
-            state.set_backend(backend);
+            backend.watch(state);
             for number in 0..displays {
                 state.add_output(&format!("TEST-{number}"), size, 240_000);
             }
@@ -284,6 +296,52 @@ fn a_commit_near_an_edge_draws_only_the_display_its_window_is_on() {
         room.compositor.wait_until_still();
     }
     assert_eq!(room.screens.drawn(), before, "a locked desktop is left alone");
+}
+
+#[test]
+fn a_window_that_changes_size_away_from_an_edge_sends_the_other_display_nothing() {
+    let room = Room::new((640, 400), 2);
+    let mut app = room.compositor.app();
+    let window = app
+        .open_toplevel("Note", "org.example.Note", (200, 100), PERSON)
+        .unwrap();
+    room.settled("when it opens");
+    room.compositor.wait_until_still();
+    let before = room.screens.drawn();
+    for width in [210, 220, 230] {
+        app.redraw(&window, (width, 100), PERSON).unwrap();
+        room.settled("at its new size");
+        room.compositor.wait_until_still();
+    }
+    let after = room.screens.drawn();
+    assert_eq!(after[0].1, before[0].1 + 3);
+    assert_eq!(after[1].1, before[1].1);
+}
+
+#[test]
+fn a_dialog_the_agents_workspace_leaves_to_another_threads_window_is_ringed_on_both_displays() {
+    let mut room = Room::new((640, 400), 2);
+    let mut lever = LeverOpsHarness::connect(&room.compositor.agent_wayland_socket()).unwrap();
+    let (mut first, page) = open_threads_window_and_toplevel(&mut lever, "t-first", "Page");
+    let (mut second, other) = open_threads_window_and_toplevel(&mut lever, "t-second", "Other");
+    let mut app = room.compositor.app();
+    let (_page_export, page_handle) = xdg_foreign::export(&mut first, &page);
+    let import = xdg_foreign::import(&mut app, &page_handle);
+    let dialog = xdg_foreign::open_dialog(&mut app, import, "Picker", (638, 100));
+    let (_other_export, other_handle) = xdg_foreign::export(&mut second, &other);
+    let import = xdg_foreign::import(&mut app, &other_handle);
+    parent(&mut app, import, &dialog);
+    assert!(room.rect("Picker").is_none_or(|rect| rect.width == 638));
+    room.settled("on the hidden workspace");
+    first.show(page.surface, None).unwrap();
+    first.roundtrip().unwrap();
+    room.settled("on the person's workspace");
+    let picker = id_of(&snapshot(&mut room.control), "Picker");
+    assert!(!picker.is_empty());
+    let ringed = |screen: Image| {
+        (0..400).any(|y| screen.pixel(1, y) == Some(FRAME_AGENT) || screen.pixel(0, y) == Some(FRAME_AGENT))
+    };
+    assert!(ringed(room.compositor.screen(1)), "the ring reaches the next display");
 }
 
 /// A window whose titlebar alone is on the second display, above the first.

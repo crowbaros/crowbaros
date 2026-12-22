@@ -40,8 +40,8 @@ impl DamageTracker {
         };
         *size != scene.size
             || *background != scene.background
-            || last.len() != scene.elements.len()
-            || last.iter().zip(&scene.elements).any(|((before, commits), element)| {
+            || last.len() != on_output(scene).count()
+            || last.iter().zip(on_output(scene)).any(|((before, commits), element)| {
                 if before != element {
                     return true;
                 }
@@ -58,9 +58,7 @@ impl DamageTracker {
     /// `age` frames ago: 1 for the last frame, and 0 for a buffer that holds
     /// none of them. The scene is recorded as drawn.
     pub(crate) fn damage(&mut self, state: &State, scene: &Scene, age: usize) -> Vec<Rect> {
-        let drawn: Vec<Drawn> = scene
-            .elements
-            .iter()
+        let drawn: Vec<Drawn> = on_output(scene)
             .map(|element| (*element, commits_of(state, element)))
             .collect();
         let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
@@ -78,6 +76,16 @@ impl DamageTracker {
         }
         simplify(self.history.iter().take(age).flatten().copied().collect(), whole)
     }
+}
+
+/// The elements that show on the scene's output. The rest are of windows on
+/// another output, whose changes are nothing to this one.
+fn on_output(scene: &Scene) -> impl Iterator<Item = &Element> {
+    let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
+    scene
+        .elements
+        .iter()
+        .filter(move |element| element.visible_rect().overlaps(&whole))
 }
 
 /// How many commits a surface has had applied: any of them may change what

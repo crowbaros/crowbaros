@@ -104,6 +104,7 @@ impl State {
             self.fit_moved_window(surface);
             self.update_outputs_of_window_tree(surface);
             self.queue_redraw_for(surface);
+            self.queue_redraw_for_frame(surface);
         }
         self.agent_workspaces.remove(id);
         self.clear_offscreen_workspace(id);

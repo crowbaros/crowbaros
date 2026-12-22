@@ -74,7 +74,7 @@ impl Desk {
             for number in 1..=displays {
                 state.add_output(&format!("TEST-{number}"), OUTPUT_SIZE, 60_000);
             }
-            state.set_backend(backend);
+            backend.watch(state);
         });
         let mut control = Control::connect(&compositor);
         let mut lever = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
