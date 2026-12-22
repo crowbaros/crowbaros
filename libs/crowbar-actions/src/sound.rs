@@ -247,8 +247,8 @@ pub fn set_with(
     }
     let endpoint = args.target.check(&updated)?;
     if matches!(args.change, Change::Default {}) && !endpoint.is_default {
-        return Err(ActionError::conflict(format!(
-            "{} is not the default yet. Run 'crowbar sound get' to check.",
+        return Err(ActionError::io(format!(
+            "PipeWire has not made {} the default. Check the devices and try again.",
             args.target.name.escape_debug()
         )));
     }

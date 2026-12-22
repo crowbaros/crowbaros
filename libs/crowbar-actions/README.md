@@ -660,7 +660,7 @@ is ambiguous or the name has changed, the result is `conflict`. Read the
 list again and choose a device. A setting already in effect needs no write.
 After a change, the actions read both lists back from PipeWire. A new
 default succeeds only once PipeWire reports it. If it does not follow
-within half a second, the result is `conflict`. If the
+within half a second, the result is `io-error`. If the
 audio service is down, `sound get` gives `unavailable`.
 
 ## Displays

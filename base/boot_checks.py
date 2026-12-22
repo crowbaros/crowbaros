@@ -1021,6 +1021,10 @@ def crowbar_sound_ready(out):
     return True
 
 
+def crowbar_sound_refuses_a_missing_device(out):
+    return out.strip().endswith("set-rc 3") and "is gone or has changed" in out
+
+
 def pipewire_runs_realtime(out):
     """Whether PipeWire and pipewire-pulse, as the person, each run a thread
     under a realtime scheduling policy, and PipeWire has logged no RTKit
@@ -2184,6 +2188,10 @@ CHECKS = [
     ("crowbar sound get reads the audio graph as the person",
      f"XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound get --json",
      lambda out: crowbar_sound_ready(out), "person"),
+    ("crowbar sound set refuses a device that PipeWire does not have",
+     f"XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound set output 4294967295 Missing --mute true "
+     "2>&1; echo \"set-rc $?\"",
+     lambda out: crowbar_sound_refuses_a_missing_device(out), "person"),
     # Intentionally omits CROWBAR_THREAD_ID; thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST

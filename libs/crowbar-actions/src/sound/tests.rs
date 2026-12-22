@@ -300,7 +300,7 @@ fn a_new_default_succeeds_only_once_it_is_the_default() {
         assert_eq!(writes, 1);
         match result {
             Ok(updated) => assert!(succeeds && updated.outputs[1].is_default, "{follows}"),
-            Err(error) => assert!(!succeeds && error.kind == ErrorKind::Conflict, "{follows} {error:?}"),
+            Err(error) => assert!(!succeeds && error.kind == ErrorKind::IoError, "{follows} {error:?}"),
         }
     }
 }

@@ -5847,6 +5847,12 @@ class CrowbarActionsChecks(unittest.TestCase):
         self.assertFalse(ok('path /usr/local/bin/crowbar\n' + json.dumps(mutating_get) + '\n'))
         self.assertFalse(ok(''))
 
+    def test_sound_refusal_needs_the_conflict_code_and_its_reason(self):
+        refused = "Audio device 4294967295 is gone or has changed.\nset-rc 3\n"
+        self.assertTrue(boot_checks.crowbar_sound_refuses_a_missing_device(refused))
+        for out in ("set-rc 3\n", refused.replace("rc 3", "rc 0"), refused.replace("rc 3", "rc 4"), ""):
+            self.assertFalse(boot_checks.crowbar_sound_refuses_a_missing_device(out), out)
+
     def test_boot_check_requires_sound_get_and_set_with_their_flags(self):
         _, ok, _ = self.checks[self.NAME]
         actions = self.GOOD_CATALOG['actions']
