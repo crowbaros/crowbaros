@@ -58,6 +58,9 @@ impl State {
         if let Some(timer) = self.lock.show_screen() {
             self.cancel_timer(timer);
             self.queue_redraw_all();
+            if let Some(surface) = self.keyboard_focus_surface() {
+                self.lock_layer_shown(surface);
+            }
         }
     }
 
@@ -198,7 +201,11 @@ impl State {
     /// A layer surface was shown. A lock screen shown while the session is
     /// locked, and given the keyboard, says so in the log.
     pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
-        if self.locked() && self.is_lock_screen(surface) && self.keyboard_focus_surface() == Some(surface) {
+        if self.locked()
+            && !self.lock_screen_held()
+            && self.is_lock_screen(surface)
+            && self.keyboard_focus_surface() == Some(surface)
+        {
             log::info!("lock screen shown");
         }
     }

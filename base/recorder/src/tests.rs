@@ -532,3 +532,38 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
         assert_eq!(fulcrum.seen().sessions, 0);
     }
 }
+
+#[test]
+fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: fitting,
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let refused = AtomicU64::new(0);
+    let outcome = std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) => {
+                scope.spawn(|| a_while_later(&fulcrum));
+            }
+            Progress::Saving => {
+                refused.fetch_add(u64::from(!controls.discard()), Ordering::Relaxed);
+            }
+            _ => {}
+        })
+    });
+    assert!(
+        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        "{outcome:?}"
+    );
+    assert_eq!(refused.into_inner(), 1);
+}

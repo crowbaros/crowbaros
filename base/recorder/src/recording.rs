@@ -314,6 +314,7 @@ pub(crate) fn record(
             ending = if full { Ending::LowDisk } else { Ending::Failed };
         }
     }
+    stop.ask(ending);
     keep(draft, ending, options, finish(&sound), stop)
 }
 
@@ -438,6 +439,9 @@ impl Session<'_> {
             let ended = self.follow(capture, &handover, begin_by);
             *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             handover.end(ended.at);
+            if ended.ending != Ending::Failed {
+                stop.ask(ended.ending);
+            }
             sound.rest();
             let _ = capture.close();
             if (told || handover.started()) && ended.ending != Ending::Failed {
