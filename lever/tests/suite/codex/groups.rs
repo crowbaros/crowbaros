@@ -745,6 +745,7 @@ fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_resta
     let stopped = review_ended(&mut drawer, &receipt);
     assert_eq!(stopped["state"], "stopped");
     assert_eq!(stopped["group_stopped"], true);
+    assert!(stopped.get("progress_turn").is_none() && stopped.get("prompt_may_have_been_sent").is_none());
     let report = report(&mut drawer, &parent, 1);
     assert_eq!(report.len(), 1);
     assert_eq!(report[0]["id"], sibling["task"]);

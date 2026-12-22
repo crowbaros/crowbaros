@@ -4,6 +4,7 @@ mod generated_images;
 mod launches;
 mod projects;
 mod promotion;
+mod repeat;
 mod resume;
 mod sides;
 mod thread_reads;

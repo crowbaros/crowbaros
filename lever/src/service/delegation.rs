@@ -65,7 +65,7 @@ fn interruption_guidance<'a>(mut tasks: impl Iterator<Item = &'a TaskSummary>) -
         return "";
     }
     " An answer can be complete even when related work was interrupted. \
-      For a failed repeat, prompt_may_have_been_sent refers to an earlier attempt. \
+      On a failed or stopped repeat, prompt_may_have_been_sent refers to an earlier attempt. \
       Treat partial text as unfinished progress. Cite progress_turn when it identifies an earlier attempt. \
       Explain what remains and which effects need the person’s decision. Do not repeat an uncertain action."
 }

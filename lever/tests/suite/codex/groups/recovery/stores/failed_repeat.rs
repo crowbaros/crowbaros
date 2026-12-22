@@ -167,6 +167,11 @@ fn deleting_a_reported_child_also_removes_its_progress_turn_from_the_event() {
     });
     assert!(deleted["task"].get("progress_turn").is_none(), "{deleted}");
     assert_eq!(deleted["task"], tasks(&mut peer, &parent)[0]);
+    assert_eq!(deleted["task"]["state"], "interrupted");
+    assert_eq!(deleted["task"]["prompt_may_have_been_sent"], true);
+    let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+    assert!(listed.contains("prompt may have been sent"), "{listed}");
+    assert!(!listed.contains("This repeat") && !listed.contains("Last progress") && !listed.contains("--send-again"));
 }
 
 #[test]

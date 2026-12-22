@@ -140,6 +140,7 @@ that the confirmation wraps without hiding **Cancel**.
 | `reviews-continuing` | One review continues while another still needs a decision. |
 | `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
 | `reviews-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
+| `reviews-repeat-stopped` | A stopped repeat shows its earlier progress. A failed repeat with a deleted child keeps only the warning. |
 | `reviews-resumed` | A long command and a question waiting for the person. |
 | `reviews-saved` | All answers are saved. Return them to the parent. |
 | `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
@@ -1270,7 +1271,10 @@ exercise the choices and verify which prompts reach the harness.
   choose **Resume** beside an unsent prompt or resume the unsent members
   together. For a prompt that might already have reached the Model, open
   the child to check its work first. **Send again…** asks for confirmation.
-  **Cancel** or Escape keeps the report on hold. Once the group has no
+  **Cancel** or Escape keeps the report on hold. If the repeat fails or
+  stops before sending, the row warns about the earlier prompt and shows
+  its last progress when available. Deleting the child removes its link
+  and progress. The warning stays with the outcome. Once the group has no
   active members, **Report and close group** sends the saved answers and
   partial progress to the parent without repeating work. If the parent
   already claimed the report, open the indicated turn to see how far it got.

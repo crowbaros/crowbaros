@@ -159,6 +159,7 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
 }
 
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
+    let warning = task.dispatch_warning();
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
@@ -166,7 +167,7 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
         None if matches!(task.state, TaskState::Refused | TaskState::Starting)
-            || (task.group_stopped && task.state == TaskState::Stopped) =>
+            || (task.group_stopped && task.state == TaskState::Stopped && warning.is_none()) =>
         {
             String::new()
         }
@@ -201,12 +202,12 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
             line.push_str(&recovery.state.label());
         }
     }
-    if let Some(warning) = task.failed_repeat_warning() {
+    if let Some(warning) = warning {
         line.push_str("\n    ");
         line.push_str(warning);
     }
     if let Some(progress) = task.activity.as_deref()
-        && (task.state == TaskState::Interrupted || task.failed_repeat_warning().is_some())
+        && (task.state == TaskState::Interrupted || warning.is_some())
     {
         line.push_str("\n    ");
         line.push_str(&task.last_progress_label());
@@ -945,6 +946,42 @@ mod tests {
         let line = super::task_line(&task, None);
         assert!(line.contains("interrupted · reviewer turn 2 · Answer saved"), "{line}");
         assert!(!line.contains("Last progress"));
+    }
+
+    #[test]
+    fn watching_a_stopped_repeat_forgets_deleted_progress_but_keeps_the_warning() {
+        use super::{Answer, TaskSummary, ThreadActivity, task_update};
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"stopped",
+            "instance":"work","model":"example","started":1,"ended":5,
+            "child":{"thread":"reviewer","turn":2},"group_stopped":true,
+            "activity":"Checking the first change","progress_turn":1,"prompt_may_have_been_sent":true,
+            "recovery":{"state":"suppressed","revision":4}
+        }))
+        .unwrap();
+        activity.show_task(&mut answer, &task).unwrap();
+        let original = task.clone();
+        let line = task_update(&task);
+        assert!(
+            line.contains("stopped") && line.contains("Last progress from turn 1 · Checking the first change"),
+            "{line}"
+        );
+        task.child = None;
+        task.progress_turn = None;
+        task.activity = None;
+        assert!(activity.should_print_task(&task));
+        activity.show_task(&mut answer, &task).unwrap();
+        assert!(!activity.should_print_task(&original));
+        let deleted = task_update(&task);
+        assert!(
+            deleted.contains("child unavailable") && !deleted.contains("Last progress"),
+            "{deleted}"
+        );
+        for line in [line, deleted] {
+            assert!(line.contains("An earlier prompt may have been sent") && line.contains("Group Stop requested"));
+        }
     }
 
     #[test]

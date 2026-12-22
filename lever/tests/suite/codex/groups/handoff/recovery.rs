@@ -1,3 +1,5 @@
+mod deleted_repeat;
+
 use super::*;
 
 fn claims(db: &rusqlite::Connection) -> i64 {
@@ -635,6 +637,44 @@ fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queu
 
 #[test]
 fn a_handoff_keeps_failed_repeat_evidence_apart_from_private_and_subsequent_work() {
+    handoff_after_unsent_repeats("failed");
+}
+
+#[test]
+fn a_handoff_keeps_stopped_repeat_evidence_apart_from_private_and_subsequent_work() {
+    handoff_after_unsent_repeats("stopped");
+}
+
+fn end_before_dispatch(dir: &Path, peer: &mut UnixStream, parent: &str, index: usize, outcome: &str) {
+    use super::super::recovery::{decision, tasks};
+
+    let held = &tasks(peer, parent)[index];
+    let repeat = decision(parent, held, json!({"kind":"send-again","task":held["id"]}));
+    let marker = dir.join(if outcome == "failed" {
+        "tools-error"
+    } else {
+        "hold-review"
+    });
+    std::fs::write(&marker, "").unwrap();
+    assert_eq!(call(peer, repeat)["reply"], "ok");
+    if outcome == "stopped" {
+        wait_until("checking the repeated assignment", || {
+            dir.join("checking-review").exists()
+        });
+        std::fs::remove_file(dir.join("checking-review")).unwrap();
+        let stop = json!({"op":"stop","thread":held["child"]["thread"]});
+        assert_eq!(call(peer, stop)["reply"], "ok");
+        std::fs::remove_file(&marker).unwrap();
+    }
+    wait_until("the repeat to end before dispatch", || {
+        tasks(peer, parent)[index]["state"] == outcome
+    });
+    if outcome == "failed" {
+        std::fs::remove_file(marker).unwrap();
+    }
+}
+
+fn handoff_after_unsent_repeats(outcome: &str) {
     use super::super::recovery::{decision, tasks};
 
     let dir = TempDir::new();
@@ -653,16 +693,10 @@ fn a_handoff_keeps_failed_repeat_evidence_apart_from_private_and_subsequent_work
     let (lever, mut peer) = reopen(&dir.0, &other.0);
     call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
     let repeat = |task: &Value| decision(&parent, task, json!({"kind":"send-again","task":task["id"]}));
-    std::fs::write(dir.0.join("tools-error"), "").unwrap();
     for index in [0, 1] {
-        let held = &tasks(&mut peer, &parent)[index];
-        assert_eq!(call(&mut peer, repeat(held))["reply"], "ok");
-        wait_until("the failed repeat", || {
-            tasks(&mut peer, &parent)[index]["state"] == "failed"
-        });
+        end_before_dispatch(&dir.0, &mut peer, &parent, index, outcome);
         expect_delivery(&store(&lever), "held");
     }
-    std::fs::remove_file(dir.0.join("tools-error")).unwrap();
     let follow = call(&mut peer, json!({"op":"send","thread":first,"text":"Private review"}));
     assert_eq!(follow["reply"], "sent", "{follow}");
     assert_eq!(text_of(&turn_events(&mut peer, first, 3)), "Independent answer");
@@ -679,7 +713,7 @@ fn a_handoff_keeps_failed_repeat_evidence_apart_from_private_and_subsequent_work
         serde_json::from_str(context.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
     assert_eq!(snapshot.len(), 3);
     for task in &snapshot[..2] {
-        assert_eq!(task["state"], "failed", "{task}");
+        assert_eq!(task["state"], outcome, "{task}");
         assert_eq!(task["child"]["turn"], 2);
         assert_eq!(task["prompt_may_have_been_sent"], true);
         assert_eq!(task["decisions"], json!([]));

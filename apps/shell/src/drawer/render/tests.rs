@@ -5995,6 +5995,82 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
 }
 
 #[gpui::test]
+fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let mut tasks = (0..3)
+            .map(|i| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                "state":"working","instance":"work","model":"example","purpose":format!("Check {i}"),
+                "started":1,"child":{"thread":format!("child-{i}"),"turn":2},
+                "recovery":{"state":"resumed","revision":3}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (_view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        for deleted in [false, true] {
+            model.update(win, |m, _| {
+                for (i, task) in tasks.iter_mut().enumerate() {
+                    task["state"] = json!(["stopped", "failed", "interrupted"][i]);
+                    task["ended"] = json!(5);
+                    task["prompt_may_have_been_sent"] = json!(true);
+                    task["progress_turn"] = json!((!deleted).then_some(1));
+                    task["activity"] = json!((!deleted).then_some("Checking the first change"));
+                    task["recovery"] = json!({"state":"claimed","turn":2,"revision":4});
+                    if deleted {
+                        task["child"] = json!(null);
+                    }
+                    m.agent.handle_event(
+                        parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap(),
+                    );
+                }
+            });
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            for prefix in ["Check 0 · Stopped", "Check 1 · Failed", "Check 2 · Interrupted"] {
+                let row = tree
+                    .nodes
+                    .iter()
+                    .find_map(|(_, node)| node.label().is_some_and(|l| l.starts_with(prefix)).then_some(node))
+                    .expect(prefix);
+                let label = row.label().unwrap();
+                assert_eq!(row.role(), if deleted { Role::Label } else { Role::Button });
+                if prefix.ends_with("Interrupted") {
+                    assert_eq!(label.contains("The prompt may have been sent"), deleted, "{label}");
+                    assert!(!label.contains("This repeat"));
+                } else {
+                    assert!(label.contains("An earlier prompt may have been sent"), "{label}");
+                }
+                assert_eq!(label.contains("Child unavailable"), deleted, "{label}");
+                assert_eq!(
+                    label.contains("Last progress from turn 1 · Checking the first change"),
+                    !deleted,
+                    "{label}"
+                );
+            }
+            assert!(!tree.nodes.iter().any(|(_, n)| {
+                n.role() == Role::Button
+                    && n.label()
+                        .is_some_and(|l| l.starts_with("Send again") || l.starts_with("Resume"))
+            }));
+        }
+    }
+}
+
+#[gpui::test]
 fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};

@@ -422,7 +422,7 @@ fn start_terminal(dir: &Path, lever: &RunningLever, args: &[&str]) -> std::proce
         .unwrap()
 }
 
-fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, success: bool) -> String {
+pub(super) fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, success: bool) -> String {
     use std::io::Write;
     let mut cmd = start_terminal(dir, lever, args);
     cmd.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
@@ -726,7 +726,8 @@ fn a_second_interruption_never_bundles_an_uncertain_prompt_with_unsent_siblings(
 
 fn before_dispatch_tracking(db: &rusqlite::Connection) {
     db.execute_batch(
-        "ALTER TABLE tasks DROP COLUMN progress_turn;
+        "ALTER TABLE tasks DROP COLUMN deleted_prompt_may_have_been_sent;
+        ALTER TABLE tasks DROP COLUMN progress_turn;
         ALTER TABLE turns DROP COLUMN review_admission;
         ALTER TABLE task_groups DROP COLUMN recovery_version;
         UPDATE meta SET value='46' WHERE key='schema_version';",
@@ -1053,6 +1054,7 @@ fn deleting_an_interrupted_child_publishes_only_the_current_choices_for_the_rema
     assert_eq!(call(&mut peer, delete)["reply"], "deleted");
     let current = tasks(&mut peer, &parent);
     assert!(current[0]["child"].is_null());
+    assert_eq!(current[0]["prompt_may_have_been_sent"], false);
     check_withdrawn_choice(&mut drawer, &held[0], &current[0]);
     let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
     assert_eq!(call(&mut peer, stale)["code"], "refused");

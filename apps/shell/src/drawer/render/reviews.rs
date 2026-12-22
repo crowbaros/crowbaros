@@ -105,7 +105,9 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
     match task.state {
         TaskState::Refused => "Refused",
         TaskState::Stopped if task.group_stopped => "Stopped",
-        _ if task.child.is_none() && task.state != TaskState::Starting => "Child unavailable",
+        _ if task.child.is_none() && task.state != TaskState::Starting && task.dispatch_warning().is_none() => {
+            "Child unavailable"
+        }
         TaskState::Starting | TaskState::Working if !online => "Offline",
         TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
         TaskState::Starting => "Starting",
@@ -126,7 +128,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("{} · {s}", task.last_progress_label()))
     };
-    if task.failed_repeat_warning().is_some() {
+    if task.dispatch_warning().is_some() {
         return last_progress();
     }
     let activity = Activity::of(task, child, online);
@@ -939,7 +941,13 @@ impl AgentSurface {
             }
         });
         let preview = task_preview(task, child, state.connected());
-        let warning = task.failed_repeat_warning();
+        let warning = task.dispatch_warning().map(|text| {
+            if task.child.is_none() {
+                format!("Child unavailable. {text}")
+            } else {
+                text.to_owned()
+            }
+        });
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
@@ -975,7 +983,7 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
-        if let Some(warning) = warning {
+        if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
         }
         if let Some(ref excerpt) = preview {
@@ -1114,7 +1122,11 @@ impl AgentSurface {
                 .aria_label(label)
                 .into_any_element()
         } else {
-            body.pr(px(6.)).into_any_element()
+            body.pr(px(6.))
+                .id(SharedString::from(format!("unavailable-task:{}", task.id)))
+                .role(Role::Label)
+                .aria_label(label)
+                .into_any_element()
         }
     }
 }

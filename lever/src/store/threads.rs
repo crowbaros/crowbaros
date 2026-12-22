@@ -173,7 +173,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
-                    ) WHEN t.state IN ('interrupted','failed') THEN (
+                    ) WHEN t.ended_at IS NOT NULL THEN (
                         SELECT COALESCE(nullif(substr(p.answer,1,512),''), p.act_title)
                         FROM interrupted_progress p WHERE p.task=t.id
                     ) END,
@@ -185,14 +185,11 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN g.return_turn IS NOT NULL THEN
                         (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
                     END AS return_state,
-                    CASE WHEN t.state IN ('interrupted','failed') AND t.progress_turn IS NOT NULL THEN
+                    CASE WHEN t.progress_turn IS NOT NULL THEN
                         (SELECT nullif(p.turn_number,t.child_turn) FROM interrupted_progress p WHERE p.task=t.id)
                     END AS progress_turn,
-                    CASE WHEN t.state='interrupted' THEN NOT EXISTS (
-                        SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
-                          AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
-                         WHEN t.state='failed' AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
-                         THEN 1 END AS prompt_may_have_been_sent,
+                    (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
+                        AS prompt_may_have_been_sent,
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -2853,6 +2850,12 @@ impl Store {
                     [thread],
                 )
                 .map_err(|e| format!("could not release the thread's reserved copies: {e}"))?;
+            self.conn.execute(
+                "UPDATE tasks SET progress_turn=NULL,deleted_prompt_may_have_been_sent=(
+                    SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=tasks.id
+                ) WHERE child_thread=?1",
+                [thread],
+            ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;

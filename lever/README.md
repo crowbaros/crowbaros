@@ -2356,7 +2356,7 @@ sequence shared across timeline items). While active, a summary may include a
 bounded single-line `activity` preview of the child's current act or reasoning.
 An interruption can leave the first line of a partial answer or the
 last act title in `activity`. The preview skips questions and acts
-linked to requests. If a repeat is interrupted or fails before dispatch,
+linked to requests. If a repeat is interrupted, fails or stops before dispatch,
 `progress_turn` identifies the earlier turn that supplied any saved
 progress. `child.turn` still identifies the latest attempt. A finished assigned
 turn can show a bounded single-line `excerpt` of its answer even if
@@ -2431,13 +2431,14 @@ continue, it holds the assignment without sending that prompt. Check the
 sign-in and choose again. If an earlier attempt may have reached the Model,
 you still need to confirm **Send again…** for that assignment.
 
-If a repeat fails before Lever sends it, the drawer and terminal show
-**Failed** and warn that an earlier prompt may have been sent. The
-failed task has no repeat action. Check the child for any effects, even
-if it has no visible progress. When earlier work is available, **Last
-progress** names its turn. The parent receives the same turn number with
-the partial reply or act. Once a new prompt is dispatched, only progress
-from that attempt counts.
+If a repeat fails or stops before Lever sends it, the drawer and terminal
+show **Failed** or **Stopped** and warn that an earlier prompt may have
+been sent. Neither outcome offers another repeat. Check the child for
+effects even if it has no visible progress. When earlier work is available,
+**Last progress** names its turn. Stopping one child or cancelling its
+assignment leaves that outcome and progress in the group report.
+**Stop group** cancels the report and keeps the warning. Once a new
+prompt is dispatched, only progress from that attempt counts.
 
 Changing the parent’s account or session folder can prevent recovery.
 For a Codex parent, Lever checks the signed-in user and workspace when
@@ -2478,8 +2479,14 @@ choice goes away. A later turn in the child, including a new research
 assignment, also withdraws that choice. The parent receives the updated
 group revision. In summaries and reports, `prompt_may_have_been_sent`
 describes the interrupted assignment using its saved evidence, even
-when the child can no longer resume it. A repeat that fails before
-dispatch keeps this flag true for the earlier attempt.
+when the child can no longer resume it. A repeat that fails or stops before
+dispatch keeps this flag true for the earlier attempt. Deleting a child
+preserves the outcome and this flag. The task loses its child link, progress
+and `progress_turn`. Later handoffs and reports carry the warning without
+the deleted material. A report already delivered stays in the parent’s
+history. If the child was deleted before Lever saved this flag, an
+interruption still counts as uncertain. A failed or stopped task alone
+cannot tell Lever that a repeat went unsent.
 
 The report stays on hold while any interruption remains unresolved.
 After the last continuation, the group is `resumed` and follows the usual
@@ -2799,7 +2806,7 @@ was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
 reply or a preview of the last act when there is no reply. A longer reply
 sets `truncated` to true. Only completed answers have a next page.
 When `progress_turn` is present, cite that turn for `partial`. This also
-applies when a repeat fails before dispatch and the group reports
+applies when a repeat fails or stops before dispatch and the group reports
 automatically. Later follow-ups and other assignments in the child
 stay out of the report.
 The parent must identify what remains and which uncertain effects

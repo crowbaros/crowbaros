@@ -675,9 +675,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
-                    t.state IN ('interrupted','failed') AND c.state IS NOT 'done' AS unfinished,
+                    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
                     CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
-                         WHEN t.state IN ('interrupted','failed') THEN
+                         WHEN t.ended_at IS NOT NULL THEN
                            (SELECT substr(CAST(p.answer AS BLOB),1,?3) FROM interrupted_progress p WHERE p.task=t.id)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
@@ -703,9 +703,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
-                t.state IN ('interrupted','failed') AND c.state IS NOT 'done' AS unfinished,
+                t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
-                     WHEN t.state IN ('interrupted','failed') THEN
+                     WHEN t.ended_at IS NOT NULL THEN
                        (SELECT substr(CAST(p.answer AS BLOB),1,?2) FROM interrupted_progress p WHERE p.task=t.id)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

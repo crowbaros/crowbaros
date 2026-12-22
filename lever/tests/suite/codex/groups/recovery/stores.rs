@@ -1,4 +1,5 @@
 mod failed_repeat;
+mod stopped_repeat;
 
 use super::*;
 use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
@@ -733,6 +734,8 @@ fn stop_group_while_checking_an_approved_prompt_discards_the_late_account_answer
     wait_until("the stopped assignment", || {
         tasks(&mut peer, &parent)[0]["state"] == "stopped"
     });
+    let stopped = &tasks(&mut peer, &parent)[0];
+    assert!(stopped.get("progress_turn").is_none() && stopped.get("prompt_may_have_been_sent").is_none());
     expect_delivery(&store(&lever), "suppressed");
     assert!(!dir.0.join("reviews").exists());
 }

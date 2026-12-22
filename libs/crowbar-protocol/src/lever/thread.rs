@@ -187,7 +187,7 @@ pub struct TaskSummary {
     /// Earlier child turn that supplied progress when a repeat stopped before dispatch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_turn: Option<u64>,
-    /// Whether an interrupted assignment may have reached the Model, including before a failed repeat.
+    /// Whether an interrupted assignment may have reached the Model, including before a failed or stopped repeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_may_have_been_sent: Option<bool>,
     /// Short single-line excerpt of the child's settled answer.
@@ -215,9 +215,16 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
-    pub fn failed_repeat_warning(&self) -> Option<&'static str> {
-        (self.state == TaskState::Failed && self.prompt_may_have_been_sent == Some(true))
-            .then_some("An earlier prompt may have been sent. This repeat wasn’t sent.")
+    pub fn dispatch_warning(&self) -> Option<&'static str> {
+        match (&self.state, self.prompt_may_have_been_sent) {
+            (TaskState::Failed | TaskState::Stopped, Some(true)) => {
+                Some("An earlier prompt may have been sent. This repeat wasn’t sent.")
+            }
+            (TaskState::Interrupted, Some(true)) if self.child.is_none() => {
+                Some("The prompt may have been sent. Check for effects before repeating the work.")
+            }
+            _ => None,
+        }
     }
 
     pub fn last_progress_label(&self) -> String {

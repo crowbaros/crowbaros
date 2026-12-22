@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 48;
+pub(super) const SCHEMA_VERSION: u32 = 49;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -531,6 +531,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
     ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
+    ensure_column(
+        &migration,
+        "tasks",
+        "deleted_prompt_may_have_been_sent",
+        "INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1))",
+    )?;
+    if prev_schema_version.is_some_and(|v| v < 49) {
+        migration
+            .execute(
+                "UPDATE tasks SET progress_turn=NULL WHERE child_thread IS NULL AND progress_turn IS NOT NULL",
+                [],
+            )
+            .map_err(|e| format!("could not clear deleted assignment references: {e}"))?;
+    }
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
@@ -844,7 +858,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed') AND c.origin IN ('review','research')
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research')
            AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -859,7 +873,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP VIEW undispatched_repeats AS
          SELECT t.id AS task FROM main.tasks t JOIN undispatched_attempts c
            ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-         WHERE c.review_admission='send-again' AND c.state=t.state;
+         WHERE c.review_admission='send-again' AND (c.state=t.state OR t.state='stopped');
+         CREATE TEMP VIEW task_dispatch AS
+         SELECT t.id AS task, CASE
+           WHEN t.child_thread IS NULL AND t.deleted_prompt_may_have_been_sent IS NOT NULL
+           THEN t.deleted_prompt_may_have_been_sent
+           WHEN t.state='interrupted' THEN NOT EXISTS (
+             SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
+               AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
+           WHEN EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id) THEN 1
+         END AS prompt_may_have_been_sent
+         FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+         WHERE t.state IN ('interrupted','failed','stopped');
          CREATE TEMP VIEW interrupted_progress AS
          SELECT t.id AS task,p.turn_number,p.answer,
            (SELECT a.title FROM acts a WHERE a.thread_id=p.thread_id AND a.turn_number=p.turn_number
@@ -869,7 +894,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          FROM main.tasks t JOIN main.turns p ON p.thread_id=t.child_thread AND p.turn_number=CASE
            WHEN t.progress_turn IS NOT NULL AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
            THEN t.progress_turn WHEN t.state='interrupted' THEN t.child_turn END
-         WHERE t.state IN ('interrupted','failed') AND p.state='interrupted';
+         WHERE t.state IN ('interrupted','failed','stopped') AND p.state='interrupted';
          CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN
@@ -909,7 +934,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          END;
          CREATE TEMP TRIGGER recovery_change AFTER UPDATE OF recovery_version ON main.task_groups
          BEGIN
-             INSERT OR IGNORE INTO changed_recoveries VALUES (NEW.id);
+             INSERT INTO changed_recoveries VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
          END;
          CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread

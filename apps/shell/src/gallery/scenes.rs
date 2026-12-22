@@ -1661,6 +1661,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "reviews-interrupted"
         | "reviews-uncertain"
         | "reviews-repeat-failed"
+        | "reviews-repeat-stopped"
         | "reviews-continuing"
         | "reviews-resumed"
         | "reviews-saved"
@@ -1787,6 +1788,7 @@ fn reviews(name: &str) -> Scene {
     );
     let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
+    let closed_repeat = matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped");
     let now = unix_now();
     let assigned_ago = if done || failed || name.starts_with("reviews-") {
         120
@@ -1835,7 +1837,7 @@ fn reviews(name: &str) -> Scene {
             | ("reviews-continuing", "restart")
             | ("reviews-saved", _) => Some(RecoveryState::Held),
             ("reviews-uncertain", "tests") => Some(RecoveryState::Uncertain),
-            ("reviews-repeat-failed", _) => Some(RecoveryState::Claimed { turn: 3 }),
+            _ if closed_repeat => Some(RecoveryState::Claimed { turn: 3 }),
             ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", _) => Some(RecoveryState::Unsent),
             ("reviews-resumed", _) => Some(RecoveryState::Resumed),
             ("reviews-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
@@ -1846,9 +1848,9 @@ fn reviews(name: &str) -> Scene {
             "done"
         } else if matches!(recovery, Some(RecoveryState::Unsent | RecoveryState::Uncertain)) {
             "interrupted"
-        } else if name == "reviews-stopped" {
+        } else if name == "reviews-stopped" || name == "reviews-repeat-stopped" && id == "tests" {
             "stopped"
-        } else if name == "reviews-repeat-failed" {
+        } else if closed_repeat {
             "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
@@ -1876,8 +1878,8 @@ fn reviews(name: &str) -> Scene {
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
         row.working |= row.waiting;
-        let blocked_repeat =
-            recovery == Some(RecoveryState::Uncertain) || name == "reviews-repeat-failed" && status == "failed";
+        let deleted = name == "reviews-repeat-stopped" && id == "restart";
+        let blocked_repeat = recovery == Some(RecoveryState::Uncertain) || closed_repeat && id != "limit";
         row.turns = if blocked_repeat || row.working && recovery.is_some() {
             2
         } else {
@@ -1907,7 +1909,7 @@ fn reviews(name: &str) -> Scene {
             instance: instance.into(),
             model: model.into(),
             effort: row.effort.clone(),
-            child: Some(TaskChild {
+            child: (!deleted).then(|| TaskChild {
                 thread: id.into(),
                 turn: row.turns,
             }),
@@ -1986,7 +1988,9 @@ fn reviews(name: &str) -> Scene {
             child.mode.clone_from(&row.mode);
             front = Some(child);
         }
-        threads.push(row);
+        if !deleted {
+            threads.push(row);
+        }
     }
     threads.extend([
         summary("timeouts", "Measure timeouts in the worker", cwd, "done", 3800, 0),
@@ -2029,7 +2033,7 @@ fn reviews(name: &str) -> Scene {
     }
     let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
-    if name == "reviews-repeat-failed" {
+    if closed_repeat {
         let mut result = turn(
             3,
             "Review results for turn 2.",
