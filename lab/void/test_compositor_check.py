@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import compositor_check
 import guest
@@ -61,6 +61,13 @@ class CompositorOnBase(unittest.TestCase):
             compositor_check.SHELL_REFUSED_EXPECTED,
         )
 
+    def test_the_guest_and_fulcrums_suite_expect_the_same_app_globals(self):
+        source = (guest.ROOT / "compositor/tests/suite/table.rs").read_text()
+        table = source.split("const EVERY_CLIENT:", 1)[1].split("];", 1)[0]
+        names = set(re.findall(r'"([a-z0-9_]+)"', table))
+        self.assertEqual(compositor_check.EVERY_CLIENT | {"zwp_linux_dmabuf_v1"}, names)
+        self.assertIn("crowbar_app_tree_v1", names)
+
     def test_stop_desktop_services_stops_base_services_and_clears_boot_sockets(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -111,6 +118,9 @@ class CompositorOnBase(unittest.TestCase):
             compositor_check.run_tree_checks(ev, qmp=None)
         self.assertEqual(compositor_check.TREE_DRIVER, '/usr/local/bin/crowbar-tree-driver')
         self.assertIn(Path(compositor_check.TREE_DRIVER).name, base.binaries())
+        self.assertIn("crowbaros-calc", base.binaries())
+        self.assertTrue(any(f"{compositor_check.AS_LAUNCHED_APP} /usr/local/bin/crowbaros-calc "
+                            in command for command in vm.commands))
         started = (f'{compositor_check.AS_LAUNCHED_APP} /usr/local/bin/crowbar-tree-driver '
                    '/run/crowbar/compositor-agent/wayland /tmp/tree-driver.sock '
                    '</dev/null >/tmp/tree-driver.out 2>&1')
@@ -123,6 +133,32 @@ class CompositorOnBase(unittest.TestCase):
         self.assertFalse(re.search(pattern, stop))
         self.assertNotIn('crowbar-lever', '\n'.join(vm.commands))
         self.assertIn("Lever's bridge binds the tree bridge on Lever's own connection", ev.failed())
+
+    def test_calculator_checks_the_first_read_after_each_draw(self):
+        window = {"id": "w7", "rect": {"width": 900, "height": 760}}
+        root = {"depth": 0, "role": "window"}
+        mode = {"depth": 1, "role": "button", "name": "Scientific", "actions": ["click"], "rect": [2, 3, 24, 16]}
+        sin = dict(mode, name="sin(")
+        standard = {"ok": True, "nodes": [root, mode], "watched": False,
+                    "commands": ["calc::Standard", "calc::Scientific"]}
+        scientific = dict(standard, drawn=True, nodes=[root, mode, sin])
+
+        def run(second):
+            ev = Mock()
+            tree = Mock(side_effect=[standard, second, dict(standard, drawn=True)])
+            compositor_check.check_calculator_frames(ev, tree, window)
+            self.assertEqual([c.args[0] for c in tree.call_args_list],
+                             ["read t-tree w7", "key-read t-tree w7 Alt+2", "key-read t-tree w7 Alt+1"])
+            self.assertEqual(ev.check.call_count, 3)
+            return [c.args[1] for c in ev.check.call_args_list]
+
+        self.assertEqual(run(scientific), [True, True, True])
+        for fault in ({"drawn": False}, {"watched": True}, {"commands": ["calc::Scientific"]},
+                      {"nodes": [root, mode]}, {"nodes": [root, mode, root, sin]},
+                      {"nodes": [root, dict(mode, actions=[]), sin]},
+                      {"nodes": [root, dict(mode, rect=[901, 3, 24, 16]), sin]}):
+            with self.subTest(fault=fault):
+                self.assertEqual(run(dict(scientific, **fault)), [True, False, True])
 
     def main(self, *arguments, passes=True, stopped=None):
         """Run the check's `main` on a guest that is not there, with one
@@ -139,7 +175,8 @@ class CompositorOnBase(unittest.TestCase):
         with patch.object(base, 'preflight'), \
                 patch.object(guest.Guest, 'create', return_value=vm), \
                 patch.object(guest, 'build_base', return_value={
-                    'crowbar-compositor': 'aaa', 'crowbar-probe': 'bbb'}) as build_base, \
+                    'crowbar-compositor': 'aaa', 'crowbar-probe': 'bbb',
+                    'crowbar-tree-driver': 'eee', 'crowbaros-calc': 'fff'}) as build_base, \
                 patch.object(compositor_check, 'run_checks', side_effect=run_checks), \
                 patch.object(sys, 'argv', ['compositor_check.py', *arguments]):
             try:
@@ -189,6 +226,8 @@ class CompositorOnBase(unittest.TestCase):
                     'crowbar-probe': 'bbb',
                     'crowbaros-shell': 'ccc',
                     'crowbaros-studio-settings': 'ddd',
+                    'crowbar-tree-driver': 'eee',
+                    'crowbaros-calc': 'fff',
                 }) as build_base, \
                 patch.object(compositor_check, 'run_checks', side_effect=fake_run_checks), \
                 patch.object(sys, 'argv', ['compositor_check.py']):
@@ -203,7 +242,10 @@ class CompositorOnBase(unittest.TestCase):
         self.assertTrue(vm.stopped)
         self.assertTrue(vm.discarded)
         self.assertEqual(seen['vm'], vm)
-        self.assertEqual(seen['built'], {'crowbar-compositor': 'aaa', 'crowbar-probe': 'bbb'})
+        self.assertEqual(seen['built'], {
+            'crowbar-compositor': 'aaa', 'crowbar-probe': 'bbb',
+            'crowbar-tree-driver': 'eee', 'crowbaros-calc': 'fff',
+        })
         logs = list(vm.work.glob('compositor-*.log'))
         self.assertEqual(len(logs), 1)
         log = logs[0].read_text()

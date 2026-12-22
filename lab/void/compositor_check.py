@@ -32,7 +32,7 @@ void_base = guest.void_base
 COMPOSITOR, SHELL = "crowbar-compositor", "crowbar-shell"
 PERSON = void_base.LAB_ACCOUNT["name"]
 SHELL_UID, PERSON_UID = 1001, void_base.PERSON_UID
-COMPOSITOR_BINARIES = ("crowbar-compositor", "crowbar-probe")
+COMPOSITOR_BINARIES = ("crowbar-compositor", "crowbar-probe", "crowbar-tree-driver", "crowbaros-calc")
 DESKTOP_SERVICES = (
     "crowbar-shell", "crowbar-compositor", "crowbar-launcher",
     "crowbar-unlock", "crowbar-ctrl-alt-del", "crowbar-lever",
@@ -816,6 +816,36 @@ def tablet_point(context, rect, node_rect):
     return (x - left) / span_w, (y - top) / span_h
 
 
+def check_calculator_frames(ev, tree, window):
+    ev.log()
+    ev.log("== Calculator gives Fulcrum the tree for the frame it draws (#544)")
+    target = f"{TREE_THREAD} {window['id']}"
+    rect = window.get("rect") or {}
+    for key, label, scientific in (
+        (None, "the Standard page", False),
+        ("Alt+2", "the first read after Alt+2 draws the Scientific page", True),
+        ("Alt+1", "the first read after Alt+1 draws the Standard page", False),
+    ):
+        request = f"key-read {target} {key}" if key else f"read {target}"
+        reply = tree(request)
+        nodes = reply.get("nodes") or []
+        roots = [n["role"] for n in nodes if n["depth"] == 0]
+        buttons = [n for n in nodes if n["role"] == "button"]
+        modes = [n for n in buttons if n["name"] == "Scientific"]
+        sine = [n for n in buttons if n["name"] == "sin("]
+        x, y, width, height = modes[0]["rect"] if modes else (0, 0, 0, 0)
+        commands = reply.get("commands") or []
+        ev.check(f"{label} gives one app tree, with acts and commands and no bus watch",
+                 reply.get("ok") is True and reply.get("watched") is False
+                 and (key is None or reply.get("drawn") is True)
+                 and roots == ["window"] and len(modes) == 1 and "click" in modes[0]["actions"]
+                 and 0 <= x < x + width <= rect.get("width", 0) and 0 <= y < y + height <= rect.get("height", 0)
+                 and {"calc::Standard", "calc::Scientific"}.issubset(commands) and len(sine) == int(scientific),
+                 json.dumps({"request": request, "error": reply.get("error"), "drawn": reply.get("drawn"),
+                             "watched": reply.get("watched"), "roots": roots, "commands": commands,
+                             "Scientific": modes, "sin(": sine}))
+
+
 def run_tree_checks(ev, qmp):
     """Read the trees of real GTK 4, Qt 6, and Chromium windows through
     Lever's bridge from the accessibility bus Base starts, on a thread's
@@ -858,8 +888,8 @@ def run_tree_checks(ev, qmp):
     def context():
         return (tree("context").get("context") or {})
 
-    def window_id(title, size=None):
-        for w in context().get("windows", []):
+    def window_id(ctx, title, size=None):
+        for w in ctx.get("windows", []):
             if w.get("title") == title and (size is None or (w.get("rect") or {}).get("width") == size[0]):
                 return w["id"]
         return None
@@ -881,6 +911,7 @@ def run_tree_checks(ev, qmp):
         vm.ssh("cat > /tmp/tree_apps.py", input=(guest.ROOT / "lab/void/tree_apps.py").read_text())
         ev.run("rm -rf /tmp/tree-chromium /tmp/tree-*.out")
         for name, command in (
+            ("calc", "/usr/local/bin/crowbaros-calc"),
             ("gtk", "python3 /tmp/tree_apps.py gtk"),
             ("qt", "env QT_QPA_PLATFORM=wayland python3 /tmp/tree_apps.py qt"),
             ("chromium", "chromium --ozone-platform=wayland --user-data-dir=/tmp/tree-chromium --no-first-run "
@@ -897,17 +928,27 @@ def run_tree_checks(ev, qmp):
                  vm.ssh("cat /tmp/tree-driver.out", check=False).stdout)
         if not driver_up:
             return
-        titles = ("Tree Notes", "Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe")
-        shown = wait_for(ev, "the apps' windows", lambda: all(
-            any(w.get("title") == t for w in context().get("windows", [])) for t in titles)
-            and sum(w.get("title") == "Tree Notes" for w in context().get("windows", [])) == 2, timeout=90)
-        ctx = context()
+
+        def apps_shown():
+            ctx = context()
+            titles = [w.get("title") for w in ctx.get("windows", [])]
+            expected = {"Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe", "Calculator"}
+            if titles.count("Tree Notes") == 2 and expected.issubset(titles):
+                return ctx
+            return None
+
+        shown = wait_for(ev, "the apps' windows", apps_shown, timeout=90)
+        ctx = shown or context()
         ev.log("windows: " + json.dumps([(w["id"], w["app_id"], w["title"], w.get("rect")) for w in ctx.get("windows", [])]))
-        ev.check("the GTK 4, Qt 6, and Chromium windows open", bool(shown))
-        if not shown:
+        calculator = next((w for w in ctx.get("windows", []) if w.get("title") == "Calculator"
+                           and w.get("app_id") == "com.crowbaros.Calc"), None)
+        ev.check("Calculator and the GTK 4, Qt 6, and Chromium windows open", bool(shown and calculator),
+                 vm.ssh("tail -c 2000 /tmp/tree-calc.out", check=False).stdout)
+        if not shown or not calculator:
             return
-        big, small = window_id("Tree Notes", (400, 300)), window_id("Tree Notes", (300, 220))
-        other, qt, page, probe = (window_id(t) for t in ("Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe"))
+        calc = calculator["id"]
+        big, small = window_id(ctx, "Tree Notes", (400, 300)), window_id(ctx, "Tree Notes", (300, 220))
+        other, qt, page, probe = (window_id(ctx, t) for t in ("Tree Other", "Tree Qt", "Tree Page - Chromium", "tree-probe"))
         socket_reply = tree(f"socket {TREE_THREAD}")
         ev.check("Lever makes the thread's socket", socket_reply.get("ok"), json.dumps(socket_reply))
 
@@ -915,21 +956,26 @@ def run_tree_checks(ev, qmp):
         ev.check("with no share, a read is refused as not shared",
                  unshared.get("reason") == "not_shared", json.dumps(unshared))
 
+        unshared = tree(f"read {TREE_THREAD} {calc}")
+        ev.check("with no share, Calculator's own tree is refused as not shared",
+                 unshared.get("reason") == "not_shared", json.dumps(unshared))
+
         ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
         ev.run(f"rm -f /tmp/tree-surface.out; ({AS_SHELL} crowbar-probe agent-surface >/tmp/tree-surface.out 2>&1 &); true")
         wait_for(ev, "shell agent surface",
                  lambda: "agent surface mapped" in vm.ssh("cat /tmp/tree-surface.out 2>/dev/null", check=False).stdout)
         granted = []
-        for target in (big, small, other, qt, page, probe):
+        for target in (big, small, other, qt, page, probe, calc):
             ask_shell_control({"op": "focus_agent"})
             time.sleep(0.2)
             qmp.key("x", True)
             qmp.key("x", False)
             time.sleep(0.2)
-            granted.append(ask_shell_control({"op": "grant_share", "thread": TREE_THREAD, "kind": "window",
+            kind = "use_window" if target == calc else "window"
+            granted.append(ask_shell_control({"op": "grant_share", "thread": TREE_THREAD, "kind": kind,
                                               "target": target, "scope": "allowance"}))
         ev.run("pkill -f '[c]rowbar-probe agent-surface' || true")
-        ev.check("the person shares each window to be seen", all(g.get("reply") == "ok" for g in granted),
+        ev.check("the person shares Calculator for use and each other window to be seen", all(g.get("reply") == "ok" for g in granted),
                  json.dumps(granted))
 
         big_tree = tree(f"read {TREE_THREAD} {big}")
@@ -941,7 +987,7 @@ def run_tree_checks(ev, qmp):
         entry = next((n for n in nodes_of(big_tree) if n["role"] == "text_input"), None)
         remember = find(big_tree, "check_box", "Remember")
         ev.check("GTK 4's tree comes from the bus with AccessKit's roles, states, text, and acts",
-                 bool(save) and "click" in save["actions"] and "focusable" in save["states"]
+                 big_tree.get("watched") is True and bool(save) and "click" in save["actions"] and "focusable" in save["states"]
                  and bool(entry) and entry["value"] == "Save big text" and "editable" in entry["states"]
                  and bool(remember) and "checked" in remember["states"], brief(big_tree))
         ev.check("of one process's two windows titled alike, each read gives that window's tree, told apart by size",
@@ -998,11 +1044,23 @@ def run_tree_checks(ev, qmp):
         revoked = tree(f"read {TREE_THREAD} {small}")
         ev.check("once its share ends, a window's tree is refused as not shared",
                  revoked.get("reason") == "not_shared", json.dumps(revoked))
+        check_calculator_frames(ev, tree, calculator)
+
         lock = ask_shell_control({"op": "lock"})
         locked = tree(f"read {TREE_THREAD} {qt}")
+        calc_locked = tree(f"read {TREE_THREAD} {calc}")
         unlock = ask_shell_control({"op": "unlock"})
         ev.check("while the desktop is locked, a read is refused as locked, share or not",
                  lock.get("reply") == "ok" and locked.get("reason") == "locked", json.dumps([lock, locked, unlock]))
+        ev.check("the lock also refuses a read of Calculator's own tree",
+                 calc_locked.get("reason") == "locked", json.dumps(calc_locked))
+        calc_after = tree(f"read {TREE_THREAD} {calc}")
+        ev.check("after unlocking, Calculator's own tree is readable without a bus watch",
+                 calc_after.get("watched") is False and bool(find(calc_after, "button", "Scientific")), brief(calc_after))
+        ask_shell_control({"op": "revoke_share", "thread": TREE_THREAD, "kind": "use_window", "target": calc})
+        calc_revoked = tree(f"read {TREE_THREAD} {calc}")
+        ev.check("revoking use of Calculator ends access to its tree",
+                 calc_revoked.get("reason") == "not_shared", json.dumps(calc_revoked))
         after = tree(f"read {TREE_THREAD} {qt}")
         ev.check("after unlocking, the share's read works again",
                  bool(find(after, "button", "Qt Press")), brief(after))
@@ -1011,7 +1069,7 @@ def run_tree_checks(ev, qmp):
     finally:
         tree("quit")
         vm.ssh("pkill -f '[c]rowbar-tree-driver'; pkill -f '[t]ree_apps.py'; pkill -f '[t]ree-chromium'; "
-               "pkill -f '[c]rowbaros/threads/'; "
+               "pkill -f '[c]rowbaros/threads/'; pkill -f '[c]rowbaros-calc'; "
                "pkill -f '[c]rowbar-probe inputlog tree-probe'; true", check=False)
         ev.log("tree driver: " + vm.ssh("cat /tmp/tree-driver.out", check=False).stdout[-2000:])
 

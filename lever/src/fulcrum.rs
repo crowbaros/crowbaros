@@ -145,7 +145,7 @@ pub(crate) struct CapturePayload {
 
 /// Result returned by Fulcrum's Agent input ops (`input_click`, `input_text`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InputDonePayload {
+pub struct InputDonePayload {
     pub drawn: bool,
 }
 
