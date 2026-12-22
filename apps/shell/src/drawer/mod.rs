@@ -23,13 +23,14 @@ mod window;
 #[cfg(feature = "gallery")]
 pub(crate) use effects::MarkOverlay;
 pub(crate) use effects::{agent_window, apply_effects_from_app, stop_all_from_mark, sync_mark_overlay};
-pub(crate) use mark::{activity_mark, bar_mark_asset, render_mark_stop, render_root_sign};
+pub(crate) use mark::{activity_mark, activity_summary, bar_mark_asset, render_mark_stop, render_root_sign};
 #[cfg(all(test, feature = "gallery"))]
 pub(crate) use render::TRAY_ROWS;
 pub(crate) use selection::decode_png_thumbnail_base64;
 pub(crate) use window::{
-    handle_agent_event, open_from_launcher, open_to_target, preload_drawer, put_agent_surface_away, put_drawer_away,
-    reconcile_drawer_window, spawn_sync_external_drawer_place, summoned, toggle_from_bar, trigger_in_drawer_quote,
+    handle_agent_event, open_activity_from_launcher, open_from_launcher, open_to_target, preload_drawer,
+    put_agent_surface_away, put_drawer_away, reconcile_drawer_window, spawn_sync_external_drawer_place, summoned,
+    toggle_from_bar, trigger_in_drawer_quote,
 };
 
 use effects::{RoutedEffect, ViewEffect, classify_effect, execute_shell_effect};
@@ -82,21 +83,31 @@ fn open_from_mark(
     display: Option<DisplayId>,
     cx: &mut App,
 ) {
+    if let Some(visit) = mark_visit(model, mark, cx) {
+        window::open_at(model, output, width, display, cx, visit);
+    }
+}
+
+fn mark_visit(
+    model: &Entity<Model>,
+    mark: agent::Mark,
+    cx: &mut App,
+) -> Option<impl FnOnce(&mut AgentSurface, &mut Window, &mut Context<AgentSurface>) + use<>> {
     let m = model.read(cx);
     if m.snapshot.locked || m.agent.state().mark() != mark || m.agent.stopping() {
-        return;
+        return None;
     }
     let protected = !m.agent.state().ask_threads().is_empty();
     let activity = if mark == agent::Mark::Done {
         let results = rows::Activity::finished(m.agent.finished_away());
         if results.finished.is_empty() {
-            return;
+            return None;
         }
         results
     } else if protected || m.agent.has_marked_threads() {
         rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads())
     } else {
-        return;
+        return None;
     };
     if !protected
         && let Some(handle) = agent_window(m)
@@ -106,13 +117,9 @@ fn open_from_mark(
             })
             .unwrap_or(false)
     {
-        return;
+        return None;
     }
-    window::open_at(model, output, width, display, cx, |surface, w, cx| {
-        if !protected {
-            surface.visit_activity(mark, &activity, w, cx);
-        }
-    });
+    Some(thread_list::visit((!protected).then_some((mark, activity))))
 }
 
 fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types::ThreadSummary> {

@@ -293,9 +293,10 @@ impl ThreadsInHand {
 
     pub(super) fn marked_threads<'a>(&'a self, state: &'a AgentState) -> impl Iterator<Item = &'a ThreadSummary> {
         state.threads().iter().filter(move |t| {
+            let mark = if t.waiting { Mark::Waiting } else { Mark::Working };
             self.active
                 .get(&t.thread)
-                .is_some_and(|work| self.marked(&t.thread, work, state.mark()))
+                .is_some_and(|work| self.marked(&t.thread, work, mark))
         })
     }
 
