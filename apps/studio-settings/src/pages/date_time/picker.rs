@@ -91,8 +91,6 @@ impl Picker {
         cx.notify();
     }
 
-    /// Finds what the search asks for. An empty search highlights the zone the
-    /// machine is in, and any other its first match.
     fn filter(&mut self, zones: &[Zone], current: Option<&str>, cx: &mut Context<Settings>) {
         let text = self.search.read(cx).text().to_owned();
         self.found = search(zones, &text).into_iter().map(|zone| zone.zone.clone()).collect();
@@ -272,9 +270,6 @@ impl Picker {
 }
 
 impl super::DateTimePage {
-    /// Takes a key pressed in the open picker. The arrow keys move the focus
-    /// from the search into the list, where the highlight is, and typing moves
-    /// it back. Returns whether the key was one of these.
     fn press(&mut self, event: &KeyDownEvent, rows: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         let key = &event.keystroke;
         let picker = &mut self.picker;
@@ -314,7 +309,6 @@ impl super::DateTimePage {
     }
 }
 
-/// What the picker shows: the zone chosen now and the ones to choose from.
 pub(super) struct Choice<'a> {
     pub(super) value: String,
     pub(super) zones: &'a [Zone],

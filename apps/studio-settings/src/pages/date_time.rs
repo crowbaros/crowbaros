@@ -19,8 +19,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const WATCH_EVERY: Duration = Duration::from_secs(15);
-/// Zones are read again each half hour of the clock, when one may enter or
-/// leave its summer time.
 const ZONES_LAST: i64 = 1800;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,8 +72,6 @@ pub(crate) struct DateTimePage {
     backend: Arc<dyn ClockBackend>,
     picker: Picker,
     open_when_ready: bool,
-    /// How many refreshes and changes have begun, so a read that one overtook
-    /// is dropped.
     begun: u64,
     zones_read_at: i64,
     watch: Option<Task<()>>,
@@ -99,7 +95,6 @@ impl DateTimePage {
         notice(&self.state, None, "")
     }
 
-    /// Opens the time zone picker, once the zones are read.
     pub(crate) fn pick_time_zone(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         self.open_when_ready = self.state.value().is_none() || !self.state.can_refresh();
         if !self.open_when_ready {
