@@ -15,7 +15,7 @@ mod text;
 use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, card_actions, timeout_for};
 use limits::Limits;
 use link::Link;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,10 +36,14 @@ const CAPABILITIES: &[&str] = &["body"];
 /// How often the log says the service held a flood back.
 const HELD_LOG_EVERY: Duration = Duration::from_secs(5);
 
-/// The service's state: the next ID it gives, the flood limits, and when
-/// the log last said it held some back.
+/// How many cards with buttons the service remembers the owners of.
+const BUTTONED: usize = 64;
+
+/// The service's state: the next ID it gives, who sent each late card with
+/// buttons, the flood limits, and when the log last said it held some back.
 struct State {
     next_id: u32,
+    buttoned: VecDeque<(u32, String)>,
     limits: Limits,
     held_logged: Option<Instant>,
 }
@@ -48,6 +52,7 @@ impl State {
     fn new(now: Instant) -> Self {
         Self {
             next_id: 1,
+            buttoned: VecDeque::new(),
             limits: Limits::new(now),
             held_logged: None,
         }
@@ -67,13 +72,28 @@ impl State {
     }
 
     /// The ID for a notification: the one it replaces, if this service gave
-    /// it, or a new one, never 0.
-    fn id_for(&mut self, replaces_id: u32) -> u32 {
-        if replaces_id != 0 && replaces_id < self.next_id {
-            return replaces_id;
+    /// it, or a new one, never 0. A card with buttons is replaced by its own
+    /// sender alone. IDs start again with the service, so another app may hold
+    /// the same one from before, and a press on its card would reach the first.
+    fn id_for(&mut self, replaces_id: u32, sender: &str, buttons: bool) -> u32 {
+        let anothers = self
+            .buttoned
+            .iter()
+            .any(|(id, owner)| *id == replaces_id && owner != sender);
+        let id = if replaces_id != 0 && replaces_id < self.next_id && !anothers {
+            replaces_id
+        } else {
+            let id = self.next_id;
+            self.next_id = self.next_id.checked_add(1).unwrap_or(1);
+            id
+        };
+        self.buttoned.retain(|(held, _)| *held != id);
+        if buttons {
+            self.buttoned.push_back((id, sender.to_owned()));
+            if self.buttoned.len() > BUTTONED {
+                self.buttoned.pop_front();
+            }
         }
-        let id = self.next_id;
-        self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         id
     }
 }
@@ -144,8 +164,10 @@ impl Notifications {
         actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
+        #[zbus(header)] call: zbus::message::Header<'_>,
     ) -> u32 {
         let _ = app_icon;
+        let sender = call.sender().map_or("", |name| name.as_str());
         let urgency = Urgency::from_hint(urgency_hint(&hints));
         // The flood limits count by the name the card would show.
         let app = text::app_name(&app_name);
@@ -154,7 +176,11 @@ impl Notifications {
             let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let allowed = state.limits.allow(&app, now);
             let log_held = !allowed && state.log_held(now);
-            (state.id_for(replaces_id), allowed, log_held)
+            (
+                state.id_for(replaces_id, sender, !actions.is_empty()),
+                allowed,
+                log_held,
+            )
         };
         if !allowed {
             if log_held {
@@ -274,15 +300,36 @@ mod tests {
     use crowbar_protocol::notifications::CardAction;
 
     #[test]
+    fn a_card_with_buttons_is_replaced_by_its_own_sender_alone() {
+        let mut state = State::new(Instant::now());
+        let offer = state.id_for(0, ":1.7", true);
+        let strangers = state.id_for(offer, ":1.9", true);
+        assert_ne!(strangers, offer);
+        assert_eq!(state.id_for(offer, ":1.7", true), offer);
+        let plain = state.id_for(0, ":1.7", false);
+        assert_eq!(
+            state.id_for(plain, ":1.9", false),
+            plain,
+            "as notify-send replaces its own"
+        );
+        assert_eq!(state.id_for(offer, ":1.7", false), offer);
+        assert_eq!(state.id_for(offer, ":1.9", false), offer, "it has no buttons now");
+        for _ in 0..1000 {
+            state.id_for(0, ":1.7", true);
+        }
+        assert_eq!(state.buttoned.len(), BUTTONED);
+    }
+
+    #[test]
     fn an_id_is_new_unless_it_replaces_one_this_service_gave() {
         let mut state = State::new(Instant::now());
-        assert_eq!(state.id_for(0), 1);
-        assert_eq!(state.id_for(0), 2);
-        assert_eq!(state.id_for(1), 1);
-        assert_eq!(state.id_for(99), 3);
+        assert_eq!(state.id_for(0, ":1.5", false), 1);
+        assert_eq!(state.id_for(0, ":1.5", false), 2);
+        assert_eq!(state.id_for(1, ":1.5", false), 1);
+        assert_eq!(state.id_for(99, ":1.5", false), 3);
         state.next_id = u32::MAX;
-        assert_eq!(state.id_for(0), u32::MAX);
-        assert_eq!(state.id_for(0), 1);
+        assert_eq!(state.id_for(0, ":1.5", false), u32::MAX);
+        assert_eq!(state.id_for(0, ":1.5", false), 1);
     }
 
     type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
@@ -302,6 +349,10 @@ mod tests {
     }
 
     fn send(service: &Notifications, replaces_id: u32) -> u32 {
+        let call = zbus::message::Message::method_call(PATH, "Notify")
+            .unwrap()
+            .build(&())
+            .unwrap();
         service.notify(
             "Flood".into(),
             replaces_id,
@@ -311,6 +362,7 @@ mod tests {
             vec![],
             HashMap::new(),
             -1,
+            call.header(),
         )
     }
 

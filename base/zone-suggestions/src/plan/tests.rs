@@ -167,6 +167,19 @@ fn a_tunnel_is_no_new_place() {
 }
 
 #[test]
+fn a_change_that_leaves_the_machine_on_its_network_leaves_the_lookup_running() {
+    let mut machine = on_network(1);
+    assert!(matches!(
+        machine.join(Network::Joined(id(1))).as_slice(),
+        [Act::LookUp(_)]
+    ));
+    assert_eq!(machine.tell(Event::RoutesChanged), []);
+    assert_eq!(machine.answer(Some(PARIS)), [], "the routes are settling");
+    assert!(matches!(machine.pass(SETTLE).as_slice(), [Act::Offer(_)]));
+    assert_eq!(machine.lookups.len(), 1);
+}
+
+#[test]
 fn a_tunnel_that_comes_up_ends_a_lookup_and_takes_the_card_down() {
     let mut machine = on_network(1);
     assert!(matches!(

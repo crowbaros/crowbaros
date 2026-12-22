@@ -978,7 +978,7 @@ with both times, **Switch** and **Keep**.
   A card dropped unseen, as while the screen is locked or when the shell or
   the notification service starts again, is sent again after 1 minute, then
   twice as long each time, up to 15 minutes. Each network has a wait of its
-  own.
+  own, which starts afresh once another network has been joined.
 
 **What leaves the machine.** One HTTPS request to `https://ipapi.co/timezone/`
 for each new network, with no key and a plain `curl` user agent. The service

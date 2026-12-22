@@ -127,13 +127,10 @@ impl Bus {
     }
 
     fn service(&self) -> Connection {
-        self.builder()
-            .serve_at(OBJECT_PATH, Service)
-            .unwrap()
-            .name(BUS_NAME)
-            .unwrap()
-            .build()
-            .unwrap()
+        let service = self.builder().build().unwrap();
+        answer_calls(&service);
+        service.request_name(BUS_NAME).unwrap();
+        service
     }
 
     fn stop(&mut self) {
@@ -148,27 +145,30 @@ impl Drop for Bus {
     }
 }
 
-/// A notification service that gives every card the same ID, as one that
-/// starts again does.
-struct Service;
-
-#[zbus::interface(name = "org.freedesktop.Notifications")]
-impl Service {
-    #[expect(clippy::too_many_arguments, reason = "the notification spec's own signature")]
-    fn notify(
-        &self,
-        _app: String,
-        _replaces: u32,
-        _icon: String,
-        _summary: String,
-        _body: String,
-        actions: Vec<String>,
-        _hints: HashMap<String, zbus::zvariant::OwnedValue>,
-        _timeout: i32,
-    ) -> u32 {
-        assert_eq!(actions, ["switch", "Switch", "keep", "Keep"]);
-        1
-    }
+/// Answers each `Notify` on `bus` with the same ID, as a notification service
+/// that starts again does.
+fn answer_calls(bus: &Connection) {
+    type Notify = (
+        String,
+        u32,
+        String,
+        String,
+        String,
+        Vec<String>,
+        HashMap<String, zbus::zvariant::OwnedValue>,
+        i32,
+    );
+    let (calls, bus) = (MessageIterator::from(bus), bus.clone());
+    std::thread::spawn(move || {
+        for call in calls.flatten() {
+            let header = call.header();
+            if header.member().is_some_and(|member| member == "Notify") {
+                let asked: Notify = call.body().deserialize().unwrap();
+                assert_eq!(asked.5, ["switch", "Switch", "keep", "Keep"]);
+                bus.reply(&header, &1u32).unwrap();
+            }
+        }
+    });
 }
 
 fn next(notices: &mut Notices<Heard>, waiting: &Receiver<Heard>) -> Event {

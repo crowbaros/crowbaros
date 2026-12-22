@@ -381,13 +381,15 @@ mod tests {
             let (mut peer, _) = listener.accept().unwrap();
             let _ = read_frame_bytes(&mut peer, 64).unwrap();
             write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
-            read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap()
+            let first = read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap();
+            (peer, first)
         });
         let (on_closed, seen) = recorder();
         let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         assert!(link.wait_connected(Duration::from_secs(5)));
         link.send(show(1));
-        assert_eq!(shell.join().unwrap(), show(1));
+        let (_peer, first) = shell.join().unwrap();
+        assert_eq!(first, show(1));
         assert!(seen.lock().unwrap().is_empty());
         let _ = std::fs::remove_file(&path);
     }

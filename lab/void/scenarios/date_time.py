@@ -123,11 +123,12 @@ mount --bind /tmp/stand-in-curl /usr/bin/curl""")
         session.capture('date-time-suggestion-2-switched')
         lookups = session.run(f'cat {LOOKUPS}').splitlines()
         session.check('the network was looked up once', len(lookups) == 1, str(lookups))
+        request = lookups[0] if lookups else ''
         session.check('the request names neither the person nor CrowbarOS',
-                      lookups[0].endswith('-- https://ipapi.co/timezone/') and '--user-agent curl ' in lookups[0]
-                      and 'crowbar' not in lookups[0].lower(), lookups[0])
-        session.run(crowbar(session, 'zone-suggestions', 'set', 'off'))
+                      request.endswith('-- https://ipapi.co/timezone/') and '--user-agent curl ' in request
+                      and 'crowbar' not in request.lower(), request)
     finally:
+        session.run(crowbar(session, 'zone-suggestions', 'set', 'off'))
         session.run('umount /usr/bin/curl')
 
 

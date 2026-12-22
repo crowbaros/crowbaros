@@ -179,7 +179,6 @@ impl Plan {
             Event::RoutesChanged => {
                 self.settling.changed(now.up);
                 self.rereads = 0;
-                self.stop_lookup(&mut acts);
             }
             Event::Answered(id, zone) => {
                 if now.on && now.is_on(&id) && self.looking.as_ref() == Some(&id) {

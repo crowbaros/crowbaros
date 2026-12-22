@@ -236,6 +236,27 @@ impl Netlink {
     }
 }
 
+fn answer_in(datagram: &[u8], asked: u32, reply: u16) -> Option<io::Result<Option<Vec<u8>>>> {
+    messages(datagram)
+        .filter(|(_, number, _)| *number == asked)
+        .find_map(|(kind, _, body)| match kind {
+            ERROR => Some(refusal(body)),
+            kind if kind == reply => Some(Ok(Some(body.to_vec()))),
+            _ => None,
+        })
+}
+
+/// What the kernel's error answer means: that what was asked for is not
+/// there, unless the error is one that passes.
+fn refusal(body: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    const PASSING: [Errno; 5] = [Errno::NOMEM, Errno::NOBUFS, Errno::AGAIN, Errno::BUSY, Errno::INTR];
+    let code = long(body, 0).map_or(0, |code| code.cast_signed().wrapping_neg());
+    match PASSING.into_iter().find(|errno| errno.raw_os_error() == code) {
+        Some(errno) => Err(errno.into()),
+        None => Ok(None),
+    }
+}
+
 impl Kernel for Netlink {
     fn ask(&mut self, kind: u16, reply: u16, body: &[u8]) -> io::Result<Option<Vec<u8>>> {
         self.asked += 1;
@@ -258,13 +279,8 @@ impl Kernel for Netlink {
                 Err(Errno::INTR) => continue,
                 received => received?,
             };
-            for (kind, asked, body) in messages(&buffer[..length]) {
-                if asked == self.asked && kind == reply {
-                    return Ok(Some(body.to_vec()));
-                }
-                if asked == self.asked && kind == ERROR {
-                    return Ok(None);
-                }
+            if let Some(answer) = answer_in(&buffer[..length], self.asked, reply) {
+                return answer;
             }
         }
     }

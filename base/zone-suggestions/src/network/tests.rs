@@ -258,3 +258,44 @@ proptest! {
         prop_assert_eq!(read, written);
     }
 }
+
+#[test]
+fn an_error_that_passes_is_an_error_and_any_other_means_there_is_nothing() {
+    let datagram = |kind: u16, number: u32, body: &[u8]| {
+        let mut bytes = ((HEADER + body.len()) as u32).to_ne_bytes().to_vec();
+        bytes.extend(kind.to_ne_bytes());
+        bytes.extend(0u16.to_ne_bytes());
+        bytes.extend(number.to_ne_bytes());
+        bytes.extend(0u32.to_ne_bytes());
+        bytes.extend(body);
+        bytes
+    };
+    let refused = |errno: Errno| datagram(ERROR, 7, &(-errno.raw_os_error()).to_ne_bytes());
+    for errno in [Errno::NOMEM, Errno::NOBUFS, Errno::AGAIN, Errno::BUSY] {
+        assert!(answer_in(&refused(errno), 7, NEW_ROUTE).unwrap().is_err(), "{errno:?}");
+    }
+    for errno in [
+        Errno::NETUNREACH,
+        Errno::HOSTUNREACH,
+        Errno::NOENT,
+        Errno::OPNOTSUPP,
+        Errno::INVAL,
+    ] {
+        assert_eq!(
+            answer_in(&refused(errno), 7, NEW_ROUTE).unwrap().unwrap(),
+            None,
+            "{errno:?}"
+        );
+    }
+    assert_eq!(
+        answer_in(&datagram(NEW_ROUTE, 7, b"abcd"), 7, NEW_ROUTE)
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        b"abcd"
+    );
+    assert!(
+        answer_in(&refused(Errno::NOMEM), 8, NEW_ROUTE).is_none(),
+        "the answer to another question"
+    );
+}
