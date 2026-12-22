@@ -71,13 +71,21 @@ pub(crate) fn offered(instance: &HarnessInstanceConfig, version: Option<&str>, c
     folders(Path::new(cwd), &home, &config)
         && config.is_dir()
         && config.canonicalize().is_ok_and(|path| path == config)
-        && !instance
-            .sensitive_env
-            .iter()
-            .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV | "PATH"))
+        && !hidden_location(instance)
+        && !instance.sensitive_env.iter().any(|key| key == "PATH")
 }
 
-pub(crate) fn saves_inside(instance: &HarnessInstanceConfig, cwd: &str) -> bool {
+fn hidden_location(instance: &HarnessInstanceConfig) -> bool {
+    instance
+        .sensitive_env
+        .iter()
+        .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
+}
+
+pub(crate) fn may_save_inside(instance: &HarnessInstanceConfig, cwd: &str) -> bool {
+    if hidden_location(instance) {
+        return true;
+    }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let home = crate::harness::instance_home_dir(instance, &home);
     holds(Path::new(cwd), &instance.claude_home(&home))

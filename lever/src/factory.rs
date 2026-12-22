@@ -214,7 +214,7 @@ pub(crate) fn review_capabilities(
         tools,
         file_reads: true,
         project_writes: false,
-        session_in_folder: instance.kind == HarnessKind::ClaudeCode && claude::sandbox::saves_inside(instance, cwd),
+        session_in_folder: instance.kind == HarnessKind::ClaudeCode && claude::sandbox::may_save_inside(instance, cwd),
         command_network: crate::harness::REVIEW_ACCESS.network,
         provider_network: true,
         free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
@@ -409,7 +409,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    fn a_reviewer_that_saves_its_session_under_the_folder_says_so() {
+    fn a_reviewer_that_may_save_its_session_under_the_folder_says_so() {
         let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
         claude
             .env
@@ -418,7 +418,19 @@ mod tests {
             let access = review_capabilities(&claude, None, folder);
             assert_eq!(access.tools, ReviewTools::FilesOnly);
             assert_eq!(access.session_in_folder, told, "{folder}");
-            assert_eq!(access.description().contains("saves its own session"), told, "{folder}");
+            assert_eq!(
+                access.description().contains("may save its own session"),
+                told,
+                "{folder}"
+            );
+        }
+        for hidden in ["HOME", CLAUDE_CONFIG_DIR_ENV] {
+            let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
+            claude.sensitive_env = vec![hidden.into()];
+            assert!(
+                review_capabilities(&claude, None, "/projects/book").session_in_folder,
+                "{hidden}"
+            );
         }
         let codex = review_capabilities(&test_instance("codex", HarnessKind::Codex), None, "/projects/book");
         assert!(!codex.session_in_folder);

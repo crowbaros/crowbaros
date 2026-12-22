@@ -1088,7 +1088,7 @@ impl ReviewCapabilities {
     pub fn description(&self) -> String {
         let mut description = self.tools.description().to_owned();
         if self.session_in_folder {
-            description.push_str(" The harness saves its own session under this folder.");
+            description.push_str(" The harness may save its own session under this folder.");
         }
         if self.provider_network {
             description.push_str(" The harness can contact its provider.");
