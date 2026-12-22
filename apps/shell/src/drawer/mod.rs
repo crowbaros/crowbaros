@@ -119,13 +119,7 @@ fn mark_visit(
     {
         return None;
     }
-    Some(
-        move |surface: &mut AgentSurface, w: &mut Window, cx: &mut Context<AgentSurface>| {
-            if !protected {
-                surface.visit_activity(mark, &activity, w, cx);
-            }
-        },
-    )
+    Some(thread_list::visit((!protected).then_some((mark, activity))))
 }
 
 fn link_targets(state: &agent::AgentState) -> impl Iterator<Item = &agent::types::ThreadSummary> {
