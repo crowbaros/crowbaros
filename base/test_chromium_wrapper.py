@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_google_chrome_start import refused_profiles
+from test_google_chrome_start import refused_links, refused_profiles
 
 WRAPPER = Path(__file__).parent / 'desktop/chromium-wrapper'
 THREAD_PROFILE = Path(__file__).parent / 'desktop/thread-profile.sh'
@@ -36,8 +36,8 @@ class ChromiumWrapper(unittest.TestCase):
                                 .replace('/usr/local/lib/crowbaros/thread-profile.sh', str(THREAD_PROFILE)))
         self.threads = self.home / '.local/state/crowbaros/threads'
 
-    def start(self, *args, thread=None):
-        env = {'HOME': str(self.home), 'PATH': os.environ['PATH']}
+    def start(self, *args, thread=None, **extra):
+        env = {'HOME': str(self.home), 'PATH': os.environ['PATH'], **extra}
         if thread is not None:
             env['CROWBAR_THREAD_ID'] = thread
         return subprocess.run([self.shell, str(self.wrapper), *args], env=env,
@@ -115,6 +115,9 @@ class ChromiumWrapper(unittest.TestCase):
             result.stdout.splitlines(),
             [f'--user-data-dir={profile}', FLAG, *BASE_FLAGS, f'--user-data-dir={custom}'],
         )
+
+    def test_a_threads_own_folder_that_is_a_link_starts_nothing(self):
+        refused_links(self, 'chromium')
 
     def test_a_profile_option_chromium_would_answer_with_the_persons_is_refused(self):
         refused_profiles(self)

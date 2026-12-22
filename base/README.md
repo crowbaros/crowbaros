@@ -595,7 +595,8 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
 - A thread may name another profile for either browser with
   `--user-data-dir=FOLDER`. The start scripts refuse any other spelling, a
   folder the browser could not write, and the person's own or the Agent's
-  saved one, by that name or through a link. Chrome answers most of those by
+  saved one, by that name or through a link. They also refuse a thread's own
+  folder that is a link. Chrome answers most of those by
   opening the person's profile
   ([`desktop/thread-profile.sh`](desktop/thread-profile.sh)).
 - The Agent's Google Chrome windows, a thread's and the one below, have the

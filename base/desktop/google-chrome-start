@@ -22,10 +22,6 @@ is_folder() {
   [ -d "$1" ] && [ ! -L "$1" ]
 }
 
-is_linked() {
-  [ -L "$1" ] || [ -L "$1/Default" ]
-}
-
 new_profile() {
   rm -rf "${1:?}" &&
     mkdir -p "$1/Default" &&
@@ -273,7 +269,9 @@ if [ -n "$thread" ]; then
   case "$#:${1:-}" in
     1:--version|1:--product-version) exec "$app" "$1" ;;
   esac
-  if ! "$custom_profile"; then
+  if [ -n "$custom_profile" ]; then
+    set -- --user-data-dir="$custom_profile" "$@"
+  else
     if ! thread_profile; then
       echo "google-chrome: could not make a profile for thread $thread" >&2
       exit 1

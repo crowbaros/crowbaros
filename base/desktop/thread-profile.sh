@@ -1,7 +1,11 @@
 #!/bin/sh
 # Sourced by the browsers' start scripts, with `browser` naming the caller and its arguments in "$@": sets `thread`,
 # empty for the person, and for a thread `thread_dir`, the 0700 folder Lever removes with it, and `custom_profile`,
-# whether the arguments name a profile. A name that would open the person's profile instead is refused.
+# the folder the arguments name, if any. One that would open the person's profile instead is refused.
+is_linked() {
+  [ -L "$1" ] || [ -L "$1/Default" ]
+}
+
 refuse_profile() {
   echo "$browser: a thread cannot use this profile: $1. Give --user-data-dir=FOLDER, or leave it out" >&2
   exit 64
@@ -14,7 +18,8 @@ check_profile() {
   for part in "$1" "$1/Default"; do
     part=$(readlink -m -- "$part") || refuse_profile "$1"
     for config in "$HOME/.config" "${XDG_CONFIG_HOME:-$HOME/.config}" "${CHROME_CONFIG_HOME:-$HOME/.config}"; do
-      for persons in "$config/google-chrome" "$config/chromium" "$HOME/.local/state/crowbaros/agent-browser"; do
+      for persons in "$config/google-chrome" "$config/chromium" "$HOME/.local/state/crowbaros/agent-browser" \
+        "${CHROME_USER_DATA_DIR:-$config/google-chrome}"; do
         persons=$(readlink -m -- "$persons")
         case "$part/" in
           "$persons"/*) refuse_profile "$1 is the person's" ;;
@@ -37,13 +42,13 @@ if [ -n "$thread" ]; then
     echo "$browser: no profile for thread $thread" >&2
     exit 64
   fi
-  custom_profile=false
+  custom_profile=
   for arg do
     case "$arg" in
       --) break ;;
       --user-data-dir=*)
         check_profile "${arg#*=}"
-        custom_profile=true ;;
+        custom_profile=${arg#*=} ;;
       *)
         option=${arg#"${arg%%[![:space:]-]*}"}
         case "$option" in
@@ -53,6 +58,9 @@ if [ -n "$thread" ]; then
     esac
   done
   thread_dir="$HOME/.local/state/crowbaros/threads/$thread"
+  if [ -L "$thread_dir" ] || is_linked "$thread_dir/$browser"; then
+    refuse_profile "$thread_dir/$browser is a link"
+  fi
   (umask 077 && mkdir -p "$thread_dir") || exit 1
   export BREAKPAD_DUMP_LOCATION="$thread_dir/$browser-crashes"
 fi

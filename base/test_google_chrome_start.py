@@ -64,6 +64,23 @@ NOTIFY = '#!/bin/sh\nprintf "%s\\n" "$@" >> "$ROOT/told"\n'
 QUICK = ('relaunch_wait=2', 'relaunch_wait=0')
 
 
+def refused_links(case, browser):
+    """A thread's own folder, or one in it, that leads to the person's profile, for either browser's test."""
+    person = case.home / '.config' / browser
+    (person / 'Default').mkdir(parents=True, exist_ok=True)
+    before = sorted(person.rglob('*'))
+    for name, linked, target in (('t-folder', '', person), ('t-profile', browser, person),
+                                 ('t-default', f'{browser}/Default', person / 'Default')):
+        with case.subTest(name=name):
+            link = case.threads / name / linked
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
+            result = case.start('https://example.org', thread=name)
+            case.assertEqual((result.returncode, result.stdout), (64, ''))
+            case.assertIn('is a link', result.stderr)
+    case.assertEqual(sorted(person.rglob('*')), before)
+
+
 def refused_profiles(case):
     """Every way to name a profile that ends in the person's, for either browser's test."""
     file = case.root / 'file'
@@ -96,6 +113,9 @@ def refused_profiles(case):
             case.assertIn('a thread cannot use this profile', result.stderr)
             if args == ['--user-data-dir=']:
                 case.assertIn('it names no folder', result.stderr)
+    kept = case.root / 'kept'
+    result = case.start(f'--user-data-dir={kept}', thread=THREAD, CHROME_USER_DATA_DIR=str(kept))
+    case.assertEqual((result.returncode, result.stdout), (64, ''))
     result = case.start('--user-data-dir=', 'https://example.org')
     case.assertIn('--user-data-dir=', result.stdout.splitlines())
 
@@ -220,9 +240,16 @@ class GoogleChromeStart(unittest.TestCase):
         for folder in (spare, spare):
             result = self.start(f'--user-data-dir={folder}', thread=THREAD)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual([a for a in result.stdout.splitlines() if 'user-data' in a], [f'--user-data-dir={folder}'])
+            self.assertEqual([a for a in result.stdout.splitlines() if 'user-data' in a], [f'--user-data-dir={folder}'] * 2)
         self.assertEqual(stat.S_IMODE(spare.stat().st_mode), 0o700)
         self.assertFalse(self.profile().exists())
+
+    def test_a_named_profile_comes_before_anything_chrome_may_read_as_the_end_of_options(self):
+        for end in ('--', ' --', '-- ', '\t--\n'):
+            with self.subTest(end=end):
+                result = self.start(end, f'--user-data-dir={self.root}/named', thread=THREAD)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLess(result.stdout.index('\n--user-data-dir='), result.stdout.index(f'\n{end}\n'))
 
     def test_a_version_among_other_arguments_still_gets_the_threads_profile(self):
         for args in (['--', '--version'], ['--version', 'https://example.org'], ['--', '--user-data-dir=']):
@@ -231,6 +258,9 @@ class GoogleChromeStart(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 shown = result.stdout.splitlines()
                 self.assertLess(shown.index(f'--user-data-dir={self.profile()}'), shown.index(args[0]))
+
+    def test_a_threads_own_folder_that_is_a_link_starts_nothing(self):
+        refused_links(self, 'google-chrome')
 
     def test_a_profile_option_chrome_would_answer_with_the_persons_is_refused(self):
         refused_profiles(self)
@@ -424,7 +454,7 @@ class GoogleChromeStart(unittest.TestCase):
             profile.mkdir(parents=True)
             (profile / 'Default').symlink_to(self.person / 'Default')
             result = self.start(*([] if thread else [SIGN_IN]), thread=thread, SITE='bad')
-            self.assertEqual((result.returncode, result.stdout), (1, ''))
+            self.assertEqual((result.returncode, result.stdout), (64 if thread else 1, ''))
         self.assertEqual(self.read('log'), '')
         self.assertIn("Could not open the Agent's Chrome", self.read('told'))
         self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 0)
@@ -635,7 +665,7 @@ class GoogleChromeStart(unittest.TestCase):
         self.profile().parent.mkdir(parents=True)
         self.profile().symlink_to(elsewhere)
         result = self.start(thread=THREAD)
-        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertEqual((result.returncode, result.stdout), (64, ''))
         self.start(SIGN_IN, SITE='good')
         shutil.rmtree(self.agent / 'saved')
         (self.agent / 'saved').symlink_to(self.person)
