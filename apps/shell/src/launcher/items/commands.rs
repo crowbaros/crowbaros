@@ -12,6 +12,8 @@ pub(in crate::launcher) enum Command {
     Power(PowerAct),
     Screenshot,
     EditLastScreenshot,
+    /// Whether one is being made, which this ends.
+    Record(bool),
     Clipboard,
     Characters,
     QuickThemes,
@@ -65,6 +67,12 @@ impl Command {
                 "Edit Last Screenshot",
                 "recent reopen recall markup",
                 Icon::Pencil,
+            ),
+            Self::Record(on) => (
+                "record-screen",
+                if on { "Stop Recording" } else { "Record Screen" },
+                "record screen recording video screencast stop",
+                Icon::Video,
             ),
             Self::Clipboard => (
                 "clipboard",
@@ -199,6 +207,7 @@ impl Command {
             Self::Wifi(_) => matches!(phrase, "wifi" | "wireless" | "wi-fi" | "wi‑fi"),
             Self::Bluetooth(_) => phrase == "bt",
             Self::Screenshot => phrase == "shot",
+            Self::Record(_) => matches!(phrase, "record" | "recording" | "record screen" | "stop recording"),
             Self::Lock => matches!(phrase, "lock" | "lock screen"),
             Self::Screensaver => matches!(
                 phrase,
@@ -303,6 +312,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         }
     }
     let yolo = model.agent.state().yolo_mode();
+    let recording = model.recording.flow.stops();
     items.extend([
         Command::Lock.item("Require your password to return"),
         Command::Screensaver.item("Play The Fjord once · Press any key to return"),
@@ -311,6 +321,11 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),
         Command::Screenshot.item("Capture and edit a region, window, or display"),
         Command::EditLastScreenshot.item("Reopen the latest capture from this session"),
+        Command::Record(recording).item(if recording {
+            "Save it to Videos/Recordings"
+        } else {
+            "Record a region, window, or display"
+        }),
         Command::Clipboard.item("Choose a recent copy to paste"),
         Command::Characters.item("Insert emoji, symbols and other characters"),
         Command::QuickThemes.item("Open the theme switcher"),

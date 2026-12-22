@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: MIT
+//! What the shell knows of screen recording: what the person has asked of it, what the recorder
+//! service says it is doing, and the link to that service. The views are in [`crate::record`].
+mod flow;
+mod link;
+
+use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
+
+pub(crate) use flow::{Asked, Effect, Flow, Input, Layer, Mark};
+pub(crate) use link::{Client, Event, start_from_env};
+
+/// The display a recording is of, and the part of it that is recorded.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Place {
+    /// Its connector name.
+    pub(crate) output: String,
+    /// `None` when it is not known, for the display Fulcrum gives a layer that names none.
+    pub(crate) display: Option<DisplayId>,
+}
+
+/// Where a recording's countdown keeps out of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) display: Size<Pixels>,
+    /// The region or the window recorded, or `None` for the whole display.
+    pub(crate) recorded: Option<Bounds<Pixels>>,
+}
+
+/// How the mark is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// Over the bar, or at the top of a display that has none.
+    Desktop,
+    /// Over a fullscreen window.
+    Floating,
+}
+
+/// The mark's window, and the form and the display it was opened with.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown {
+    pub(crate) window: AnyWindowHandle,
+    pub(crate) form: Form,
+    pub(crate) display: Option<DisplayId>,
+}
+
+/// The shell's one recording.
+pub(crate) struct Recording {
+    pub(crate) flow: Flow,
+    pub(crate) client: Client,
+    pub(crate) place: Option<Place>,
+    pub(crate) area: Option<Area>,
+    pub(crate) mark: Option<Shown>,
+    /// Whether the display recorded is the one with the bar.
+    pub(crate) by_bar: bool,
+    /// Reads the display for the picker.
+    pub(crate) preparing: Option<Task<()>>,
+    /// Finds the display of a recording this shell did not start.
+    pub(crate) finding: Option<Task<()>>,
+    /// Moves the mark's time on.
+    pub(crate) ticking: Option<Task<()>>,
+}
+
+impl Recording {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            flow: Flow::default(),
+            client,
+            place: None,
+            area: None,
+            mark: None,
+            by_bar: false,
+            preparing: None,
+            finding: None,
+            ticking: None,
+        }
+    }
+
+    /// The mark the bar keeps a space for.
+    pub(crate) fn in_bar(&self) -> Option<Mark> {
+        self.by_bar.then(|| self.flow.mark()).flatten()
+    }
+}

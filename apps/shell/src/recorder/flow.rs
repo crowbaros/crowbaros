@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: MIT
+//! The states of one recording, as the person's keys, the lock and the recorder move it.
+
+use std::time::{Duration, Instant};
+
+use crowbar_protocol::recorder::{Refusal, Request, State, Target};
+
+/// What is said when a request reaches no recorder.
+const UNREACHABLE: &str = "Screen recording is unavailable. Try again.";
+const UNREADABLE: &str = "The display could not be read. Try again.";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    /// The display is read for the picker.
+    Preparing,
+    Picking,
+    Counting,
+    /// A start is asked for and no frame is in yet.
+    Starting,
+    Recording {
+        since: Instant,
+        seconds: u64,
+    },
+    Saving,
+}
+
+/// Whether the person has asked for the end of the recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Stop {
+    #[default]
+    No,
+    /// Before there was one to end.
+    Wanted,
+    Sent,
+}
+
+/// One of the shell's own steps before a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Layer {
+    Preparation,
+    Picker,
+    Countdown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Input {
+    /// Super+Print, or the command in the launcher.
+    Toggle,
+    /// The mark's Stop.
+    Stop,
+    /// The picker is open.
+    Opened,
+    /// The display could not be read for the picker.
+    Unreadable,
+    /// The person took what to record, and whether with the pointer.
+    Chose(Target, bool),
+    /// The countdown is over, or the person skipped it.
+    CountedDown,
+    /// The person cancelled a step, or its window went away.
+    Gone(Layer),
+    Lock(bool),
+    /// The recorder says what it is doing.
+    Heard(State),
+    /// The recorder is not there to say.
+    Lost,
+    Started,
+    /// A request was refused, or reached no recorder.
+    Refused(Asked, Option<(Refusal, String)>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Start,
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Effect {
+    /// Read the display and open the picker.
+    Pick,
+    /// Close the picker or the countdown.
+    Close,
+    CountDown,
+    Send(Request),
+    Say(String),
+}
+
+/// What the mark says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Starting,
+    /// How many whole seconds are recorded.
+    Recording(u64),
+    Saving,
+}
+
+impl Mark {
+    pub(crate) fn can_stop(self) -> bool {
+        self != Self::Saving
+    }
+}
+
+#[cfg_attr(test, derive(Clone))]
+#[derive(Debug, Default)]
+pub(crate) struct Flow {
+    phase: Phase,
+    stop: Stop,
+    /// Whether a start of ours has no answer yet.
+    asked: bool,
+    chosen: Option<(Target, bool)>,
+    locked: bool,
+}
+
+impl Flow {
+    pub(crate) fn mark(&self) -> Option<Mark> {
+        match self.phase {
+            Phase::Idle | Phase::Preparing | Phase::Picking | Phase::Counting => None,
+            Phase::Saving => Some(Mark::Saving),
+            Phase::Starting | Phase::Recording { .. } if self.stop != Stop::No => Some(Mark::Saving),
+            Phase::Starting => Some(Mark::Starting),
+            Phase::Recording { seconds, .. } => Some(Mark::Recording(seconds)),
+        }
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.locked
+    }
+
+    /// Whether [`Input::Toggle`] ends a recording.
+    pub(crate) fn stops(&self) -> bool {
+        self.mark().is_some_and(Mark::can_stop)
+    }
+
+    pub(crate) fn waits_for(&self, layer: Layer) -> bool {
+        self.phase
+            == match layer {
+                Layer::Preparation => Phase::Preparing,
+                Layer::Picker => Phase::Picking,
+                Layer::Countdown => Phase::Counting,
+            }
+    }
+
+    /// How long until the mark's time changes.
+    pub(crate) fn next_second(&self, now: Instant) -> Option<Duration> {
+        let Phase::Recording { since, .. } = self.phase else {
+            return None;
+        };
+        let past = now.saturating_duration_since(since).subsec_nanos();
+        Some(Duration::from_nanos(u64::from(1_000_000_000 - past)))
+    }
+
+    /// Counts the whole seconds recorded by `now`. True if the mark says another time.
+    pub(crate) fn tick(&mut self, now: Instant) -> bool {
+        let Phase::Recording { since, seconds } = &mut self.phase else {
+            return false;
+        };
+        let passed = now.saturating_duration_since(*since).as_secs();
+        std::mem::replace(seconds, passed) != passed
+    }
+
+    pub(crate) fn step(&mut self, input: Input, now: Instant) -> Vec<Effect> {
+        match input {
+            Input::Lock(locked) => {
+                self.locked = locked;
+                if locked { self.abandon() } else { Vec::new() }
+            }
+            Input::Heard(state) => self.heard(state, now),
+            Input::Lost => {
+                if self.mark().is_some() {
+                    self.phase = Phase::Idle;
+                }
+                Vec::new()
+            }
+            Input::Started => {
+                self.asked = false;
+                Vec::new()
+            }
+            Input::Refused(asked, why) => self.refused(asked, why),
+            _ if self.locked => Vec::new(),
+            Input::Toggle if self.phase == Phase::Idle => {
+                self.phase = Phase::Preparing;
+                self.stop = Stop::No;
+                vec![Effect::Pick]
+            }
+            Input::Toggle if matches!(self.phase, Phase::Picking | Phase::Counting) => self.abandon(),
+            Input::Toggle | Input::Stop => self.stop(),
+            Input::Opened if self.phase == Phase::Preparing => {
+                self.phase = Phase::Picking;
+                Vec::new()
+            }
+            Input::Unreadable if self.phase == Phase::Preparing => {
+                self.phase = Phase::Idle;
+                self.say(UNREADABLE)
+            }
+            Input::Chose(target, pointer) if self.phase == Phase::Picking => {
+                self.phase = Phase::Counting;
+                self.chosen = Some((target, pointer));
+                vec![Effect::Close, Effect::CountDown]
+            }
+            Input::CountedDown if self.phase == Phase::Counting => {
+                let mut effects = self.abandon();
+                if let Some((target, pointer)) = self.chosen.take() {
+                    self.phase = Phase::Starting;
+                    self.asked = true;
+                    effects.push(Effect::Send(Request::Start { target, pointer }));
+                }
+                effects
+            }
+            Input::Gone(layer) if self.waits_for(layer) => self.abandon(),
+            Input::Opened | Input::Unreadable | Input::Chose(..) | Input::CountedDown | Input::Gone(_) => Vec::new(),
+        }
+    }
+
+    fn abandon(&mut self) -> Vec<Effect> {
+        if !matches!(self.phase, Phase::Preparing | Phase::Picking | Phase::Counting) {
+            return Vec::new();
+        }
+        self.phase = Phase::Idle;
+        self.stop = Stop::No;
+        vec![Effect::Close]
+    }
+
+    fn stop(&mut self) -> Vec<Effect> {
+        match (self.phase, self.stop) {
+            (Phase::Starting, Stop::No) => self.stop = Stop::Wanted,
+            (Phase::Recording { .. }, Stop::No | Stop::Wanted) => {
+                self.stop = Stop::Sent;
+                return vec![Effect::Send(Request::Stop)];
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    fn heard(&mut self, state: State, now: Instant) -> Vec<Effect> {
+        if state == State::Idle {
+            if self.mark().is_some() && !(self.asked && self.phase == Phase::Starting) {
+                self.phase = Phase::Idle;
+            }
+            if !self.asked {
+                self.stop = Stop::No;
+            }
+            return Vec::new();
+        }
+        let mut effects = self.abandon();
+        match state {
+            State::Recording { elapsed_ms, .. } => {
+                let elapsed = Duration::from_millis(elapsed_ms);
+                self.phase = Phase::Recording {
+                    since: now.checked_sub(elapsed).unwrap_or(now),
+                    seconds: elapsed.as_secs(),
+                };
+                if self.stop == Stop::Wanted {
+                    effects.extend(self.stop());
+                }
+            }
+            State::Starting { .. } => self.phase = Phase::Starting,
+            State::Saving => {
+                self.phase = Phase::Saving;
+                self.stop = Stop::No;
+            }
+            State::Idle => {}
+        }
+        effects
+    }
+
+    fn refused(&mut self, asked: Asked, why: Option<(Refusal, String)>) -> Vec<Effect> {
+        self.stop = Stop::No;
+        if asked == Asked::Start {
+            self.asked = false;
+            if self.phase == Phase::Starting {
+                self.phase = Phase::Idle;
+            }
+        }
+        match why {
+            Some((Refusal::NotRecording, _)) if asked == Asked::Stop => Vec::new(),
+            Some((_, message)) => self.say(&message),
+            None => self.say(UNREACHABLE),
+        }
+    }
+
+    fn say(&self, message: &str) -> Vec<Effect> {
+        if self.locked {
+            return Vec::new();
+        }
+        vec![Effect::Say(message.to_owned())]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn display() -> Target {
+        Target::Display { output: "DP-1".into() }
+    }
+
+    fn recording(elapsed_ms: u64) -> Input {
+        Input::Heard(State::Recording {
+            target: display(),
+            elapsed_ms,
+        })
+    }
+
+    fn inputs() -> impl Strategy<Value = Input> {
+        let refused = (
+            prop::sample::select(vec![Asked::Start, Asked::Stop]),
+            prop::option::of(
+                prop::sample::select(vec![Refusal::NotRecording, Refusal::Locked, Refusal::Unavailable])
+                    .prop_map(|refusal| (refusal, "Why not.".to_owned())),
+            ),
+        );
+        prop_oneof![
+            4 => Just(Input::Toggle),
+            1 => Just(Input::Stop),
+            3 => Just(Input::Opened),
+            1 => Just(Input::Unreadable),
+            3 => (0u8..9, any::<bool>()).prop_map(|(at, pointer)| {
+                Input::Chose(Target::Window { id: format!("0x{at}") }, pointer)
+            }),
+            3 => Just(Input::CountedDown),
+            1 => prop::sample::select(vec![Layer::Preparation, Layer::Picker, Layer::Countdown]).prop_map(Input::Gone),
+            1 => any::<bool>().prop_map(Input::Lock),
+            1 => Just(Input::Heard(State::Idle)),
+            1 => Just(Input::Heard(State::Starting { target: display() })),
+            1 => (0u64..9000).prop_map(recording),
+            1 => Just(Input::Heard(State::Saving)),
+            1 => Just(Input::Lost),
+            1 => Just(Input::Started),
+            1 => refused.prop_map(|(asked, why)| Input::Refused(asked, why)),
+        ]
+    }
+
+    fn requests(effects: &[Effect]) -> Vec<&Request> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Send(request) => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The windows a flow's effects leave open, and what it was told.
+    #[derive(Default)]
+    struct Desktop {
+        open: Option<Layer>,
+        locked: bool,
+        chosen: Option<(Target, bool)>,
+        unanswered: bool,
+    }
+
+    impl Desktop {
+        fn follow(&mut self, flow: &Flow, input: &Input, effects: &[Effect]) {
+            let before = self.open;
+            for effect in effects {
+                match effect {
+                    Effect::Pick => assert_eq!(self.open.replace(Layer::Preparation), None),
+                    Effect::CountDown => assert_eq!(self.open.replace(Layer::Countdown), None),
+                    Effect::Close => assert!(self.open.take().is_some()),
+                    Effect::Send(_) | Effect::Say(_) => {}
+                }
+            }
+            match input {
+                Input::Lock(locked) => self.locked = *locked,
+                Input::Opened if self.open == Some(Layer::Preparation) => self.open = Some(Layer::Picker),
+                Input::Unreadable if self.open == Some(Layer::Preparation) => self.open = None,
+                Input::Chose(target, pointer) if before == Some(Layer::Picker) => {
+                    self.chosen = Some((target.clone(), *pointer));
+                }
+                Input::Started | Input::Refused(Asked::Start, _) => self.unanswered = false,
+                _ => {}
+            }
+            for layer in [Layer::Preparation, Layer::Picker, Layer::Countdown] {
+                assert_eq!(flow.waits_for(layer), self.open == Some(layer), "{layer:?}");
+            }
+            assert!(self.open.is_none() || flow.mark().is_none());
+            assert_eq!(flow.is_locked(), self.locked);
+            if self.locked {
+                assert_eq!(self.open, None);
+                assert!(!effects.iter().any(|effect| matches!(
+                    effect,
+                    Effect::Pick | Effect::CountDown | Effect::Say(_) | Effect::Send(Request::Start { .. })
+                )));
+            }
+            for request in requests(effects) {
+                match request {
+                    Request::Start { target, pointer } => {
+                        assert_eq!((input, before), (&Input::CountedDown, Some(Layer::Countdown)));
+                        assert_eq!(self.chosen, Some((target.clone(), *pointer)));
+                        self.unanswered = true;
+                    }
+                    Request::Stop => assert_eq!(flow.mark(), Some(Mark::Saving)),
+                    other => panic!("{other:?}"),
+                }
+            }
+            match input {
+                Input::Heard(State::Idle) if !self.unanswered => assert_eq!(flow.mark(), None),
+                Input::Heard(State::Starting { .. } | State::Recording { .. } | State::Saving) => {
+                    assert!(flow.mark().is_some());
+                }
+                Input::Lost => assert_eq!(flow.mark(), None),
+                Input::Refused(asked, why) if !self.locked => {
+                    let quiet = *asked == Asked::Stop && matches!(why, Some((Refusal::NotRecording, _)));
+                    let said = effects.iter().filter(|effect| matches!(effect, Effect::Say(_))).count();
+                    assert_eq!(said, usize::from(!quiet));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_order_of_keys_locks_and_answers_keeps_one_recording(
+            told in prop::collection::vec(inputs(), 1..60),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let mut desktop = Desktop::default();
+            for input in told {
+                let effects = flow.step(input.clone(), now);
+                desktop.follow(&flow, &input, &effects);
+
+                let mut pressed = flow.clone();
+                let effects = pressed.step(Input::Toggle, now);
+                if desktop.locked {
+                    prop_assert_eq!(effects, vec![]);
+                } else if flow.stops() {
+                    let sent = requests(&effects).len();
+                    prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
+                    let later = [Input::Toggle, recording(0), Input::Stop, recording(0)].map(|input| {
+                        requests(&pressed.step(input, now)).len()
+                    });
+                    prop_assert_eq!(sent + later.iter().sum::<usize>(), 1);
+                } else {
+                    match desktop.open {
+                        None if flow.mark().is_none() => prop_assert_eq!(effects, vec![Effect::Pick]),
+                        Some(Layer::Picker | Layer::Countdown) => {
+                            prop_assert_eq!(effects, vec![Effect::Close]);
+                            prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
+                        }
+                        _ => prop_assert_eq!(effects, vec![]),
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn the_time_goes_on_from_what_the_recorder_said(elapsed in 0u64..20_000_000, later in 0u64..20_000_000) {
+            let start = Instant::now();
+            let mut flow = Flow::default();
+            flow.step(recording(elapsed), start);
+            prop_assert_eq!(flow.mark(), Some(Mark::Recording(elapsed / 1000)));
+            let now = start + Duration::from_millis(later);
+            prop_assert_eq!(flow.tick(now), (elapsed + later) / 1000 != elapsed / 1000);
+            let seconds = (elapsed + later) / 1000;
+            prop_assert_eq!(flow.mark(), Some(Mark::Recording(seconds)));
+            let wait = flow.next_second(now).unwrap();
+            prop_assert!(!flow.tick(now + wait.saturating_sub(Duration::from_nanos(1))));
+            prop_assert!(flow.tick(now + wait));
+            prop_assert_eq!(flow.mark(), Some(Mark::Recording(seconds + 1)));
+        }
+    }
+}

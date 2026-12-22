@@ -16,6 +16,10 @@ pub(crate) enum Event {
     ResetAppearance,
     Screenshot,
     EditLastScreenshot,
+    /// The person asked to record the screen, to cancel the countdown or to stop.
+    RecordScreen,
+    /// The recorder service says what it is doing or answers a request.
+    Recorder(crate::recorder::Event),
     Picker(crate::compositor::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.
@@ -123,6 +127,7 @@ impl From<crate::compositor::Event> for Event {
             Told::ResetAppearance => Event::ResetAppearance,
             Told::Screenshot => Event::Screenshot,
             Told::EditLastScreenshot => Event::EditLastScreenshot,
+            Told::RecordScreen => Event::RecordScreen,
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
             Told::Summon(summon) => Event::Summon(summon),
@@ -169,6 +174,12 @@ impl From<crate::notifications::Event> for Event {
             Told::Notification(number, message) => Event::Notification(number, message),
             Told::NotificationsEnded => Event::NotificationsEnded,
         }
+    }
+}
+
+impl From<crate::recorder::Event> for Event {
+    fn from(event: crate::recorder::Event) -> Self {
+        Event::Recorder(event)
     }
 }
 

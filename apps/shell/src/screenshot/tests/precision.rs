@@ -13,6 +13,7 @@ fn the_first_frame_uses_the_pointer_on_the_selected_output_without_motion(cx: &m
         scale_120: 180,
         pointer: Some(pointer),
         windows: vec![],
+        window_ids: Vec::new(),
     };
     let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
     cx.update(|cx| open(&model, frame, cx).unwrap());
@@ -63,6 +64,7 @@ fn the_painted_guides_cross_on_the_sampled_pixel_before_and_after_nudging(cx: &m
             scale_120: scale,
             pointer: Some(pointer),
             windows: vec![],
+            window_ids: Vec::new(),
         };
         let frame = Frame::from_pixels(target, pixels(width, height)).unwrap();
         cx.update(|cx| open(&model, frame, cx).unwrap());
@@ -234,6 +236,7 @@ fn the_loupe_flips_inside_the_display_and_samples_the_frozen_native_pixel(cx: &m
         scale_120: 180,
         pointer: Some((0., 0.)),
         windows: vec![],
+        window_ids: Vec::new(),
     };
     let mut image = pixels(1200, 900);
     image.put_pixel(1197, 899, image::Rgba([0x08, 0x0d, 0x12, 255]));

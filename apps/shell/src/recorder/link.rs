@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: MIT
+//! The shell's end of the recorder's surface socket. Each request has a connection and a thread of
+//! its own. One more connection follows what the recorder does, and is made again when it ends.
+
+use std::{
+    io::BufReader,
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel},
+    time::Duration,
+};
+
+use crowbar_ipc::line::{LineError, read_bounded_line, read_buffered_bounded_bytes, write_json_line};
+use crowbar_protocol::recorder::{self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, SURFACE_SOCKET, State};
+
+use crate::channel::Sender;
+
+const FIRST_WAIT: Duration = Duration::from_millis(200);
+const LONGEST_WAIT: Duration = Duration::from_secs(5);
+const WRITE: Duration = Duration::from_secs(2);
+/// How long a start may take to give its first frame.
+const START: Duration = Duration::from_secs(20);
+
+/// What the link tells the shell.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Event {
+    /// The recorder says what it is doing.
+    State(State),
+    /// No connection follows the recorder.
+    Lost,
+    /// The answer to a request: what refused it, or `None` when it reached no recorder.
+    Answered(Request, Result<(), Option<(Refusal, String)>>),
+}
+
+/// Sends requests to the recorder and never waits for one.
+#[derive(Clone)]
+pub(crate) struct Client(Option<Sender<Request>>);
+
+impl Client {
+    pub(crate) fn disconnected() -> Self {
+        Self(None)
+    }
+
+    /// Sends `request`, whose answer comes as an [`Event`]. False if there is nothing to send it to.
+    pub(crate) fn send(&self, request: Request) -> bool {
+        self.0.as_ref().is_some_and(|to| to.send(request).is_ok())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn capture() -> (Self, crate::channel::Receiver<Request>) {
+        let (to, sent) = crate::channel::channel();
+        (Self(Some(to)), sent)
+    }
+}
+
+/// Starts the link to the socket Base gives the shell's account, or the one [`SOCKET_ENV`] names.
+pub(crate) fn start_from_env(events: Sender<Event>) -> Client {
+    let path = std::env::var_os(SOCKET_ENV)
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| PathBuf::from(SURFACE_SOCKET), PathBuf::from);
+    start(path, events)
+}
+
+fn start(path: PathBuf, events: Sender<Event>) -> Client {
+    let (to, requests) = crate::channel::channel::<Request>();
+    let (wake, woken) = sync_channel(1);
+    let (socket, told) = (path.clone(), events.clone());
+    std::thread::spawn(move || {
+        while let Ok(request) = requests.recv_blocking() {
+            let (socket, told, wake) = (socket.clone(), told.clone(), wake.clone());
+            std::thread::spawn(move || {
+                let answer = ask(&socket, &request);
+                follow_soon(&wake);
+                let _ = told.send(Event::Answered(request, answer));
+            });
+        }
+    });
+    std::thread::spawn(move || follow(&path, &events, &woken));
+    Client(Some(to))
+}
+
+/// Ends the wait before the next connection, if there is one.
+fn follow_soon(wake: &SyncSender<()>) {
+    let _ = wake.try_send(());
+}
+
+fn ask(path: &Path, request: &Request) -> Result<(), Option<(Refusal, String)>> {
+    match exchange(path, request) {
+        Ok(Reply::Refused { refusal, message }) => Err(Some((refusal, message))),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            log::warn!("Recorder: {error}");
+            Err(None)
+        }
+    }
+}
+
+fn connect(path: &Path, request: &Request) -> Result<UnixStream, LineError> {
+    let mut stream = UnixStream::connect(path).map_err(LineError::Connect)?;
+    stream.set_write_timeout(Some(WRITE)).map_err(LineError::Io)?;
+    write_json_line(&mut stream, request)?;
+    Ok(stream)
+}
+
+fn exchange(path: &Path, request: &Request) -> Result<Reply, LineError> {
+    let stream = connect(path, request)?;
+    let wait = matches!(request, Request::Start { .. }).then_some(START);
+    stream.set_read_timeout(wait).map_err(LineError::Io)?;
+    let line = read_bounded_line(&stream, MAX_LINE)?;
+    serde_json::from_str(&line).map_err(LineError::Json)
+}
+
+fn follow(path: &Path, events: &Sender<Event>, woken: &Receiver<()>) {
+    let mut wait = FIRST_WAIT;
+    loop {
+        let heard = hear(path, |state| events.send(Event::State(state)).is_ok());
+        if events.send(Event::Lost).is_err() {
+            return;
+        }
+        if heard {
+            wait = FIRST_WAIT;
+        }
+        match woken.recv_timeout(wait) {
+            Ok(()) => wait = FIRST_WAIT,
+            Err(RecvTimeoutError::Timeout) => wait = (wait * 2).min(LONGEST_WAIT),
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Passes on each state the recorder tells until the connection ends or `tell` is done. True if
+/// there was one.
+fn hear(path: &Path, mut tell: impl FnMut(State) -> bool) -> bool {
+    let Ok(stream) = connect(path, &Request::Subscribe) else {
+        return false;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut heard = false;
+    while let Ok(line) = read_buffered_bounded_bytes(&mut reader, MAX_LINE, false) {
+        match serde_json::from_slice(&line) {
+            Ok(recorder::Event::State { status }) => {
+                heard = true;
+                if !tell(status) {
+                    break;
+                }
+            }
+            Ok(recorder::Event::Saved(saved)) => log::info!("SHELL recording saved ending={:?}", saved.ending),
+            Ok(recorder::Event::Lost { message }) => log::warn!("SHELL recording lost: {message}"),
+            Err(error) => {
+                log::warn!("Recorder: an event: {error}");
+                break;
+            }
+        }
+    }
+    heard
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crowbar_protocol::recorder::{Ending, Saved, Target};
+    use std::{io::Write, os::unix::net::UnixListener};
+
+    fn display() -> Target {
+        Target::Display { output: "DP-1".into() }
+    }
+
+    fn recording() -> State {
+        State::Recording {
+            target: display(),
+            elapsed_ms: 1500,
+        }
+    }
+
+    struct Recorder {
+        listener: UnixListener,
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Recorder {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("surface");
+            Self {
+                listener: UnixListener::bind(&path).unwrap(),
+                path,
+                _dir: dir,
+            }
+        }
+
+        fn accept(&self) -> (Request, UnixStream) {
+            let (stream, _) = self.listener.accept().unwrap();
+            let line = read_bounded_line(&stream, MAX_LINE).unwrap();
+            (serde_json::from_str(&line).unwrap(), stream)
+        }
+
+        fn accept_other_than_subscribe(&self) -> (Request, UnixStream) {
+            loop {
+                let (request, stream) = self.accept();
+                if request != Request::Subscribe {
+                    return (request, stream);
+                }
+            }
+        }
+    }
+
+    fn tell(stream: &mut UnixStream, message: &impl serde::Serialize) {
+        writeln!(stream, "{}", serde_json::to_string(message).unwrap()).unwrap();
+    }
+
+    fn says(status: State) -> recorder::Event {
+        recorder::Event::State { status }
+    }
+
+    #[test]
+    fn the_link_follows_the_recorder_and_follows_it_again_after_it_goes() {
+        let recorder = Recorder::new();
+        let (events, heard) = crate::channel::channel();
+        let _client = start(recorder.path.clone(), events);
+        for _ in 0..2 {
+            let (request, mut stream) = recorder.accept();
+            assert_eq!(request, Request::Subscribe);
+            tell(&mut stream, &says(State::Idle));
+            tell(
+                &mut stream,
+                &recorder::Event::Saved(Saved {
+                    path: "/home/p/Videos/Recordings/a.mp4".into(),
+                    ending: Ending::Stopped,
+                }),
+            );
+            tell(&mut stream, &says(recording()));
+            assert_eq!(heard.recv_blocking(), Ok(Event::State(State::Idle)));
+            assert_eq!(heard.recv_blocking(), Ok(Event::State(recording())));
+            drop(stream);
+            assert_eq!(heard.recv_blocking(), Ok(Event::Lost));
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_no_event_or_too_long_ends_the_connection() {
+        for bad in ["{}\n".to_owned(), format!("{}\n", "x".repeat(MAX_LINE + 1))] {
+            let recorder = Recorder::new();
+            let (events, heard) = crate::channel::channel();
+            let _client = start(recorder.path.clone(), events);
+            let (_, mut stream) = recorder.accept();
+            tell(&mut stream, &says(recording()));
+            let _ = stream.write_all(bad.as_bytes());
+            assert_eq!(heard.recv_blocking(), Ok(Event::State(recording())));
+            assert_eq!(heard.recv_blocking(), Ok(Event::Lost));
+        }
+    }
+
+    #[test]
+    fn each_request_is_answered_by_what_came_of_it() {
+        let start_it = Request::Start {
+            target: display(),
+            pointer: true,
+        };
+        let refused = Reply::Refused {
+            refusal: Refusal::LowDisk,
+            message: "There is too little room to record.".into(),
+        };
+        let saved = Reply::Saved(Saved {
+            path: "/a.mp4".into(),
+            ending: Ending::Stopped,
+        });
+        let low = Some((Refusal::LowDisk, "There is too little room to record.".into()));
+        for (request, reply, answer) in [
+            (start_it.clone(), Some(Reply::Started), Ok(())),
+            (start_it.clone(), Some(refused), Err(low)),
+            (Request::Stop, Some(saved), Ok(())),
+            (start_it, None, Err(None)),
+        ] {
+            let recorder = Recorder::new();
+            let (events, heard) = crate::channel::channel();
+            let client = start(recorder.path.clone(), events);
+            assert!(client.send(request.clone()));
+            let (got, mut stream) = recorder.accept_other_than_subscribe();
+            assert_eq!(got, request);
+            if let Some(reply) = reply {
+                tell(&mut stream, &reply);
+            }
+            drop(stream);
+            loop {
+                match heard.recv_blocking().unwrap() {
+                    Event::Answered(asked, came) => {
+                        assert_eq!((asked, came), (request, answer));
+                        break;
+                    }
+                    other => assert_eq!(other, Event::Lost),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_request_with_no_recorder_is_answered_as_unreached() {
+        let dir = tempfile::tempdir().unwrap();
+        let (events, heard) = crate::channel::channel();
+        let client = start(dir.path().join("surface"), events);
+        assert!(client.send(Request::Stop));
+        loop {
+            match heard.recv_blocking().unwrap() {
+                Event::Answered(asked, came) => {
+                    assert_eq!((asked, came), (Request::Stop, Err(None)));
+                    break;
+                }
+                other => assert_eq!(other, Event::Lost),
+            }
+        }
+        assert!(!Client::disconnected().send(Request::Stop));
+    }
+}

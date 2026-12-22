@@ -598,6 +598,8 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
         ("shot", Command::Screenshot),
         ("edit last screenshot", Command::EditLastScreenshot),
         (">recent screenshot", Command::EditLastScreenshot),
+        ("record screen", Command::Record(false)),
+        ("record", Command::Record(false)),
         ("paste", Command::Clipboard),
         ("unicode", Command::Characters),
         ("emoji", Command::Characters),
@@ -622,6 +624,7 @@ fn shell_tools_dismiss_search_before_the_existing_surface_opens(cx: &mut TestApp
             (command, rx.try_recv().unwrap()),
             (Command::Screenshot, Event::Screenshot)
                 | (Command::EditLastScreenshot, Event::EditLastScreenshot)
+                | (Command::Record(false), Event::RecordScreen)
                 | (Command::Clipboard, Event::Picker(Kind::History))
                 | (Command::Characters, Event::Picker(Kind::Characters))
                 | (Command::QuickThemes, Event::ThemeSwitcher)
@@ -781,7 +784,7 @@ fn right_clicking_a_busy_control_without_hovering_cancels_a_power_question(cx: &
     use crate::quick_status::{Change, DeviceRequest};
     let seen = requests(cx, json!({"ok":true}), |win| {
         query(win, ">re");
-        win.simulate_keystrokes("enter");
+        win.simulate_keystrokes("down enter");
         win.run_until_parked();
         let (control, scale) = win.update(|w, cx| {
             let view = w.root::<Launcher>().unwrap().unwrap();
@@ -1016,5 +1019,33 @@ fn placement_commands_and_window_actions_send_only_the_selected_identity_to_the_
             expected["app_id"] = json!("org.example.Writer");
         }
         assert_eq!(seen, [expected], "{text} {keys}");
+    }
+}
+
+#[gpui::test]
+fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContext) {
+    use crowbar_protocol::recorder::{State, Target};
+    let (model, handle, mut win) = opened(cx);
+    let target = Target::Display { output: "DP-1".into() };
+    let shown = |win: &mut VisualTestContext| {
+        query(win, "record screen");
+        handle
+            .read_with(win, |v, _| {
+                let item = v.selected_item().unwrap();
+                (item.title.clone(), item.kind.clone())
+            })
+            .unwrap()
+    };
+    for (state, title, on) in [
+        (State::Idle, "Record Screen", false),
+        (State::Recording { target, elapsed_ms: 0 }, "Stop Recording", true),
+        (State::Saving, "Record Screen", false),
+    ] {
+        cx.update(|cx| {
+            let event = crate::recorder::Event::State(state);
+            crate::handle_events(&model, vec![Event::Recorder(event)], cx);
+        });
+        win.run_until_parked();
+        assert_eq!(shown(&mut win), (title.into(), ItemKind::Command(Command::Record(on))));
     }
 }

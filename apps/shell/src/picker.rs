@@ -28,6 +28,8 @@ pub(crate) use view::{Around, Aside, taller_tools};
 pub(crate) struct Setup {
     /// The accessible name of the controls.
     pub(crate) name: &'static str,
+    /// What the choice of a mode is called.
+    pub(crate) mode_name: &'static str,
     /// The mode the picker opens in.
     pub(crate) opens_in: Mode,
     pub(crate) modes: &'static [Mode],
