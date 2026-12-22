@@ -609,6 +609,31 @@ mod tests {
     }
 
     #[test]
+    fn app_and_agent_trees_use_the_same_state_and_action_bits() {
+        let protocols = repository().unwrap().join("protocols");
+        let entries = |file: &str, interface: &str, name: &str| {
+            read(&protocols.join(file))
+                .unwrap()
+                .interfaces
+                .into_iter()
+                .find(|i| i.name == interface)
+                .unwrap()
+                .enums
+                .into_iter()
+                .find(|e| e.name == name)
+                .unwrap()
+                .entries
+        };
+        for name in ["state", "action"] {
+            assert_eq!(
+                entries("crowbar-app-tree-v1.xml", "crowbar_app_tree_v1", name),
+                entries("crowbar-agent-v1.xml", "crowbar_agent_tree_v1", name),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn every_protocol_file_is_read() {
         let generated = generate(&repository().unwrap().join("protocols")).unwrap();
         let names: Vec<String> = generated.iter().map(|(name, _)| name.display().to_string()).collect();

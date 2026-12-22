@@ -83,6 +83,7 @@ impl State {
             GlobalKind::AgentContext => ObjectKind::AgentContext,
             GlobalKind::AgentOps => ObjectKind::AgentOps,
             GlobalKind::AgentTreeBridge => ObjectKind::AgentTreeBridge,
+            GlobalKind::AppTree => ObjectKind::AppTree,
             GlobalKind::Windows => ObjectKind::Windows,
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
             GlobalKind::VirtualKeyboardManager => ObjectKind::VirtualKeyboardManager,

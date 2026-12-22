@@ -1,10 +1,5 @@
 //! The tree of a window's controls (#530).
 //!
-//! Fulcrum keeps a tree for each window the Agent may see and some thread
-//! has asked to read, tied to the window's surface and bounded in size: each
-//! control's role, name, text, states, the acts it takes, and its place in
-//! the window's own logical coordinates. The vocabulary is AccessKit's.
-//!
 //! - `crowbar_agent_tree_bridge_v1`, on Lever's own connection alone: Fulcrum
 //!   says which windows it wants a tree for (`watch`, with the process that
 //!   owns the window, its title, and its geometry) and when it no longer
@@ -16,30 +11,26 @@
 //!   is refused, with the reason, otherwise, and always while the desktop is
 //!   locked.
 //!
-//! A window is watched from the first read of it, only while some thread
-//! may see it, and never while the desktop is locked. When none may, or the
-//! window closes, or no thread has read it for a while, Fulcrum drops the
-//! tree and tells the bridge.
-//!
 //! A read's first tree is a take, as a capture is: it uses up a one-shot
 //! share, draws the brief outline, and is told as `share_take`. A read that
 //! only a one-shot share allowed ends after that first tree.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     hash::{Hash, Hasher},
 };
 
 use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_update_v1, crowbar_agent_tree_v1};
 
 use crate::{
-    limits::{TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES},
-    model::trees::{Node, Staged, Watch, WindowTree},
+    limits::{TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_ROLE_BYTES, TREE_VALUE_BYTES},
+    model::trees::{Node, Staged, Tree, Watch},
 };
 
 pub(crate) const TREE_BRIDGE_VERSION: u32 = 1;
 /// What each node costs against [`TREE_BYTES`], besides its text.
-const NODE_OVERHEAD: usize = 64;
+const NODE_OVERHEAD: usize =
+    fulcrum_wire::protocol::crowbar_app_tree_v1::crowbar_app_tree_v1::limit::NODE_OVERHEAD as usize;
 /// The most `node` and `remove` requests one update may stage.
 const STAGED_OPS: usize = 2 * TREE_NODES;
 /// A reader whose client already has this much waiting is not sent a tree
@@ -48,6 +39,21 @@ const READER_BACKPRESSURE: usize = 768 * 1024;
 const MAX_MESSAGE_BYTES: usize = 256;
 
 impl Node {
+    fn validate(&self, id: u32) -> Result<(), (u32, String)> {
+        use crowbar_agent_tree_update_v1::reason;
+        if id == 0 || self.parent == id {
+            Err((reason::INVALID_REQUEST, format!("node {id} has a bad ID or parent")))
+        } else if !valid_role(&self.role) {
+            Err((reason::INVALID_REQUEST, format!("node {id} has a bad role")))
+        } else if self.name.len() > TREE_NAME_BYTES || self.value.len() > TREE_VALUE_BYTES {
+            Err((reason::TOO_LARGE, format!("node {id}'s name or value is too long")))
+        } else if self.width < 0 || self.height < 0 {
+            Err((reason::INVALID_REQUEST, format!("node {id} has a negative size")))
+        } else {
+            Ok(())
+        }
+    }
+
     fn bytes(&self) -> usize {
         NODE_OVERHEAD + self.role.len() + self.name.len() + self.value.len()
     }
@@ -80,7 +86,31 @@ fn valid_role(role: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
-impl WindowTree {
+impl Tree {
+    fn finish(&mut self) -> Result<(), (u32, String)> {
+        use crowbar_agent_tree_update_v1::reason;
+        let roots = self.nodes.values().filter(|node| node.parent == 0).count();
+        if roots != 1 {
+            return Err((
+                reason::INVALID_REQUEST,
+                format!("a tree has one root, and this one has {roots}"),
+            ));
+        }
+        let reached: HashSet<_> = self.in_order().into_iter().collect();
+        self.nodes.retain(|id, _| reached.contains(id));
+        self.bytes = self.nodes.values().map(Node::bytes).sum::<usize>() + self.commands.len();
+        if self.nodes.len() > TREE_NODES {
+            return Err((reason::TOO_LARGE, format!("a tree holds at most {TREE_NODES} nodes")));
+        }
+        if self.bytes > TREE_BYTES {
+            return Err((reason::TOO_LARGE, format!("a tree holds at most {TREE_BYTES} bytes")));
+        }
+        if !self.nodes.contains_key(&self.focus) {
+            self.focus = 0;
+        }
+        Ok(())
+    }
+
     /// The root, then every node under it, breadth first, in each parent's
     /// order.
     fn in_order(&self) -> Vec<u32> {
@@ -137,6 +167,7 @@ fn read_reason(code: &str) -> u32 {
     }
 }
 
+mod app;
 mod bridge;
 mod readers;
 
@@ -150,51 +181,10 @@ impl Watch {
     }
 }
 
-fn clone_node_event(event: &crowbar_agent_tree_v1::Event) -> crowbar_agent_tree_v1::Event {
-    match event {
-        crowbar_agent_tree_v1::Event::Node {
-            id,
-            parent,
-            index,
-            role,
-            name,
-            value,
-            states,
-            actions,
-            x,
-            y,
-            width,
-            height,
-        } => crowbar_agent_tree_v1::Event::Node {
-            id: *id,
-            parent: *parent,
-            index: *index,
-            role: role.clone(),
-            name: name.clone(),
-            value: value.clone(),
-            states: *states,
-            actions: *actions,
-            x: *x,
-            y: *y,
-            width: *width,
-            height: *height,
-        },
-        crowbar_agent_tree_v1::Event::Removed { id } => crowbar_agent_tree_v1::Event::Removed { id: *id },
-        crowbar_agent_tree_v1::Event::Done { focus } => crowbar_agent_tree_v1::Event::Done { focus: *focus },
-        crowbar_agent_tree_v1::Event::Refused { reason, message } => crowbar_agent_tree_v1::Event::Refused {
-            reason: *reason,
-            message: message.clone(),
-        },
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::trees::Node;
-    use crate::model::trees::TreeState;
-    use crate::model::trees::Watch;
-    use crate::model::trees::WindowTree;
 
     #[test]
     fn a_role_is_an_accesskit_role_name() {
@@ -229,19 +219,9 @@ mod tests {
             width: 0,
             height: 0,
         };
-        let tree = WindowTree {
+        let tree = Tree {
             nodes: HashMap::from([(5, node(1, 1)), (1, node(0, 0)), (3, node(1, 0)), (9, node(3, 0))]),
-            focus: 0,
-            bytes: 0,
-            state: TreeState::Ready,
-            told: Watch {
-                pid: 0,
-                title: String::new(),
-                alike: 1,
-                geometry: (0, 0, 0, 0),
-                surface: (0, 0),
-            },
-            idle: None,
+            ..Tree::default()
         };
         assert_eq!(tree.in_order(), vec![1, 3, 5, 9]);
     }

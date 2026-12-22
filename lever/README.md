@@ -1748,14 +1748,20 @@ later refresh succeeds.
 
 ### The tree of a window's controls
 
-Fulcrum holds a tree for each window the Agent may see, and
-Lever bridges the trees of GTK, Qt, and Chromium windows in from the
-accessibility bus that Base keeps beside the session bus (#530).
+A thread reads one tree from Fulcrum. The same share, ownership and
+lock rules apply whichever way the window gives its tree.
+
+- **A tree from the app** (#544). Our GPUI windows give Fulcrum an AccessKit
+  tree and then each change with the frame they draw. Once an app gives a
+  tree, Fulcrum leaves the window off the bridge's watch list and refuses
+  any outstanding bus change. A read after an input op reports `drawn`
+  sees the tree Fulcrum applied with the draw, without waiting for the bus.
 
 - **The bridge** (`src/tree/`). Lever binds `crowbar_agent_tree_bridge_v1` on
-  its own connection to Fulcrum. Fulcrum says which windows it wants a tree
-  for: only from a thread's first read of a window, only while a share lets
-  some thread see it, and never while the desktop is locked. Each `watch` names
+  its own connection to Fulcrum. For windows such as GTK, Qt and Chromium
+  that give no tree directly, Fulcrum asks the bridge to read from Base's
+  accessibility bus (#530). It watches from a thread's first read and only
+  while some thread may see the window. Each `watch` names
   the process that owns the window, its title, and its geometry. The bridge's
   own thread (`lever-tree-bridge`) reads the person's accessibility bus
   through zbus's blocking API, asking the session bus for its address
@@ -1795,10 +1801,11 @@ accessibility bus that Base keeps beside the session bus (#530).
   for every app. Chromium joins the bus with `ACCESSIBILITY_ENABLED`, which
   Base sets too, and gives its window and nothing inside it unless it is
   started with `--force-renderer-accessibility`, which then gives its own
-  controls and every page's. The person's own Chromium is not started with it, so the Agent uses captures there. GPUI wakes once Base's launcher
-  sets `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit
-  nodes in device pixels, which the bridge unscales back into logical window
-  coordinates.
+  controls and every page's. The person's own Chromium is not started with
+  it, so the Agent uses captures there. Without `crowbar_app_tree_v1`, GPUI
+  uses the accessibility bus. It wakes once Base's launcher sets
+  `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit nodes
+  in device pixels, which the bridge unscales into logical window coordinates.
 - **The tool** `read_tree(id)` reads the window's tree on the thread's
   Wayland socket (`crowbar_agent_ops_v1.read_tree`), as any program the thread
   runs may, serving the bridge between its reads since Fulcrum waits on it,
@@ -1809,8 +1816,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   a capture would be now, which the pointer tools then take until the next.
   It leaves out plain containers with nothing to say, cuts each name and text
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
-  left out. The app's words are fenced as untrusted (`<shared-tree>`). The
-  tool takes no act: to press or type, the Agent uses its pointer at the place
+  left out. A version 3 read also gives the window's available GPUI
+  commands by name. Lever fences these names with the rest of the app's
+  words as untrusted (`<shared-tree>`). The tool takes no act: to press or type, the Agent uses its pointer at the place
   the tree gives. A window the thread opened is its own: it is read with no
   share, and while the desktop is locked. A read is a take, as a capture is (Fulcrum draws the brief
   outline and tells the thread), and a one-time share allows one. A window's
@@ -1822,7 +1830,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
   check, holding Lever's connection to Fulcrum, and reads a window's tree when
   asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
-  each). It is a program of its own, which Base installs only in an image
+  each). `key-read THREAD WINDOW KEY` sends an input op, waits for a draw
+  and reads once. The reply includes `drawn` and whether the bridge has
+  ever received a `watch` for that window. Base installs the driver only in an image
   built with the lab account: `crowbar-lever` has no such command, and a
   person's image has no tree driver. Fulcrum takes one connection of Lever's
   at a time, so it runs only where Lever's service does not. Lever's own tests

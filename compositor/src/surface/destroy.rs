@@ -47,6 +47,7 @@ impl State {
             self.reset_cursor();
         }
         self.forget_held(id, tell);
+        self.forget_app_tree(id);
         let Some(mut surface) = self.surfaces.remove(&id) else {
             return;
         };

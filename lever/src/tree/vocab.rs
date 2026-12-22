@@ -273,6 +273,21 @@ pub fn action_names(bits: u32) -> Vec<String> {
         (action::SHOW_CONTEXT_MENU, Action::ShowContextMenu),
         (action::REPLACE_SELECTED_TEXT, Action::ReplaceSelectedText),
         (action::SCROLL_INTO_VIEW, Action::ScrollIntoView),
+        (action::BLUR, Action::Blur),
+        (action::CUSTOM_ACTION, Action::CustomAction),
+        (action::HIDE_TOOLTIP, Action::HideTooltip),
+        (action::SHOW_TOOLTIP, Action::ShowTooltip),
+        (action::SCROLL_DOWN, Action::ScrollDown),
+        (action::SCROLL_LEFT, Action::ScrollLeft),
+        (action::SCROLL_RIGHT, Action::ScrollRight),
+        (action::SCROLL_UP, Action::ScrollUp),
+        (action::SCROLL_TO_POINT, Action::ScrollToPoint),
+        (action::SET_SCROLL_OFFSET, Action::SetScrollOffset),
+        (action::SET_TEXT_SELECTION, Action::SetTextSelection),
+        (
+            action::SET_SEQUENTIAL_FOCUS_NAVIGATION_STARTING_POINT,
+            Action::SetSequentialFocusNavigationStartingPoint,
+        ),
     ]
     .into_iter()
     .filter(|(bit, _)| bits & bit != 0)

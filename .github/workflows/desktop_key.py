@@ -15,7 +15,7 @@ def desktop_key(revision):
     digest.update(subprocess.check_output([
         'git', 'ls-tree', '-z', revision, '--', 'Cargo.lock', 'compositor/Cargo.lock',
         'base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
-        'third_party/gpui/packaging', 'third_party/gpui/patches',
+        'third_party/gpui/packaging', 'third_party/gpui/patches', 'compositor/protocols/crowbar-app-tree-v1.xml',
         *(f'{library}/src' for library in libraries if library),
     ]))
     return digest.hexdigest()

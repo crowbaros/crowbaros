@@ -13,7 +13,7 @@
 
 use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_ops_v1;
 
-pub(crate) const AGENT_OPS_VERSION: u32 = 2;
+pub(crate) const AGENT_OPS_VERSION: u32 = crowbar_agent_ops_v1::VERSION;
 
 const MAX_SHARE_TOKEN_BYTES: usize = 128;
 pub(crate) const MAX_PENDING_WAYLAND_OPS_PER_CLIENT: usize = 16;

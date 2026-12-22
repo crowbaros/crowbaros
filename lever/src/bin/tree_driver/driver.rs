@@ -15,6 +15,7 @@
 //! Lever's service does not.
 
 use std::{
+    collections::HashSet,
     io::{BufRead, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -24,6 +25,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crowbar_lever::{
+    agent_ops::{ThreadInputOp, send_input_op_on_socket},
     fulcrum::FulcrumError,
     tree::{
         bridge::Bus,
@@ -42,6 +44,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 struct Driver {
     manager: FulcrumWaylandManager,
     bridge: BridgeHandle,
+    watched: HashSet<String>,
 }
 
 impl Driver {
@@ -49,7 +52,10 @@ impl Driver {
         self.manager.drain_events();
         for event in self.manager.take_tree_events() {
             self.bridge.send(match event {
-                TreeBridgeEvent::Watch(watch) => Command::Watch(watch),
+                TreeBridgeEvent::Watch(watch) => {
+                    self.watched.insert(watch.window_id.clone());
+                    Command::Watch(watch)
+                }
                 TreeBridgeEvent::Unwatch(window_id) => Command::Unwatch(window_id),
                 TreeBridgeEvent::Refused { window_id, whole } => Command::Resync { window_id, now: !whole },
             });
@@ -81,6 +87,29 @@ impl Driver {
         }
     }
 
+    fn read_window(&mut self, thread: &str, window: &str, key: Option<&str>) -> Result<Value, FulcrumError> {
+        let path = self
+            .manager
+            .ensure_thread_socket(thread, CONNECT_TIMEOUT)
+            .map_err(FulcrumError::Unavailable)?;
+        let drawn = if let Some(key) = key {
+            let op = ThreadInputOp::Key {
+                window_id: window,
+                key,
+                wait_ms: 2000,
+            };
+            Some(send_input_op_on_socket(&path, &op, CONNECT_TIMEOUT)?.drawn)
+        } else {
+            None
+        };
+        let snapshot = self.read(&path, window)?;
+        self.pump();
+        let mut result = tree_json(&snapshot);
+        result["watched"] = json!(self.watched.contains(window));
+        result["drawn"] = json!(drawn);
+        Ok(result)
+    }
+
     fn answer(&mut self, line: &str) -> Value {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words.as_slice() {
@@ -92,19 +121,15 @@ impl Driver {
                 Ok(path) => json!({ "ok": true, "path": path }),
                 Err(error) => json!({ "ok": false, "error": error }),
             },
-            ["read", thread, window] => {
-                let path = match self.manager.ensure_thread_socket(thread, CONNECT_TIMEOUT) {
-                    Ok(path) => path,
-                    Err(error) => return json!({ "ok": false, "error": error }),
-                };
-                match self.read(&path, window) {
-                    Ok(tree) => tree_json(&tree),
-                    Err(error) => json!({ "ok": false, "reason": reason(&error), "error": format!("{error:?}") }),
-                }
-            }
+            ["read", thread, window] => self.read_window(thread, window, None).unwrap_or_else(refused),
+            ["key-read", thread, window, key] => self.read_window(thread, window, Some(key)).unwrap_or_else(refused),
             _ => json!({ "ok": false, "error": format!("unknown command: {line}") }),
         }
     }
+}
+
+fn refused(error: FulcrumError) -> Value {
+    json!({ "ok": false, "reason": reason(&error), "error": format!("{error:?}") })
 }
 
 fn reason(error: &FulcrumError) -> &'static str {
@@ -135,7 +160,7 @@ fn tree_json(tree: &TreeSnapshot) -> Value {
             })
         })
         .collect();
-    json!({ "ok": true, "focus": tree.focus, "nodes": nodes })
+    json!({ "ok": true, "focus": tree.focus, "nodes": nodes, "commands": tree.commands })
 }
 
 /// Runs the driver until its socket's client sends `quit`, or it is killed.
@@ -148,7 +173,11 @@ pub(crate) fn run(manager_socket: PathBuf, listen: &Path) -> Result<(), String> 
     let bridge = BridgeHandle::start(Some(Box::new(|events| {
         dbus::connect(events).map(|bus| Box::new(bus) as Box<dyn Bus + Send>)
     })))?;
-    let mut driver = Driver { manager, bridge };
+    let mut driver = Driver {
+        manager,
+        bridge,
+        watched: HashSet::new(),
+    };
     let _ = std::fs::remove_file(listen);
     let listener = UnixListener::bind(listen).map_err(|e| format!("{}: {e}", listen.display()))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
