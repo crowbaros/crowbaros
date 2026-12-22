@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::FileTarget;
-use crate::placement::{file_name_of, is_ancestor, is_real_folder, move_into, remove_original};
+use crate::placement::{file_name_of, is_ancestor, is_real_folder, move_into, replace_original, sync_disk};
 use chrono::{DateTime, Local};
 use std::{
     env,
@@ -71,15 +71,20 @@ pub fn original_path(name: &OsStr, trash: &Path) -> Option<PathBuf> {
 }
 
 pub fn move_to_trash_in(src: &Path, trash: &Path) -> Result<PathBuf, String> {
-    move_in(src, trash, None)
+    move_in(src, trash, None, sync_disk)
 }
 
 /// Recheck the chosen regular file after reserving each candidate name in the Trash.
 pub fn move_file_to_trash_in(file: &FileTarget, trash: &Path) -> Result<PathBuf, String> {
-    move_in(file.path(), trash, Some(file))
+    move_in(file.path(), trash, Some(file), sync_disk)
 }
 
-fn move_in(src: &Path, trash: &Path, expected: Option<&FileTarget>) -> Result<PathBuf, String> {
+fn move_in(
+    src: &Path,
+    trash: &Path,
+    expected: Option<&FileTarget>,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<PathBuf, String> {
     let data = trash
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -132,7 +137,7 @@ fn move_in(src: &Path, trash: &Path, expected: Option<&FileTarget>) -> Result<Pa
     .map_err(|e| format!("Could not move “{}” to Trash: {e}", name.to_string_lossy()))?;
 
     if let Some(was) = copied {
-        remove_original(src, &was).map_err(|e| {
+        replace_original(src, &was, &files_dir, sync).map_err(|e| {
             format!(
                 "A copy of “{}” is in the Trash, but the original was not removed: {e}",
                 name.to_string_lossy()
@@ -222,7 +227,7 @@ fn restore(trash_file: &Path, trash: &Path, expected: Option<(&FileTarget, &Path
     )
     .map_err(|e| format!("Could not restore “{}”: {e}", orig_name.to_string_lossy()))?;
     if let Some(was) = copied {
-        remove_original(trash_file, &was).map_err(|e| {
+        replace_original(trash_file, &was, parent, sync_disk).map_err(|e| {
             format!(
                 "Restored a copy to {}, but did not remove it from the Trash: {e}",
                 dst.display()
@@ -242,6 +247,36 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_file_from_another_disk_stays_until_its_copy_and_record_are_written_out() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tempfile::tempdir().unwrap();
+        let Some(other) = tempfile::tempdir_in("/dev/shm")
+            .ok()
+            .filter(|dir| dir.path().metadata().unwrap().dev() != home.path().metadata().unwrap().dev())
+        else {
+            return;
+        };
+        let trash = home.path().join("Trash");
+        let clip = other.path().join("clip.mp4");
+        for works in [false, true] {
+            fs::write(&clip, b"original").unwrap();
+            let name = if works { "clip (copy).mp4" } else { "clip.mp4" };
+            let moved = move_in(&clip, &trash, None, |folder| {
+                assert_eq!(fs::read(&clip).unwrap(), b"original");
+                assert_eq!(fs::read(folder.join(name)).unwrap(), b"original");
+                assert!(trash.join("info").join(trashinfo_name(OsStr::new(name))).exists());
+                if works {
+                    sync_disk(folder)
+                } else {
+                    Err(io::Error::other("no power"))
+                }
+            });
+            assert_eq!(moved.is_ok(), works);
+            assert_eq!(clip.exists(), !works);
+        }
+    }
 
     #[test]
     fn a_half_written_trashinfo_does_not_hold_its_name() {

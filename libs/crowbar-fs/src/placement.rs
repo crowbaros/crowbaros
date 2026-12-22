@@ -350,6 +350,23 @@ pub(super) fn remove_original(src: &Path, was: &Snapshot) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes everything on the disk that holds `folder` out to it, names too.
+pub(super) fn sync_disk(folder: &Path) -> io::Result<()> {
+    rustix::fs::syncfs(fs::File::open(folder)?).map_err(Into::into)
+}
+
+/// Removes the original once its copy in `folder`, with all that was written beside it, is safe
+/// from a loss of power. An original whose copy may not be stays.
+pub(super) fn replace_original(
+    src: &Path,
+    was: &Snapshot,
+    folder: &Path,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    sync(folder)?;
+    remove_original(src, was)
+}
+
 /// Moves `src` into `dir` under a free name and never replaces anything. Between filesystems it
 /// copies to staging and publishes the whole copy; it then returns the original's snapshot, and the
 /// caller removes the original last. `reserve` runs before each name is tried, and `release` after
@@ -450,7 +467,7 @@ pub fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
     let (dst, copied) = move_into(src, None, dst_dir, name, |_| Ok(()), |_| {})
         .map_err(|e| format!("Could not move “{}”: {e}", name.to_string_lossy()))?;
     if let Some(was) = copied {
-        remove_original(src, &was).map_err(|e| MoveFailure {
+        replace_original(src, &was, dst_dir, sync_disk).map_err(|e| MoveFailure {
             message: format!(
                 "Copied “{}” to {}, but did not remove the original: {e}",
                 name.to_string_lossy(),
@@ -560,6 +577,35 @@ mod tests {
         assert!(!src.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_original_goes_only_after_its_copy_is_written_out_and_stays_if_that_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let src = root.path().join("clip.mp4");
+        fs::write(&src, b"original").unwrap();
+        let was = Snapshot::take(&src).unwrap();
+        let failed = replace_original(&src, &was, &folder, |_| Err(io::Error::other("no power")));
+        assert_eq!(failed.unwrap_err().to_string(), "no power");
+        assert_eq!(fs::read(&src).unwrap(), b"original");
+
+        let mut written_out = None;
+        replace_original(&src, &was, &folder, |folder| {
+            assert!(src.exists(), "the original is still there");
+            written_out = Some(folder.to_owned());
+            sync_disk(folder)
+        })
+        .unwrap();
+        assert_eq!(written_out, Some(folder));
+        assert!(!src.exists());
+
+        fs::write(&src, b"original").unwrap();
+        let was = Snapshot::take(&src).unwrap();
+        let changed = replace_original(&src, &was, root.path(), |_| fs::write(&src, b"changed meanwhile"));
+        assert!(changed.is_err());
+        assert_eq!(fs::read(&src).unwrap(), b"changed meanwhile");
     }
 
     #[test]
