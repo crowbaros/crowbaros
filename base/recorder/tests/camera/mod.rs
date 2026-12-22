@@ -607,8 +607,8 @@ fn a_camera_with_no_compressed_frames_is_asked_for_plain_ones_and_one_in_use_is_
     let mut mirror = recording(&recorder);
     assert_eq!(tries().lines().count(), 2, "{}", tries());
     assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
-    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
     mirror.until(|seen| *seen == Seen::Resting);
+    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
     mirror.frame();
     assert_eq!(tries().lines().count(), 3, "it forgets what works: {}", tries());
     saved(recorder.ask(&Request::Stop { id: None }));
