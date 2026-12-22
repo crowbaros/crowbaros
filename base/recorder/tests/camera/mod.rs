@@ -872,6 +872,7 @@ fn no_threads_recording_begins_while_the_person_sees_themselves_before_theirs() 
     mirror.frame();
     assert!(is_open(&recorder), "it takes the person's camera");
     mirror.off();
+    wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
     let mut begun = recorder.start_for_thread(TICKET);
     assert!(matches!(begun.next(), Reply::Began { .. }), "the ticket is used up");
     recorder.stop_for_thread(TICKET);
