@@ -25,7 +25,7 @@ import guest
 from scenarios import project_search
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import assignment_recovery
-from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, forks, group_stop, launcher_agent, project_archive, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -140,6 +140,10 @@ def run_project_launch(session, built):
 
 def run_project_moves(session, built):
     run_drawer(session, built, project_moves)
+
+
+def run_project_archive(session, built):
+    run_drawer(session, built, project_archive)
 
 
 def run_side(session, built):
@@ -290,7 +294,7 @@ ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps'
         'assignment-recovery': run_assignment_recovery,
         'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
-        'project-desktop': run_project_desktop, 'project-history': run_project_history,
+        'project-archive': run_project_archive, 'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'project-launch': run_project_launch, 'project-moves': run_project_moves,
         'project-organization': run_project_organization,
         'project-search': run_project_search,

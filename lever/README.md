@@ -3806,6 +3806,15 @@ or subscribes to thread contents. Use `resume` for one thread's record.
 
 #### `archive` and `delete`
 
+The person can leave a thread in lists and search with
+`{"op":"finish-thread","thread":"t-example","turns":3,"finished":true}`.
+Lever requires the current turn count and an idle thread, including its
+attached work. The `thread-finished` reply carries the thread, count and
+flag. Set `finished` to false to mark it active. A new message also
+clears the flag when Lever accepts it, including into a queue or
+an automatic turn already under way. The default is false. Time,
+read status and a completed turn leave this choice alone.
+
 ```json
 {"op":"archive","thread":"t-example"}
 ```
@@ -3846,6 +3855,36 @@ their own threads.
 If Lever saves the archive but cannot yet drop a queue or hold a wait,
 it broadcasts `archived`, replies `storage-error` and retries the failed write.
 Use `archive` with `archived: false` to restore visibility. This starts no work.
+
+For a project, only the person can request, confirm or restore an archive.
+
+1. Send `{"op":"preview-project-archive","project":"p-book"}`.
+   Lever returns `project-archive-preview` with the name, primary
+   folder, revision and counts of member threads, attached threads
+   outside the project, work in progress, requests, queued messages,
+   pending reports, running actions, waits and time schedules.
+   The review includes up to three short names each for attached
+   threads, working threads, requests, waits and schedules. The
+   revision covers the work beyond the names shown.
+   Closing the review needs no request and stops nothing.
+2. Send `{"op":"archive-project","project":"p-book","revision":"…"}`
+   with the exact revision. A changed review requires a fresh decision.
+   A project with no scheduled work follows the same path. Lever saves
+   which threads it put away, withdraws requests, stops work, drops
+   queued messages and pending reports, holds waits and ends Shares.
+   Stopping attached work elsewhere leaves its records where they were.
+   The `project-archived` reply supplies the project and its `archive` ID.
+3. Send `{"op":"restore-project","project":"p-book","archive":"…"}`
+   with that ID. The reply omits the archive ID. Messages, notes, settings,
+   files and project copies are still there. Threads archived separately
+   stay archived. Restore starts no harness, grants no access and leaves
+   waits and time schedules held until a new message in their thread.
+
+Each operation accepts an optional `request` for matching replies and
+errors. While the project is archived, read saved messages with
+`transcript`. Restore the project before sending or restoring one of
+its threads. Undo only restores visibility. It can’t replay a command
+or take back a message that has already reached a Model.
 
 Delete gives `working` while a thread works, a task on it is active or a
 Model change is pending. Stop it and wait first. A parent with an attached
@@ -3970,7 +4009,9 @@ explains how a choice changes what the Agent can find.
   `event: "projects"` with the latest list. While a client watches, Lever checks
   saved folders every three seconds. If three checks stall, further
   scans wait for a worker to return. The optional `hidden` list holds
-  projects removed by the person and projects with no matching folders.
+  projects removed by the person, projects with no matching folders and
+  [archived projects](#archive-and-delete). The latter have an `archive`
+  ID and require `restore-project` to return.
   Clients use it to recover folders and identify the source of a thread
   move. Only `projects` lists destinations. An automatically hidden project
   returns when an original folder is back at its saved path. A replacement
