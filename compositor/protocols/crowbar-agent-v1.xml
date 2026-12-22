@@ -39,7 +39,7 @@
     to the person's apps.
   </description>
 
-  <interface name="crowbar_agent_manager_v1" version="3">
+  <interface name="crowbar_agent_manager_v1" version="4">
     <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
@@ -106,6 +106,16 @@
       <arg name="serial" type="uint"/>
       <arg name="allowed" type="uint"/>
     </event>
+
+    <request name="close_unseen_windows" since="4">
+      <description summary="ask an idle thread's unseen windows to close">
+        Ask each window in the thread's Agent's workspace to close, as its own
+        close button would. Its app may ask first or refuse. Nothing is asked
+        while the person is in that workspace, and a window on one of the
+        person's workspaces is never asked.
+      </description>
+      <arg name="thread_id" type="string"/>
+    </request>
   </interface>
 
   <interface name="crowbar_thread_socket_v1" version="1">

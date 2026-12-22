@@ -496,6 +496,16 @@ impl LeverWayland {
         self.roundtrip()
     }
 
+    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str) -> Result<(), WireFailure> {
+        self.raw.send(
+            self.manager_id,
+            crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+            },
+        )?;
+        self.roundtrip()
+    }
+
     pub(crate) fn revoke_thread_shares(&mut self, thread_id: &str) -> Result<(), WireFailure> {
         self.raw.send(
             self.manager_id,

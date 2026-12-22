@@ -497,7 +497,10 @@ historical behavior evidence, not a current Fedora workflow.
   offers **Bring here** (for a window in the Agent's workspace, via
   `move_window`, also showing the person's workspace if they are visiting the
   Agent's) or **Send back** (for a window on a person workspace, via
-  `return_window`). The keys do the same:
+  `return_window`). **Close** asks the window to close (`close_window`), and
+  **Close all**, beside the thread's title when it has several, asks every
+  window the menu lists, those on the person's workspaces too. An app may ask
+  first, as when the dock quits it. The keys move windows as well:
   Super+Shift+1 to 9 move the window with the keyboard to that workspace,
   and Super+Shift+0 sends a thread's window back. A window keeps its place
   and size where it lands, does not take the keyboard, and stays the

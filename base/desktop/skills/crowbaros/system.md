@@ -40,6 +40,19 @@ at most 24 hours and other programs on this account can read it. Save a
 credential in a keyring, installer or private configuration only when the
 person's task calls for that. Check the result without displaying the value.
 
+## Windows you leave open
+
+Close a window you opened once you have no more use for it. About 30
+minutes after your work ends, CrowbarOS asks the windows still in your
+Agent workspace to close. The windows the person brought to their own
+workspace stay. `desktop_context` lists what closed in `closed_while_idle`.
+Open an app again when you need it.
+
+A terminal closes without asking, and the command in it stops. To keep a
+long command running after your turn, set a wait for it to exit with
+`set_wait`. Your windows stay open while you wait for a window, a process,
+a notification or a file.
+
 ## Inspect files in Viewer
 
 Use the Crowbar tools with absolute local paths. For a read without a

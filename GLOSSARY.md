@@ -251,7 +251,7 @@ What an app says of the controls in one of its windows: each control's name, rol
 _Avoid_: Accessibility tree, UI tree, semantic tree, intent graph
 
 **Agent's workspace**:
-A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. It needs no display, and has a size of its own. A window the thread opened stays the thread's to use wherever the person moves it.
+A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. It needs no display, and has a size of its own. Windows left there are asked to close once the thread has long been idle. A window the thread opened stays the thread's to use wherever the person moves it.
 _Avoid_: Sandbox, virtual desktop
 
 **Agent's pointer**:

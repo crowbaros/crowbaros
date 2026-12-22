@@ -560,6 +560,22 @@ Agent's workspace in the desktop context the harness reads, marks the windows
 the thread opened as its own (`"yours": true` in `desktop_context`), and never
 turns a refusal on one of them into a share card or a `locked` error.
 
+A window left there would run on where nobody sees it. Once a thread has been
+idle for 30 minutes, Lever has Fulcrum ask its windows there to close
+(`close_unseen_windows`), as their own close buttons would. An app may ask
+first or refuse, and the window then stays. Windows on the person's workspaces
+are never asked, and none are while the person is in that Agent's workspace.
+The time runs only while no turn, subagent, request or queued message of the
+thread is under way. It starts again when the thread works or the person looks
+in, and on a wait for a window, a process, a notification or a file, which a
+program in those windows may bring about. A wait on the clock or a service does
+not hold it. A window that stays is asked once until then. The thread's next
+turn finds what closed in `closed_while_idle` in `desktop_context`. Closing a
+terminal's window ends the command in it. An app that runs on with no window
+ends when the thread is archived or deleted, as before. Lever keeps the time in
+memory, so it starts again when Lever does. `src/service/idle_windows.rs` keeps
+it.
+
 The thread's `apps_start` tool opens an app there: `crowbar apps start`, run
 for a thread, starts it on the thread's socket and in its control group, so
 the app is the thread's and ends with it. With `for: "person"`, it starts the

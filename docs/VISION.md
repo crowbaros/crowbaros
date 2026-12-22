@@ -203,6 +203,9 @@ choice in the Agent's surface.
    it has the use of, and the person sees its pointer go there.
    An Agent's workspace needs no display, so the Agent has hands on a
    machine with no monitor.
+   Windows nobody can see do not pile up. When a thread has long been idle,
+   the windows left in its Agent's workspace are asked to close. An app may
+   ask first, and a window the person brought to their own workspace stays.
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, skills, roles, teams and tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one

@@ -63,8 +63,13 @@ fn escape_fence_label(value: &str) -> String {
 /// A window's `workspace` is 0 when it is in its thread's Agent's workspace,
 /// `thread` names the thread whose program opened it (null for the person's
 /// window), and `yours` says whether that is the calling thread, which sees
-/// and uses it with no share.
-pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&str>) -> String {
+/// and uses it with no share. `closed_while_idle` names the calling thread's
+/// windows that Lever had closed since its last turn, where there are any.
+pub(crate) fn format_desktop_context_json(
+    ctx: &DesktopContext,
+    thread: Option<&str>,
+    closed: &[DesktopWindow],
+) -> String {
     let encode_window = |w: &DesktopWindow| {
         json!({
             "id": w.id,
@@ -80,7 +85,7 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
             "yours": w.thread.is_some() && w.thread.as_deref() == thread,
         })
     };
-    let payload = json!({
+    let mut payload = json!({
         "workspace": ctx.workspace,
         "active": ctx.active.as_ref().map(encode_window),
         "locked": ctx.locked,
@@ -88,6 +93,12 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
         "windows": ctx.windows.iter().map(encode_window).collect::<Vec<_>>(),
         "displays": ctx.displays,
     });
+    if !closed.is_empty() {
+        payload["closed_while_idle"] = closed
+            .iter()
+            .map(|w| json!({"id": w.id, "app_id": w.app_id, "title": w.title}))
+            .collect();
+    }
     payload.to_string()
 }
 
@@ -855,7 +866,7 @@ mod tests {
         };
         assert_eq!(ctx.active.as_ref().map(|w| w.title.as_str()), Some("shell prompt ok"));
 
-        let mcp_json = format_desktop_context_json(&ctx, None);
+        let mcp_json = format_desktop_context_json(&ctx, None, &[]);
         let raw_mcp: serde_json::Value = serde_json::from_str(&mcp_json).expect("valid JSON");
         assert_eq!(raw_mcp["windows"][0]["mode"], "tiled");
         assert_eq!(raw_mcp["windows"][0]["minimized"], true);

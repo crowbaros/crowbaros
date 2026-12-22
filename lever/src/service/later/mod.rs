@@ -566,6 +566,17 @@ impl Service {
         )
     }
 
+    /// Whether the thread waits on something a program in its windows may
+    /// bring about: a window, a process, a notification or a file, and not
+    /// the clock or a service.
+    pub(super) fn waits_on_its_windows(&self, thread: &str) -> bool {
+        self.store.waits(Some(thread)).is_ok_and(|waits| {
+            waits.iter().any(|wait| {
+                wait.held.is_none() && !matches!(wait.kind.as_str(), "time" | "service_started" | "service_failed")
+            })
+        })
+    }
+
     pub(super) fn allows_machine_turns(&self, thread: &str) -> bool {
         !self.machine_turns_stopped(thread) && self.store.waits_allowed(thread).unwrap_or(false)
     }

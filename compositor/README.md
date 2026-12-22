@@ -208,7 +208,9 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the display a visit takes is shown nowhere, so it lets go of their keyboard,
   and the Agent's work in it goes on off screen at full speed. An Agent's
   workspace lasts while its thread has a window anywhere, or while the person
-  is there. Another client's window left in it, such as a dialog over one of
+  is there. When Lever says the thread has long been idle
+  (`close_unseen_windows`), each of its windows there is asked to close,
+  unless the person is there. Another client's window left in it, such as a dialog over one of
   the thread's windows that has closed, comes to the person's workspace.
   Super tapped alone sends the shell a `launcher` event on its control
   channel.
@@ -891,7 +893,9 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   for that thread immediately) and `revoke_thread_shares` when a
   thread is archived or deleted. With version 2, Fulcrum sends
   `thread_asks` when the set of threads waiting on a queued or visible
-  Ask changes. Only the thread IDs cross the connection. Disconnecting
+  Ask changes. Only the thread IDs cross the connection. With version 4,
+  `close_unseen_windows` asks an idle thread's windows in its Agent's workspace
+  to close, unless the person is there. Disconnecting
   Lever's manager socket clears all Shares, Allowances, thread sockets,
   and Agent input state in memory.
 - **`crowbar_agent_context_v1`** (version 2): delivers desktop context (the workspace that

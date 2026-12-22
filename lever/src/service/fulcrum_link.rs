@@ -1,18 +1,21 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
-use crate::fulcrum::{self, DesktopContext};
+use super::idle_windows::IdleWindows;
+use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
+use std::collections::BTreeSet;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Owns Lever's persistent Wayland connection to Fulcrum and the reconnect
 /// generation last observed by the service.
 pub(super) struct FulcrumLink {
     manager: Option<FulcrumWaylandManager>,
     generation: u64,
+    idle_windows: IdleWindows,
 }
 
 impl FulcrumLink {
@@ -24,7 +27,11 @@ impl FulcrumLink {
             generation = mgr.reconnect_generation();
             mgr
         });
-        Self { manager, generation }
+        Self {
+            manager,
+            generation,
+            idle_windows: IdleWindows::default(),
+        }
     }
 
     pub(super) fn is_configured(&self) -> bool {
@@ -205,7 +212,66 @@ impl FulcrumLink {
         if let Some(alias) = alias {
             mgr.revoke_thread_shares(alias, timeout);
         }
+        self.idle_windows.forget(thread_id);
         mgr.destroy_thread_socket(thread_id)
+    }
+
+    /// Every thread with an unseen window, or whose windows were asked to
+    /// close.
+    pub(super) fn threads_with_idle_windows(&self) -> BTreeSet<String> {
+        self.threads_with_unseen_windows()
+            .chain(self.idle_windows.asked_threads().cloned())
+            .collect()
+    }
+
+    fn threads_with_unseen_windows(&self) -> impl Iterator<Item = String> + '_ {
+        self.manager
+            .iter()
+            .flat_map(FulcrumWaylandManager::unseen_windows)
+            .filter_map(|window| window.thread.clone())
+    }
+
+    pub(super) fn note_idle_windows(&mut self, busy: &BTreeSet<String>) {
+        let unseen = self.threads_with_unseen_windows().collect();
+        self.idle_windows.note(&unseen, busy, Instant::now());
+    }
+
+    pub(super) fn idle_windows_due(&self) -> Vec<String> {
+        self.idle_windows.due(Instant::now())
+    }
+
+    pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
+        self.idle_windows.next_wait(Instant::now())
+    }
+
+    pub(super) fn restart_idle_windows(&mut self, thread: &str) {
+        self.idle_windows.restart(thread, Instant::now());
+    }
+
+    /// Asks an idle thread's unseen windows to close, and says how many.
+    pub(super) fn close_idle_windows(&mut self, thread: &str) -> usize {
+        let Some(mgr) = self.manager.as_mut() else {
+            return 0;
+        };
+        let windows: Vec<DesktopWindow> = mgr
+            .unseen_windows()
+            .filter(|window| window.thread.as_deref() == Some(thread))
+            .cloned()
+            .collect();
+        if !mgr.close_unseen_windows(thread) {
+            return 0;
+        }
+        let count = windows.len();
+        self.idle_windows.asked(thread, windows);
+        count
+    }
+
+    pub(super) fn windows_closed_while_idle(&self, thread: &str, open: &DesktopContext) -> Vec<DesktopWindow> {
+        self.idle_windows.closed(thread, &open.windows)
+    }
+
+    pub(super) fn set_idle_windows_timeout(&mut self, timeout: Duration) {
+        self.idle_windows.set_timeout(timeout);
     }
 
     pub(super) fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {

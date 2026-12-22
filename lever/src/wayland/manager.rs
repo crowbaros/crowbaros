@@ -289,7 +289,7 @@ pub(crate) struct AllowanceCheck {
 }
 
 struct ManagerConn {
-    can_check: bool,
+    manager_version: u32,
     serial: u32,
     checks: HashMap<u32, (Instant, Option<bool>)>,
     raw: RawWayland,
@@ -470,11 +470,11 @@ impl FulcrumWaylandManager {
                 break;
             }
         }
-        let can_check = raw
+        let manager_version = raw
             .globals()
             .iter()
             .find(|g| g.interface == crowbar_agent_manager_v1::NAME)
-            .is_some_and(|g| g.version >= 3);
+            .map_or(0, |g| g.version);
         let manager_id = raw
             .bind_global(
                 crowbar_agent_manager_v1::NAME,
@@ -497,7 +497,7 @@ impl FulcrumWaylandManager {
             Err(e) => return Err(format!("Fulcrum Wayland tree bridge bind failed: {e}")),
         };
         let conn = self.conn.insert(ManagerConn {
-            can_check,
+            manager_version,
             serial: 0,
             checks: HashMap::new(),
             raw,
@@ -536,7 +536,7 @@ impl FulcrumWaylandManager {
         pending_alias: Option<String>,
         timeout: Duration,
     ) -> Option<AllowanceCheck> {
-        let conn = self.conn.as_mut().filter(|conn| conn.can_check)?;
+        let conn = self.conn.as_mut().filter(|conn| conn.manager_version >= 3)?;
         let now = Instant::now();
         conn.checks.retain(|_, (deadline, _)| *deadline > now);
         if conn.checks.len() >= 64 {
@@ -730,6 +730,31 @@ impl FulcrumWaylandManager {
             .as_ref()
             .filter(|c| c.context.received_done)
             .map(|c| c.context.locked)
+    }
+
+    /// The windows in an Agent's workspace that the person is not looking at.
+    pub(crate) fn unseen_windows(&self) -> impl Iterator<Item = &DesktopWindow> {
+        self.conn
+            .iter()
+            .filter(|conn| conn.context.received_done && conn.manager_version >= 4)
+            .flat_map(|conn| conn.context.windows.values())
+            .filter(|window| window.in_agent_workspace() && window.display.is_none())
+    }
+
+    /// Asks Fulcrum to ask a thread's unseen windows to close.
+    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str) -> bool {
+        self.drop_if_peer_closed();
+        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
+            return false;
+        };
+        let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+            thread_id: thread_id.to_string(),
+        };
+        if conn.raw.send_now(conn.manager_id, request).is_err() {
+            self.drop_connection();
+            return false;
+        }
+        true
     }
 
     fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {

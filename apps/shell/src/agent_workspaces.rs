@@ -125,10 +125,11 @@ pub(crate) struct MenuEntry {
 }
 
 impl MenuEntry {
-    fn commands(&self) -> [WindowCommand; 2] {
+    fn commands(&self) -> [WindowCommand; 3] {
         [
             WindowCommand::Visibility(self.visibility_action()),
             WindowCommand::Move(self.action),
+            WindowCommand::Close,
         ]
     }
 
@@ -245,7 +246,7 @@ impl Render for ChipTip {
 pub(crate) struct WindowMenu {
     model: Entity<Model>,
     focus: FocusHandle,
-    controls: crowbar_ui::FocusPool<(String, WindowCommand)>,
+    controls: crowbar_ui::FocusPool<Control>,
     scroll: ScrollHandle,
     thread: String,
     /// Where the chip's left edge is, from the bar's left.
@@ -264,6 +265,14 @@ impl Popover for WindowMenu {
 enum WindowCommand {
     Visibility(VisibilityAction),
     Move(WindowAction),
+    Close,
+}
+
+/// A button of the menu.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    Window(String, WindowCommand),
+    CloseAll,
 }
 
 impl WindowCommand {
@@ -271,48 +280,59 @@ impl WindowCommand {
         match self {
             Self::Visibility(action) => action.label(),
             Self::Move(action) => action.label(),
+            Self::Close => "Close",
         }
     }
 }
 
 impl WindowMenu {
-    fn activate(&mut self, id: &str, command: WindowCommand, w: &mut Window, cx: &mut Context<Self>) {
+    fn activate(&mut self, control: &Control, w: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        let Some(entry) = menu_entries(&m.snapshot, &self.thread)
-            .into_iter()
-            .find(|entry| entry.window == id)
-        else {
-            return;
-        };
-        let requests = match command {
-            WindowCommand::Visibility(action) if entry.visibility_action() == action => visibility_requests_for(&entry),
-            WindowCommand::Move(action) if entry.action == action => requests_for(&entry, &m.snapshot),
-            _ => return,
-        };
-        log::info!("SHELL agent window {command:?} window={id}");
-        m.compositor.agent_workspace_requests(requests);
+        let entries = menu_entries(&m.snapshot, &self.thread);
+        log::info!("SHELL agent window {control:?}");
+        match control {
+            Control::CloseAll => m
+                .compositor
+                .close_windows(entries.into_iter().map(|entry| entry.window).collect()),
+            Control::Window(id, command) => {
+                let Some(entry) = entries.iter().find(|entry| entry.window == *id) else {
+                    return;
+                };
+                match command {
+                    WindowCommand::Close => m.compositor.close_windows(vec![id.clone()]),
+                    WindowCommand::Visibility(action) if entry.visibility_action() == *action => {
+                        m.compositor.agent_workspace_requests(visibility_requests_for(entry));
+                    }
+                    WindowCommand::Move(action) if entry.action == *action => {
+                        m.compositor.agent_workspace_requests(requests_for(entry, &m.snapshot));
+                    }
+                    _ => return,
+                }
+            }
+        }
         self.close(w, cx);
     }
 
     fn button(
         &mut self,
-        entry: &MenuEntry,
-        command: WindowCommand,
+        control: Control,
+        label: &'static str,
+        of: &str,
+        narrow: bool,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let id = entry.window.clone();
-        let keyboard = id.clone();
-        let focus = self.controls.handle((id.clone(), command), cx);
+        let keyboard = control.clone();
+        let focus = self.controls.handle(control.clone(), cx);
         let focused = focus.is_focused(w);
         div()
-            .id(format!("thread-window-{command:?}-{id}"))
+            .id(format!("thread-window-{control:?}"))
             .track_focus(&focus)
             .role(Role::Button)
-            .aria_label(format!("{} {}", command.label(), entry.label))
+            .aria_label(format!("{label} {of}"))
             .flex_none()
-            .px(px(7.))
+            .px(px(if narrow { 4. } else { 7. }))
             .py(px(3.))
             .whitespace_nowrap()
             .rounded(px(5.))
@@ -326,17 +346,17 @@ impl WindowMenu {
             .when(focused, |d| {
                 d.border_dashed().border_color(rgb(crowbar_ui::compact::signal(p.ui)))
             })
-            .child(command.label())
+            .child(label)
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                 if !event.is_keyboard() && event.click_count() == 1 {
-                    this.activate(&id, command, w, cx);
+                    this.activate(&control, w, cx);
                 }
             }))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                 if crowbar_ui::is_activate_key(event) {
                     cx.stop_propagation();
-                    this.activate(&keyboard, command, w, cx);
+                    this.activate(&keyboard, w, cx);
                 }
             }))
     }
@@ -345,7 +365,7 @@ impl WindowMenu {
 impl Render for WindowMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
-        let width = (size.width - px(12.)).clamp(px(1.), px(368.));
+        let width = (size.width - px(12.)).clamp(px(1.), px(420.));
         let left = px(self.left - 8.).clamp(px(6.), (size.width - width - px(6.)).max(px(6.)));
         let narrow = width < px(280.);
         let m = self.model.read(cx);
@@ -355,23 +375,40 @@ impl Render for WindowMenu {
             .into_iter()
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
-        self.controls.retain(|(id, command)| {
-            entries
+        let several = entries.len() > 1;
+        self.controls.retain(|control| match control {
+            Control::Window(id, command) => entries
                 .iter()
-                .any(|e| e.window == *id && e.commands().contains(command))
+                .any(|e| e.window == *id && e.commands().contains(command)),
+            Control::CloseAll => several,
         });
         let focused = entries.iter().position(|entry| {
             entry.commands().into_iter().any(|command| {
                 self.controls
-                    .get(&(entry.window.clone(), command))
+                    .get(&Control::Window(entry.window.clone(), command))
                     .is_some_and(|h| h.is_focused(w))
             })
         });
         if let Some(index) = focused {
             self.scroll.scroll_to_item(index);
-        } else if !self.focus.is_focused(w) {
+        } else if !self.focus.is_focused(w)
+            && !self
+                .controls
+                .get(&Control::CloseAll)
+                .is_some_and(|close_all| close_all.is_focused(w))
+        {
             w.focus(&self.focus, cx);
         }
+        let close_all = several.then(|| {
+            self.button(
+                Control::CloseAll,
+                "Close all",
+                &format!("windows of {title}"),
+                narrow,
+                w,
+                cx,
+            )
+        });
         let panel = div()
             .id("agent-window-menu")
             .role(Role::Group)
@@ -393,13 +430,22 @@ impl Render for WindowMenu {
             .child(
                 div()
                     .flex_none()
-                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(if narrow { 3. } else { 6. }))
                     .pb(px(3.))
-                    .text_size(p.interface.px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .truncate()
-                    .child(title),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(p.interface.px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(p.muted))
+                            .truncate()
+                            .child(title),
+                    )
+                    .children(close_all),
             );
         let mut list = div()
             .id("thread-window-list")
@@ -419,7 +465,10 @@ impl Render for WindowMenu {
         }
         for entry in entries {
             let subtitle = entry_subtitle(&entry);
-            let buttons = entry.commands().map(|command| self.button(&entry, command, w, cx));
+            let buttons = entry.commands().map(|command| {
+                let control = Control::Window(entry.window.clone(), command);
+                self.button(control, command.label(), &entry.label, narrow, w, cx)
+            });
             list = list.child(
                 div()
                     .flex()
@@ -452,7 +501,15 @@ impl Render for WindowMenu {
                                 )
                             }),
                     )
-                    .child(div().flex_none().flex().items_center().gap(px(4.)).children(buttons)),
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(if narrow { 3. } else { 4. }))
+                            .children(buttons),
+                    ),
             );
         }
         div()

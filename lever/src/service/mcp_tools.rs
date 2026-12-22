@@ -636,10 +636,11 @@ impl Service {
                 let Some(snapshot) = self.fetch_fulcrum_snapshot() else {
                     return mcp_error("Desktop context is not available right now.");
                 };
+                let closed = self.windows_closed_while_idle(&thread_id, &snapshot);
                 RequestOutcome {
                     reply: Some(mcp_result(
                         true,
-                        fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id)),
+                        fulcrum::format_desktop_context_json(&snapshot, Some(&thread_id), &closed),
                         None,
                     )),
                     subscribe: None,

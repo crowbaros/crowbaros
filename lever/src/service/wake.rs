@@ -117,6 +117,7 @@ impl Service {
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
             self.next_secret_request(),
+            self.next_idle_windows_wait(),
         ]
         .into_iter()
         .flatten()
@@ -463,6 +464,7 @@ impl Service {
         self.collect_abandoned_fork_archives(log);
         self.drain_pending_orphan_archives();
         self.refresh_idle_timers();
+        self.close_idle_windows(log);
         for tid in self.threads_overdue_to_stop_a_subagent() {
             effects.extend(self.kill_harness_slot(
                 &HarnessKey::Thread(tid),
