@@ -70,13 +70,14 @@ fn curl_command(program: &str, request: Request<'_>) -> Command {
 }
 
 /// The body `request` gets from `program`, which is `curl` or a test's
-/// stand-in for it. `check` is asked every 50 ms at least, and an error from
-/// it ends the read and the program.
+/// stand-in for it. `check` is asked before the program starts and then every
+/// 50 ms at least, and an error from it ends the read and the program.
 pub(crate) fn read_https<E>(
     program: &str,
     request: Request<'_>,
-    check: impl FnMut() -> Result<(), E>,
+    mut check: impl FnMut() -> Result<(), E>,
 ) -> Result<Vec<u8>, Failure<E>> {
+    check().map_err(Failure::Stopped)?;
     let mut child = curl_command(program, request)
         .spawn()
         .map_err(|_| Failure::Unavailable)?;

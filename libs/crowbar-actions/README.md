@@ -577,7 +577,9 @@ return `enabled`, which starts as true. The setting is
 each change.
 
 `zone_suggestions::look_up` asks `https://ipapi.co/timezone/` for the time zone
-of the network the machine is on and returns it only if the system has it.
+of the network the machine is on and returns it only if the system has it. It
+reads the setting itself, before it starts and while it runs, and makes no
+request while that is off or cannot be read.
 [Base's service](../../base/README.md#time-zone-suggestions) is its one
 caller. No action or tool makes the lookup.
 

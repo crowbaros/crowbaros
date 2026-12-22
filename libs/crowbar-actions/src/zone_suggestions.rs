@@ -112,22 +112,35 @@ pub fn set(paths: &ZoneSuggestionsPaths, args: &ZoneSuggestionsSetArgs) -> Resul
 
 /// Asks [`LOOKUP_URL`] for the time zone of the network this machine is on,
 /// and gives it only if the system has it. The request carries no name or
-/// mark of the person, the machine or CrowbarOS. It ends within 50 ms of
-/// `cancelled` saying so.
-pub fn look_up(paths: &TimeZonePaths, cancelled: impl Fn() -> bool) -> Result<String, ActionError> {
-    look_up_with(curl::PROGRAM_PATH, paths, cancelled)
+/// mark of the person, the machine or CrowbarOS. None is made while the
+/// setting in `settings` is off or cannot be read. One under way ends within
+/// 50 ms of the setting going off or `cancelled` saying so.
+pub fn look_up(
+    settings: &ZoneSuggestionsPaths,
+    zones: &TimeZonePaths,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, ActionError> {
+    look_up_with(curl::PROGRAM_PATH, settings, zones, cancelled)
 }
 
-fn look_up_with(program: &str, paths: &TimeZonePaths, cancelled: impl Fn() -> bool) -> Result<String, ActionError> {
+fn look_up_with(
+    program: &str,
+    settings: &ZoneSuggestionsPaths,
+    zones: &TimeZonePaths,
+    cancelled: impl Fn() -> bool,
+) -> Result<String, ActionError> {
     let failed = |why: &str| ActionError::unavailable(format!("The network's time zone was not found: {why}"));
-    let check = || if cancelled() { Err(()) } else { Ok(()) };
+    let check = || {
+        let on = get(settings).is_ok_and(|setting| setting.enabled);
+        if on && !cancelled() { Ok(()) } else { Err(()) }
+    };
     let body = curl::read_https(program, lookup_request(), check).map_err(|failure| match failure {
         Failure::Stopped(()) => failed("the lookup was stopped."),
         Failure::TooLong => failed("the answer is too long to be a time zone."),
         Failure::Refused(status) => failed(&format!("the service answered with status {status}.")),
         Failure::Unavailable => failed("the service could not be reached."),
     })?;
-    zone_in(&body, paths).ok_or_else(|| failed("the answer is no time zone this system has."))
+    zone_in(&body, zones).ok_or_else(|| failed("the answer is no time zone this system has."))
 }
 
 fn lookup_request() -> Request<'static> {
@@ -153,8 +166,8 @@ mod tests {
     use super::*;
     use crate::error::ErrorKind;
     use proptest::prelude::*;
-    use std::cell::Cell;
     use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
 
     fn zones(dir: &Path) -> TimeZonePaths {
         const UTC_FILE: &[u8] = b"TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x04\0\0\0\0\0\0UTC\0TZif2\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x04\0\0\0\0\0\0UTC\0\nUTC0\n";
@@ -163,24 +176,60 @@ mod tests {
         TimeZonePaths::at(dir, dir.join("localtime"))
     }
 
+    /// What stands in for `curl`, once it can be started.
     fn stand_in(dir: &Path, script: &str) -> String {
         let path = dir.join("curl");
-        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n[ -z \"$PROBE\" ] || exit 0\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..100 {
+            if std::process::Command::new(&path).env("PROBE", "1").output().is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         path.to_str().unwrap().to_owned()
     }
 
-    fn look_up_saying(script: &str) -> Result<String, ActionError> {
-        let dir = tempfile::tempdir().unwrap();
-        let zones = zones(&dir.path().join("zones"));
-        let program = stand_in(dir.path(), script);
-        for _ in 0..100 {
-            if std::process::Command::new(&program).env("PROBE", "1").output().is_ok() {
-                break;
+    struct Bench {
+        dir: tempfile::TempDir,
+        zones: TimeZonePaths,
+        settings: ZoneSuggestionsPaths,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            Self {
+                zones: zones(&dir.path().join("zones")),
+                settings: ZoneSuggestionsPaths::in_dir(dir.path().join("settings")),
+                dir,
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        look_up_with(&program, &zones, || false)
+
+        fn look_up(&self, script: &str, cancelled: impl Fn() -> bool) -> Result<String, ActionError> {
+            let program = stand_in(self.dir.path(), script);
+            look_up_with(&program, &self.settings, &self.zones, cancelled)
+        }
+
+        fn turn(&self, enabled: bool) {
+            set(&self.settings, &ZoneSuggestionsSetArgs { enabled }).unwrap();
+        }
+
+        fn pid_file(&self) -> PathBuf {
+            self.dir.path().join("pid")
+        }
+
+        fn sleeper(&self) -> String {
+            format!("echo $$ > '{}'; exec sleep 60", self.pid_file().display())
+        }
+
+        fn pid(&self) -> Option<u32> {
+            std::fs::read_to_string(self.pid_file()).ok()?.trim().parse().ok()
+        }
+    }
+
+    fn look_up_saying(script: &str) -> Result<String, ActionError> {
+        Bench::new().look_up(script, || false)
     }
 
     #[test]
@@ -244,19 +293,51 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_ends_when_it_is_cancelled() {
-        let dir = tempfile::tempdir().unwrap();
-        let zones = zones(&dir.path().join("zones"));
-        let asked = Cell::new(0);
-        let started = std::time::Instant::now();
-        let error = look_up_with("/usr/bin/yes", &zones, || {
-            asked.set(asked.get() + 1);
+    fn a_lookup_cancelled_or_turned_off_first_never_starts_the_program() {
+        let bench = Bench::new();
+        let started = bench.pid_file();
+        let answers = format!("echo $$ > '{}'; printf 'Europe/Paris200'", started.display());
+        let stopped = |result: Result<String, ActionError>, why: &str| {
+            let error = result.unwrap_err();
+            assert!(error.message.contains("stopped"), "{why}: {}", error.message);
+            assert!(!started.exists(), "started though {why}");
+        };
+        let slowly = || {
+            std::thread::sleep(Duration::from_millis(300));
             true
-        })
-        .unwrap_err();
-        assert!(error.message.contains("stopped"), "{}", error.message);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        assert_eq!(asked.get(), 1);
+        };
+        stopped(bench.look_up(&answers, slowly), "cancelled");
+        bench.turn(false);
+        stopped(bench.look_up(&answers, || false), "off");
+        std::fs::write(bench.settings.config_dir().join(ZONE_SUGGESTIONS_FILE_NAME), "{").unwrap();
+        stopped(bench.look_up(&answers, || false), "the setting cannot be read");
+        bench.turn(true);
+        assert_eq!(bench.look_up(&answers, || false).unwrap(), "Europe/Paris");
+        assert!(started.exists());
+    }
+
+    #[test]
+    fn a_lookup_under_way_ends_with_its_program_when_it_is_cancelled_or_turned_off() {
+        for turned_off in [false, true] {
+            let bench = Bench::new();
+            let began = Instant::now();
+            let error = bench
+                .look_up(&bench.sleeper(), || {
+                    let running = bench.pid().is_some();
+                    if running && turned_off {
+                        bench.turn(false);
+                    }
+                    running && !turned_off
+                })
+                .unwrap_err();
+            assert!(error.message.contains("stopped"), "{}", error.message);
+            assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
+            let pid = bench.pid().expect("the program started");
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "the program is still there"
+            );
+        }
     }
 
     proptest! {
