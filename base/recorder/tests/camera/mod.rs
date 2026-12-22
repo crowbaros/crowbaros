@@ -386,7 +386,7 @@ fn a_countdown_that_is_cancelled_or_whose_shell_dies_lets_go_of_the_camera() {
 /// A camera that gives one frame, and is long to close: the kernel frees the
 /// memory of a program that is killed before it closes its files.
 const SLOW_TO_CLOSE: &str = r#"mkfifo "$here/never" 2>/dev/null
-exec awk 'BEGIN {
+exec env LC_ALL=C awk 'BEGIN {
     held = "................"; while (length(held) < 200000000) held = held held
     for (row = 0; row < 720; row++) printf "%s", substr(held, 1, 2880)
     fflush(); getline line < ARGV[1]

@@ -254,7 +254,7 @@ fn trim(entries: &mut BTreeMap<String, ResumeEntry>) {
 
 const SUBTITLE_BYTES: u64 = 8 << 20;
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub(crate) struct SubtitleFile {
     pub(crate) demuxer: &'static str,
     pub(crate) file: std::sync::Arc<fs::File>,

@@ -2681,6 +2681,8 @@ and why the recording ended when you did not stop it.
 - **Open** shows the file in your default video app, which is Viewer until
   you choose another. Viewer starts paused. Press Space to play.
 - **Copy** puts the file on the clipboard, to paste in Files or a web page.
+- **Trim** opens the file in [Viewer](../viewer/README.md#trim-a-video) to cut
+  off its start and end.
 - **Ask** opens Quote for review with the file's path, its length and up to
   four stills. Nothing reaches the Agent before you confirm.
 - **Delete** moves the file to Trash.

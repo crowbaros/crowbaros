@@ -54,6 +54,44 @@ gh project item-edit 1 --owner crowbaros \
 The check is a snapshot. Run it again before starting if another claim may
 have changed the issue.
 
+## Trackers and order
+
+Every open issue is a sub-issue of the tracker for its area, so **Overview**
+shows one row for each area. File a new issue under its tracker, set its
+**Area** and put it where it belongs in the order. Keep the order table in the
+tracker's description in step when you add, move or remove an issue.
+
+## Keeping blockers current
+
+GitHub's **Blocked by** links are the record. The project's **Blocked by**
+column is a text copy of the open ones, and nothing updates it for you. Whoever
+changes a blocker updates the column in the same step.
+
+- After adding or removing a link, update the column for the blocked issue.
+- After an issue closes, including when a merged pull request closes it,
+  update every issue it was blocking.
+
+This updates every open issue that `<number>` blocks. A blocker that has closed
+drops out, and the column is cleared when none are left. It follows existing links,
+so after removing a link, edit the column of the issue that was blocked.
+
+```sh
+number=<number>
+repo=crowbaros/crowbaros
+for issue in $(gh issue view "$number" --repo "$repo" --json blocking \
+  --jq '.blocking.nodes[] | select(.state == "OPEN") | .number'); do
+  left=$(gh issue view "$issue" --repo "$repo" --json blockedBy \
+    --jq '[.blockedBy.nodes[] | select(.state == "OPEN") | "#\(.number)"] | join(", ")')
+  if [ -n "$left" ]; then set -- --value "$left"; else set -- --clear; fi
+  gh project item-edit 1 --owner crowbaros \
+    --url "https://github.com/$repo/issues/$issue" --field "Blocked by" "$@"
+done
+```
+
+An issue with no blockers left stays in `Backlog` until it belongs on the short
+list. Move it to `Ready` when it is unassigned, fully specified and next in its
+tracker's order.
+
 ## Finding work
 
 Use the project views instead of an issue search for workflow questions.

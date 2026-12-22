@@ -29,6 +29,10 @@ impl LauncherClient {
         Ok(found.missing)
     }
 
+    pub(crate) fn trim_recording(&self, name: &str) -> Result<()> {
+        self.done(&Request::TrimRecording { name: name.to_owned() })
+    }
+
     pub(crate) fn trash_recording(&self, name: &str) -> Result<()> {
         self.done(&Request::TrashRecording { name: name.to_owned() })
     }

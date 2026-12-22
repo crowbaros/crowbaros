@@ -749,6 +749,11 @@ ends in `frame` comes from the video. The others show the display.
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
 | Copy on the card, Ctrl+V in Files and Chromium | `card-copied`, `pasted-in-files` | The app keeps the keyboard and gets the file |
 | Delete on the card | `card-deleted` | The card says **Moved to Trash** and has no actions |
+| Trim on the card, the arrows, Tab, Ctrl+S | `trim-opened`, `trim-start`, `trim-end`, `trim-saved`, and `trim` in Dark | The picture is the frame at the handle that moved. The new file has the chosen frames and no other. |
+| Ctrl+Shift+T, a cut, Escape, then **Replace original** | `trim-asks`, `trim-replace`, `trim-replaced` | Leaving asks first. The new file has the name and the original is in the Trash. |
+| Trim a video that hides its opening, as phones write them, then → three times | `trim-hidden`, `trim-hidden-start` | The bars count the frame at the handle. The new file has neither the hidden nor the cut frames. |
+| Save a two minute video, make the window as small as it gets, then Enter | `trim-saving`, `trim-small`, `trim-stopped`, `trim-small-asks` | A percentage and the time left show, and every control is whole. Cancel leaves only the original. |
+| Record with 20 px text | `large-text-card` | All five actions are readable |
 | Ask on the card, Ctrl+Enter, a question, Enter | `ask`, `ask-draft` | Quote shows the file, its length and four stills. The scripted Model gets them only after the last Enter. |
 | Open on the card, then the file in Chromium | `in-viewer`, `in-chromium` | Both play it |
 | Record, lock, kill the shell, unlock | `shell-gone` | A notification says where the file is, and no card does |
