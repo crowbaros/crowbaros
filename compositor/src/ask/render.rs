@@ -27,6 +27,7 @@ impl State {
             let covered = self.mapped_layers().any(|other| {
                 let other_index = self.layers.iter().position(|l| l.surface == other.surface);
                 other.surface != agent
+                    && other.namespace != crate::model::layer::RECORDING_FLOATING_MARK_NAMESPACE
                     && other.output == layer.output
                     && (other.layer() > layer.layer()
                         || (other.layer() == layer.layer() && other_index.is_some_and(|i| i > index)))
@@ -44,10 +45,10 @@ impl State {
             let covered_by_window = self.window_stack()[index + 1..]
                 .iter()
                 .any(|w| self.window_is_shown(w.surface) && self.window_rect(w).overlaps(&rect));
-            // Defer for OVERLAY layers (e.g. launcher), but ignore TOP bar/dock and the mark overlay.
+            // Defer for OVERLAY layers (e.g. launcher), but ignore TOP bar/dock and the floating marks.
             let covered_by_layer = self.mapped_layers().any(|layer| {
                 layer.output == output
-                    && layer.namespace != crate::agent::MARK_NAMESPACE
+                    && !crate::model::layer::floats_over_fullscreen(&layer.namespace)
                     && layer.namespace != crate::model::layer::CAPTURE_PINS_NAMESPACE
                     && layer.layer()
                         == fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1::layer::OVERLAY

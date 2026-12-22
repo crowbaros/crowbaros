@@ -30,6 +30,7 @@ use crowbar_markup::Document;
 use editor::Editor;
 pub(crate) use notice::close_notice;
 use notice::notice;
+pub(crate) use notice::status;
 pub(crate) use pins::lock_pins;
 
 const NO_RECENT: &str = "No recent screenshot";
@@ -52,19 +53,15 @@ struct Frame {
 
 impl Frame {
     fn capture(target: Target) -> Result<Self> {
-        let captured =
-            crowbar_actions::screencopy::capture_output(&target.output).context("Could not capture the display")?;
-        Self::from_bgra(target, captured.width, captured.height, captured.bgra)
+        let frozen = FrozenOutput::capture(&target)?;
+        Ok(Self::frozen(target, frozen))
     }
 
-    fn from_bgra(target: Target, width: u32, height: u32, bgra: Vec<u8>) -> Result<Self> {
-        let preview = crowbar_ui::render_image_from_bgra(width, height, bgra).context("Empty screenshot")?;
-        let frozen = FrozenOutput::from_bgra(preview.clone(), (f64::from(target.width), f64::from(target.height)))
-            .context("Empty display")?;
-        Ok(Self {
+    fn frozen(target: Target, frozen: FrozenOutput) -> Self {
+        Self {
+            preview: frozen.preview().clone(),
             source: Source::Display(target, Arc::new(frozen)),
-            preview,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -74,7 +71,8 @@ impl Frame {
         for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-        Self::from_bgra(target, width, height, bgra)
+        let frozen = FrozenOutput::from_target(&target, width, height, bgra)?;
+        Ok(Self::frozen(target, frozen))
     }
 
     fn edit(previous: Box<Saved>) -> Result<Self> {

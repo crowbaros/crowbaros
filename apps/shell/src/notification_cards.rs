@@ -11,7 +11,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::notifications::{Card, Hide, Place};
 use crate::{
     model::Model,
-    ui::{layer, layer_display_size, with_margin},
+    ui::{NOTIFICATIONS_LAYER, layer, layer_display_size, with_margin},
 };
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
@@ -409,7 +409,7 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
     match cx.open_window(
         with_margin(
             layer(
-                "notifications",
+                NOTIFICATIONS_LAYER,
                 Layer::Overlay,
                 Anchor::TOP | Anchor::RIGHT,
                 place.width,

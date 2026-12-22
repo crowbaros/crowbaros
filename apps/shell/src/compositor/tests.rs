@@ -977,6 +977,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         | (Some(Event::ResetAppearance), Some(Event::ResetAppearance))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::EditLastScreenshot), Some(Event::EditLastScreenshot))
+        | (Some(Event::RecordScreen), Some(Event::RecordScreen))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
         | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
@@ -1127,6 +1128,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             }),
         ),
         ("edit_last_screenshot.event.json", Event::EditLastScreenshot),
+        ("record_screen.event.json", Event::RecordScreen),
         ("screenshot.event.json", Event::Screenshot),
         (
             "share_take.event.json",
@@ -1224,7 +1226,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert!(!closed);
     assert_eq!(
         shot.unwrap(),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]] }"#
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]], window_ids: ["0x1"] }"#
     );
     covered.insert("prepare_screenshot.reply.json".to_string());
 
@@ -1898,4 +1900,31 @@ fn appearance_shortcuts_require_a_known_compositor_event() {
         assert!(shell_event(&serde_json::json!({"event":[name]})).is_none());
     }
     assert!(shell_event(&serde_json::json!({"event":"appearance"})).is_none());
+}
+
+#[test]
+fn a_window_has_an_id_only_when_fulcrum_named_every_one() {
+    let target = |ids: serde_json::Value| {
+        let mut reply: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixture_dir().join("prepare_screenshot.reply.json")).unwrap(),
+        )
+        .unwrap();
+        reply["windows"] = serde_json::json!([[0, 0, 10, 10], [20, 0, 10, 10]]);
+        match ids {
+            serde_json::Value::Null => reply.as_object_mut().unwrap().remove("window_ids"),
+            ids => reply.as_object_mut().unwrap().insert("window_ids".into(), ids),
+        };
+        serde_json::from_value::<Target>(reply).unwrap()
+    };
+    let both = target(serde_json::json!(["0x1", "0x2"]));
+    assert_eq!([0, 1, 2].map(|at| both.window_id(at)), [Some("0x1"), Some("0x2"), None]);
+    for unnamed in [
+        serde_json::Value::Null,
+        serde_json::json!(["0x1"]),
+        serde_json::json!([]),
+    ] {
+        let target = target(unnamed);
+        assert_eq!(target.windows.len(), 2);
+        assert_eq!([0, 1].map(|at| target.window_id(at)), [None, None]);
+    }
 }

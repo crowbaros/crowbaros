@@ -4,12 +4,47 @@ use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1;
 
 use crate::{
     geometry::Rect,
-    model::ids::{ClientId, SurfaceId},
+    model::{
+        agent::{ASK_NAMESPACE, ASK_NAMESPACE_PREFIX, MARK_NAMESPACE},
+        ids::{ClientId, SurfaceId},
+        lock::LOCK_NAMESPACE,
+    },
 };
 
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
+pub(crate) const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
 pub(crate) const CAPTURE_PINS_NAMESPACE: &str = "crowbaros-capture-pins";
 pub(crate) const LAUNCHER_NAMESPACE: &str = "crowbaros-launcher";
+pub(crate) const NOTIFICATIONS_NAMESPACE: &str = "crowbaros-notifications";
+pub(crate) const RECORDING_COUNTDOWN_NAMESPACE: &str = "crowbaros-recording-countdown";
+pub(crate) const RECORDING_FLOATING_MARK_NAMESPACE: &str = "crowbaros-recording-floating-mark";
+pub(crate) const RECORDING_MARK_NAMESPACE: &str = "crowbaros-recording-mark";
+
+/// Whether a recording leaves out the layer of this name, and its popups:
+/// the marks and countdown of the recording itself, notification cards, the
+/// lock screen, any ask, and the screenshot picker, its editor, and its result
+/// card, whose picture of the display holds whatever the others show. A pinned
+/// picture stays: the person put it on the desktop.
+pub(crate) fn kept_out_of_recordings(namespace: &str) -> bool {
+    [
+        RECORDING_MARK_NAMESPACE,
+        RECORDING_FLOATING_MARK_NAMESPACE,
+        RECORDING_COUNTDOWN_NAMESPACE,
+        NOTIFICATIONS_NAMESPACE,
+        CAPTURE_NAMESPACE,
+        CAPTURE_NOTICE_NAMESPACE,
+        LOCK_NAMESPACE,
+        ASK_NAMESPACE,
+    ]
+    .contains(&namespace)
+        || namespace.starts_with(ASK_NAMESPACE_PREFIX)
+}
+
+/// Whether the layer of this name is a mark that floats over a fullscreen
+/// window, and shows and takes the pointer only while its display shows one.
+pub(crate) fn floats_over_fullscreen(namespace: &str) -> bool {
+    [MARK_NAMESPACE, RECORDING_FLOATING_MARK_NAMESPACE].contains(&namespace)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ScreenshotOutput {

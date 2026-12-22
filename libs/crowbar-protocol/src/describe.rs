@@ -68,6 +68,10 @@ pub struct CatalogDescription {
     pub schema_version: u32,
     /// Every action the `crowbar` command offers, in display order.
     pub actions: Vec<ActionDescriptor>,
+    /// The actions a thread is always refused, each by its two words. Lever
+    /// makes no tool of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub person_only: Vec<String>,
 }
 
 #[cfg(test)]
@@ -102,6 +106,7 @@ mod tests {
                     input_schema: json!({ "type": "object" }),
                     output_schema: Value::Null,
                 }],
+                person_only: Vec::new(),
             }
         );
     }

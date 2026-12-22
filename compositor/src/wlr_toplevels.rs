@@ -91,7 +91,7 @@ impl State {
                 handles: HashMap::new(),
             },
         );
-        let meta = self.collect_visible_window_meta();
+        let meta = self.collect_window_meta();
         self.reconcile_wlr_toplevel_manager(manager, &meta);
     }
 

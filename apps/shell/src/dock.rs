@@ -8,7 +8,7 @@
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
 use crate::{
-    catalog::AppEntry,
+    catalog::{AGENT_CHROME, AppEntry, unlisted_name},
     compositor::{AGENT_WORKSPACE, Client, Snapshot, update_minimized_order},
     launcher_client::LauncherClient,
 };
@@ -277,7 +277,8 @@ pub(crate) fn minimized_shelf_entries(
         .into_iter()
         .map(|client| {
             let matched_app = app_for(pins, apps, client);
-            let icon = if client.thread.is_some() || client.class == crate::agent::WINDOW_APP_ID {
+            let agents = [crate::agent::WINDOW_APP_ID, AGENT_CHROME].contains(&client.class.as_str());
+            let icon = if client.thread.is_some() || agents {
                 ShelfIcon::AgentMark
             } else if let Some(app) = matched_app {
                 ShelfIcon::App(app.id.clone())
@@ -291,7 +292,7 @@ pub(crate) fn minimized_shelf_entries(
                 } else if let Some(app) = matched_app {
                     app.name.clone()
                 } else if !client.class.trim().is_empty() {
-                    client.class.trim().to_string()
+                    unlisted_name(&client.class).to_string()
                 } else {
                     "Window".to_string()
                 }
@@ -460,6 +461,39 @@ mod tests {
         assert!(!dock.reconcile(&apps, &clients));
         dock.reconcile(&apps, &[window("0x1", "player", 1)]);
         assert_eq!(dock.slots, ids(&["foot.desktop", "files.desktop", "player.desktop"]));
+    }
+
+    #[test]
+    fn the_agents_google_chrome_is_never_taken_for_the_persons() {
+        let apps = vec![app("google-chrome.desktop", "")];
+        let pins = ids(&["google-chrome.desktop"]);
+        let mut signing_in = window("0x1", AGENT_CHROME, 1);
+        let mut threads = window("0x2", AGENT_CHROME, 1);
+        threads.thread = Some("t-1".into());
+        let mut snapshot = Snapshot {
+            workspace: 1,
+            clients: vec![signing_in.clone(), threads.clone()],
+            active: signing_in.clone(),
+            ..Default::default()
+        };
+        assert_eq!(window_to_focus(&pins, &apps, "google-chrome.desktop", &snapshot), None);
+        assert!(running_apps(&pins, &apps, &snapshot.clients).is_empty());
+        snapshot.clients.push(window("0x3", "google-chrome", 1));
+        assert_eq!(
+            window_to_focus(&pins, &apps, "google-chrome.desktop", &snapshot).as_deref(),
+            Some("0x3")
+        );
+
+        signing_in.minimized = true;
+        snapshot.clients = vec![signing_in];
+        let shelf = minimized_shelf_entries(&pins, &apps, &[], &snapshot);
+        assert_eq!(shelf[0].title, "Google Chrome for the Agent");
+        assert_eq!(shelf[0].icon, ShelfIcon::AgentMark);
+        assert_eq!(
+            crate::catalog::icon_entry(&apps, AGENT_CHROME).unwrap().id,
+            "google-chrome.desktop"
+        );
+        assert!(crate::catalog::icon_entry(&apps, "unknown").is_none());
     }
 
     #[test]

@@ -63,6 +63,7 @@ printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$R/etc/
 # Named crowbaros-nvidia.conf to avoid shadowing the package's nouveau-blacklisting nvidia.conf; preserves VRAM across suspend.
 for s in dbus iwd bluetoothd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
 chroot "$R" groupadd -r netdev
+chroot "$R" groupadd -r crowbar-recorder
 chroot "$R" getent group bluetooth >/dev/null || chroot "$R" groupadd -r bluetooth
 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" system
 

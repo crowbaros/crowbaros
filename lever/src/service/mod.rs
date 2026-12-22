@@ -16,6 +16,7 @@ mod events;
 mod fulcrum_link;
 mod harness_gone;
 mod harness_io;
+mod idle_windows;
 mod instance_resolve;
 mod instances;
 mod journal;
@@ -595,6 +596,7 @@ use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
 use crate::store::Store;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use std::collections::BTreeSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -870,6 +872,14 @@ impl Service {
         self.root_asks.has_work_for_thread(thread_id)
     }
 
+    /// Whether an act as root of the thread's is kept, or whether one is
+    /// cannot be read.
+    fn may_have_root_ask(&self, thread: &str) -> bool {
+        self.store
+            .root_asks()
+            .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
+    }
+
     fn waiting_on_person(&self, thread: &str) -> bool {
         self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
     }
@@ -1019,6 +1029,42 @@ impl Service {
                     .is_some_and(crate::harness::Harness::has_background_archive);
             self.harnesses.note_active(&key, active);
         }
+    }
+
+    fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
+        self.fulcrum.threads_with_unseen_windows()
+    }
+
+    /// The threads whose windows are due to be asked to close, given which
+    /// threads keep theirs.
+    fn idle_windows_due(&mut self, busy: &BTreeSet<String>) -> Vec<String> {
+        let in_turn = self.turns.agents_turns();
+        self.fulcrum.idle_windows_due(busy, &in_turn)
+    }
+
+    fn ask_idle_windows_to_close(&mut self, thread: &str, log: &mut Log) {
+        let count = self.fulcrum.close_idle_windows(thread);
+        if count > 0 {
+            let _ = log.write(
+                Event::Harness,
+                &format!("asked {count} unseen window(s) of idle {thread} to close"),
+            );
+        }
+    }
+
+    pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
+        self.fulcrum.next_idle_windows_wait()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_idle_windows_timeout_for_test(&mut self, timeout: Duration) {
+        self.fulcrum.set_idle_windows_timeout(timeout);
+    }
+
+    /// The windows that closed while the thread was idle because Lever had
+    /// them asked, as `desktop_context` tells the thread's next turn.
+    pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[fulcrum::DesktopWindow] {
+        self.fulcrum.windows_closed_while_idle(thread)
     }
 
     /// The harness processes Lever has running, a title's run among them:

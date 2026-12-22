@@ -22,7 +22,7 @@ use std::{
 
 use crate::{
     agent, catalog, compositor, dock, drawer_place, events, icons::Icons, launcher_client, notifications, quick_status,
-    quick_timer, theme, ui::ClockDisplay, unlock,
+    quick_timer, recorder, theme, ui::ClockDisplay, unlock,
 };
 
 /// A window of the shell's of which at most one is open: opening one closes
@@ -190,6 +190,7 @@ pub(crate) struct Model {
     pub(crate) screenshots: crate::capture::Session,
     pub(crate) screenshot_editor: Option<AnyWindowHandle>,
     pub(crate) screenshot_notice: Option<AnyWindowHandle>,
+    pub(crate) recording: recorder::Recording,
     pub(crate) quote_landing: Option<AnyWindowHandle>,
     pub(crate) pending_screenshot: Option<Task<()>>,
     pub(crate) active_popover: Option<ActivePopover>,
@@ -291,6 +292,7 @@ impl Model {
             screenshots: Default::default(),
             screenshot_editor: None,
             screenshot_notice: None,
+            recording: recorder::Recording::new(recorder::Client::disconnected()),
             quote_landing: None,
             pending_screenshot: None,
             active_popover: None,

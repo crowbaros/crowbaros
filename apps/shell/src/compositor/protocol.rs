@@ -139,6 +139,18 @@ pub(crate) struct Target {
     pub(crate) scale_120: u32,
     pub(crate) pointer: Option<(f64, f64)>,
     pub(crate) windows: Vec<[i32; 4]>,
+    /// The ID of each of `windows`, in the same order.
+    #[serde(default)]
+    pub(crate) window_ids: Vec<String>,
+}
+
+impl Target {
+    /// The ID of the window at `index` of `windows`, if Fulcrum named each one.
+    pub(crate) fn window_id(&self, index: usize) -> Option<&str> {
+        (self.window_ids.len() == self.windows.len())
+            .then(|| self.window_ids.get(index))?
+            .map(String::as_str)
+    }
 }
 
 /// One JSON frame received from Fulcrum on the control channel.
@@ -211,6 +223,7 @@ impl IncomingEvent {
 enum WireEvent {
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
     ClipboardChanged,
     Clipboard,
     Characters,
@@ -253,6 +266,7 @@ impl WireEvent {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
             Self::EditLastScreenshot => Some(Event::EditLastScreenshot),
+            Self::RecordScreen => Some(Event::RecordScreen),
             Self::ClipboardChanged => Some(Event::ClipboardChanged),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
@@ -577,6 +591,7 @@ pub(crate) enum Event {
     ResetAppearance,
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
     Picker(Kind),
     ClipboardChanged,
     Summon(Summon),

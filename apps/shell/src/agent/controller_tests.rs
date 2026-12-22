@@ -7420,6 +7420,11 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         ..Default::default()
     };
     assert_eq!(chrome_source.card_label(), "Chrome · Guide");
+    let agents_chrome = QuoteSource {
+        app_id: Some(crate::catalog::AGENT_CHROME.into()),
+        ..chrome_source
+    };
+    assert_eq!(agents_chrome.card_label(), "Google Chrome for the Agent · Guide");
 
     let dir_source = QuoteSource {
         app_id: Some("com.crowbaros.Files".into()),

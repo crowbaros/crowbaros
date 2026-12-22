@@ -47,6 +47,26 @@ impl From<actions_apps::DesktopEntry> for AppEntry {
     }
 }
 
+/// The app ID of a Google Chrome window that uses one of the Agent's
+/// profiles, as Base's start program gives it. No launcher entry has it, so
+/// the window is never taken for the person's Google Chrome.
+pub(crate) const AGENT_CHROME: &str = "google-chrome-agent";
+
+/// What the shell calls a window that no launcher entry names.
+pub(crate) fn unlisted_name(class: &str) -> &str {
+    match class.trim() {
+        AGENT_CHROME => "Google Chrome for the Agent",
+        class => class,
+    }
+}
+
+/// The entry whose icon a window draws: its own app's, or Google Chrome's
+/// for the Agent's.
+pub(crate) fn icon_entry<'a>(apps: &'a [AppEntry], class: &str) -> Option<&'a AppEntry> {
+    let class = if class == AGENT_CHROME { "google-chrome" } else { class };
+    apps.iter().find(|app| app.matches_class(class))
+}
+
 pub(crate) fn project_icon(icon: &crowbar_protocol::lever::ProjectIcon) -> Icon {
     use crowbar_protocol::lever::ProjectIcon;
     match icon {

@@ -9,13 +9,8 @@
 //! tells the shell of each one. The shell then shows the surface, puts it
 //! away, or moves the keyboard, by asking (see `control/requests.rs`).
 
-pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE};
+pub use crate::model::agent::{AGENT_APP_ID, AGENT_NAMESPACE, ASK_NAMESPACE, ASK_NAMESPACE_PREFIX, MARK_NAMESPACE};
 use crate::{State, json::quote, log, model::ids::SurfaceId};
-
-/// The namespace (and prefix) of any ask-card layer surface omitted from visual
-/// captures alongside the Agent's surface and mark overlay.
-pub const ASK_NAMESPACE: &str = "crowbaros-ask";
-pub const ASK_NAMESPACE_PREFIX: &str = "crowbaros-ask-";
 
 impl State {
     /// The summon gesture: the shell is told, with the display the pointer
@@ -49,7 +44,7 @@ impl State {
             .or_else(|| self.output_for_new_window())
     }
 
-    /// The output a floating Agent mark overlay goes on, where the shell names
+    /// The output a mark that floats over a fullscreen window goes on, where the shell names
     /// none: the output of the fullscreen window on the workspace that shows
     /// (preferring the active window if fullscreen), or the first output.
     pub(crate) fn output_for_mark_overlay(&self) -> Option<u64> {

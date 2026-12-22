@@ -12,10 +12,12 @@ pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
     geometry::{Rect, TreePlacement, subtract_rect},
+    identity::CaptureOwner,
     image::Image,
     model::{
         cursor::Cursor,
         ids::SurfaceId,
+        layer::{LayerSurface, kept_out_of_recordings},
         modes::Mode,
         scene::{Element, FrameTheme, OutputView, Scene},
         windows::Window,
@@ -49,6 +51,18 @@ pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
+
+/// How much of what an output shows a scene of it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// All of it.
+    Live,
+    /// The desktop, whether or not idle art covers it.
+    Desktop,
+    /// The desktop as a recording holds it: less the asks, and the layers
+    /// `kept_out_of_recordings` names.
+    Recording,
+}
 
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
@@ -115,18 +129,18 @@ impl State {
     /// bar and the dock, and nothing else the shell draws: it and every
     /// window above it go between the top layers and the overlay.
     pub(crate) fn scene(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, true)?;
+        let scene = self.logical_scene(number, View::Live)?;
         Some(self.in_pixels(number, scene))
     }
 
     pub(crate) fn scene_without_idle_art(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, false)?;
+        let scene = self.logical_scene(number, View::Desktop)?;
         Some(self.in_pixels(number, scene))
     }
 
     /// The same, in the output's logical units: what the scene is before it
     /// is scaled to the output's pixels.
-    fn logical_scene(&self, number: u64, include_idle_art: bool) -> Option<Scene> {
+    fn logical_scene(&self, number: u64, view: View) -> Option<Scene> {
         let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
@@ -152,7 +166,7 @@ impl State {
                 elements,
             });
         }
-        if include_idle_art && self.showing_idle_art() {
+        if view == View::Live && self.showing_idle_art() {
             if let Some(surface) = self.idle_view(number) {
                 self.push_tree(surface, (0, 0), &mut elements, 0);
             }
@@ -163,13 +177,12 @@ impl State {
                 elements,
             });
         }
+        let kept_out = |layer: &LayerSurface| view == View::Recording && kept_out_of_recordings(&layer.namespace);
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
-                for layer in self
-                    .layers
-                    .iter()
-                    .filter(|layer| layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer))
-                {
+                for layer in self.layers.iter().filter(|layer| {
+                    layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer) && !kept_out(layer)
+                }) {
                     self.push_placed_tree(
                         layer.surface,
                         self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
@@ -273,6 +286,13 @@ impl State {
         push_agent_pointers(&showing[split..], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
+            if self
+                .layer_of_popup(popup)
+                .and_then(|layer| self.layer_of(layer))
+                .is_some_and(kept_out)
+            {
+                continue;
+            }
             if let Some(corner) = self.xdg_location(popup, 0) {
                 let geometry = self.window_geometry(popup);
                 self.push_tree(
@@ -320,7 +340,9 @@ impl State {
             }
         }
         // Draw trusted asks last above everything except the human cursor, and exclude them from captures.
-        if let Some((scrim_rect, card)) = self.ask_scene_elements(number) {
+        if view != View::Recording
+            && let Some((scrim_rect, card)) = self.ask_scene_elements(number)
+        {
             elements.push(Element::Scrim {
                 rect: scrim_rect,
                 colour: crate::ask::ASK_SCRIM,
@@ -333,7 +355,11 @@ impl State {
             }
         }
         Some(Scene {
-            output: Some(OutputView::Live(number)),
+            output: Some(if view == View::Recording {
+                OutputView::Capture(number)
+            } else {
+                OutputView::Live(number)
+            }),
             size: output_logical,
             background: self.theme_colors.background(),
             elements,
@@ -410,7 +436,7 @@ impl State {
             for kind in kinds {
                 for layer in self.layers.iter().filter(|layer| {
                     layer.output == number
-                        && layer.mapped
+                        && self.layer_is_shown(layer)
                         && layer.layer() == *kind
                         && !self.is_capture_excluded_layer(layer)
                 }) {
@@ -482,16 +508,61 @@ impl State {
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
-    /// Whether the lock holds a capture of a window: every window but a
-    /// thread's own, which only its thread reaches (`thread_can_see_window`).
-    fn capture_held_by_lock(&self, surface: SurfaceId) -> bool {
-        self.locked() && self.window_thread(surface).is_none()
+    /// The pixels of an output a recording of it, or of a region of it in its
+    /// logical coordinates, holds. `None` where the region is wholly outside.
+    pub(crate) fn recorded_area(&self, number: u64, region: Option<Rect>) -> Option<Rect> {
+        let output = self.outputs().iter().find(|output| output.number == number)?;
+        let whole = Rect::new(0, 0, output.size.0, output.size.1);
+        let area = region.map_or(whole, |region| {
+            let (width, height) = output.logical_size();
+            let inside = region.intersection(&Rect::new(0, 0, width, height));
+            scale_rect(inside, output.scale_120).intersection(&whole)
+        });
+        (!area.is_empty()).then_some(area)
     }
 
-    /// Native pixel dimensions of a capturable non-Agent window, bounded to
+    /// What a recording of an output, or of a region of it, holds now: what
+    /// the output shows, less the asks and the layers left out by name.
+    pub(crate) fn recording_scene(&self, number: u64, region: Option<Rect>, paint_cursors: bool) -> Option<Scene> {
+        if self.locked() {
+            return None;
+        }
+        let area = self.recorded_area(number, region)?;
+        let scene = self.logical_scene(number, View::Recording)?;
+        let scene = if paint_cursors {
+            self.with_output_cursor_in_pixels(number, scene)
+        } else {
+            self.in_pixels(number, scene)
+        };
+        Some(scene.cropped(area))
+    }
+
+    /// Whether a capture of a window is refused to its owner. The lock holds
+    /// every window from a thread but its own, which only it reaches
+    /// (`thread_can_see_window`), and every window from the recorder. The
+    /// Agent's popped-out surface is the person's to record, never a thread's.
+    fn window_capture_refused(&self, surface: SurfaceId, owner: CaptureOwner) -> bool {
+        match owner {
+            CaptureOwner::Thread(_) => {
+                (self.locked() && self.window_thread(surface).is_none()) || self.is_agent_window(surface)
+            }
+            CaptureOwner::Recorder => self.locked(),
+        }
+    }
+
+    /// Whether the pointer is over a window or a popup of it, with nothing
+    /// above it there.
+    fn pointer_is_in(&self, window: SurfaceId) -> bool {
+        let (x, y) = self.pointer_at();
+        self.surface_under(x, y)
+            .and_then(|(surface, _)| self.window_of_focus(surface))
+            == Some(window)
+    }
+
+    /// Native pixel dimensions of a window `owner` may capture, bounded to
     /// [`MAX_CAPTURE_EDGE`] so an oversized geometry cannot exhaust memory.
-    pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId) -> Option<(i32, i32)> {
-        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
+    pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId, owner: CaptureOwner) -> Option<(i32, i32)> {
+        if self.window_capture_refused(surface, owner) {
             return None;
         }
         let window = self.window_stack().iter().find(|w| w.surface == surface)?;
@@ -509,11 +580,16 @@ impl State {
         Some((dst_w as i32, dst_h as i32))
     }
 
-    /// Offscreen scene for capturing a single non-Agent window (its surface
-    /// tree and mapped popups) at its native pixel resolution.
-    /// Returns the pixel scene and its `scale_120`.
-    pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId, paint_cursors: bool) -> Option<(Scene, u32)> {
-        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
+    /// Offscreen scene for capturing a single window (its surface tree and
+    /// mapped popups) at its native pixel resolution. The person's pointer is
+    /// in a recording only while it is in the window itself.
+    pub(crate) fn window_capture_scene_native(
+        &self,
+        surface: SurfaceId,
+        owner: CaptureOwner,
+        paint_cursors: bool,
+    ) -> Option<Scene> {
+        if self.window_capture_refused(surface, owner) {
             return None;
         }
         let window = self.window_stack().iter().find(|w| w.surface == surface)?;
@@ -541,7 +617,11 @@ impl State {
                 );
             }
         }
-        if paint_cursors && !self.locked() && self.window_is_shown(surface) {
+        if paint_cursors
+            && !self.locked()
+            && self.window_is_shown(surface)
+            && (owner != CaptureOwner::Recorder || self.pointer_is_in(surface))
+        {
             elements.extend(self.window_cursor_elements(rect));
         }
         let scale_120 = self
@@ -587,13 +667,12 @@ impl State {
             };
             rect.overlaps(&bounds)
         });
-        let scene = Scene {
+        Some(Scene {
             output: None,
             size: (dst_w as i32, dst_h as i32),
             background: self.theme_colors.background(),
             elements,
-        };
-        Some((scene, scale_120))
+        })
     }
 
     /// A scene in an output's logical units, scaled to its pixels. Each
@@ -763,7 +842,7 @@ impl State {
     /// What an output shows, with the pointer's image above it, for a
     /// backend that draws the pointer.
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, true)?;
+        let scene = self.logical_scene(number, View::Live)?;
         Some(self.with_output_cursor_in_pixels(number, scene))
     }
 

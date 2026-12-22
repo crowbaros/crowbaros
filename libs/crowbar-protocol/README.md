@@ -1,7 +1,7 @@
 # crowbar-protocol
 
 The desktop's wire contracts for CrowbarOS Rust components (`base/launcher`,
-`base/notify`, `base/transfer`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
+`base/notify`, `base/recorder`, `base/transfer`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
 and `apps/lever-settings`): what each service and its clients say to one
 another, defined once so both ends share one definition.
 
@@ -185,6 +185,14 @@ links none of what is here (`xtask` checks it,
   `compositor/tests/fixtures/settings-bridge/` and the capabilities exchange
   in `compositor/tests/fixtures/shell-control/`.
 
+- **`recorder`** carries what the shell and `crowbar record` ask of the
+  [recorder](../../base/recorder/README.md): `start` with a display, a region
+  or a window, `stop`, `status` and `subscribe`. Each message is one JSON
+  line of at most 16 KiB. The shell connects at `/run/crowbar-recorder/surface`
+  and the person's account at `/run/user/<uid>/crowbar-recorder/socket`,
+  where a thread is refused. `started` comes once the first frame is in and
+  `saved` once the file has its name. A subscriber gets the current state
+  first and then each change.
 - **`transfer`** carries requests, replies and events for the person's
   [Transfer service](../../base/README.md#nearby-transfers). Both ends check
   the peer UID with `SO_PEERCRED` on `/run/user/<uid>/crowbar-transfer/socket`.

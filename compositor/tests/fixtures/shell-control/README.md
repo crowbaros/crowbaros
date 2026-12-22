@@ -29,6 +29,13 @@ Each window in the snapshot reply and event has a `placement` field.
 omits capture. The launcher service checks the actual window state again
 at capture time.
 
+In the `prepare_screenshot` reply, `window_ids` names the window of each
+rectangle in `windows`, in the same order.
+
+`record_screen` says the person pressed Super+Print on the unlocked desktop.
+The shell decides what it does: open the picker, cancel the countdown, or
+stop the recording.
+
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
 

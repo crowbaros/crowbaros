@@ -136,14 +136,16 @@ pub(crate) enum ObjectKind {
     WlrToplevelManager(crate::model::ids::WlrManagerId),
     /// A `zwlr_foreign_toplevel_handle_v1` the compositor made.
     WlrToplevelHandle(crate::model::ids::WlrHandleId),
-    /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
+    /// `ext_foreign_toplevel_list_v1` bound on a thread's socket or the recorder's.
     ForeignToplevelList(crate::model::ids::ToplevelListId),
-    /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
+    /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket or the recorder's.
     ForeignToplevelHandle(crate::model::ids::ToplevelHandleId),
     /// `ext_output_image_capture_source_manager_v1`.
     OutputCaptureSourceManager,
     /// `ext_foreign_toplevel_image_capture_source_manager_v1`.
     ToplevelCaptureSourceManager,
+    /// `crowbar_recorder_source_manager_v1`, on the recorder's socket.
+    RecorderSourceManager,
     /// `ext_image_capture_source_v1`.
     CaptureSource(crate::model::ids::CaptureSourceId),
     XdgOutputManager,

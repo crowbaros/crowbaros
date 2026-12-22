@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: MIT
+//! Recording the screen: the picker in Record mode, the countdown and the mark. What happens when
+//! is [`recorder::Flow`]'s to say. This module does what it asks and shows where it stands.
+mod choose;
+mod countdown;
+mod mark;
+mod pick;
+
+#[cfg(test)]
+mod tests;
+
+use std::time::Instant;
+
+use crowbar_protocol::{
+    recorder::{Request, State, Target},
+    settings_bridge::OutputInfo,
+};
+use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
+
+use crate::{
+    chrome::recording_width,
+    model::{Model, close_active_popover},
+    recorder::{self, Asked, Effect, Input, Layer, Mark, Place},
+    screenshot,
+};
+#[cfg(feature = "gallery")]
+pub(crate) use {countdown::Countdown, pick::show as show_picker};
+
+/// Opens the picker, cancels the countdown or stops the recording.
+pub(crate) fn toggle(model: &Entity<Model>, cx: &mut App) {
+    tell(model, Input::Toggle, cx);
+}
+
+pub(crate) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
+    tell(model, Input::Lock(locked), cx);
+}
+
+/// Takes what the link to the recorder says.
+pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App) {
+    let input = match event {
+        recorder::Event::State(state) => {
+            if let State::Starting { target } | State::Recording { target, .. } = &state {
+                find(model, target, cx);
+            }
+            Input::Heard(state)
+        }
+        recorder::Event::Lost => Input::Lost,
+        recorder::Event::Answered(request, answer) => {
+            let asked = asked(&request);
+            match answer {
+                Ok(()) if asked == Asked::Start => Input::Started,
+                Ok(()) => return,
+                Err(why) => Input::Refused(asked, why),
+            }
+        }
+    };
+    tell(model, input, cx);
+}
+
+fn asked(request: &Request) -> Asked {
+    match request {
+        Request::Start { .. } => Asked::Start,
+        Request::Stop | Request::Status | Request::Subscribe => Asked::Stop,
+    }
+}
+
+/// Moves the recording on and does what follows.
+pub(crate) fn tell(model: &Entity<Model>, input: Input, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let marked = |model: &Entity<Model>, cx: &App| model.read(cx).recording.flow.mark().map(Mark::can_stop);
+    let before = marked(model, cx);
+    let effects = model.update(cx, |m, _| m.recording.flow.step(input, now));
+    for effect in effects {
+        run(model, effect, cx);
+    }
+    sync(model, cx);
+    if marked(model, cx) != before {
+        crate::launcher::refresh_entries(model, cx);
+    }
+}
+
+fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
+    match effect {
+        Effect::Pick => pick::open(model, cx),
+        Effect::Close => {
+            model.update(cx, |m, _| m.recording.preparing = None);
+            let ours = |popover: crate::model::ActivePopover| {
+                popover.is::<pick::Choice>() || popover.is::<countdown::Countdown>()
+            };
+            if model.read(cx).active_popover.is_some_and(ours) {
+                close_active_popover(model, cx);
+            }
+        }
+        Effect::CountDown => {
+            if let Err(error) = countdown::open(model, cx) {
+                log::error!("Opening the recording countdown: {error}");
+                tell(model, Input::Gone(Layer::Countdown), cx);
+            }
+        }
+        Effect::Send(request) => {
+            let asked = asked(&request);
+            log::info!("SHELL recording asked={asked:?}");
+            if !model.read(cx).recording.client.send(request) {
+                tell(model, Input::Refused(asked, None), cx);
+            }
+        }
+        Effect::Say(message) => screenshot::status(model, message, cx),
+    }
+}
+
+/// Keeps the display a recording is of, which one started outside the shell names alone.
+fn find(model: &Entity<Model>, target: &Target, cx: &mut App) {
+    let m = model.read(cx);
+    let output = match target {
+        Target::Display { output } | Target::Region { output, .. } => Some(output.clone()),
+        Target::Window { id } => m
+            .snapshot
+            .clients
+            .iter()
+            .find(|client| client.address == *id)
+            .map(|client| client.output.clone())
+            .filter(|output| !output.is_empty()),
+    };
+    if let Some(place) = &m.recording.place
+        && output.as_ref().is_none_or(|output| *output == place.output)
+    {
+        return;
+    }
+    let output = output.unwrap_or_default();
+    let displays = cx.displays();
+    let only = match displays.as_slice() {
+        [display] => Some(display.id()),
+        _ => None,
+    };
+    let compositor = m.compositor.clone();
+    let task = (only.is_none() && !output.is_empty()).then(|| {
+        let work = cx.background_executor().spawn(async move { compositor.outputs() });
+        let owner = model.clone();
+        cx.spawn(async move |cx| {
+            let outputs = work.await;
+            cx.update(|cx| {
+                let displays = cx.displays();
+                owner.update(cx, |m, _| {
+                    m.recording.finding = None;
+                    if let (Some(place), Ok(outputs)) = (&mut m.recording.place, outputs) {
+                        place.display = displays
+                            .iter()
+                            .find(|display| {
+                                outputs
+                                    .iter()
+                                    .any(|output| output.name == place.output && is_at(output, display.as_ref()))
+                            })
+                            .map(|display| display.id());
+                    }
+                });
+                sync(&owner, cx);
+            });
+        })
+    });
+    model.update(cx, |m, _| {
+        m.recording.place = Some(Place { output, display: only });
+        m.recording.finding = task;
+    });
+}
+
+/// Whether Fulcrum's `output` is GPUI's `display`. Both give its place on the desktop, and GPUI
+/// divides it by the display's whole scale.
+fn is_at(output: &OutputInfo, display: &dyn PlatformDisplay) -> bool {
+    let bounds = display.bounds();
+    let scale = display
+        .physical_size()
+        .filter(|_| bounds.size.width > px(0.))
+        .map_or(1., |size| size.width.0 as f32 / f32::from(bounds.size.width));
+    let at = bounds.origin.map(|along| f32::from(along) * scale);
+    let away = at - point(output.x as f32, output.y as f32);
+    away.x.abs() < 1. && away.y.abs() < 1.
+}
+
+fn bar_display(cx: &mut App) -> Option<DisplayId> {
+    let bar = cx
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<crate::chrome::Bar>())?;
+    bar.update(cx, |_, w, cx| w.display(cx).map(|display| display.id()))
+        .ok()?
+}
+
+/// Shows the mark as the recording and the windows on its display now want it.
+pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
+    let recording = &model.read(cx).recording;
+    let marked = recording.flow.mark().is_some();
+    if !marked && recording.marks.is_empty() && !recording.by_bar {
+        if !recording.flow.waits_for(Layer::Countdown) && recording.place.is_some() {
+            forget(model, cx);
+        }
+        return;
+    }
+    let display = recording.place.as_ref().and_then(|place| place.display);
+    let by_bar = marked && bar_display(cx).is_some_and(|bar| display.is_none_or(|display| display == bar));
+    model.update(cx, |m, _| m.recording.by_bar = by_bar);
+    if !marked {
+        forget(model, cx);
+    }
+    mark::sync(model, cx);
+    follow_time(model, cx);
+    make_room(model, cx);
+}
+
+/// Draws the bar again when the mark takes another width in it, or none.
+fn make_room(model: &Entity<Model>, cx: &mut App) {
+    let changed = model.update(cx, |m, _| {
+        let text = m.palette().text_size();
+        let room = m
+            .recording
+            .in_bar()
+            .map(|mark| [false, true].map(|small| recording_width(mark, small, text)));
+        std::mem::replace(&mut m.recording.room, room) != room
+    });
+    if changed {
+        cx.refresh_windows();
+    }
+}
+
+fn forget(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, _| {
+        m.recording.place = None;
+        m.recording.area = None;
+        m.recording.finding = None;
+    });
+}
+
+fn follow_time(model: &Entity<Model>, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let recording = &model.read(cx).recording;
+    if recording.flow.next_second(now).is_some() == recording.ticking.is_some() {
+        return;
+    }
+    let ticking = recording.ticking.is_none().then(|| tick(model.clone(), cx));
+    model.update(cx, |m, _| m.recording.ticking = ticking);
+}
+
+fn tick(model: Entity<Model>, cx: &mut App) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Some(wait) = cx.update(|cx| {
+            let now = cx.background_executor().now();
+            model.read(cx).recording.flow.next_second(now)
+        }) {
+            cx.background_executor().timer(wait).await;
+            cx.update(|cx| tick_at(&model, cx.background_executor().now(), cx));
+        }
+    })
+}
+
+fn tick_at(model: &Entity<Model>, now: Instant, cx: &mut App) {
+    if model.update(cx, |m, _| m.recording.flow.tick(now)) {
+        mark::refresh(model, cx);
+        make_room(model, cx);
+    }
+}

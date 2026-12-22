@@ -14,6 +14,7 @@ use fulcrum_wire::protocol::{
     crowbar_agent_v1::{
         crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1,
     },
+    crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
     crowbar_windows_v1::crowbar_windows_v1,
     cursor_shape_v1::wp_cursor_shape_manager_v1,
     ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1,
@@ -183,6 +184,11 @@ impl State {
             &ext_foreign_toplevel_image_capture_source_manager_v1::INFO,
             crate::capture::CAPTURE_SOURCE_MANAGER_VERSION,
             GlobalKind::ToplevelCaptureSourceManager,
+        );
+        self.add_global(
+            &crowbar_recorder_source_manager_v1::INFO,
+            crate::capture::RECORDER_SOURCE_MANAGER_VERSION,
+            GlobalKind::RecorderSourceManager,
         );
         self.add_global(
             &ext_image_copy_capture_manager_v1::INFO,
