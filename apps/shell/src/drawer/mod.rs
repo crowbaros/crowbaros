@@ -509,6 +509,10 @@ impl AgentSurface {
         self.scroll.decision.as_ref()
     }
 
+    fn stop_focus(&self) -> &focus::StopFocus {
+        &self.scroll.stops
+    }
+
     pub(crate) fn new(
         model: Entity<Model>,
         output: String,

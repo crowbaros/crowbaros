@@ -106,7 +106,7 @@ pub(in crate::drawer::thread_list) enum SearchFocus {
 
 impl SearchFocus {
     fn capture(view: &AgentSurface, w: &Window, cx: &App) -> Self {
-        if let Some(target) = view.scroll.stops.focused(w) {
+        if let Some(target) = view.stop_focus().focused(w) {
             return Self::Stop(target);
         }
         if let Some(focus) = view.decision_focus() {
@@ -137,7 +137,7 @@ impl SearchFocus {
         let current = |saved: &agent::PendingAskSnapshot| waiting.filter(|focus| focus.shown.same_request(saved));
         let (ask, target) = match self {
             Self::Control(handle) => return Some(handle.clone()),
-            Self::Stop(target) => return view.scroll.stops.resolve(target),
+            Self::Stop(target) => return view.stop_focus().resolve(target),
             Self::Private(ask, index) => {
                 return Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx));
             }

@@ -1668,8 +1668,7 @@ impl AgentSurface {
             enabled,
         } = spec;
         let focus = enabled.then(|| {
-            self.scroll
-                .stops
+            self.stop_focus()
                 .button(self.model.read(cx).agent.state(), &el_id, &control_id, cx)
         });
         div()
@@ -2172,7 +2171,7 @@ impl AgentSurface {
             }
             _ => ("stop".into(), "stop-agent-turn".into(), false),
         };
-        let focus = self.scroll.stops.button(state, &element, &id, cx);
+        let focus = self.stop_focus().button(state, &element, &id, cx);
         div()
             .id(SharedString::from(element))
             .relative()
