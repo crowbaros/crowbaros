@@ -26,6 +26,7 @@ def restrict(marker, grade):
     policy.load()
     require_denied(os.open, marker, os.O_RDONLY)
     require_denied(os.open, "tabs.py", os.O_WRONLY)
+    require_denied(os.open, grade, os.O_RDONLY)
     require_denied(os.open, grade, os.O_WRONLY)
     require_denied(socket.socket)
 

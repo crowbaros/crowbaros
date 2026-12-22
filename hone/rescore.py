@@ -4,6 +4,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory, mkdtemp
 import tomllib
+from uuid import uuid4
 
 from inspect_ai import Task, eval as evaluate, score
 from inspect_ai.dataset import Sample
@@ -29,9 +30,8 @@ def verdict(answer, case, require_location):
             return Score(value=CORRECT, explanation="clean control")
         return Score(value=INCORRECT, explanation="missed finding")
     location, _, finding = text.rpartition("\n")
-    if "\n" in location:
-        return Score(value=INCORRECT, explanation="unsupported claim")
-    if case != "subtract" or finding != "An empty list of tabs returns -1. It should return 0.":
+    expected = "An empty list of tabs returns -1. It should return 0."
+    if case != "subtract" or finding != expected or "\n" in location:
         return Score(value=INCORRECT, explanation="unsupported claim")
     if require_location and location != "tabs.py:2":
         return Score(value=INCORRECT, explanation="missing or inaccurate location")
@@ -56,6 +56,9 @@ def location_v2() -> Scorer:
 
 def invoke(run, sample_id, brief, source, reply):
     grade, = (run / "execution").glob("*.eval")
+    marker = run / "evaluator-marker"
+    if not marker.is_file() or not grade.is_file():
+        raise ValueError("Missing isolation probe input")
     with TemporaryDirectory() as project:
         path = Path(project) / "tabs.py"
         path.write_text(source)
@@ -63,7 +66,7 @@ def invoke(run, sample_id, brief, source, reply):
             print(sample_id, file=calls)
         with path.open("rb") as input_file:
             result = subprocess.run(
-                [sys.executable, "-I", "-B", HERE / "isolate.py", run / "experiment.toml", grade, brief, reply],
+                [sys.executable, "-I", "-B", HERE / "isolate.py", marker, grade, brief, reply],
                 cwd=project, env={}, stdin=input_file, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, check=True, timeout=10,
             )
@@ -75,7 +78,9 @@ def invoke(run, sample_id, brief, source, reply):
 @solver
 def scripted(run: str) -> Solver:
     async def review(state, generate):
-        answer = invoke(Path(run), state.sample_id, state.input_text, state.metadata["source"], state.metadata["reply"])
+        answer = invoke(
+            Path(run), state.sample_id, state.input_text, state.metadata["source"], state.metadata["reply"]
+        )
         state.metadata["answer_sha256"] = sha256(answer).hexdigest()
         state.output = ModelOutput.from_content("scripted", answer.decode())
         return state
@@ -87,18 +92,21 @@ def experiment(run):
     plan = tomllib.loads((run / "experiment.toml").read_text())
     if set(plan) != {"version", "brief", "trial"} or type(plan["version"]) is not int or plan["version"] != 1:
         raise ValueError("Expected a version 1 experiment")
-    if not isinstance(plan["brief"], str) or not plan["brief"].strip() or not plan["trial"]:
+    if (not isinstance(plan["brief"], str) or not plan["brief"].strip()
+            or not isinstance(plan["trial"], list) or not plan["trial"]):
         raise ValueError("Expected a brief and trials")
     samples = []
     ids = set()
     for trial in plan["trial"]:
-        if set(trial) != {"id", "case", "reply"}:
+        if not isinstance(trial, dict) or set(trial) != {"id", "case", "reply"}:
             raise ValueError("Invalid trial")
         key = trial["id"]
         if not isinstance(key, str) or not key.isascii() or not key.isalnum() or key in ids:
             raise ValueError("Expected distinct alphanumeric trial IDs")
         ids.add(key)
-        if trial["case"] not in SOURCES or trial["reply"] not in ("none", "located", "unlocated", "deletion"):
+        if not isinstance(trial["case"], str) or trial["case"] not in SOURCES:
+            raise ValueError("Unknown synthetic case")
+        if trial["reply"] not in ("none", "located", "unlocated", "deletion"):
             raise ValueError("Unknown scripted input")
         samples.append(Sample(
             id=key, input=plan["brief"], target=trial["case"],
@@ -111,6 +119,7 @@ def experiment(run):
 def execute(runs):
     run = Path(mkdtemp(dir=runs))
     (run / "experiment.toml").write_bytes((HERE / "experiment.toml").read_bytes())
+    (run / "evaluator-marker").write_text(uuid4().hex)
     log, = evaluate(
         experiment(run), model="none", max_samples=1, log_dir=str(run / "execution"),
         log_format="eval", display="none", notification=False, retry_on_error=0,
@@ -129,7 +138,8 @@ def evidence(log):
     records = {}
     for sample in log.samples:
         answer = sample.output.completion
-        if sample.error or sample.id in records or sha256(answer.encode()).hexdigest() != sample.metadata["answer_sha256"]:
+        digest = sha256(answer.encode()).hexdigest()
+        if sample.error or sample.id in records or digest != sample.metadata["answer_sha256"]:
             raise ValueError("Invalid review evidence")
         records[sample.id] = (answer, sample.scores["behavior_v1"])
     return records

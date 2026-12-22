@@ -1,3 +1,4 @@
+import errno
 from hashlib import sha256
 from itertools import product
 import os
@@ -20,20 +21,31 @@ import rescore
 class ScriptedReview(unittest.TestCase):
     def test_inspect_regrades_frozen_answers_without_a_reviewer(self):
         runs = rescore.HERE.parent / ".lab/hone/runs"
-        with patch.object(rescore, "invoke", wraps=rescore.invoke) as invoke:
+        invoke = rescore.invoke
+        answers = {}
+
+        def record(run, sample_id, *inputs):
+            output = invoke(run, sample_id, *inputs)
+            answers[sample_id] = output
+            return output
+
+        with patch.object(rescore, "invoke", side_effect=record) as calls:
             run = rescore.execute(runs)
-            self.assertEqual(invoke.call_count, 5)
+            self.assertEqual(calls.call_count, 5)
             original, = (run / "execution").glob("*.eval")
             digest = sha256(original.read_bytes()).hexdigest()
             first = read_eval_log(original)
             saved = rescore.rescore(run)
-            self.assertEqual(invoke.call_count, 5)
+            self.assertEqual(calls.call_count, 5)
         self.assertEqual(sha256(original.read_bytes()).hexdigest(), digest)
         self.assertEqual(saved.eval.metadata["original_sha256"], digest)
         self.assertEqual(saved.eval.eval_id, first.eval.eval_id)
         self.assertEqual([s.name for s in first.eval.scorers], ["behavior_v1"])
         self.assertEqual([s.name for s in saved.eval.scorers], ["behavior_v1", "location_v2"])
-        self.assertTrue(rescore.evidence(first) == rescore.evidence(saved))
+        for log in (first, saved):
+            self.assertTrue(answers == {s.id: s.output.completion.encode() for s in log.samples})
+        earlier = {s.id: s.scores["behavior_v1"] for s in first.samples}
+        self.assertTrue(earlier == {s.id: s.scores["behavior_v1"] for s in saved.samples})
         self.assertEqual((run / "invocations").read_text().splitlines(), list("abcde"))
         self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in [run, *run.rglob("*")]))
         grades = {s.id: tuple((s.scores[name].value, s.scores[name].explanation)
@@ -51,6 +63,9 @@ class ScriptedReview(unittest.TestCase):
         })
         with self.assertRaises(FileExistsError):
             rescore.rescore(run)
+        first.samples[0].metadata["answer_sha256"] = "invalid"
+        with self.assertRaises(ValueError):
+            rescore.evidence(first)
 
     def test_only_the_right_file_and_line_can_satisfy_the_second_grader(self):
         finding = "An empty list of tabs returns -1. It should return 0."
@@ -65,9 +80,9 @@ class ScriptedReview(unittest.TestCase):
                     self.assertEqual(rescore.verdict(answer + "More\n", "subtract", strict).value, INCORRECT)
 
     def test_missing_output_is_never_a_miss_or_a_clean_control(self):
-        for case, strict in product(rescore.SOURCES, (False, True)):
+        for case, strict, empty in product(rescore.SOURCES, (False, True), ("", " \n")):
             with self.assertRaises(ValueError):
-                rescore.verdict("", case, strict)
+                rescore.verdict(empty, case, strict)
 
     def test_definition_selects_samples_without_launching_anything(self):
         with TemporaryDirectory() as folder:
@@ -80,7 +95,7 @@ class ScriptedReview(unittest.TestCase):
             self.assertIsInstance(task, Task)
             self.assertEqual(task.version, 1)
             self.assertEqual([(s.id, s.input) for s in task.dataset], [("one", "Check the count")])
-            for invalid in (plan, plan + trial * 2, plan.replace("1", "true") + trial,
+            for invalid in (plan, plan + "trial = 1", plan + trial * 2, plan.replace("1", "true") + trial,
                             plan + trial + 'model = "other"', plan + trial.replace("count", "other"),
                             plan + trial.replace("none", "other")):
                 definition.write_text(invalid)
@@ -91,6 +106,28 @@ class ScriptedReview(unittest.TestCase):
     def test_the_coordinator_cannot_open_a_network_socket(self):
         with self.assertRaises(PermissionError):
             socket.socket()
+
+    def test_the_reviewers_own_file_opens_are_denied(self):
+        with TemporaryDirectory() as folder:
+            run = Path(folder)
+            (run / "execution").mkdir()
+            grade = run / "execution/grades.eval"
+            marker = run / "evaluator-marker"
+            grade.touch()
+            marker.write_text("evaluator only")
+            (run / "isolate.py").write_bytes((rescore.HERE / "isolate.py").read_bytes())
+            (run / "reviewer.py").write_text(
+                "import os, sys\n"
+                "try:\n"
+                "    os.open(sys.argv[1], int(sys.argv[2]))\n"
+                "except PermissionError as error:\n"
+                "    print(error.errno)\n"
+            )
+            with patch.object(rescore, "HERE", run):
+                for path, access in ((marker, os.O_RDONLY), ("tabs.py", os.O_WRONLY),
+                                     (grade, os.O_RDONLY), (grade, os.O_WRONLY)):
+                    result = rescore.invoke(run, "probe", str(path), rescore.SOURCES["count"], str(access))
+                    self.assertEqual(int(result), errno.EPERM)
 
     def test_failure_to_install_the_reviewer_filter_stops_before_the_probes(self):
         with (patch.object(pyseccomp.SyscallFilter, "load", side_effect=PermissionError),
@@ -110,7 +147,10 @@ class ScriptedReview(unittest.TestCase):
             run = Path(folder)
             (run / "execution").mkdir()
             (run / "execution/grades.eval").touch()
-            (run / "experiment.toml").touch()
+            with self.assertRaises(ValueError):
+                rescore.invoke(run, "test", "review", rescore.SOURCES["count"], "none")
+            self.assertFalse((run / "invocations").exists())
+            (run / "evaluator-marker").touch()
             with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "reviewer")) as process:
                 with self.assertRaises(subprocess.CalledProcessError):
                     rescore.invoke(run, "test", "review", rescore.SOURCES["count"], "none")
