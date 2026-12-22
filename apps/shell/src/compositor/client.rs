@@ -337,6 +337,18 @@ impl CompositorClient {
         }
     }
 
+    /// Asks the compositor to tell where a window is from here on, or no window.
+    pub(crate) fn follow_window(&self, address: Option<String>) {
+        let Some(adapter) = self.adapter.clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Err(error) = adapter.follow_window(address.as_deref()) {
+                log::warn!("Following a window: {error}");
+            }
+        });
+    }
+
     /// Asks the compositor to minimize a window in-place on its workspace.
     pub(crate) fn minimize_window(&self, address: String) {
         if is_window_address(&address) {

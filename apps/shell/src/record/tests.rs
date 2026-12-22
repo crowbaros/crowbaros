@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod camera;
+
 use std::{sync::Arc, time::Duration};
 
 use crowbar_protocol::recorder::{Refusal, Request, Source, State, Target as Recorded};
@@ -98,6 +100,7 @@ fn heard(elapsed_ms: u64, paused: bool, microphone: Source) -> State {
         paused,
         desktop_sound: Source::On,
         microphone,
+        camera: Source::Off,
     }
 }
 
@@ -902,6 +905,7 @@ fn a_recording_begun_elsewhere_is_marked_on_its_own_display(cx: &mut TestAppCont
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Off,
+        camera: Source::Off,
     };
     hear(&model, state, cx);
     peer.join().unwrap();

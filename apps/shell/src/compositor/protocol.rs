@@ -262,6 +262,7 @@ enum WireEvent {
         outputs: Vec<String>,
     },
     DisplayScale(DisplayScale),
+    WindowBounds(WindowBounds),
     #[serde(other)]
     Unknown,
 }
@@ -302,6 +303,7 @@ impl WireEvent {
             Self::ShareTake(take) => Some(Event::ShareTake(take)),
             Self::Outputs { outputs } => Some(Event::Displays(outputs)),
             Self::DisplayScale(scale) => Some(Event::DisplayScale(scale)),
+            Self::WindowBounds(bounds) => Some(Event::WindowBounds(bounds)),
             Self::Unknown => None,
         }
     }
@@ -614,6 +616,17 @@ pub(crate) enum Event {
     AsksWaiting(Vec<String>),
     RootState(RootState),
     ShareTake(ShareTake),
+    WindowBounds(WindowBounds),
+}
+
+/// Where the window the shell follows is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct WindowBounds {
+    pub(crate) id: String,
+    /// The display it is on, or empty once it is gone.
+    pub(crate) output: String,
+    /// Its left, top, width and height on that display.
+    pub(crate) bounds: Option<[i32; 4]>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -978,6 +991,9 @@ pub(super) enum ControlRequest<'a> {
     MinimizeWindow {
         id: &'a str,
     },
+    FollowWindow {
+        id: Option<&'a str>,
+    },
     MoveWindow {
         id: &'a str,
         workspace: i32,
@@ -1085,6 +1101,8 @@ pub(crate) trait Adapter: Send + Sync {
     fn focus_window(&self, address: &str) -> Result<()>;
     /// Minimizes a window in-place on its workspace.
     fn minimize_window(&self, address: &str) -> Result<()>;
+    /// Asks to be told where a window is from here on, in place of any other, or of none.
+    fn follow_window(&self, address: Option<&str>) -> Result<()>;
     fn window_icon(&self, address: &str, rgba: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.

@@ -1004,6 +1004,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::AsksWaiting(a)), Some(Event::AsksWaiting(b))) => a == b,
         (Some(Event::RootState(a)), Some(Event::RootState(b))) => a == b,
         (Some(Event::ShareTake(a)), Some(Event::ShareTake(b))) => a == b,
+        (Some(Event::WindowBounds(a)), Some(Event::WindowBounds(b))) => a == b,
         _ => false,
     };
     assert!(matches, "{context}: got {actual:?}, expected {expected:?}");
@@ -1118,6 +1119,14 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             Event::Displays(vec!["DP-1".into(), "HDMI-A-1".into()]),
         ),
         ("put_agent_away.event.json", Event::PutAgentAway),
+        (
+            "window_bounds.event.json",
+            Event::WindowBounds(WindowBounds {
+                id: "0x1".into(),
+                output: "DP-1".into(),
+                bounds: Some([48, 48, 400, 300]),
+            }),
+        ),
         (
             "quote.event.json",
             Event::Quote(QuoteGesture {
@@ -1346,6 +1355,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
         ("minimize_window.reply.json", |c| {
             c.minimize_window("0x1").map(|()| String::new())
+        }),
+        ("follow_window.reply.json", |c| {
+            c.follow_window(Some("0x1")).map(|()| String::new())
         }),
         ("move_window.reply.json", |c| {
             c.move_window("0x1", 2).map(|()| String::new())

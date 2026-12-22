@@ -3,12 +3,18 @@
 //! service says it is doing, and the link to that service. The views are in [`crate::record`].
 mod flow;
 mod link;
+mod mirror;
+mod spot;
 
-use crowbar_protocol::recorder::{Saved, Target};
+use crowbar_protocol::recorder::{Camera, Saved, Stage, Target};
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
 
-pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run};
+pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run, Watching};
 pub(crate) use link::{Client, Event, start_from_env};
+#[cfg(any(test, feature = "gallery"))]
+pub(crate) use mirror::Frame;
+pub(crate) use mirror::{Mirror, Sight};
+pub(crate) use spot::Spot;
 
 /// The display a recording is of, and the part of it that is recorded.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +75,30 @@ pub(crate) struct Shown {
     pub(crate) display: Option<DisplayId>,
 }
 
+/// The person's camera, as the shell shows it to them.
+#[derive(Default)]
+pub(crate) struct CameraShown {
+    /// Those the machine has, as the recorder last said.
+    pub(crate) there: Vec<Camera>,
+    /// The one the person chose last.
+    pub(crate) chosen: Option<String>,
+    /// Holds the camera open.
+    pub(crate) mirror: Option<Mirror>,
+    pub(crate) turns: u64,
+    /// Where the bubble is, kept through a recording.
+    pub(crate) spot: Option<Spot>,
+    /// Its window, and the display that was opened on.
+    pub(crate) window: Option<(AnyWindowHandle, Option<DisplayId>)>,
+    /// The camera to turn on once it is known where the recorded window is.
+    pub(crate) waits: Option<(String, Stage)>,
+    /// Where the recorded window is on its display.
+    pub(crate) window_at: Option<Bounds<Pixels>>,
+    /// Whether the person moves the bubble by keyboard.
+    pub(crate) placing: bool,
+    /// Asks which cameras there are.
+    pub(crate) looking: Option<Task<()>>,
+}
+
 /// The shell's one recording.
 pub(crate) struct Recording {
     pub(crate) flow: Flow,
@@ -86,6 +116,9 @@ pub(crate) struct Recording {
     pub(crate) by_bar: bool,
     /// How wide the mark is, whole and small, in the space the bar last drew for it.
     pub(crate) room: Option<[f32; 2]>,
+    /// What is recorded, for the bubble to stay in it.
+    pub(crate) target: Option<Target>,
+    pub(crate) camera: CameraShown,
     /// Reads the display for the picker.
     pub(crate) preparing: Option<Task<()>>,
     /// Finds the display of a recording this shell did not start.
@@ -112,6 +145,8 @@ impl Recording {
             marks: Vec::new(),
             by_bar: false,
             room: None,
+            target: None,
+            camera: CameraShown::default(),
             preparing: None,
             finding: None,
             ticking: None,

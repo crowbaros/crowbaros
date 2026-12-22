@@ -54,14 +54,20 @@ pub(super) struct Layout {
     pub fits: bool,
 }
 
-/// How wide the recording mark is, `small` where a bar has little room.
-pub(crate) fn recording_width(mark: recorder::Mark, small: bool, text: TextSize) -> f32 {
+/// What a second sign takes in the recording mark.
+const SECOND_SIGN: f32 = 14.;
+
+/// How wide the recording mark is, `small` where a bar has little room. `both` is whether it shows
+/// the camera and the microphone.
+pub(crate) fn recording_width(mark: recorder::Mark, both: bool, small: bool, text: TextSize) -> f32 {
     let hours = matches!(mark, recorder::Mark::Recording(seconds) if seconds >= 3600);
-    text.grow(match (small, hours) {
-        (false, _) => 118.,
-        (true, false) => 74.,
-        (true, true) => 92.,
-    })
+    text.grow(
+        match (small, hours) {
+            (false, _) => 118.,
+            (true, false) => 74.,
+            (true, true) => 92.,
+        } + if both { SECOND_SIGN } else { 0. },
+    )
 }
 
 impl Layout {
@@ -101,11 +107,12 @@ impl Layout {
             preferred
         };
         if let Some(mark) = m.recording.in_bar() {
+            let both = m.recording.flow.has_both_signs();
             let text = crate::ui::display_palette(m.palette(), width).text_size();
-            let whole = sized(recording_width(mark, false, text));
+            let whole = sized(recording_width(mark, both, false, text));
             let small = Self {
                 small_record: true,
-                ..sized(recording_width(mark, true, text))
+                ..sized(recording_width(mark, both, true, text))
             };
             let best = if width < 600. || !whole.fits || small.group < whole.group {
                 small

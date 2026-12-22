@@ -77,7 +77,7 @@ fn forms(snapshot: &Snapshot, output: Option<&str>) -> &'static [Form] {
 }
 
 /// What the mark says of a recording that runs, to who cannot see it.
-fn told(time: &str, run: Option<Run>) -> String {
+fn told(time: &str, run: Option<Run>, watches: bool) -> String {
     let state = if run.is_some_and(|run| run.paused) {
         "Recording paused"
     } else {
@@ -88,17 +88,22 @@ fn told(time: &str, run: Option<Run>) -> String {
     } else {
         ""
     };
-    format!("{state}, {time}{microphone}")
+    let camera = if watches { ", camera on" } else { "" };
+    format!("{state}, {time}{microphone}{camera}")
 }
 
 fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
     size(width + px(2. * CARD.0 + 2.), p.grow(CHIP) + px(2. * CARD.1 + 2.))
 }
 
+fn whole_width(m: &Model, mark: Mark, p: Palette) -> f32 {
+    recording_width(mark, m.recording.flow.has_both_signs(), false, p.text_size())
+}
+
 /// Where the mark is drawn, on a display this wide.
 pub(super) fn bounds(m: &Model, form: Form, across: Pixels, p: Palette) -> Bounds<Pixels> {
     let mark = m.recording.flow.mark().unwrap_or(Mark::Recording(0));
-    let card = card_size(px(recording_width(mark, false, p.text_size())), p);
+    let card = card_size(px(whole_width(m, mark, p)), p);
     let slot = Bar::recording_slot(m, across).filter(|_| form == Form::Desktop);
     if let Some(slot) = slot {
         return Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), slot.height));
@@ -183,7 +188,7 @@ fn open(
             KeyboardInteractivity::None,
         ),
         Form::Floating => {
-            let card = card_size(px(recording_width(mark, false, p.text_size())), p);
+            let card = card_size(px(whole_width(model.read(cx), mark, p)), p);
             with_margin(
                 layer(
                     RECORDING_FLOATING_MARK_LAYER,
@@ -291,6 +296,7 @@ impl MarkView {
         let run = m.recording.flow.run();
         let open = menu_is_open(m);
         let paused = run.is_some_and(|run| run.paused);
+        let watches = m.recording.flow.watches();
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let busy = !matches!(mark, Mark::Recording(_));
         let plain = busy || paused;
@@ -298,15 +304,35 @@ impl MarkView {
         let (words, name): (SharedString, SharedString) = match mark {
             Mark::Recording(seconds) => {
                 let time = clock(seconds);
-                (time.clone().into(), told(&time, run).into())
+                (time.clone().into(), told(&time, run, watches).into())
             }
+            Mark::Ready => ("Camera on".into(), "The camera is on for the recording".into()),
             Mark::Starting => ("Starting…".into(), "Recording is starting".into()),
             Mark::Saving => ("Saving…".into(), "Saving the recording".into()),
         };
         let sign = if paused {
             p.icon(Icon::Pause, ink, 10.).flex_none().into_any_element()
-        } else if m.recording.flow.listens() {
-            p.icon(Icon::Microphone, ink, 10.).flex_none().into_any_element()
+        } else if watches || m.recording.flow.listens() {
+            let listens = m.recording.flow.listens();
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(2.))
+                .when(watches, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "Camera sign".into())
+                            .child(p.icon(Icon::Camera, ink, 10.)),
+                    )
+                })
+                .when(listens, |d| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "Microphone sign".into())
+                            .child(p.icon(Icon::Microphone, ink, 10.)),
+                    )
+                })
+                .into_any_element()
         } else {
             div()
                 .debug_selector(|| "Recording dot".into())
@@ -428,7 +454,7 @@ impl Render for MarkView {
             return div();
         }
         let p = display_palette(m.palette(), across.into());
-        let width = recording_width(mark, false, p.text_size());
+        let width = whole_width(m, mark, p);
         let card = card_size(px(width), p);
         if self.form == Form::Floating {
             fit(w, card, cx);

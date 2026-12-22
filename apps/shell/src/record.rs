@@ -2,6 +2,7 @@
 //! Recording the screen: the picker in Record mode, the countdown and the mark. What happens when
 //! is [`recorder::Flow`]'s to say. This module does what it asks and shows where it stands.
 mod card;
+mod camera;
 mod choose;
 mod countdown;
 mod mark;
@@ -22,6 +23,7 @@ use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 
 use crate::{
     chrome::recording_width,
+    compositor::WindowBounds,
     model::{Model, close_active_popover},
     recorder::{self, Asked, Effect, Input, Layer, Mark, Place, Started},
     screenshot,
@@ -58,6 +60,7 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
     let input = match event {
         recorder::Event::State(state) => {
             if let State::Starting { id, target } | State::Recording { id, target, .. } = &state {
+                record_of(model, target, cx);
                 find(model, *id, target, cx);
             }
             Input::Heard(state)
@@ -66,6 +69,7 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
         recorder::Event::Lost => Input::Lost,
         recorder::Event::Discarded => Input::Discarded,
         recorder::Event::SavedFirst(saved) => Input::SavedFirst(saved),
+        recorder::Event::Camera(turn, sight) => return camera::heard(model, turn, sight, cx),
         recorder::Event::Answered(request, answer) => {
             let asked = asked(&request);
             match answer {
@@ -78,11 +82,46 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
     tell(model, input, cx);
 }
 
+pub(crate) fn window_moved(model: &Entity<Model>, window: WindowBounds, cx: &mut App) {
+    camera::window_moved(model, window, cx);
+}
+
+/// Keeps what is recorded. What was known of another target is forgotten.
+fn record_of(model: &Entity<Model>, target: &Target, cx: &mut App) {
+    model.update(cx, |m, _| {
+        if m.recording.target.as_ref() != Some(target) {
+            m.recording.target = Some(target.clone());
+            m.recording.area = None;
+            m.recording.camera.window_at = None;
+        }
+    });
+}
+
+/// Asks the recorder which cameras there are, for what shows them.
+fn look_for_cameras(model: &Entity<Model>, cx: &mut App) {
+    let client = model.read(cx).recording.client.clone();
+    let work = cx.background_executor().spawn(async move { client.cameras() });
+    let owner = model.clone();
+    let task = cx.spawn(async move |cx| {
+        let there = work.await;
+        cx.update(|cx| {
+            owner.update(cx, |m, _| m.recording.camera.there = there);
+            menu::sync(&owner, cx);
+        });
+    });
+    model.update(cx, |m, _| m.recording.camera.looking = Some(task));
+}
+
 fn asked(request: &Request) -> Asked {
     match request {
         Request::Start { .. } => Asked::Start,
         Request::Pause { .. } | Request::Resume { .. } | Request::Microphone { .. } => Asked::Change,
-        Request::Stop { .. } | Request::Discard { .. } | Request::Status | Request::Subscribe => Asked::Stop,
+        Request::Stop { .. }
+        | Request::Discard { .. }
+        | Request::Status
+        | Request::Subscribe
+        | Request::Cameras
+        | Request::Camera { .. } => Asked::Stop,
     }
 }
 
@@ -124,6 +163,8 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
                 tell(model, Input::Gone(Layer::Countdown), cx);
             }
         }
+        Effect::Watch(id, stage) => camera::watch(model, id, stage, cx),
+        Effect::Unwatch => camera::unwatch(model, cx),
         Effect::Send(request) => {
             let asked = asked(&request);
             log::info!("SHELL recording asked={asked:?}");
@@ -281,6 +322,7 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     find_late(model, cx);
     menu::sync(model, cx);
     card::show_waiting(model, cx);
+    camera::sync(model, cx);
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
     if !marked && recording.marks.is_empty() && !recording.by_bar {
@@ -304,10 +346,11 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
 fn make_room(model: &Entity<Model>, cx: &mut App) {
     let changed = model.update(cx, |m, _| {
         let text = m.palette().text_size();
+        let both = m.recording.flow.has_both_signs();
         let room = m
             .recording
             .in_bar()
-            .map(|mark| [false, true].map(|small| recording_width(mark, small, text)));
+            .map(|mark| [false, true].map(|small| recording_width(mark, both, small, text)));
         std::mem::replace(&mut m.recording.room, room) != room
     });
     if changed {
@@ -320,6 +363,9 @@ fn forget(model: &Entity<Model>, cx: &mut App) {
         m.recording.place = None;
         m.recording.area = None;
         m.recording.finding = None;
+        m.recording.target = None;
+        m.recording.camera.spot = None;
+        m.recording.camera.window_at = None;
     });
 }
 

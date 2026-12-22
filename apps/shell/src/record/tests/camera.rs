@@ -1,0 +1,473 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::{
+    compositor::WindowBounds,
+    recorder::{Frame, Sight, Watching},
+};
+use crowbar_protocol::recorder::{Bubble, Shown, Stage};
+use gpui::{ScrollDelta, ScrollEvent};
+
+const ONE: &[(&str, &str)] = &[("a", "Lab Camera")];
+const TWO: &[(&str, &str)] = &[("a", "Lab Camera"), ("b", "Desk Camera")];
+
+fn seen(cameras: &[(&str, &str)], cx: &mut TestAppContext) -> (Entity<Model>, Receiver<Request>) {
+    let (model, _) = desk(cx);
+    let (client, sent) = Client::capture_with(cameras);
+    model.update(cx, |m, _| {
+        m.recording.camera.there = client.cameras();
+        m.recording.client = client;
+    });
+    (model, sent)
+}
+
+/// What the camera that is held says.
+fn says(model: &Entity<Model>, sight: Sight, cx: &mut TestAppContext) {
+    let turn = model.read_with(cx, |m, _| m.recording.camera.turns);
+    cx.update(|cx| crate::record::heard(model, Event::Camera(turn, sight), cx));
+    cx.run_until_parked();
+}
+
+fn gives_a_frame(model: &Entity<Model>, cx: &mut TestAppContext) {
+    model.read_with(cx, |m, _| {
+        let pixels = vec![200; 8 * 8 * 4];
+        m.recording
+            .camera
+            .mirror
+            .as_ref()
+            .unwrap()
+            .give_frame(Frame { side: 8, pixels });
+    });
+    says(model, Sight::Frame, cx);
+}
+
+fn camera(model: &Entity<Model>, cx: &TestAppContext) -> Option<Watching> {
+    model.read_with(cx, |m, _| m.recording.flow.camera())
+}
+
+fn holds(model: &Entity<Model>, cx: &TestAppContext) -> bool {
+    model.read_with(cx, |m, _| m.recording.camera.mirror.is_some())
+}
+
+fn placed(model: &Entity<Model>, cx: &TestAppContext) -> Shown {
+    model.read_with(cx, |m, _| m.recording.camera.mirror.as_ref().unwrap().shown().unwrap())
+}
+
+fn view(model: &Entity<Model>, cx: &TestAppContext) -> Option<VisualTestContext> {
+    let (window, _) = model.read_with(cx, |m, _| m.recording.camera.window)?;
+    Some(VisualTestContext::from_window(window, cx))
+}
+
+/// Where the bubble's window is on the display.
+fn on_display(win: &mut VisualTestContext) -> Bounds<Pixels> {
+    let asked = win.update(|w, _| w.bounds().size);
+    win.simulate_resize(asked);
+    win.run_until_parked();
+    win.update(|w, _| {
+        let (top, _, _, left) = w.layer_margin().unwrap();
+        Bounds::new(point(left, top), w.viewport_size())
+    })
+}
+
+fn counts_with(cameras: &[(&str, &str)], keys: &str, cx: &mut TestAppContext) -> (Entity<Model>, Receiver<Request>) {
+    let (model, sent) = seen(cameras, cx);
+    let mut win = choosing(&model, on(&["0x1", "0x2"]), cx);
+    win.simulate_keystrokes(keys);
+    win.run_until_parked();
+    (model, sent)
+}
+
+/// A display's recording that runs with the camera on.
+fn runs(cx: &mut TestAppContext) -> (Entity<Model>, Receiver<Request>) {
+    let (model, sent) = counts_with(ONE, "b ctrl-a", cx);
+    gives_a_frame(&model, cx);
+    let mut win = counting(&model, cx).unwrap();
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    hear(&model, recording(0), cx);
+    while sent.try_recv().is_ok() {}
+    (model, sent)
+}
+
+#[gpui::test]
+fn the_picker_has_a_switch_for_a_camera_a_choice_of_two_and_nothing_for_none(cx: &mut TestAppContext) {
+    for (cameras, keys, wanted) in [
+        (&[][..], "b shift-b ctrl-a", None),
+        (ONE, "ctrl-a", None),
+        (ONE, "b shift-b ctrl-a", Some("a")),
+        (TWO, "b ctrl-a", Some("a")),
+        (TWO, "shift-b down enter ctrl-a", Some("b")),
+        (TWO, "shift-b down enter b ctrl-a", None),
+        (TWO, "shift-b down escape ctrl-a", None),
+    ] {
+        let (model, sent) = seen(cameras, cx);
+        let mut win = choosing(&model, on(&[]), cx);
+        let tree = assert_window_tree(&mut win);
+        let switch = tree.find(Role::CheckBox, "Record the camera");
+        assert_eq!(switch.is_some(), !cameras.is_empty());
+        assert!(
+            switch.is_none_or(|switch| switch.toggled == Some(Toggled::False)),
+            "it starts on"
+        );
+        assert_eq!(tree.find(Role::Button, "Choose a camera").is_some(), cameras.len() > 1);
+        for key in keys.split(' ') {
+            win.simulate_keystrokes(key);
+            win.run_until_parked();
+            if key == "shift-b" && cameras.len() > 1 {
+                let tree = assert_window_tree(&mut win);
+                assert!(tree.find(Role::Menu, "Choose a camera").is_some());
+                for (_, name) in cameras {
+                    assert!(tree.find(Role::MenuItemRadio, name).is_some(), "{name}");
+                }
+            }
+        }
+        assert!(waits_for(&model, Layer::Countdown, cx), "{keys}");
+        let target = Recorded::Display { output: OUTPUT.into() };
+        match (wanted, sent.try_recv()) {
+            (None, Err(_)) => assert!(!holds(&model, cx)),
+            (Some(id), Ok(Request::Camera { camera, stage, shown })) => {
+                assert_eq!((camera.as_str(), stage), (id, Stage::Before { target, pointer: true }));
+                let Bubble { x, y, side, of } = shown.bubble;
+                assert_eq!((x + side, y + side, of), (776, 576, [800, 600]));
+            }
+            other => panic!("{keys}: {other:?}"),
+        }
+    }
+}
+
+#[gpui::test]
+fn the_camera_shows_before_the_count_ends_with_its_sign_and_goes_with_the_count(cx: &mut TestAppContext) {
+    for way in ["escape", "the lock", "another recording"] {
+        let (model, sent) = counts_with(ONE, "b ctrl-a", cx);
+        assert_eq!(camera(&model, cx), Some(Watching::Opening), "{way}");
+        assert!(view(&model, cx).is_none(), "nothing is seen yet");
+        let mark = model.read_with(cx, |m, _| m.recording.flow.mark());
+        assert_eq!(mark, Some(Mark::Ready), "the sign waits for a frame");
+        assert!(marked(&model, cx).is_some());
+        gives_a_frame(&model, cx);
+        let mut shown = view(&model, cx).expect("the person does not see themselves");
+        assert_eq!(on_display(&mut shown).size, size(px(200.), px(200.)));
+        assert!(matches!(sent.try_recv(), Ok(Request::Camera { .. })));
+        match way {
+            "escape" => counting(&model, cx).unwrap().simulate_keystrokes("escape"),
+            "the lock" => cx.update(|cx| {
+                crate::handle_events(&model, vec![crate::events::Event::Lock(true)], cx);
+            }),
+            _ => hear(&model, recording(0), cx),
+        }
+        cx.run_until_parked();
+        assert!(!holds(&model, cx) && camera(&model, cx).is_none(), "{way}");
+        assert!(view(&model, cx).is_none(), "{way}");
+    }
+}
+
+#[gpui::test]
+fn the_camera_goes_on_from_the_count_into_the_recording_until_that_is_over(cx: &mut TestAppContext) {
+    for end in [State::Saving, State::Idle] {
+        let (model, sent) = runs(cx);
+        assert!(holds(&model, cx) && view(&model, cx).is_some());
+        let (_, mut mark) = marked(&model, cx).unwrap();
+        settle(&mut mark, 800.);
+        let tree = assert_window_tree(&mut mark);
+        assert!(
+            tree.find(Role::Button, "Recording, 00:00, camera on").is_some(),
+            "{:?}",
+            tree.controls
+        );
+        assert!(mark.debug_bounds("Camera sign").is_some() && mark.debug_bounds("Recording dot").is_none());
+        hear(&model, heard(1000, false, Source::On), cx);
+        settle(&mut mark, 800.);
+        assert!(mark.debug_bounds("Camera sign").is_some() && mark.debug_bounds("Microphone sign").is_some());
+        says(&model, Sight::Resting, cx);
+        assert!(view(&model, cx).is_none(), "it is seen while it rests");
+        assert!(holds(&model, cx));
+        settle(&mut mark, 800.);
+        assert!(mark.debug_bounds("Camera sign").is_none());
+        gives_a_frame(&model, cx);
+        assert!(view(&model, cx).is_some());
+        hear(&model, end, cx);
+        assert!(!holds(&model, cx) && view(&model, cx).is_none());
+        assert!(sent.try_recv().is_err());
+    }
+}
+
+#[gpui::test]
+fn the_menu_turns_the_camera_on_and_off_and_tries_a_lost_one_again(cx: &mut TestAppContext) {
+    let (model, sent) = seen(TWO, cx);
+    model.update(cx, |m, _| {
+        m.recording.area = Some(Area {
+            display: size(px(800.), px(600.)),
+            recorded: None,
+        });
+        m.recording.target = Some(Recorded::Display { output: OUTPUT.into() });
+        m.recording.camera.chosen = Some("b".into());
+    });
+    hear(&model, recording(0), cx);
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let menu = model
+        .read_with(cx, |m, _| m.popover::<crate::record::menu::Menu>())
+        .unwrap();
+    let mut win = window(*menu, size(px(800.), px(600.)), cx);
+    let row = |win: &mut VisualTestContext, name: &str| {
+        let tree = assert_window_tree(win);
+        let row = tree.find(Role::MenuItemCheckBox, name);
+        row.unwrap_or_else(|| panic!("{name}: {:?}", tree.controls)).toggled
+    };
+    let asked = |sent: &Receiver<Request>| match sent.try_recv() {
+        Ok(Request::Camera { camera, stage, .. }) => (camera, stage),
+        other => panic!("{other:?}"),
+    };
+    let during = Stage::During { id: 1 };
+    assert_eq!(row(&mut win, "Camera"), Some(Toggled::False));
+    win.simulate_keystrokes("down down down enter");
+    win.run_until_parked();
+    assert_eq!(
+        asked(&sent),
+        ("b".into(), during.clone()),
+        "it is not the one chosen last"
+    );
+    assert_eq!(row(&mut win, "Camera"), Some(Toggled::True));
+    gives_a_frame(&model, cx);
+    assert!(
+        assert_window_tree(&mut win)
+            .find(Role::MenuItem, "Move camera")
+            .is_some()
+    );
+    says(&model, Sight::Lost, cx);
+    assert!(view(&model, cx).is_none());
+    assert_eq!(row(&mut win, "Camera lost. Try again"), Some(Toggled::False));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(asked(&sent), ("b".into(), during));
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(row(&mut win, "Camera"), Some(Toggled::False));
+    assert!(!holds(&model, cx) && sent.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_machine_with_no_camera_has_no_row_for_one(cx: &mut TestAppContext) {
+    let (model, _sent) = seen(&[], cx);
+    hear(&model, recording(0), cx);
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let menu = model
+        .read_with(cx, |m, _| m.popover::<crate::record::menu::Menu>())
+        .unwrap();
+    let mut win = window(*menu, size(px(800.), px(600.)), cx);
+    let tree = assert_window_tree(&mut win);
+    assert!(tree.find(Role::MenuItemCheckBox, "Microphone").is_some());
+    assert!(tree.find(Role::MenuItemCheckBox, "Camera").is_none());
+}
+
+#[gpui::test]
+fn the_keyboard_moves_and_resizes_the_camera_on_the_display_and_in_the_video(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let menu = model
+        .read_with(cx, |m, _| m.popover::<crate::record::menu::Menu>())
+        .unwrap();
+    let mut win = window(*menu, size(px(800.), px(600.)), cx);
+    win.simulate_keystrokes("down down down down enter");
+    win.run_until_parked();
+    let tree = assert_window_tree(&mut win);
+    assert!(tree.find(Role::Group, "Move camera").is_some(), "{:?}", tree.controls);
+    let mut shown = view(&model, cx).unwrap();
+    assert!(shown.debug_bounds("Camera ring").is_some(), "nothing shows what moves");
+    for (keys, wanted) in [
+        ("left", (566, 376, 200)),
+        ("shift-up", (566, 316, 200)),
+        ("shift-right", (600, 316, 200)),
+        ("down", (600, 326, 200)),
+        ("-", (608, 334, 184)),
+    ] {
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        let Bubble { x, y, side, of } = placed(&model, cx).bubble;
+        assert_eq!(((x, y, side), of), (wanted, [800, 600]), "{keys}");
+        let at = on_display(&mut shown);
+        assert_eq!(at.origin, point(px(x as f32), px(y as f32)), "{keys}");
+        assert_eq!(at.size.width, px(side as f32), "{keys}");
+    }
+    let place = "Camera 184 wide, 608 from the left and 334 from the top";
+    assert!(assert_window_tree(&mut win).find(Role::Status, place).is_some());
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && !m.recording.camera.placing));
+    shown.simulate_event(gpui::MouseExitEvent::default());
+    on_display(&mut shown);
+    assert!(shown.debug_bounds("Camera ring").is_none());
+}
+
+#[gpui::test]
+fn a_drag_moves_the_camera_under_the_pointer_and_its_rim_resizes_it(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    let mut win = view(&model, cx).unwrap();
+    assert!(win.debug_bounds("Camera ring").is_none(), "it is ringed at rest");
+    win.simulate_mouse_move(point(px(100.), px(100.)), None, Modifiers::default());
+    assert!(win.debug_bounds("Camera ring").is_some());
+    win.simulate_mouse_move(point(px(3.), px(3.)), None, Modifiers::default());
+    assert!(win.debug_bounds("Camera ring").is_none(), "its corner is not it");
+    let grip = point(px(90.), px(110.));
+    let pressed = on_display(&mut win).origin;
+    win.simulate_mouse_down(grip, MouseButton::Left, Modifiers::default());
+    for wanted in [(300., 200.), (120., 130.), (400., 300.), (110., 130.)] {
+        let pointer = point(px(wanted.0), px(wanted.1));
+        win.simulate_mouse_move(pointer - pressed, Some(MouseButton::Left), Modifiers::default());
+        win.run_until_parked();
+        assert_eq!(
+            on_display(&mut win).origin + grip,
+            pointer,
+            "it is not under the pointer"
+        );
+        let bubble = placed(&model, cx).bubble;
+        assert_eq!(
+            on_display(&mut win).origin,
+            point(px(bubble.x as f32), px(bubble.y as f32))
+        );
+    }
+    let far = point(px(9000.), px(-9000.));
+    win.simulate_mouse_up(far - pressed, MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    let at = on_display(&mut win);
+    assert_eq!(at.origin, point(px(600.), px(0.)), "it leaves what is recorded");
+    win.simulate_mouse_move(point(px(50.), px(50.)), None, Modifiers::default());
+    win.run_until_parked();
+    assert_eq!(on_display(&mut win), at, "it follows a pointer that let go");
+
+    win.simulate_mouse_down(point(px(100.), px(196.)), MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_move(point(px(100.), px(170.)), Some(MouseButton::Left), Modifiers::default());
+    win.run_until_parked();
+    win.simulate_mouse_up(point(px(100.), px(150.)), MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    let shrunk = on_display(&mut win);
+    assert_eq!((shrunk.size.width, shrunk.center()), (px(100.), at.center()));
+    win.simulate_event(ScrollEvent {
+        position: point(px(50.), px(50.)),
+        delta: ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    win.run_until_parked();
+    assert!(on_display(&mut win).size.width > shrunk.size.width);
+}
+
+#[gpui::test]
+fn the_camera_stays_in_a_window_that_moves_and_resizes_and_in_a_region(cx: &mut TestAppContext) {
+    let (model, sent) = counts_with(ONE, "b w enter", cx);
+    let target = Recorded::Window { id: "0x1".into() };
+    let Ok(Request::Camera { stage, shown, .. }) = sent.try_recv() else {
+        panic!("no camera is asked for");
+    };
+    assert_eq!(
+        stage,
+        Stage::Before {
+            target: target.clone(),
+            pointer: true
+        }
+    );
+    assert_eq!(shown.bubble.of, [320, 240]);
+    gives_a_frame(&model, cx);
+    let moves = |bounds: Option<[i32; 4]>, cx: &mut TestAppContext| {
+        for id in ["0x9", "0x1"] {
+            let bounds = if id == "0x1" { bounds } else { Some([1, 1, 1, 1]) };
+            let output = OUTPUT.into();
+            let window = WindowBounds {
+                id: id.into(),
+                output,
+                bounds,
+            };
+            cx.update(|cx| crate::record::window_moved(&model, window, cx));
+        }
+        cx.run_until_parked();
+    };
+    let mut win = view(&model, cx).unwrap();
+    for [x, y, width, height] in [
+        [100, 80, 320, 240],
+        [300, 200, 320, 240],
+        [300, 200, 90, 400],
+        [10, 0, 500, 60],
+    ] {
+        moves(Some([x, y, width, height]), cx);
+        let bubble = placed(&model, cx).bubble;
+        assert_eq!(bubble.of, [width, height]);
+        assert!(bubble.x >= 0 && bubble.y >= 0);
+        assert!(
+            bubble.x + bubble.side <= width && bubble.y + bubble.side <= height,
+            "{bubble:?}"
+        );
+        let at = on_display(&mut win);
+        assert_eq!(at.origin, point(px((x + bubble.x) as f32), px((y + bubble.y) as f32)));
+    }
+    let before = on_display(&mut win);
+    moves(None, cx);
+    assert_eq!(on_display(&mut win), before);
+
+    let (model, sent) = seen(ONE, cx);
+    let region = Recorded::Region {
+        output: OUTPUT.into(),
+        x: 40,
+        y: 50,
+        width: 300,
+        height: 100,
+    };
+    let mut running = recording(0);
+    if let State::Recording { target, .. } = &mut running {
+        *target = region;
+    }
+    hear(&model, running, cx);
+    cx.update(|cx| crate::record::tell(&model, Input::Camera(Some("a".into())), cx));
+    gives_a_frame(&model, cx);
+    let Ok(Request::Camera { shown, .. }) = sent.try_recv() else {
+        panic!("no camera is asked for");
+    };
+    assert_eq!(shown.bubble.of, [300, 100]);
+    let at = on_display(&mut view(&model, cx).unwrap());
+    let inside = Bounds::new(point(px(40.), px(50.)), size(px(300.), px(100.)));
+    assert_eq!(at.intersect(&inside), at);
+}
+
+#[gpui::test]
+fn what_an_earlier_camera_says_is_not_heard(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    let turn = model.read_with(cx, |m, _| m.recording.camera.turns);
+    for sight in [Sight::Lost, Sight::Closed(None), Sight::Resting] {
+        cx.update(|cx| crate::record::heard(&model, Event::Camera(turn - 1, sight), cx));
+        cx.run_until_parked();
+        assert_eq!(camera(&model, cx), Some(Watching::On));
+    }
+    says(&model, Sight::Closed(None), cx);
+    assert!(camera(&model, cx).is_none() && view(&model, cx).is_none());
+}
+
+#[gpui::test]
+fn both_signs_fit_the_mark_beside_its_time_and_stop_on_every_display(cx: &mut TestAppContext) {
+    for (width, seconds) in [
+        (320., 5),
+        (320., 4000),
+        (480., 4000),
+        (800., 5),
+        (800., 4000),
+        (1920., 4000),
+    ] {
+        for pixels in text_sizes::WALK {
+            let (model, _sent) = runs(cx);
+            text_sizes::set(&model, pixels, cx);
+            hear(&model, heard(seconds * 1000, false, Source::On), cx);
+            let _bar = bar(&model, width, cx);
+            let (_, mut mark) = marked(&model, cx).unwrap();
+            settle(&mut mark, width);
+            let case = format!("{seconds} s, {pixels} px at {width}");
+            let parts = ["Camera sign", "Microphone sign", "Recorded time", "Stop pill"];
+            let parts = parts.map(|part| mark.debug_bounds(part).unwrap_or_else(|| panic!("no {part}, {case}")));
+            let pill = mark.debug_bounds("Recording mark").unwrap();
+            for pair in parts.windows(2) {
+                assert!(pair[0].right() <= pair[1].left(), "{case}: {parts:?}");
+            }
+            assert!(
+                parts[0].left() >= pill.left() + px(2.) && parts[3].right() <= pill.right(),
+                "{case}: {parts:?} in {pill:?}"
+            );
+        }
+    }
+}
