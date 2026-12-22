@@ -1614,11 +1614,13 @@ ACP today:
     one-shot listing asks twice in the same harness and uses the second
     answer. Lever sets aside startup writes when the harness answers
     `initialize`, then watches the store through both requests and the
-    rest of the pass. If startup or either request wrote, the service
-    drains its own watcher before OpenCode exports begin. This keeps a
-    late listing notification separate from the export's own writes.
-    Lever sets a startup write aside only if the listing's watcher
-    covered the same files and saw no further change.
+    rest of the pass. If the harness writes at startup, Lever drains its
+    watcher before the worker finishes, even for a harness with no
+    exports. Otherwise a late startup notification could make Lever
+    start the harness over and over on a quiet store. If either listing
+    request wrote, Lever also drains the watcher before it starts an
+    OpenCode export. Lever sets a startup write aside only if the
+    listing's watcher covered the same files and saw no further change.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
@@ -1749,11 +1751,13 @@ ACP today:
 
     If the same session remains inconclusive, Lever stops asking until
     its listing changes or the watcher sees a write while no discovery
-    command is running. An unchanged listing or a change to a neighbor's
-    title alone cannot restart the retries. The log can grow in the
-    same way whether OpenCode is starting up or someone has archived a
-    session. When every export keeps writing, a real first message can
-    therefore stay hidden until a later change allows a clear check.
+    command is running. This includes a write after a quiet listing's
+    last check if it watched every target and no export is outstanding.
+    An unchanged listing or a change to a neighbor's title alone cannot
+    restart the retries. The log can grow in the same way whether
+    OpenCode is starting up or someone has archived a session. When
+    every export keeps writing, a real first message can therefore
+    stay hidden until a later change allows a clear check.
 
     Lever records empty and archived sessions in its database until their
     stamps change. Without a stamp, Lever remembers an empty or archived
@@ -1772,9 +1776,12 @@ ACP today:
     including the one being checked, one more try within the foreground
     budget. A single write as the next listing starts can be OpenCode
     starting up. If the watcher sees two separate writes during that
-    pass, Lever gives quiet sessions one further foreground check.
-    This includes two modifications or replacements read together, such
-    as a database replacement and a write to its log. Creating a file
+    pass, Lever gives quiet sessions one further foreground check,
+    even if the last export never wrote. After a quiet listing's
+    final check of every target, one change before the service picks
+    up the result is enough for a foreground check.
+    A database replacement and a write to its log count separately,
+    even if the watcher reads both at once. Creating a file
     and writing to it counts once. Further writes during an unchanged
     follow-up cannot renew that check or restart the full export deadline.
 

@@ -70,7 +70,9 @@ fn wait_for_reader(fifo: &Path) -> File {
 
 fn wait_for_attempt(fifo: &Path, attempt: usize) -> File {
     let exports = fifo.with_file_name("exports.log");
-    wait_until("the next export", || count_lines(&exports) >= attempt);
+    wait_until(&format!("export attempt {attempt}"), || {
+        count_lines(&exports) >= attempt
+    });
     wait_for_reader(fifo)
 }
 
@@ -1888,11 +1890,20 @@ fn first_message_during_export(write: StoreWrite) {
     expect_arrival(&mut watcher, "empty", None);
 }
 
-fn write_during_last_background_recheck(
-    dir: &Path,
-    next: Option<&[u8]>,
-    export_writes: bool,
-) -> (RunningLever, UnixStream, PathBuf) {
+fn wait_for_listing_pair(listings: &Path, before: usize) {
+    wait_until("both listing requests while the export is open", || {
+        count_lines(listings) >= before + 2
+    });
+}
+
+fn write_while_exporting(dir: &Path, contents: &[u8]) {
+    let listings = dir.join("listings");
+    let before = count_lines(&listings);
+    fs::write(dir.join("store/opencode.db-wal"), contents).unwrap();
+    wait_for_listing_pair(&listings, before);
+}
+
+fn before_last_background_recheck(dir: &Path, export_writes: bool) -> (RunningLever, UnixStream, PathBuf) {
     let store = dir.join("store");
     fs::create_dir(&store).unwrap();
     let db = store.join("opencode.db");
@@ -1907,39 +1918,73 @@ fn write_during_last_background_recheck(
     let lever = stub.start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
     let listings = dir.join("listings");
-    let wait_for_listing = |before| {
-        wait_until("both listing requests while the export is open", || {
-            count_lines(&listings) >= before + 2
-        });
-    };
-    let write_and_wait_for_listing = |contents: &[u8]| {
-        let before = count_lines(&listings);
-        fs::write(&wal, contents).unwrap();
-        wait_for_listing(before);
-    };
     for n in 1..=2 {
         let mut output = wait_for_attempt(&held, n);
         let before = count_lines(&listings);
         std::thread::sleep(Duration::from_millis(700));
-        wait_for_listing(before);
+        wait_for_listing_pair(&listings, before);
         std::thread::sleep(Duration::from_millis(50));
-        write_and_wait_for_listing(b"write");
+        write_while_exporting(dir, b"write");
         output.write_all(EMPTY).unwrap();
     }
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(count_lines(&exports), 2);
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+    (lever, watcher, held)
+}
 
+fn write_during_last_background_recheck(
+    dir: &Path,
+    next: Option<&[u8]>,
+    export_writes: bool,
+) -> (RunningLever, UnixStream, PathBuf) {
+    let (lever, watcher, held) = before_last_background_recheck(dir, export_writes);
     let mut stale = wait_for_attempt(&held, 3);
     std::thread::sleep(Duration::from_millis(1000));
     if let Some(next) = next {
         fs::remove_file(&held).unwrap();
         fs::write(&held, next).unwrap();
     }
-    write_and_wait_for_listing(b"first message");
+    write_while_exporting(dir, b"first message");
     stale.write_all(EMPTY).unwrap();
     drop(stale);
     (lever, watcher, held)
+}
+
+#[test]
+fn a_first_message_during_the_listing_that_collects_a_quiet_recheck_is_seen() {
+    let dir = TempDir::new();
+    let (lever, mut watcher, held) = before_last_background_recheck(&dir.0, false);
+    let script = dir.0.join("script.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&script).unwrap()).unwrap();
+    settings["touch_on_start"] = Value::Null;
+    let quiet = serde_json::to_vec(&settings).unwrap();
+    fs::write(&script, &quiet).unwrap();
+    let mut third = wait_for_attempt(&held, 3);
+    std::thread::sleep(Duration::from_millis(1000));
+    replace_with_fifo(&script);
+    third.write_all(EMPTY).unwrap();
+    drop(third);
+
+    let mut listing = wait_for_reader(&script);
+    fs::remove_file(&script).unwrap();
+    fs::write(&script, &quiet).unwrap();
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    let mut client = handshake(&lever.person);
+    let wal = dir.0.join("store/opencode.db-wal");
+    append_wal(&wal, b"first message");
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    append_wal(&wal, b"commit");
+    listing.write_all(&quiet).unwrap();
+    drop(listing);
+
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let id = expect_arrival(&mut watcher, "slow", None);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["threads"][0]["thread"], id);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 4);
 }
 
 #[test]

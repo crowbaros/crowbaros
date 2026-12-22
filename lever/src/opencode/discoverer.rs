@@ -459,6 +459,9 @@ impl OpenCodeSessionDiscoverer {
                 ExportPlan::ForegroundOnly => foreground_checks.push(session.clone()),
                 ExportPlan::RetryAt(retry) => found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry))),
                 ExportPlan::Reconcile(at) => found.reconcile = Some(at),
+                ExportPlan::QuietSince(at) => {
+                    found.quiet_since = Some(found.quiet_since.map_or(at, |prior| prior.min(at)));
+                }
                 ExportPlan::Quiet => {}
             }
             false
@@ -849,6 +852,7 @@ enum ExportPlan {
     ForegroundOnly,
     RetryAt(Instant),
     Reconcile(Instant),
+    QuietSince(Instant),
     Quiet,
 }
 
@@ -927,7 +931,7 @@ impl ExportWork {
                 } else if let Some(at) = writes.latest.filter(|at| at >= started) {
                     ExportPlan::Reconcile(at)
                 } else {
-                    ExportPlan::Quiet
+                    ExportPlan::QuietSince(*started)
                 }
             }
             _ => ExportPlan::Quiet,
@@ -1280,7 +1284,7 @@ mod tests {
             };
             let plan = work.next_export("empty", writes, after);
             if at < started {
-                assert!(matches!(plan, ExportPlan::Quiet));
+                assert!(matches!(plan, ExportPlan::QuietSince(when) if when == started));
             } else {
                 assert!(matches!(plan, ExportPlan::ForegroundOnly));
             }

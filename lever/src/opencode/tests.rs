@@ -1273,6 +1273,63 @@ done
 }
 
 #[test]
+fn a_listing_with_an_explicit_watch_settles_when_startup_writes_reach_the_service_late() {
+    use crate::discovery::{DiscoverySchedule, PassEnd};
+
+    let fake = FakeOpenCode::new();
+    fake.write("store", "");
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+read -r request
+echo startup >> "$FAKE_OPENCODE_DIR/store"
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[]}}'
+done
+"#,
+    );
+    let mut config = fake.config();
+    config.watch_paths.push(fake.dir.join("store"));
+    let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+    assert!(!runner.needs_classification());
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    let mut schedule = DiscoverySchedule::new(Duration::ZERO, Duration::from_secs(2));
+    schedule.request(Instant::now());
+    for _ in 0..2 {
+        assert!(schedule.take_due(Instant::now()));
+        runner.request_scan(listing_now());
+        let (mut found, fingerprint) = loop {
+            let mut fd = libc::pollfd {
+                fd: runner.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            if watcher.drain_changed() {
+                schedule.store_changed(Instant::now(), true);
+            }
+            if let Some((outcome, _)) = runner.take_result() {
+                break outcome.unwrap();
+            }
+        };
+        schedule.observe_handoff(&mut found);
+        schedule.pass_finished(
+            Instant::now(),
+            PassEnd::Listed {
+                fingerprint,
+                changed_after: found.changed_after,
+                progressed: false,
+            },
+        );
+    }
+    assert_eq!(schedule.wait(Instant::now()), None);
+}
+
+#[test]
 fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected() {
     let fake = FakeOpenCode::new();
     std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
@@ -1372,6 +1429,95 @@ done
             assert_eq!(schedule.writes.background, background);
         }
     }
+}
+
+#[test]
+fn a_first_message_after_a_quiet_delayed_export_gets_one_foreground_check() {
+    use crate::discovery::{DiscoverySchedule, PassEnd, RECONCILE_AFTER, listing_fingerprint};
+
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+if [ "$2" = export ]; then
+    echo "$2 $4" >> "$FAKE_OPENCODE_DIR/calls"
+    [ -f "$FAKE_OPENCODE_DIR/slow" ] && sleep 1
+    exec cat "$FAKE_OPENCODE_DIR/response"
+fi
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp"}]}}'
+done
+"#,
+    );
+    let source = discoverer(&fake.config(), None, vec![]).unwrap();
+    let rows = source.list_sessions().unwrap().sessions;
+    let fingerprint = listing_fingerprint(&rows);
+    fake.write("response", r#"{"info":{},"messages":[]}"#);
+    let initial = source.classify_sessions(rows.clone(), &listing_now());
+    assert!(!initial.pending && initial.sessions.is_empty());
+    let debounce = Duration::from_millis(40);
+    let mut schedule = DiscoverySchedule::new(debounce, Duration::from_secs(2));
+    let listed = |changed_after| PassEnd::Listed {
+        fingerprint,
+        changed_after,
+        progressed: false,
+    };
+    let at = Instant::now();
+    schedule.store_changed(at, false);
+    schedule.request(at);
+    assert!(schedule.take_due(at));
+    schedule.pass_finished(at, listed(initial.changed_after));
+    schedule.reconcile_write(at, at);
+    assert!(schedule.take_due(at + RECONCILE_AFTER));
+    let before = schedule.writes.background;
+    fake.write("slow", "");
+    let known = KnownSessions {
+        writes: schedule.writes,
+        ..listing_now()
+    };
+    let pending = source.classify_sessions(rows, &known);
+    assert!(pending.pending && pending.rechecking);
+    pending.rescan_when_done.unwrap().join().unwrap();
+    std::fs::remove_file(fake.dir.join("slow")).unwrap();
+    let mut runner = DiscoveryRunner::new(source).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    runner.request_scan(known);
+    let mut fd = libc::pollfd {
+        fd: runner.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    fake.write("response", r#"{"info":{},"messages":[{}]}"#);
+    fake.write("data/opencode/opencode.db-wal", "first message");
+    assert!(watcher.drain_changed());
+    schedule.store_changed(Instant::now(), true);
+    let (outcome, _) = runner.take_result().unwrap();
+    let (mut found, current) = outcome.unwrap();
+    assert_eq!(current, fingerprint);
+    assert!(!found.changed_after && !found.pending && !found.rechecking);
+    schedule.observe_handoff(&mut found);
+    schedule.rechecking = found.rechecking;
+    let now = Instant::now();
+    schedule.pass_finished(now, listed(found.changed_after));
+    assert!(schedule.take_due(now + debounce));
+    assert_eq!(schedule.writes.background, before);
+    runner.request_scan(KnownSessions {
+        writes: schedule.writes,
+        ..listing_now()
+    });
+    let arrived = finished_scan(&mut runner);
+    assert_eq!(by_id(&arrived.sessions).get("ses_ready"), Some(&false));
+    assert_eq!(fake.calls(), ["export ses_ready"; 3]);
+    assert!(!arrived.pending && !arrived.more && arrived.reconcile.is_none());
+    schedule.pass_finished(Instant::now(), listed(arrived.changed_after));
+    assert_eq!(schedule.wait(Instant::now()), None);
 }
 
 #[test]

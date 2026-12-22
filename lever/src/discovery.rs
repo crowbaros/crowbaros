@@ -211,6 +211,8 @@ pub struct Classified {
     pub rechecking: bool,
     /// A write that may have invalidated a completed background recheck.
     pub reconcile: Option<Instant>,
+    /// The earliest background recheck with no later write known at listing time.
+    pub quiet_since: Option<Instant>,
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
@@ -277,7 +279,7 @@ impl DiscoveryRunner {
             known.listing_writes = u8::from(listing.first_list_write) + u8::from(listing.changed_since());
             let mut quiet_until = None;
             let mut changed_before_exports = false;
-            if (listing.startup_writes.is_some() || known.listing_writes > 0) && discoverer.needs_classification() {
+            if listing.startup_writes.is_some() || (known.listing_writes > 0 && discoverer.needs_classification()) {
                 let (resume, ready) = mpsc::channel();
                 *resume_classification
                     .lock()
@@ -518,11 +520,20 @@ impl DiscoverySchedule {
     }
 
     pub(crate) fn observe_handoff(&mut self, found: &mut Classified) {
+        if let Some(since) = found.quiet_since {
+            self.check_extra_write(since);
+        }
         if let Some(check) = &found.final_check
             && self.missed >= Some(check.at)
         {
             if check.covered {
                 self.unchanged_followups = 0;
+                if !found.pending && self.busy_writes[0] >= Some(check.at) {
+                    self.writes.idle = self.busy_writes[0];
+                }
+                if matches!(self.reconciliation, Reconciliation::Done { .. }) {
+                    self.writes.foreground_only = self.writes.foreground_only.max(self.missed);
+                }
             }
             found.changed_after = true;
         }
@@ -611,13 +622,19 @@ impl DiscoverySchedule {
                 }
             }
             Reconciliation::Scheduled { write: pending, .. } => *pending = write.max(*pending),
-            Reconciliation::Done { checked_extra_write } => {
-                if !*checked_extra_write && self.busy_writes[1] > Some(write) {
-                    *checked_extra_write = true;
-                    self.writes.foreground_only = self.busy_writes[0];
-                    self.request_followup(now);
-                }
-            }
+            Reconciliation::Done { .. } => self.check_extra_write(write),
+        }
+    }
+
+    fn check_extra_write(&mut self, since: Instant) {
+        if let Reconciliation::Done { checked_extra_write } = &mut self.reconciliation
+            && !*checked_extra_write
+            && self.busy_writes[1] > Some(since)
+            && let Some(write) = self.busy_writes[0]
+        {
+            *checked_extra_write = true;
+            self.writes.foreground_only = self.writes.foreground_only.max(Some(write));
+            self.request_followup(write);
         }
     }
 
@@ -1277,6 +1294,31 @@ mod tests {
                 }
                 assert_eq!(s.writes.background, Some(start));
                 assert_eq!(s.wait(now), None);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_late_write_after_a_fully_watched_idle_listing_wakes_parked_sessions() {
+        for covered in [false, true] {
+            for pending in [false, true] {
+                for count in [0, 1, 2] {
+                    for late in [false, true] {
+                        let (mut s, at) = schedule();
+                        let later = at + Duration::from_millis(1);
+                        let write = if late { later } else { at };
+                        s.store_events(write, true, count);
+                        let mut found = Classified {
+                            pending,
+                            final_check: Some(StoreCheck { at: later, covered }),
+                            ..Classified::default()
+                        };
+                        s.observe_handoff(&mut found);
+                        let idle = covered && !pending && count > 0 && late;
+                        assert_eq!(s.writes.idle, idle.then_some(write));
+                        assert_eq!(found.changed_after, late);
+                    }
+                }
             }
         }
     }
