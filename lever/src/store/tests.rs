@@ -2968,7 +2968,7 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     }
     store.create_turn("done", "Follow up", None, None, 16).unwrap();
     store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
-    for id in ["again", "lost-turn"] {
+    for id in ["again", "lost-turn", "done"] {
         store.create_turn(id, "", None, Some(TurnOrigin::Harness), 16).unwrap();
     }
     store
@@ -2980,7 +2980,9 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
                   ('lost','lost-helper',1,'lost-session','Check','interrupted',12,2);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
            VALUES ('ask','question',1,'command','Check','[]','waiting',1),
-                  ('later','done',2,'command','Check','[]','waiting',2);
+                  ('continued','again',2,'question','Which part?','[]','waiting',2),
+                  ('later','done',2,'command','Check','[]','waiting',2),
+                  ('unrelated','done',3,'question','Which part?','[]','waiting',3);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
            ('first','parent',1,'a','hash','collecting',NULL,10),
            ('second','parent',1,'b','hash','manual',NULL,10),
@@ -3003,6 +3005,14 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
+    for task in store.task_history("parent", None).unwrap().tasks {
+        assert_eq!(
+            task.waiting,
+            matches!(task.id.as_str(), "question" | "again"),
+            "{}",
+            task.id
+        );
+    }
     store.conn.execute_batch(
         "CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;"
     ).unwrap();

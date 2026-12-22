@@ -356,6 +356,62 @@ fn continue_review(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log,
 }
 
 #[test]
+fn a_question_on_a_harness_continuation_waits_for_the_person_on_the_original_assignment() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, child, recover) = review_with_helper(&dir, &book);
+    let parent = recover["thread"].as_str().unwrap();
+    continue_review(&mut svc, &handle, &mut log, &child);
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: child.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 77,
+        harness_call_id: String::new(),
+        kind: Some("question".into()),
+        title: "Which ending should I check?".into(),
+        detail: None,
+        path: None,
+        answers: vec![("first".into(), "The first".into())],
+        questions: Vec::new(),
+    });
+    let asked = svc.on_harness_readable(&mut log);
+    let request = asked
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap();
+    assert_eq!(request.message["turn"], 3);
+    let history = json!({"op":"tasks","thread":parent});
+    let open = json!({"op":"resume","thread":parent});
+    let waiting = &send_reply(&mut svc, &mut log, &history)["tasks"][0];
+    assert_eq!(waiting["child"]["turn"], 2);
+    assert_eq!(waiting["waiting"], true, "{waiting}");
+    assert_eq!(send_reply(&mut svc, &mut log, &open)["turns"][0]["tasks"][0], *waiting);
+    assert!(
+        asked
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == parent && b.message["task"] == *waiting)
+    );
+    let answer = json!({"op":"answer","thread":child,"request":request.message["request"],"answer":"first"});
+    let answered = svc.handle_request(1, false, false, &answer, &mut log);
+    assert_eq!(answered.reply.unwrap()["reply"], "ok");
+    let working = &send_reply(&mut svc, &mut log, &history)["tasks"][0];
+    assert!(working["waiting"].is_null(), "{working}");
+    assert_eq!(working["state"], "working");
+    assert_eq!(send_reply(&mut svc, &mut log, &open)["turns"][0]["tasks"][0], *working);
+    assert!(
+        answered
+            .broadcasts
+            .iter()
+            .any(|b| b.thread_id == parent && b.message["task"] == *working)
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 3);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn losing_an_outliving_helper_holds_the_saved_answer() {
     losing_related_work(false);
 }

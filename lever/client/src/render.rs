@@ -977,6 +977,15 @@ mod tests {
             Some("Running tests")
         );
 
+        let mut waiting = updated.clone();
+        waiting.waiting = true;
+        assert!(activity.should_print_task(&waiting));
+        assert!(super::task_line(&waiting, None).contains("Waiting for you"));
+        activity.show_task(&mut answer, &waiting).unwrap();
+        assert!(activity.should_print_task(&updated));
+        assert!(!super::task_line(&updated, None).contains("Waiting for you"));
+        activity.show_task(&mut answer, &updated).unwrap();
+
         let mut finished = updated.clone();
         finished.state = TaskState::Done;
         finished.ended = Some(20);

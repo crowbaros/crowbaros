@@ -197,7 +197,10 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
                     ELSE 0 END AS eligible_for_recovery,
                     t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
-                      AND q.turn_number=t.child_turn AND q.state='waiting') AS waiting_for_person";
+                      AND q.turn_number>=t.child_turn AND q.state='waiting' AND NOT EXISTS (
+                        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+                          AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
+                          AND later.origin IS NOT 'harness')) AS waiting_for_person";
 
 const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;

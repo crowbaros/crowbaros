@@ -9017,6 +9017,20 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+    let mut active = json!({
+        "id": "task-active",
+        "group": "g-1",
+        "turn": 1,
+        "position": 1,
+        "state": "working",
+        "waiting": true,
+        "recovery": {"revision": 2, "state": "resumed"},
+        "purpose": "Trace a restart",
+        "instance": "work",
+        "model": "example",
+        "started": now.saturating_sub(10),
+        "child": {"thread": "other", "turn": 2}
+    });
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -9053,19 +9067,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                         "started": now.saturating_sub(90),
                         "ended": now.saturating_sub(30),
                         "child": {"thread": "child", "turn": 1}
-                    }, {
-                        "id": "task-active",
-                        "group": "g-1",
-                        "turn": 1,
-                        "position": 1,
-                        "state": "working",
-                        "waiting": true,
-                        "purpose": "Trace a restart",
-                        "instance": "work",
-                        "model": "example",
-                        "started": now.saturating_sub(10),
-                        "child": {"thread": "other", "turn": 1}
-                    }]
+                    }, active]
                 }]
             }))
             .unwrap(),
@@ -9093,6 +9095,20 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
             && node
                 .label()
                 .is_some_and(|s| s.starts_with("Trace a restart · Waiting for you"))
+    }));
+    active.as_object_mut().unwrap().remove("waiting");
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":active})).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == gpui::Role::Button
+            && node
+                .label()
+                .is_some_and(|s| s.starts_with("Trace a restart · Working") && !s.contains("Waiting for you"))
     }));
     let _ = view;
 }
