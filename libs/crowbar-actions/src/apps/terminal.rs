@@ -103,7 +103,7 @@ pub fn default_browser<'a>(
     default_app(BROWSER_HANDLER, personal_mimeapps, system_mimeapps, entries)
 }
 
-fn default_app<'a>(
+pub(crate) fn default_app<'a>(
     mime: &str,
     personal_mimeapps: Option<&str>,
     system_mimeapps: Option<&str>,

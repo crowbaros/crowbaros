@@ -243,6 +243,47 @@ fn the_first_installed_choice_wins_and_distinct_names_survive_the_shared_reader(
 }
 
 #[test]
+fn the_current_browser_is_the_one_the_launcher_opens() {
+    let list = |id: &str| {
+        let entries: Vec<_> = AppCategory::Browser
+            .mimes()
+            .iter()
+            .map(|mime| format!("{mime}={id}\n"))
+            .collect();
+        format!("[Default Applications]\n{}", entries.concat())
+    };
+    for (personal, system, current, label) in [
+        ("gone.desktop", "chromium.desktop", "chromium.desktop", "Chromium"),
+        ("custom.desktop;firefox.desktop;", "", "custom.desktop", "Custom"),
+        ("custom.desktop", "firefox.desktop", "custom.desktop", "Custom"),
+        ("gone.desktop", "missing.desktop", "gone.desktop", "gone (unavailable)"),
+        ("", "missing.desktop", "missing.desktop", "missing (unavailable)"),
+    ] {
+        let desktop = Desktop::new();
+        desktop.install("chromium.desktop", "Name=Chromium\nCategories=WebBrowser;");
+        desktop.install("firefox.desktop", "Name=Firefox\nCategories=WebBrowser;");
+        desktop.install("custom.desktop", "Name=Custom\nCategories=Utility;");
+        fs::write(&desktop.paths.system_mimeapps, list(system)).unwrap();
+        desktop.personal(list(personal));
+        let state = get(&desktop.paths).unwrap();
+        let row = state.row(AppCategory::Browser);
+        assert_eq!(row.current.as_deref(), Some(current), "{personal} {system}");
+        assert_eq!(row.current_label(), label, "{personal} {system}");
+        assert_eq!(row.candidates.len(), 2);
+        assert!(row.has_alternatives());
+        let opened = desktop.paths.browser(&std::env::var_os("PATH").unwrap(), "C");
+        assert_eq!(
+            opened.ok().map(|app| app.id),
+            (!label.contains("unavailable")).then(|| current.to_owned())
+        );
+        assert_eq!(
+            desktop.choose(AppCategory::Browser, "custom.desktop").unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
 fn a_bad_or_oversized_list_is_never_replaced_and_a_success_keeps_permissions() {
     let desktop = Desktop::new();
     desktop.install("browser.desktop", "Categories=WebBrowser;");

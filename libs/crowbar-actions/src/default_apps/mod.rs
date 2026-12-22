@@ -99,6 +99,9 @@ pub struct AppCandidate {
 pub struct CategoryState {
     pub category: AppCategory,
     pub current: Option<String>,
+    /// The name of the current app when it is installed and not among the candidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_name: Option<String>,
     pub varies_by_type: bool,
     pub candidates: Vec<AppCandidate>,
 }
@@ -119,6 +122,8 @@ impl CategoryState {
             "Varies by type".into()
         } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
             app.name.clone()
+        } else if let Some(name) = &self.current_name {
+            name.clone()
         } else if let Some(id) = &self.current {
             format!("{} (unavailable)", id.trim_end_matches(".desktop"))
         } else {
@@ -175,20 +180,24 @@ fn snapshot(catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultA
                 {
                     return Some(terminal.id.as_str());
                 }
-                let mut ids = apps::default_apps_for(personal, mime);
-                if ids.is_empty() {
-                    ids = apps::default_apps_for(defaults, mime);
-                }
-                ids.iter()
-                    .copied()
-                    .find(|id| candidates.iter().any(|app| app.id == *id))
-                    .or_else(|| ids.first().copied())
+                apps::default_app(mime, Some(personal), Some(defaults), &catalog.entries)
+                    .map(|app| app.id.as_str())
+                    .or_else(|| {
+                        [personal, defaults]
+                            .into_iter()
+                            .find_map(|list| apps::default_apps_for(list, mime).first().copied())
+                    })
             });
             let first = handlers.next().flatten();
             let varies_by_type = handlers.any(|id| id != first);
+            let current = first.filter(|_| !varies_by_type);
             CategoryState {
                 category,
-                current: first.filter(|_| !varies_by_type).map(str::to_owned),
+                current: current.map(str::to_owned),
+                current_name: current
+                    .filter(|id| !candidates.iter().any(|app| app.id == *id))
+                    .and_then(|id| catalog.entries.iter().find(|app| app.id == id))
+                    .map(|app| app.name.clone()),
                 varies_by_type,
                 candidates,
             }

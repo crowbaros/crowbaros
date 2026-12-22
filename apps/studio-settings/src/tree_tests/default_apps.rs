@@ -515,6 +515,12 @@ fn choose_the_only_browser(cx: &mut TestAppContext, original: &str, system_defau
         let system = &backends.default_apps_paths.as_ref().unwrap().system_mimeapps;
         fs::create_dir_all(system.parent().unwrap()).unwrap();
         fs::write(system, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
+        let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
+        fs::write(
+            apps.join("old.desktop"),
+            "[Desktop Entry]\nType=Application\nExec=app %U\nName=Old\nCategories=Utility;\n",
+        )
+        .unwrap();
     }
     fs::write(&mime, original).unwrap();
     cx.update(crate::bind_settings_keys);
