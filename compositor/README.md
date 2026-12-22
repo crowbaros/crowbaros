@@ -20,7 +20,7 @@ CrowbarOS decides what the compositor must do, in the
 - Each thread gets a Wayland socket of its own for gated capture and future
   Agent protocols.
 - Fulcrum draws every ask itself, and the root helper acts only on Fulcrum's
-  word.
+  word, but for the person's own change of time zone.
 - Fulcrum shapes ask text in Rust with `cosmic-text` from root-owned system
   fonts.
 - It is built in this repository, and reaches Base when a change merges.

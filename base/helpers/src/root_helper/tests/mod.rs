@@ -6,6 +6,7 @@ mod fulcrum_contract;
 mod password;
 mod requests;
 mod results;
+mod time_zone;
 mod words;
 mod yolo;
 
@@ -168,6 +169,10 @@ impl Backend for FakeBackend {
             .iter()
             .find(|(core, _)| *core == name)
             .map(|(_, bytes)| *bytes)
+    }
+
+    fn time_zone_exists(&self, name: &str) -> bool {
+        ["UTC", "Europe/Paris"].contains(&name)
     }
 
     fn person_home(&self) -> PathBuf {

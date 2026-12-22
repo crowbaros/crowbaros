@@ -172,7 +172,7 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 
 class StudioSettingsNavigation(unittest.TestCase):
-    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
+    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'date-time', 'defaults', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -194,10 +194,10 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', *'0abcdefgh'], self.pages, strict=True):
+        for suffix, page in zip(['', *'0abcde', 'e0', *'fgh'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
-                steps.extend(['tab'] * 7 + ['left', 'tab', 'spc'])
+                steps.extend(['tab'] * 8 + ['left', 'tab', 'spc'])
         return steps
 
     def test_windows_route_checks_all_participating_programs_before_input(self):
@@ -259,7 +259,7 @@ class StudioSettingsNavigation(unittest.TestCase):
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
-            'power-loaded live=true', 'defaults-loaded count=6', 'system-loaded hostname=example',
+            'power-loaded live=true', 'date-time-loaded zones=419', 'defaults-loaded count=6', 'system-loaded hostname=example',
             'storage-loaded volumes=1',
         ])
 
@@ -1526,6 +1526,9 @@ class PortalScenario(unittest.TestCase):
 
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
+
+    def test_only_date_time_runs_the_clock_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['date-time'], desktop_check.run_date_time)
 
     def test_only_text_size_runs_the_text_size_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)

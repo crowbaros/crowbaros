@@ -6,6 +6,7 @@ pub(crate) mod appearance;
 pub(crate) mod bluetooth;
 mod choices;
 pub(crate) mod common;
+pub(crate) mod date_time;
 pub(crate) mod default_apps;
 pub(crate) mod displays;
 pub(crate) mod input;
@@ -17,6 +18,7 @@ pub(crate) mod windows;
 
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
+use crate::date_time::{ClockBackend, SystemClockBackend};
 use crate::default_apps::DefaultAppsPaths;
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crate::network::{NetworkBackend, SystemNetworkBackend};
@@ -51,6 +53,7 @@ pub(crate) struct Backends {
     pub(crate) network: Arc<dyn NetworkBackend>,
     pub(crate) bluetooth: Arc<dyn BluetoothBackend>,
     pub(crate) audio: Arc<dyn AudioBackend>,
+    pub(crate) clock: Arc<dyn ClockBackend>,
     pub(crate) collect_storage: StorageCollector,
     pub(crate) snapshot_action: SnapshotAction,
     pub(crate) collect_system_info: SystemInfoCollector,
@@ -71,6 +74,7 @@ impl Backends {
             network: Arc::new(SystemNetworkBackend),
             bluetooth: Arc::new(SystemBluetoothBackend),
             audio: Arc::new(SystemAudioBackend),
+            clock: Arc::new(SystemClockBackend::default()),
             collect_storage: Arc::new(storage_info::collect),
             snapshot_action: Arc::new(storage_info::Action::execute),
             collect_system_info: Arc::new(system_info::collect),
@@ -89,13 +93,14 @@ pub(crate) enum PageId {
     Bluetooth,
     Input,
     Power,
+    DateTime,
     DefaultApps,
     About,
     Storage,
 }
 
 impl PageId {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Appearance,
         Self::Displays,
         Self::Windows,
@@ -104,6 +109,7 @@ impl PageId {
         Self::Bluetooth,
         Self::Input,
         Self::Power,
+        Self::DateTime,
         Self::DefaultApps,
         Self::About,
         Self::Storage,
@@ -119,9 +125,10 @@ impl PageId {
             Self::Bluetooth => 5,
             Self::Input => 6,
             Self::Power => 7,
-            Self::DefaultApps => 8,
-            Self::About => 9,
-            Self::Storage => 10,
+            Self::DateTime => 8,
+            Self::DefaultApps => 9,
+            Self::About => 10,
+            Self::Storage => 11,
         }
     }
 
@@ -136,6 +143,7 @@ impl PageId {
             Self::Bluetooth => Icon::Bluetooth,
             Self::Input => Icon::Keyboard,
             Self::Power => Icon::Power,
+            Self::DateTime => Icon::Clock,
             Self::DefaultApps => Icon::Apps,
             Self::About => Icon::Info,
             Self::Storage => Icon::Drive,
@@ -152,6 +160,7 @@ impl PageId {
             Self::Bluetooth => "Bluetooth",
             Self::Input => "Input",
             Self::Power => "Power",
+            Self::DateTime => "Date & Time",
             Self::DefaultApps => "Default Apps",
             Self::About => "About",
             Self::Storage => "Storage",
@@ -169,6 +178,7 @@ impl PageId {
             Self::Bluetooth => StudioSettingsPage::Bluetooth,
             Self::Input => StudioSettingsPage::Input,
             Self::Power => StudioSettingsPage::Power,
+            Self::DateTime => StudioSettingsPage::DateTime,
             Self::DefaultApps => StudioSettingsPage::DefaultApps,
             Self::About => StudioSettingsPage::About,
             Self::Storage => StudioSettingsPage::Storage,
@@ -186,6 +196,7 @@ impl PageId {
             StudioSettingsPage::Bluetooth => Self::Bluetooth,
             StudioSettingsPage::Input => Self::Input,
             StudioSettingsPage::Power => Self::Power,
+            StudioSettingsPage::DateTime => Self::DateTime,
             StudioSettingsPage::DefaultApps => Self::DefaultApps,
             StudioSettingsPage::About => Self::About,
             StudioSettingsPage::Storage => Self::Storage,
@@ -272,6 +283,7 @@ pub(crate) struct Pages {
     pub(crate) bluetooth: bluetooth::BluetoothPage,
     pub(crate) input: input::InputPage,
     pub(crate) power: power::PowerPage,
+    pub(crate) date_time: date_time::DateTimePage,
     pub(crate) windows: windows::WindowsPage,
     pub(crate) default_apps: default_apps::DefaultAppsPage,
     pub(crate) storage: storage::StoragePage,
@@ -315,6 +327,7 @@ impl Pages {
                 cx,
             ),
             power: power::PowerPage::new(power_paths, backends.idle_paths, backends.settings_bridge, cx),
+            date_time: date_time::DateTimePage::new(backends.clock, window, cx),
             default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
             about: about::AboutPage::new(backends.collect_system_info),
@@ -331,6 +344,7 @@ impl Pages {
             PageId::Bluetooth => &self.bluetooth,
             PageId::Input => &self.input,
             PageId::Power => &self.power,
+            PageId::DateTime => &self.date_time,
             PageId::DefaultApps => &self.default_apps,
             PageId::About => &self.about,
             PageId::Storage => &self.storage,
@@ -347,6 +361,7 @@ impl Pages {
             PageId::Bluetooth => &mut self.bluetooth,
             PageId::Input => &mut self.input,
             PageId::Power => &mut self.power,
+            PageId::DateTime => &mut self.date_time,
             PageId::DefaultApps => &mut self.default_apps,
             PageId::About => &mut self.about,
             PageId::Storage => &mut self.storage,

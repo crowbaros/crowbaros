@@ -31,6 +31,7 @@
     "openssh",
     "socklog-void",
     "dhcpcd",
+    "chrony",
     "iwd",
     "wireless-regdb",
     "iproute2",

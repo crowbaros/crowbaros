@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -d /var/service/chronyd ] || exit 0
+sv t chronyd
+exit 0

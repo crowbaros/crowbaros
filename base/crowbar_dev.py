@@ -338,6 +338,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
     system_desktop_files = {
         "base/desktop/sudoers",
         "base/desktop/zzz-lock",
+        "base/desktop/zzz-clock",
         "base/desktop/power",
         "base/desktop/crowbar-session.sh",
     }

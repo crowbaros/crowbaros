@@ -17,6 +17,7 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod time_zone;
 mod transfer;
 mod typography;
 mod vendor_apps;
@@ -137,11 +138,15 @@ pub enum ActionId {
     RecordStart,
     RecordStop,
     RecordStatus,
+    TimeZoneGet,
+    TimeZoneList,
+    TimeZoneSet,
+    ClockStatus,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 97;
+    pub const COUNT: usize = 101;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -242,6 +247,10 @@ impl ActionId {
         Self::RecordStart,
         Self::RecordStop,
         Self::RecordStatus,
+        Self::TimeZoneGet,
+        Self::TimeZoneList,
+        Self::TimeZoneSet,
+        Self::ClockStatus,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -344,6 +353,10 @@ impl ActionId {
             Self::RecordStart => 94,
             Self::RecordStop => 95,
             Self::RecordStatus => 96,
+            Self::TimeZoneGet => 97,
+            Self::TimeZoneList => 98,
+            Self::TimeZoneSet => 99,
+            Self::ClockStatus => 100,
         }
     }
 
@@ -374,6 +387,8 @@ impl ActionId {
             Self::InputGet | Self::InputSet => "input",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::RecordStart | Self::RecordStop | Self::RecordStatus => "record",
+            Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
+            Self::ClockStatus => "clock",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
@@ -490,8 +505,10 @@ impl ActionId {
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
-            Self::TransferStatus | Self::RecordStatus => "status",
-            Self::TransferSet => "set",
+            Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
+            Self::TransferSet | Self::TimeZoneSet => "set",
+            Self::TimeZoneGet => "get",
+            Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet => "get",
@@ -585,6 +602,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::RecordStart => record::describe(id, record::Action::Start),
         ActionId::RecordStop => record::describe(id, record::Action::Stop),
         ActionId::RecordStatus => record::describe(id, record::Action::Status),
+        ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
+        ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
+        ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),
+        ActionId::ClockStatus => time_zone::describe(id, time_zone::Action::ClockStatus),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
