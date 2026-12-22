@@ -395,8 +395,9 @@ never confirmed from a saved answer or an interrupted parent turn.
 See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md),
 [Stop, concurrent decisions and upgrades](lever-assignment-recovery-stop-2026-12-21.md),
 [parent startup and workspace changes](lever-assignment-recovery-parent-2026-12-21.md),
-[who receives a recovered assignment](lever-assignment-recovery-destinations-2026-12-21.md)
-and [slow account checks and quiet work](lever-assignment-recovery-checks-2026-12-21.md).
+[who receives a recovered assignment](lever-assignment-recovery-destinations-2026-12-21.md),
+[slow account checks and quiet work](lever-assignment-recovery-checks-2026-12-21.md)
+and [reading saved progress](lever-assignment-recovery-answers-2026-12-22.md).
 
 ### L15. Retry only failures known to be safe
 
