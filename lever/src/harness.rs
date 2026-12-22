@@ -1322,6 +1322,11 @@ impl HarnessKindSpec {
 /// Production code wires protocol adapters (ACP today, Codex and Claude Code
 /// next); tests inject an in-memory fake factory for fast in-process testing.
 pub trait HarnessFactory {
+    #[cfg(any(test, feature = "test-support"))]
+    fn isolate_stores_for_test(&self) -> bool {
+        false
+    }
+
     fn spawn(
         &mut self,
         config: &HarnessConfig,

@@ -43,6 +43,10 @@ impl RecordingFactory {
 }
 
 impl HarnessFactory for RecordingFactory {
+    fn isolate_stores_for_test(&self) -> bool {
+        self.inner.isolate_stores_for_test()
+    }
+
     fn spawn(
         &mut self,
         config: &HarnessConfig,
