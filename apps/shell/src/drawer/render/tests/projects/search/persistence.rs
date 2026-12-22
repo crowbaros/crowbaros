@@ -496,6 +496,50 @@ fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, com
 }
 
 #[gpui::test]
+fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx: &mut TestAppContext) {
+    for project in [None, Some("one")] {
+        let model = model(cx);
+        model.update(cx, |m, _| {
+            let new = project.map_or(ThreadAction::New, |id| ThreadAction::NewInProject(id.into()));
+            m.agent.handle_intent(AgentIntent::Action(new));
+            assert_eq!(m.agent.current_draft(), "");
+        });
+        let (view, win, commands) = setup(cx, model, 360.);
+        let text = "/review Check the migration plan";
+        win.simulate_input(text);
+        win.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
+        win.run_until_parked();
+        let key = view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.current_draft(), text);
+            assert_eq!(v.input.read(cx).selection(), (text.len(), text.len() - 4));
+            assert_eq!(agent.unsent_drafts().len(), 1);
+            agent.current_draft_key()
+        });
+        commands.try_iter().for_each(drop);
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Find work or a command");
+        assert!(selected(win).contains(EXCERPT));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.current_draft_key(), key);
+            assert_eq!(agent.selected_project(), project);
+            assert_eq!(agent.current_draft(), text);
+            assert_eq!(v.input.read(cx).text(), text);
+            assert_eq!(v.input.read(cx).selection(), (text.len(), text.len() - 4));
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(agent.unsent_drafts().len(), 1);
+        });
+        no_harness(&commands.try_iter().collect::<Vec<_>>());
+    }
+}
+
+#[gpui::test]
 fn back_follows_the_original_thread_if_it_moves_while_its_reply_is_in_flight(cx: &mut TestAppContext) {
     let original = json!({"thread":"parent","cwd":"/studio/Books","turns":turns(1,1)});
     for stale in [Value::Null, original] {

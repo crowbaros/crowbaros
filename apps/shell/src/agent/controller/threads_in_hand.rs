@@ -70,6 +70,7 @@ pub(super) enum Visit {
     Search {
         origin: Origin,
         activity: Option<Box<Origin>>,
+        unsaved_input: Option<(String, String)>,
     },
 }
 

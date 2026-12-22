@@ -319,6 +319,7 @@ impl AgentController {
         let Some(Visit::Search {
             origin: (_, place),
             activity,
+            ..
         }) = self.in_hand.before_visit.as_mut()
         else {
             return;

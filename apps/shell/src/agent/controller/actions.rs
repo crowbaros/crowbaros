@@ -513,7 +513,22 @@ impl AgentController {
                 if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
                     self.in_hand.remember(thread.clone(), place);
                 }
-                return self.apply_action(previous, effects);
+                let input = match &self.in_hand.before_visit {
+                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.clone(),
+                    _ => None,
+                };
+                let returned = self.apply_action(previous, effects);
+                if returned
+                    && let Some((key, text)) = input
+                    && self.state.thread().is_none()
+                    && !self.state.list_view()
+                    && (key.is_empty() || self.current_draft_key() == key)
+                    && self.current_draft().is_empty()
+                {
+                    self.set_composer_text(text, effects);
+                    self.reconcile_ui(effects);
+                }
+                return returned;
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -1600,6 +1615,10 @@ impl AgentController {
             self.current_destination()
         };
         let place = self.in_hand.place(&self.state);
+        let unsaved_input = (!list && self.state.thread().is_none() && !self.current_draft().is_empty())
+            .then(|| self.current_draft_key())
+            .filter(|key| !self.composer.drafts.contains_key(key))
+            .map(|key| (key, self.current_draft().to_owned()));
         let activity = match self.in_hand.before_visit.take() {
             Some(Visit::Activity(origin)) => Some(Box::new(origin)),
             _ => None,
@@ -1610,6 +1629,7 @@ impl AgentController {
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
             activity,
+            unsaved_input,
         });
         self.asks.choose(None);
         if let Some(point) = link.point {
