@@ -76,7 +76,7 @@ impl SearchHit {
 
 struct Visit {
     menu: ThreadMenu,
-    thread: String,
+    link: HistoryLink,
     draft: String,
     selection: (usize, usize),
     hit: Option<SearchHit>,
@@ -85,7 +85,7 @@ struct Visit {
 impl Visit {
     fn is_current(&self, state: &agent::AgentState) -> bool {
         match state.thread() {
-            Some(thread) => thread == self.thread,
+            Some(thread) => thread == self.link.thread,
             None => state.list_view(),
         }
     }
@@ -739,7 +739,7 @@ impl Navigation {
                 search.visit = Some(Visit {
                     hit,
                     menu,
-                    thread: link.thread.clone(),
+                    link: link.clone(),
                     draft: input.text(),
                     selection: input.selection(),
                 });
@@ -756,7 +756,15 @@ impl Navigation {
             .visit
             .as_ref()
             .or_else(|| search.suspended.as_ref()?.visit.as_ref())?;
-        visit.hit.as_ref().filter(|_| state.thread() == Some(&visit.thread))
+        visit
+            .hit
+            .as_ref()
+            .filter(|_| state.thread() == Some(&visit.link.thread))
+    }
+
+    pub(in crate::drawer) fn history_to_load(&self, state: &agent::AgentState) -> Option<&HistoryLink> {
+        let link = &self.search.as_ref()?.visit.as_ref()?.link;
+        state.needs_history(link).then_some(link)
     }
 
     pub(in crate::drawer) fn visiting_search(&self, state: &agent::AgentState) -> bool {
@@ -766,8 +774,7 @@ impl Navigation {
             .is_some_and(|visit| visit.is_current(state))
     }
 
-    pub(in crate::drawer) fn request_return(&mut self, agent: &agent::AgentController) -> Option<AgentEffect> {
-        let link = agent.history_return()?;
+    pub(in crate::drawer) fn request_return(&mut self, link: HistoryLink) -> Option<AgentEffect> {
         Some(AgentEffect::SendLeverCommand(self.search.as_mut()?.open_source(link)))
     }
 

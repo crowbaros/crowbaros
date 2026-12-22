@@ -496,6 +496,169 @@ fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, com
 }
 
 #[gpui::test]
+fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("Manuscript");
+    deliver(&view, win, results(query(&commands).request, &[]));
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(&commands);
+    let mut source = json!({"thread":"old","cwd":"/studio/Books","turns":turns(1, 2),"needs_history":true});
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,"source":source}),
+    );
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
+    click_drawer_control(&view, win, "load-history");
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| cmd == AgentCommand::LoadHistory("old".into()))
+    );
+    source["reply"] = json!("resumed");
+    deliver(&view, win, source);
+    assert!(has(
+        win,
+        Role::Alert,
+        "The latest messages are unavailable. Try loading history again."
+    ));
+    assert!(has(win, Role::Button, "Load history"));
+    old_visible(&view, win);
+    let mut moved = threads();
+    moved["threads"][1]["project"] = json!("two");
+    deliver(&view, win, moved);
+    assert!(!has(win, Role::Button, "Load history"));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| v.action(ThreadAction::LoadHistory(link), w, cx));
+    });
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(has(win, Role::Status, "That result is no longer available."));
+}
+
+#[gpui::test]
+fn a_passage_with_a_pending_import_stays_local_after_reconnecting(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("blue heron");
+    deliver(&view, win, results(query(&commands).request, &[old()]));
+    win.simulate_keystrokes("enter");
+    let (request, _) = open(&commands);
+    let mut reply = old_reply(request);
+    reply["source"]["needs_history"] = json!(true);
+    deliver(&view, win, reply.clone());
+    assert!(!has(win, Role::Button, "Load history"));
+    old_visible(&view, win);
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    let mut connected = connected_before_first_model();
+    let AgentEvent::Connected { resumed, .. } = &mut connected else {
+        unreachable!()
+    };
+    let mut source = reply["source"].take();
+    source["reply"] = json!("resumed");
+    let AgentEvent::Resumed(thread) = parse_agent_event(&source).unwrap() else {
+        unreachable!()
+    };
+    *resumed = Some(Box::new(thread));
+    deliver_event(&view, win, connected);
+    deliver(&view, win, threads());
+    assert!(!has(win, Role::Button, "Load history"));
+    old_visible(&view, win);
+    assert!(has(win, Role::Button, "Back to results"));
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn a_title_visit_offers_to_load_missing_or_newer_messages_and_keeps_back(cx: &mut TestAppContext) {
+    for saved in [false, true] {
+        let model = model(cx);
+        let (view, win, commands) = setup(cx, model, 360.);
+        let mut rows = threads();
+        rows["threads"][1]["turns"] = json!(u64::from(saved));
+        deliver(&view, win, rows);
+        win.simulate_keystrokes("end shift-left ctrl-k");
+        win.simulate_input("Manuscript");
+        deliver(&view, win, results(query(&commands).request, &[]));
+        let title = selected(win);
+        win.simulate_keystrokes("enter");
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "old");
+        assert!(link.point.is_none());
+        let mut source = json!({"thread":"old","cwd":"/studio/Books","turns":turns(1, u64::from(saved)),
+            "needs_history":true, "harness_name":"Example"});
+        if saved {
+            source["instance"] = json!("next");
+            source["session_instance"] = json!("first");
+            source["pending_move"] = json!({"from_instance":"first","from_harness_name":"Original",
+                "to_instance":"next","to_harness_name":"Example"});
+        }
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":source}),
+        );
+        assert!(has(win, Role::Button, "Back to results"));
+        assert!(has(win, Role::Button, "Load history"));
+        assert!(!has(win, Role::Heading, "Start a thread"));
+        let status = if saved {
+            "Newer messages may be available in Original."
+        } else {
+            "Messages are still in Example."
+        };
+        assert!(has(win, Role::Status, status));
+        no_harness(&commands.try_iter().collect::<Vec<_>>());
+        if saved {
+            click_drawer_control(&view, win, "load-history");
+        } else {
+            for _ in 0..30 {
+                if focused(win) == "Load history" {
+                    break;
+                }
+                win.simulate_keystrokes("tab");
+                win.run_until_parked();
+            }
+            assert_eq!(focused(win), "Load history");
+            win.simulate_keystrokes("enter");
+        }
+        win.run_until_parked();
+        assert!(has(win, Role::Status, "Loading history…"));
+        let sent: Vec<_> = commands.try_iter().collect();
+        assert_eq!(
+            sent.iter()
+                .filter(|c| **c == AgentCommand::LoadHistory("old".into()))
+                .count(),
+            1
+        );
+        assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().loading()));
+        source["turns"] = json!(turns(1, 2));
+        source["reply"] = json!("resumed");
+        source["needs_history"] = json!(false);
+        deliver(&view, win, source);
+        assert!(!has(win, Role::Button, "Load history"));
+        assert!(!has(win, Role::Status, "Loading history…"));
+        assert!(has(win, Role::Button, "Back to results"));
+        old_visible(&view, win);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Find work or a command");
+        assert_eq!(selected(win), title);
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+            assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+        });
+    }
+}
+
+#[gpui::test]
 fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx: &mut TestAppContext) {
     for project in [None, Some("one")] {
         let model = model(cx);

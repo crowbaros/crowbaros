@@ -104,6 +104,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
 
 pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     ResumedThread {
+        needs_history: resumed.needs_history,
         suggestion: resumed.suggestion,
         parent: resumed.parent,
         side: resumed.side,

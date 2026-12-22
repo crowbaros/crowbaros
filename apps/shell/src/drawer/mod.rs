@@ -1495,9 +1495,11 @@ impl AgentSurface {
         let back = matches!(action, ThreadAction::BackFromVisit);
         let agent = &self.model.read(cx).agent;
         let returning = back && self.navigation().visiting_search(agent.state());
-        if returning && let Some(effect) = self.navigation_mut().request_return(agent) {
+        if returning && let Some(link) = agent.history_return() {
             if agent.state().connected() {
-                self.apply_effects(vec![effect], Some(window), cx);
+                if let Some(effect) = self.navigation_mut().request_return(link) {
+                    self.apply_effects(vec![effect], Some(window), cx);
+                }
             } else {
                 self.dispatch_intent(AgentIntent::ReturnHistory(None), window, cx);
                 self.finish_search_return(window, cx);

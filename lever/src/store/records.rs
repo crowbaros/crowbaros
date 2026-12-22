@@ -559,6 +559,7 @@ impl ThreadMeta {
 
 #[derive(Debug, Clone)]
 pub struct ThreadRecord {
+    pub needs_history: bool,
     pub copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
     pub project: Option<String>,
     pub fork: Option<crowbar_protocol::lever::ForkOrigin>,

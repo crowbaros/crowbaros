@@ -336,6 +336,7 @@ pub(crate) enum ThreadAction {
     },
     /// Close the right-side native subagent pane.
     CloseSubagent,
+    LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     ReviewDetails(String),
     AskPromotion(String),

@@ -1543,6 +1543,9 @@ historical behavior evidence, not a current Fedora workflow.
   replaces the first set of results. Closing the drawer or popping it
   out clears the results.
 - You can search and read saved messages without starting a Model.
+  If you open a thread by title and its harness has messages left to
+  load, choose **Load history** to read them. This can start the
+  harness. You can still go back to the same result.
   This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
   unchanged. **Stop all** and the waiting count stay available during a search.
 - Each row shows the title and a state or age. When titles match within

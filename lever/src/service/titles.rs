@@ -1097,6 +1097,7 @@ mod tests {
 
     fn record(title: &str, turns: Vec<TurnRecord>) -> ThreadRecord {
         ThreadRecord {
+            needs_history: false,
             copy: None,
             project: None,
             side: None,

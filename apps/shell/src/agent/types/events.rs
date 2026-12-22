@@ -35,6 +35,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) needs_history: bool,
     pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideOrigin>>,
@@ -517,6 +518,7 @@ pub(crate) enum AgentCommand {
         before: u64,
     },
     SearchHistory(crowbar_protocol::lever::HistoryQuery),
+    LoadHistory(String),
     OpenHistory {
         request: u64,
         link: crowbar_protocol::lever::HistoryLink,

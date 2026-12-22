@@ -1207,6 +1207,9 @@ pub struct PromptSuggestion {
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
+    /// The harness has session history that Lever still needs to read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_history: bool,
     #[serde(flatten)]
     pub copy: Option<Box<super::copies::ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

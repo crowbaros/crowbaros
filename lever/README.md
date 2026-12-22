@@ -4751,6 +4751,13 @@ line into view. If the words fall beyond a cut or Markdown hides them,
 the drawer shows the passage within that turn. Neither operation loads
 a session from a harness.
 
+For a thread discovered in a harness, the saved record may have
+`"needs_history":true`. Lever has yet to read the session or has
+noticed an update since the last read. When you open a title, the
+drawer offers **Load history**. Choosing it sends [`resume`](#resume)
+for that thread. Opening an excerpt or going back to the results
+uses only the saved messages.
+
 A stale link adds no subscription and returns a null `source`.
 
 ```json
@@ -4759,9 +4766,12 @@ A stale link adds no subscription and returns a null `source`.
 
 #### `resume`
 
-Reads a thread's record from Lever's database (without starting a harness),
-newest turns first, and subscribes this connection to future events for that
-thread. The reply holds the thread and the newest part of its record: the
+Reads a thread's record, newest turns first, and subscribes this
+connection to future events for that thread. If a discovered session
+needs history, Lever asks its harness for the messages first. This can
+start the harness. If the harness is turned off, Lever returns the
+saved record with `"needs_history":true` so the person can try again.
+The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
 works, or holds a request, a Share card, or a message that waits, or the

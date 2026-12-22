@@ -221,6 +221,81 @@ fn opening_an_older_cut_reply_reads_only_a_bounded_passage_at_the_original_utf8_
 }
 
 #[test]
+fn a_title_visit_identifies_unsaved_session_history_until_the_person_loads_it() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let cwd = dir.0.to_str().unwrap();
+    let store = Store::open(&path, unix_now()).unwrap();
+    store
+        .create_discovered_thread(
+            "external",
+            "Terminal",
+            cwd,
+            Some("fake"),
+            Some("Fake"),
+            "old",
+            "plan",
+            1,
+            1,
+        )
+        .unwrap();
+    let open = json!({"op":"open-history","request":1,"link":{"thread":"external"}});
+    for count in 0..2 {
+        if count > 0 {
+            assert!(store.update_discovered_thread("external", cwd, None, 2, true).unwrap());
+        }
+        let spawns = handle.spawns();
+        for _ in 0..2 {
+            let stored = svc.handle_request(3, false, false, &open, &mut log).reply.unwrap();
+            let source = &stored["source"];
+            assert_eq!(source["thread"], "external");
+            assert_eq!(source["turns"].as_array().unwrap().len(), count);
+            assert_eq!(source["needs_history"], true);
+        }
+        assert_eq!(handle.spawns(), spawns);
+        assert!(handle.take_calls().is_empty());
+        let resume = json!({"op":"resume","thread":"external"});
+        let pending = svc.handle_request(3, false, false, &resume, &mut log);
+        assert!(pending.reply.is_none(), "{:?}", pending.reply);
+        if count == 0 {
+            drive_harness_start(&mut svc, &mut log, "external");
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable(&mut log);
+        }
+        assert!(handle.take_calls().contains(&RecordedCall::LoadSessionHistory {
+            thread_id: "external".into(),
+            session_id: "old".into(),
+            cwd: cwd.into(),
+        }));
+        handle.push_event(HarnessEvent::HistoryLoaded {
+            thread_id: "external".into(),
+            history: SessionHistory {
+                turns: (0..=count)
+                    .map(|index| ImportedTurn {
+                        reference: Some(format!("entry-{index}")),
+                        message: format!("Page {index}"),
+                        answer: format!("Notes {index}"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            catalog: None,
+        });
+        let effects = svc.on_harness_readable(&mut log);
+        let loaded = &effects.replies.iter().find(|r| r.peer_id == 3).unwrap().message;
+        assert_eq!(loaded["reply"], "resumed");
+        assert_eq!(loaded["turns"][count]["answer"], format!("Notes {count}"));
+        assert!(loaded["needs_history"].is_null());
+        let stored = svc.handle_request(3, false, false, &open, &mut log).reply.unwrap();
+        assert!(stored["source"]["needs_history"].is_null());
+        assert_eq!(stored["source"]["turns"], loaded["turns"]);
+        handle.take_calls();
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn global_and_project_search_open_stored_messages_without_loading_a_session() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);

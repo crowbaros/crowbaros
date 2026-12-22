@@ -72,6 +72,7 @@ fn no_harness(commands: &[AgentCommand]) {
         !commands.iter().any(|command| matches!(
             command,
             AgentCommand::Select { thread: Some(_) }
+                | AgentCommand::LoadHistory(_)
                 | AgentCommand::FetchModes { .. }
                 | AgentCommand::FetchEfforts { .. }
                 | AgentCommand::FetchCommands { .. }

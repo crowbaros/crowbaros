@@ -467,7 +467,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::ProjectCopies(_) => "project-copies",
                 AgentCommand::CreateProjectCopy(_) => "create-project-copy",
                 AgentCommand::ChooseForkCopy(_) => "choose-fork-copy",
-                AgentCommand::Select { .. } => "resume",
+                AgentCommand::Select { .. } | AgentCommand::LoadHistory(_) => "resume",
                 AgentCommand::ResolveDraft { .. } => "resolve-draft",
                 AgentCommand::RememberThread(_) => continue,
                 AgentCommand::SearchHistory(_) => "search-history",
@@ -613,7 +613,9 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::OpenHistory { request, link } => ClientRequest::OpenHistory { request, link },
                 AgentCommand::OpenRequest(link) => ClientRequest::OpenRequest { link },
                 AgentCommand::RememberThread(_) | AgentCommand::Select { thread: None } => continue,
-                AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },
+                AgentCommand::Select { thread: Some(thread) } | AgentCommand::LoadHistory(thread) => {
+                    ClientRequest::Resume { thread }
+                }
                 AgentCommand::Lifecycle { thread, delete } => {
                     if delete {
                         ClientRequest::Delete { thread }

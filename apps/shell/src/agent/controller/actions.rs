@@ -1217,6 +1217,18 @@ impl AgentController {
                     offset,
                 }));
             }
+            ThreadAction::LoadHistory(link) => {
+                if !self.visiting_history()
+                    || !self.state.connected()
+                    || !self.state.needs_history(&link)
+                    || !self.can_open_from_launcher()
+                {
+                    return false;
+                }
+                self.state.begin_loading();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::LoadHistory(link.thread)));
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
             ThreadAction::EarlierTurns => {
                 let (Some(thread), Some(before)) = (self.state.thread(), self.state.earlier_before()) else {
                     return false;

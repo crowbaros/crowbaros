@@ -124,6 +124,60 @@ impl AgentSurface {
         });
     }
 
+    fn history_notice(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let state = &controller.state;
+        let link = self.navigation().history_to_load(state)?;
+        let harness = state
+            .pending_move()
+            .map_or_else(|| state.thread_harness_name(), |m| Some(m.from_harness_name.as_str()))
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 24 && !s.contains(char::is_control))
+            .unwrap_or("the harness");
+        let status = if state.loading() {
+            "Loading history…".to_owned()
+        } else if state.turns().is_empty() {
+            format!("Messages are still in {harness}.")
+        } else {
+            format!("Newer messages may be available in {harness}.")
+        };
+        Some(
+            div()
+                .w_full()
+                .max_w(px(style::COLUMN_MAX))
+                .mx_auto()
+                .flex_none()
+                .px(px(style::GUTTER))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("history-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
+                        .text_color(rgb(p.muted))
+                        .child(status),
+                )
+                .when(!state.loading(), |row| {
+                    row.child(
+                        self.button(
+                            "load-history",
+                            "Load history",
+                            ThreadAction::LoadHistory(link.clone()),
+                            state.connected() && !state.is_busy() && !controller.project.saving,
+                            p,
+                            cx,
+                        )
+                        .flex_none(),
+                    )
+                }),
+        )
+    }
+
     fn reveal_hidden_choice(&self, cx: &mut Context<Self>) -> bool {
         let frame = self.frame.borrow();
         let Some((id, reveal)) = &frame.menu_choice else {
@@ -682,6 +736,10 @@ impl Render for AgentSurface {
         } else if let Some(view) = changes {
             let selection = self.selection_render_ctx(state, &reading, p, cx);
             body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
+        } else if state.turns().is_empty()
+            && let Some(notice) = self.history_notice(&controller, p, cx)
+        {
+            body = body.child(notice.px_0());
         } else if state.turns().is_empty() && (state.is_busy() || state.working()) {
             let status = if state.loading() {
                 "Opening thread…"
@@ -969,7 +1027,10 @@ impl Render for AgentSurface {
         });
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
-                main.children(self.fork_origin(&controller, p, cx))
+                main.when(!state.turns().is_empty(), |main| {
+                    main.children(self.history_notice(&controller, p, cx))
+                })
+                .children(self.fork_origin(&controller, p, cx))
             })
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
