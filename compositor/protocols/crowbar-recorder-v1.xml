@@ -30,8 +30,8 @@
 
     Every capture session on that socket records for the person. Its scene is
     what the display shows, less the asks and the layers Fulcrum leaves out of
-    a recording by name: the recording marks, their menu, the countdown, notification
-    cards, and Screenshot's overlay and result card. While the desktop is locked no source can be captured, and the lock
+    a recording by name: the recording marks, their menu, the countdown, the
+    preview of the camera, notification cards, and Screenshot's overlay and result card. While the desktop is locked no source can be captured, and the lock
     stops every session.
   </description>
 

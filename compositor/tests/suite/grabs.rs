@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::Compositor;
+use common::{Compositor, control::Control};
 use crowbar_compositor::geometry::Rect;
 use crowbar_probe::{Client, Toplevel};
 use fulcrum_wire::{
@@ -1045,4 +1045,75 @@ fn styled_windows_keep_square_tiles_and_no_shadow_across_the_shared_edge() {
     assert_eq!(rect(&compositor), Rect::new(48, 48, 200, 100));
     let restored = compositor.screen(0);
     assert_ne!(restored.pixel(48, 18), restored.pixel(100, 18));
+}
+
+/// The last place told of the window that is followed, as it is on the wire,
+/// or nothing where none was told since the last time. Events are sent once the
+/// requests before them are answered.
+fn told_bounds(control: &mut Control) -> Option<String> {
+    let mut last = None;
+    for _ in 0..2 {
+        control.send(r#"{"op":"snapshot"}"#);
+        loop {
+            let message = control.frame().expect("the compositor sent no frame");
+            if message.starts_with(r#"{"reply":"snapshot""#) {
+                break;
+            }
+            if message.starts_with(r#"{"event":"window_bounds""#) {
+                last = message.split_once(r#""output":"#).map(|(_, rest)| rest.to_owned());
+            }
+        }
+    }
+    last
+}
+
+#[test]
+fn who_follows_a_window_is_told_where_it_is_as_it_moves_resizes_hides_and_closes() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    let mut control = Control::connect(&compositor);
+    let id = {
+        let snapshot = control.ask(r#"{"op":"snapshot"}"#);
+        let (_, after) = snapshot.split_once(r#""windows":[{"id":""#).unwrap();
+        after.split_once('"').unwrap().0.to_owned()
+    };
+    let at = |rect: Rect| {
+        let Rect { x, y, width, height } = rect;
+        Some(format!("\"TEST-1\",\"bounds\":[{x},{y},{width},{height}]}}"))
+    };
+    let follow = format!(r#"{{"op":"follow_window","id":"{id}"}}"#);
+    assert_eq!(
+        told_bounds(&mut control),
+        None,
+        "it is told of a window it does not follow"
+    );
+    control.send(&follow);
+    assert_eq!(told_bounds(&mut control), at(rect(&compositor)));
+    assert_eq!(told_bounds(&mut control), None, "it is told twice");
+
+    compositor.pointer(60, 60);
+    compositor.key(KEY_SUPER, true);
+    button(&compositor, BTN_LEFT, true);
+    for step in 1..4 {
+        compositor.pointer(60 + step * 30, 60 + step * 10);
+        assert_eq!(told_bounds(&mut control), at(rect(&compositor)));
+    }
+    button(&compositor, BTN_LEFT, false);
+    compositor.key(KEY_SUPER, false);
+    client.redraw(&window, (150, 90), COLOUR).unwrap();
+    client.roundtrip().unwrap();
+    let small = rect(&compositor);
+    assert_eq!((small.width, small.height), (150, 90));
+    assert_eq!(told_bounds(&mut control), at(small));
+
+    control.send(&format!(r#"{{"op":"minimize_window","id":"{id}"}}"#));
+    assert_eq!(told_bounds(&mut control), None, "a hidden window is where it was");
+    control.send(r#"{"op":"follow_window","id":null}"#);
+    control.send(&follow);
+    assert_eq!(told_bounds(&mut control), at(small));
+    drop(client);
+    compositor.wait_until_still();
+    assert_eq!(told_bounds(&mut control), Some("\"\",\"bounds\":null}".to_owned()));
+    let refused = control.ask(&follow);
+    assert!(refused.contains("no such window"), "{refused}");
 }

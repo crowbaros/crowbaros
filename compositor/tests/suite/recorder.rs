@@ -62,6 +62,7 @@ const KEY_PRINT: u32 = 99;
 
 const RECORDING_MARK: &str = "crowbaros-recording-mark";
 const RECORDING_FLOATING_MARK: &str = "crowbaros-recording-floating-mark";
+const RECORDING_CAMERA: &str = "crowbaros-recording-camera";
 const RECORDING_COUNTDOWN: &str = "crowbaros-recording-countdown";
 const RECORDING_MENU: &str = "crowbaros-recording-menu";
 const NOTIFICATIONS: &str = "crowbaros-notifications";
@@ -302,6 +303,7 @@ fn a_recording_holds_the_display_less_each_layer_left_out_by_name_and_its_popups
         (RESULT_CARD, layer::OVERLAY),
         (RECORDING_FLOATING_MARK, layer::OVERLAY),
         (RECORDING_COUNTDOWN, layer::OVERLAY),
+        (RECORDING_CAMERA, layer::OVERLAY),
         (NOTIFICATIONS, layer::OVERLAY),
         (LOCK_NAMESPACE, layer::OVERLAY),
         (ASK_NAMESPACE, layer::OVERLAY),
@@ -877,6 +879,36 @@ fn frames_asked_for_at_every_commit_stay_a_floor_apart() {
         across >= FLOOR * (FRAMES - 3),
         "{FRAMES} frames, one for each commit, were taken in {across:?}"
     );
+}
+
+#[test]
+fn the_cameras_preview_gives_a_recording_nothing_to_draw_again() {
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    let mut app = compositor.app();
+    let window = app.open_toplevel("app", "test.app", (400, 300), APP).unwrap();
+    app.roundtrip().unwrap();
+    let mut recorder = compositor.recorder();
+    let mut session = recorder.wayland.open_display_session(DISPLAY).unwrap();
+    let waiting = frame_waits(&mut recorder, &mut session);
+    for _ in 0..3 {
+        let camera = layer(&mut shell, RECORDING_CAMERA, layer::OVERLAY, 0, (100, 100), LEFT_OUT);
+        compositor.wait_until_still();
+        assert!(shows(&compositor, LEFT_OUT));
+        hide(&mut shell, camera);
+        compositor.wait_until_still();
+    }
+    std::thread::sleep(crate::common::FRAME * 2);
+    assert_eq!(
+        recorder.heard(&[&session], &[&waiting]).unwrap(),
+        [],
+        "a preview that comes and goes is a new picture"
+    );
+    app.redraw(&window, (400, 300), COVER).unwrap();
+    app.roundtrip().unwrap();
+    recorder
+        .hear_until(&[&session], &[&waiting], |one| matches!(one, Heard::Ready(_)))
+        .unwrap();
 }
 
 #[test]

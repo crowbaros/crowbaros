@@ -141,6 +141,16 @@ impl State {
                 self.minimize_window(surface);
                 Ok(ok_reply())
             }),
+            "follow_window" => only(&["id"], &request).and_then(|()| {
+                let window = match request.get("id") {
+                    Some(Value::Null) => None,
+                    _ => Some(self.control_window_id(&request)?),
+                };
+                if let Some(connection) = self.controls.connection_mut(id) {
+                    connection.follows = window.map(|window| (window, None));
+                }
+                Ok(ok_reply())
+            }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
                 let surface = self.control_window_id(&request)?;
                 self.focus_window(surface);
@@ -378,6 +388,33 @@ impl State {
             windows.join(","),
             window_ids.join(",")
         ))
+    }
+
+    /// The `window_bounds` event of a window, and whether it is still there.
+    pub(super) fn window_bounds_event(&self, window: SurfaceId) -> (String, bool) {
+        let place = self
+            .window_stack()
+            .iter()
+            .find(|held| held.surface == window)
+            .and_then(|held| {
+                let number = self.display_of_window(window)?;
+                let output = self.outputs.iter().find(|output| output.number == number)?;
+                Some((self.window_rect(held), output))
+            });
+        let there = self.window_stack().iter().any(|held| held.surface == window);
+        let (name, bounds) = place.map_or(("", "null".to_string()), |(rect, output)| {
+            let (x, y) = (rect.x - output.position.0, rect.y - output.position.1);
+            (
+                output.name.as_str(),
+                format!("[{x},{y},{},{}]", rect.width, rect.height),
+            )
+        });
+        let event = format!(
+            r#"{{"event":"window_bounds","id":{},"output":{},"bounds":{bounds}}}"#,
+            quote(&window_id(window)),
+            quote(name)
+        );
+        (event, there)
     }
 
     fn snapshot_reply(&self) -> String {

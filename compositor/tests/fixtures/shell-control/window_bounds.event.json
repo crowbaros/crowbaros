@@ -1,0 +1,6 @@
+{
+  "event": "window_bounds",
+  "id": "0x1",
+  "output": "DP-1",
+  "bounds": [48, 48, 400, 300]
+}

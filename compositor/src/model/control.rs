@@ -11,6 +11,7 @@ use crate::{
     event_loop::{EventLoop, TimerId, Token},
     frames::{self, Unread},
     log,
+    model::ids::SurfaceId,
 };
 
 /// The most reply bytes that may wait for a connection that does not read.
@@ -57,6 +58,9 @@ pub(crate) struct ControlConnection {
     /// YOLO mode and the threads' root allowances, last sent as a `root`
     /// event.
     pub(crate) told_root: crate::model::ask::RootState,
+    /// The window it follows, and the `window_bounds` event it was last sent of
+    /// it.
+    pub(crate) follows: Option<(SurfaceId, Option<String>)>,
     /// What it is sent while its `lock` waits for the displays to show the
     /// session locked, from that `lock`'s reply on, and the timer that ends
     /// the wait (see `lock.rs`).

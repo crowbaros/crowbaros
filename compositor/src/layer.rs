@@ -564,7 +564,7 @@ mod tests {
         json::{Value, parse_object},
         lock::LOCK_NAMESPACE,
         model::layer::{
-            LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
+            LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_CAMERA_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
             RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE, RECORDING_MENU_NAMESPACE,
         },
     };
@@ -586,6 +586,7 @@ mod tests {
             ("capture_status", CAPTURE_STATUS_NAMESPACE),
             ("capture_pins", CAPTURE_PINS_NAMESPACE),
             ("notifications", NOTIFICATIONS_NAMESPACE),
+            ("recording_camera", RECORDING_CAMERA_NAMESPACE),
             ("recording_countdown", RECORDING_COUNTDOWN_NAMESPACE),
             ("recording_floating_mark", RECORDING_FLOATING_MARK_NAMESPACE),
             ("recording_mark", RECORDING_MARK_NAMESPACE),
