@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import project_search
+from scenarios import project_search, visual_work
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import assignment_recovery
 from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
@@ -162,6 +162,10 @@ def run_turn_changes(session, built):
     run_drawer(session, built, turn_changes)
 
 
+def run_visual_work(session, built):
+    run_drawer(session, built, visual_work)
+
+
 def run_project_desktop(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-lever', 'crowbar-agent',
@@ -299,7 +303,7 @@ ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps'
         'notifications': run_notifications, 'recording': run_recording, 'screenshot': run_screenshot, 'side': run_side,
         'text-size': run_text_size, 'time-format': run_time_format, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
-        'viewer-originals': run_viewer_originals, 'windows': run_windows}
+        'viewer-originals': run_viewer_originals, 'visual-work': run_visual_work, 'windows': run_windows}
 
 
 def terminate(signum, _frame):
