@@ -313,7 +313,8 @@ def only_the_recorder_reaches_fulcrum(out):
     group alone, which has no member: the person's own groups are refused at
     it, and the running recorder has the group and gets through. What that
     process runs or loads comes from the system: its `PATH` has no folder
-    outside `/usr` and `/bin`, and no variable names code to load."""
+    outside `/usr` and `/bin`, its `HOME` is an empty folder of root's, and no
+    variable names code to load but the system's own driver manifests."""
     lines = labelled(out)
     return (only(lines, "person") == "PermissionError"
             and only(lines, "recorder") == "reached"
@@ -322,6 +323,9 @@ def only_the_recorder_reaches_fulcrum(out):
             and only(lines, "members") == "0"
             and only(lines, "process") == "has the group"
             and only(lines, "loads") == "0"
+            and only(lines, "home") == "/var/empty root 755 0"
+            and all(path.startswith("/usr/share/") and "/../" not in path
+                    for paths in lines.get("manifests", []) for path in paths.split(":"))
             and all(re.fullmatch(r"/usr(/[^/.][^/]*)*|/bin", folder) for folder in (only(lines, "path") or "").split(":")))
 
 
@@ -1938,8 +1942,11 @@ CHECKS = [
      "|| echo 'process lacks the group'; "
      "tr '\\0' '\\n' < \"/proc/$p/environ\" > /tmp/recorder-environ; "
      "sed -n 's/^PATH=/path /p' /tmp/recorder-environ; "
-     "echo \"loads $(grep -cE '^(LD_|LIBVA_|GBM_BACKENDS|GCONV_PATH|FFMPEG_DATADIR|FREI0R_PATH|LADSPA_PATH|OPENSSL_"
+     "echo \"loads $(grep -cE '^(LD_|XDG_[A-Z]*_HOME=|LIBVA_|GBM_BACKENDS|GCONV_PATH|FFMPEG_DATADIR|FREI0R_PATH|LADSPA_PATH|OPENSSL_"
      "|__EGL_(VENDOR_LIBRARY_DIRS|EXTERNAL_PLATFORM)|VK_(ADD_|INSTANCE_|LAYER|DRIVER|ICD))' /tmp/recorder-environ)\"; "
+     "h=$(sed -n 's/^HOME=//p' /tmp/recorder-environ); "
+     "echo \"home $h $(stat -c '%U %a' \"$h\") $(ls -A \"$h\" | wc -l)\"; "
+     "sed -n 's/^\\(__EGL_VENDOR_LIBRARY_FILENAMES\\|VK_[A-Z_]*\\)=\\(.*\\/.*\\)/manifests \\2/p' /tmp/recorder-environ; "
      "rm -f /tmp/recorder-environ",
      lambda out: only_the_recorder_reaches_fulcrum(out)),
     ("Lever answers the person's account on its person socket, and no other",

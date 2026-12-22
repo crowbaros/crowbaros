@@ -511,6 +511,9 @@ impl Capture {
             }
             ext_foreign_toplevel_handle_v1::Event::Closed => {
                 self.windows.remove(&handle);
+                let _ = self
+                    .wayland
+                    .queue(handle, ext_foreign_toplevel_handle_v1::Request::Destroy);
                 if matches!(self.subject, Some(Subject::Window { handle: followed }) if followed == handle) {
                     self.happenings.push_back(Happening::Over(Ending::WindowClosed));
                 }

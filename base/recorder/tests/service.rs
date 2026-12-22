@@ -13,7 +13,10 @@ use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, State, Target};
 use fulcrum::{DISPLAY, Do, Scene, Seen};
 use nix::sys::signal::Signal;
-use program::{ENDLESS, Recorder, SCENE, STUB, STUCK, WAIT, display, index_is_first, probe, refusal, saved, window};
+use program::{
+    ENDLESS, FRAGMENT, HEAD, Recorder, SCENE, STUB, STUCK, WAIT, display, index_is_first, probe, refusal, saved,
+    starts_and_tries, window,
+};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tools::installed;
@@ -138,6 +141,7 @@ fn what_ends_a_recording_is_told_and_the_file_is_saved() {
                 let recorder = Recorder::start(SCENE, Some(STUB));
                 let mut follower = recorder.follow();
                 assert_eq!(recorder.begin(target), Reply::Started);
+                recorder.fulcrum.tell(Do::PassingWindow);
                 recorder.fulcrum.tell(order);
                 let file = follower.until_saved();
                 assert_eq!(file.ending, ending, "{order:?}");
@@ -326,19 +330,14 @@ fn an_encoder_that_dies_leaves_what_it_wrote() {
 
 #[test]
 fn an_encoder_gone_after_the_head_of_the_file_gives_way_to_the_next() {
-    let head = r"printf '\000\000\000\010ftyp\000\000\000\010moov'";
-    let gone = STUB.replace(
-        "echo tried >> \"$here/gpu\"; exit 1",
-        &format!("{head}; echo tried >> \"$here/gpu\"; exit 1"),
-    );
-    let recorder = Recorder::start(SCENE, Some(&gone));
-    assert_eq!(recorder.begin(display()), Reply::Started);
-    std::thread::sleep(Duration::from_millis(1500));
-    let file = saved(recorder.ask(&Request::Stop));
-    assert_eq!(file.ending, Ending::Stopped);
-    assert_eq!(recorder.files().len(), 1);
-    let tried = std::fs::read_to_string(recorder.folder.path().join("tools/gpu")).unwrap();
-    assert_eq!(tried.lines().count(), 2, "NVENC and VA-API: {tried}");
+    let gone = format!("{HEAD}; head -c 115200 > /dev/null; sleep 0.1; exit 1");
+    assert_eq!(starts_and_tries(&gone, Duration::from_millis(1500)), (3, 2));
+}
+
+#[test]
+fn an_encoder_that_writes_nothing_until_its_input_ends_gives_way_to_the_next() {
+    let drains = format!("case \"$*\" in *vaapi*) exit 1 ;; esac; {HEAD}; cat > /dev/null; {FRAGMENT}; exit 0");
+    assert_eq!(starts_and_tries(&drains, Duration::from_millis(6500)), (2, 2));
 }
 
 #[test]

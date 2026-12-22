@@ -1944,13 +1944,13 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
         self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
         self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" """, run)
-        self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin \\\n'
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/empty \\\n'
                       '  /usr/local/bin/crowbar-recorder \\\n', run)
         contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
         surface = re.search(r'SURFACE_SOCKET: &str = "([^"]+)"', contract).group(1)
         self.assertIn(f'--surface-socket {surface} --shell-uid "$SHELL_UID"', run)
         fulcrum = '/run/crowbar-trusted/recorder/wayland'
-        self.assertTrue(run.rstrip().endswith(f'--fulcrum-wayland-socket {fulcrum}'))
+        self.assertTrue(run.endswith(f'--fulcrum-wayland-socket {fulcrum} \\\n  --home "$PERSON_HOME" --devices /dev\n'))
         compositor = (rootfs.HERE / 'desktop/compositor-run').read_text()
         self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
         self.assertEqual(boot_checks.FULCRUM_RECORDER_SOCKET, fulcrum)
@@ -1977,13 +1977,18 @@ class DesktopServicesCheck(unittest.TestCase):
         passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)["only the recorder reaches Fulcrum's recorder socket"]
         good = ('person PermissionError\nrecorder reached\n'
                 'directory crowbar-compositor crowbar-recorder 2750\nsocket crowbar-compositor crowbar-recorder 660\n'
-                'members 0\nprocess has the group\npath /usr/local/bin:/usr/bin:/bin\nloads 0\n')
+                'members 0\nprocess has the group\npath /usr/local/bin:/usr/bin:/bin\nloads 0\n'
+                'home /var/empty root 755 0\n')
+        manifests = 'manifests /usr/share/glvnd/egl_vendor.d/50_mesa.json:/usr/share/x.json\n'
+        self.assertTrue(passes(good + manifests))
+        self.assertFalse(passes(good + manifests.replace(':/usr/share', ':/home/alex')))
         self.assertTrue(passes(good))
         self.assertFalse(passes(''))
         for right, wrong in (('person PermissionError', 'person reached'), ('recorder reached', 'recorder PermissionError'),
                              ('crowbar-recorder 2750', 'crowbar-recorder 2755'), ('crowbar-recorder 2750', 'alex 2750'),
                              ('crowbar-recorder 660', 'alex 660'), ('members 0', 'members 1'),
                              ('process has', 'process lacks'), ('loads 0', 'loads 1'),
+                             ('/var/empty', '/home/alex'), ('root 755', 'alex 755'), ('755 0', '777 0'), ('755 0', '755 1'),
                              ('path ', 'path /home/alex/.local/bin:'), ('path ', 'path :'), ('path ', 'path /usr/../tmp:'),
                              ('path /usr/local/bin:/usr/bin:/bin\n', '')):
             self.assertFalse(passes(good.replace(right, wrong)), wrong)

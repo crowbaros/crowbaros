@@ -222,11 +222,14 @@ impl Service {
         })
     }
 
+    /// Record, and leave no trace of it in the state, however that ends.
     fn record(&self, target: Target, pointer: bool, stop: &Stop, first: &SyncSender<Reply>) {
+        let unsettled = Unsettled(self);
         let outcome = recording::record(&self.options, &target, pointer, stop, &|progress| {
             self.advance(&progress, &target, first);
         });
         self.settle(outcome, first);
+        std::mem::forget(unsettled);
     }
 
     fn advance(&self, progress: &Progress, target: &Target, first: &SyncSender<Reply>) {
@@ -245,7 +248,8 @@ impl Service {
     fn settle(&self, outcome: Outcome, first: &SyncSender<Reply>) {
         let refusal = match &outcome {
             Outcome::Refused(refusal, message) => Some(refused(*refusal, message)),
-            Outcome::Saved(_) | Outcome::Lost(_) => None,
+            Outcome::Lost(message) => Some(refused(Refusal::Unavailable, message)),
+            Outcome::Saved(_) => None,
         };
         let finished = match &outcome {
             Outcome::Refused(..) => Err((Refusal::NotRecording, "The recording had not begun.".to_owned())),
@@ -253,13 +257,18 @@ impl Service {
             Outcome::Lost(message) => Err((Refusal::Unavailable, message.clone())),
         };
         self.announce(outcome);
+        self.rest(&finished);
+        if let Some(refusal) = refusal {
+            let _ = first.try_send(refusal);
+        }
+    }
+
+    /// Take the next recording, and answer who waits for this one's end.
+    fn rest(&self, finished: &Finished) {
         let mut inner = self.lock();
         inner.enter(Phase::Idle);
         for waiter in inner.waiting.drain(..) {
             let _ = waiter.try_send(finished.clone());
-        }
-        if let Some(refusal) = refusal {
-            let _ = first.try_send(refusal);
         }
         self.idle.notify_all();
     }
@@ -388,6 +397,16 @@ impl Service {
     }
 }
 
+/// A recording whose thread ends without settling it.
+struct Unsettled<'a>(&'a Service);
+
+impl Drop for Unsettled<'_> {
+    fn drop(&mut self) {
+        let finished = Err((Refusal::Unavailable, "The recorder failed.".to_owned()));
+        self.0.rest(&finished);
+    }
+}
+
 /// Reads until one moment, however the bytes come.
 struct Before<'a> {
     stream: &'a UnixStream,
@@ -445,12 +464,12 @@ mod tests {
         assert_eq!(admit(&ours, Door::Person(uid), "/another-group").unwrap(), None);
     }
     /// A service whose threads are in the control group `lever`.
-    fn served(folder: &Path, lever: &str) -> Arc<Service> {
+    fn served(folder: &Path, lever: &str, disk: Disk) -> Arc<Service> {
         let (words, _) = sync_channel(1);
         let options = Options {
             fulcrum: Arc::new(crate::capture::Fulcrum::new(folder.join("fulcrum"))),
             home: folder.to_owned(),
-            disk: Disk::PERSONS,
+            disk,
             devices: folder.join("dev"),
             routes: |_, _| Box::new(Deaf(None)),
             start_limit: Duration::from_millis(500),
@@ -460,7 +479,7 @@ mod tests {
 
     /// Such a service with both doors open.
     fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
-        let service = served(folder, lever);
+        let service = served(folder, lever, Disk::PERSONS);
         let uid = crowbar_ipc::current_euid();
         let [person, shell] = ["person", "shell"].map(|name| folder.join(name));
         for (socket, door) in [(&person, Door::Person(uid)), (&shell, Door::Shell(uid))] {
@@ -618,7 +637,7 @@ mod tests {
     #[test]
     fn a_start_told_after_saving_began_is_answered_and_changes_nothing() {
         let folder = tempfile::tempdir().unwrap();
-        let service = served(folder.path(), "/another-group");
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
         let target = Target::Window { id: "0x2a".into() };
         let (first, answer) = sync_channel(1);
         for (progress, saving) in [
@@ -646,5 +665,37 @@ mod tests {
             let again: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| follow(&person).1).collect();
             assert!(again.iter().all(|line| line.contains("idle")), "{again:?}");
         }
+    }
+    #[test]
+    fn a_recording_lost_before_it_started_answers_the_start_with_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let (first, answer) = sync_channel(1);
+        service.settle(Outcome::Lost("Why.".into()), &first);
+        assert_eq!(answer.try_recv(), Ok(refused(Refusal::Unavailable, "Why.")));
+    }
+
+    #[test]
+    fn a_panic_in_the_recording_leaves_nothing_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = Disk {
+            measure: |_| {
+                thread::sleep(Duration::from_millis(300));
+                panic!("a panic the test asked for")
+            },
+            ..Disk::PERSONS
+        };
+        let service = served(folder.path(), "/another-group", disk);
+        thread::scope(|scope| {
+            let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true));
+            while service.lock().state() == State::Idle {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let (finished, answer) = sync_channel(1);
+            service.lock().waiting.push(finished);
+            assert!(answer.recv_timeout(CLIENT_TIMEOUT).unwrap().is_err());
+            assert!(matches!(start.join().unwrap(), Reply::Refused { .. }));
+        });
+        assert_eq!(service.lock().state(), State::Idle);
     }
 }

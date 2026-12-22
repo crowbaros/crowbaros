@@ -257,6 +257,21 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
 }
 
 #[test]
+fn windows_that_come_and_go_leave_nothing_in_fulcrum() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let (_, files, seen) = recorded_by(fitting, SCENE, &window(), Disk::PERSONS, |fulcrum| {
+        fulcrum.tell(Do::PassingWindow);
+        fulcrum.tell(Do::PassingWindow);
+        std::thread::sleep(Duration::from_millis(300));
+        fulcrum.tell(Do::CloseWindow);
+    });
+    assert_eq!(files, 1);
+    assert!(seen.windows_destroyed >= 2, "{seen:?}");
+}
+
+#[test]
 fn a_file_that_cannot_be_read_is_kept_and_no_other_encoder_gets_it() {
     let routes = |plan, output| wrong(plan, output, How::Unreadable);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});

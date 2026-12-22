@@ -217,8 +217,8 @@ fn valid_stamp(stamp: &str) -> bool {
 ///
 /// It appears under its own name only through [`Draft::publish`]. Dropping it,
 /// published or not, removes the temporary file, and [`Draft::leave`] is what
-/// keeps an unpublished one. A capture that has its name is saved even when
-/// that removal fails.
+/// keeps an unpublished one. A recording's is kept too when a panic drops it.
+/// A capture that has its name is saved even when that removal fails.
 ///
 /// The file stays locked while this or any descriptor made from
 /// [`Draft::file`] is open, in this process or a child, so
@@ -339,7 +339,8 @@ impl Write for Draft {
 
 impl Drop for Draft {
     fn drop(&mut self) {
-        if !self.left {
+        let lost_in_a_panic = self.kind == Kind::Recording && std::thread::panicking();
+        if !self.left && !lost_in_a_panic {
             let _ = fs::remove_file(&self.temp);
         }
     }
@@ -769,6 +770,23 @@ mod tests {
             assert_eq!(dir.join(name), free);
             assert_eq!(fs::read(free).unwrap(), b"whole");
             assert_eq!(entries(&dir), NAMES_PER_STAMP);
+        }
+    }
+
+    #[test]
+    fn a_panic_leaves_a_recording_to_be_found_and_no_screenshot() {
+        for (kind, found) in [(Kind::Recording, 1), (Kind::Screenshot, 0)] {
+            let home = tempfile::tempdir().unwrap();
+            let mut draft = kind.draft(home.path(), STAMP).unwrap();
+            draft.write_all(b"footage").unwrap();
+            std::thread::spawn(move || {
+                let _draft = draft;
+                panic!("the recording thread fails");
+            })
+            .join()
+            .unwrap_err();
+            assert_eq!(kind.abandoned(home.path()).unwrap().len(), found, "{kind:?}");
+            assert_eq!(fs::read_dir(kind.dir(home.path())).unwrap().count(), found, "{kind:?}");
         }
     }
 }

@@ -37,7 +37,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> [--devices <folder>]";
+const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder>";
 /// runit kills a service that has not ended after seven seconds.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(5500);
 const LAST_NOTICE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -46,19 +46,21 @@ struct Arguments {
     surface: PathBuf,
     shell_uid: u32,
     fulcrum: PathBuf,
+    home: PathBuf,
     devices: PathBuf,
 }
 
 impl Arguments {
     fn read(mut words: impl Iterator<Item = OsString>) -> Option<Self> {
         let mut surface = PathBuf::from(SURFACE_SOCKET);
-        let mut devices = PathBuf::from("/dev");
         let (mut shell_uid, mut fulcrum) = (None, None);
+        let (mut home, mut devices) = (None, None);
         while let Some(option) = words.next() {
             let value = words.next()?;
             match option.to_str()? {
                 "--surface-socket" => surface = value.into(),
-                "--devices" => devices = value.into(),
+                "--home" => home = Some(PathBuf::from(value)).filter(|home| home.is_absolute()),
+                "--devices" => devices = Some(value.into()),
                 "--shell-uid" => shell_uid = Some(value.to_str()?.parse().ok()?),
                 "--fulcrum-wayland-socket" => fulcrum = Some(value.into()),
                 _ => return None,
@@ -68,7 +70,8 @@ impl Arguments {
             surface,
             shell_uid: shell_uid?,
             fulcrum: fulcrum?,
-            devices,
+            home: home?,
+            devices: devices?,
         })
     }
 }
@@ -102,10 +105,6 @@ fn run(arguments: Arguments) -> io::Result<()> {
     let ending = SigSet::from_iter([Signal::SIGTERM, Signal::SIGINT]);
     ending.thread_block()?;
     let uid = crowbar_ipc::current_euid();
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .ok_or_else(|| io::Error::other("HOME names no folder."))?;
     let person = socket_for_caller(uid);
     private_folder(person.parent().unwrap_or(Path::new("/")), uid)?;
     let person_listener = bind(&person, uid, 0o600)?;
@@ -117,7 +116,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
     };
     let options = Options {
         fulcrum,
-        home,
+        home: arguments.home,
         disk: footage::Disk::PERSONS,
         devices: arguments.devices,
         routes: |plan, output| Box::new(graphics::Fitting::new(plan, output)),

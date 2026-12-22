@@ -4,7 +4,7 @@
 use super::fulcrum::{DISPLAY, Fulcrum, Refuses, Scene, WINDOW};
 use super::tools::installed;
 use crowbar_ipc::line::{line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
-use crowbar_protocol::recorder::{Event, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, Saved, Target};
+use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, Saved, State, Target};
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use std::io::BufReader;
@@ -109,7 +109,9 @@ impl Recorder {
             .arg(&fulcrum.socket)
             .arg("--devices")
             .arg(if devices.exists() { &devices } else { Path::new("/dev") })
-            .env("HOME", folder)
+            .arg("--home")
+            .arg(folder)
+            .env("HOME", "/nonexistent")
             .env("PATH", path)
             .env(SOCKET_ENV, folder.join("person/socket"))
             .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
@@ -236,4 +238,36 @@ pub(crate) fn index_is_first(path: &str) -> bool {
     let bytes = std::fs::read(path).unwrap();
     let at = |kind: &[u8]| bytes.windows(4).position(|word| word == kind);
     at(b"moov") < at(b"mdat") && at(b"moof").is_none()
+}
+
+/// The head of a video, with nothing in it to play.
+pub(crate) const HEAD: &str = r"printf '\000\000\000\010ftyp\000\000\000\010moov'";
+
+/// A fragment of a video, which plays after a head.
+pub(crate) const FRAGMENT: &str = r"printf '\000\000\000\010moof\000\000\000\010mdat'";
+
+/// Records with a stand-in whose encoders on the GPU do `instead`, stops
+/// after `length`, and gives how often each start was told and each was tried.
+pub(crate) fn starts_and_tries(instead: &str, length: Duration) -> (usize, usize) {
+    let stub = STUB.replace("exit 1 ;;\nesac", &format!("{instead} ;;\nesac"));
+    let recorder = Recorder::start(SCENE, Some(&stub));
+    let mut follower = recorder.follow();
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    std::thread::sleep(length);
+    let file = saved(recorder.ask(&Request::Stop));
+    assert_eq!(file.ending, Ending::Stopped);
+    assert_eq!(recorder.files().len(), 1);
+    let mut starts = 0;
+    loop {
+        match follower.next() {
+            Event::State {
+                status: State::Recording { .. },
+            } => starts += 1,
+            Event::State { .. } => {}
+            Event::Saved(_) => break,
+            Event::Lost { message } => panic!("{message}"),
+        }
+    }
+    let tried = std::fs::read_to_string(recorder.folder.path().join("tools/gpu")).unwrap();
+    (starts, tried.lines().count())
 }

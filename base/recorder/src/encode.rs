@@ -153,6 +153,8 @@ struct Inner {
     failed: bool,
     /// The last frame was given up in the middle.
     stuck: bool,
+    /// Its file is not worth finishing.
+    given_up: bool,
     next: Option<Plan>,
 }
 
@@ -230,6 +232,12 @@ impl Handover {
         self.lock().next.clone()
     }
 
+    /// Leave the file as it is, if there is something else to try.
+    pub(crate) fn give_up(&self) {
+        let mut inner = self.lock();
+        inner.given_up = inner.next.is_some();
+    }
+
     fn fail(&self) {
         self.lock().failed = true;
         self.changed.notify_all();
@@ -262,7 +270,9 @@ impl Handover {
             {
                 return Work::First(buffer);
             }
-            if let Some(offer) = inner.offer.take() {
+            if inner.end.is_none()
+                && let Some(offer) = inner.offer.take()
+            {
                 return Work::Allocate(offer, inner.waiting.take());
             }
             let wait = match (clock, inner.end) {
@@ -318,7 +328,8 @@ impl Handover {
             if written.is_err() {
                 self.fail();
             }
-            let keep = self.started() && (written.is_ok() || (limits.playable)());
+            let given_up = self.lock().given_up;
+            let keep = self.started() && !given_up && (written.is_ok() || (limits.playable)());
             let hasty_by = Instant::now() + HASTY_FINISH;
             let hasty = || (limits.finish)().min(hasty_by);
             let by: By<'_> = if written.is_err() || self.lock().stuck {
@@ -401,6 +412,7 @@ impl Handover {
                         return Ok(());
                     }
                     inner.started = true;
+                    inner.next = route.next();
                     drop(inner);
                     tally.wrote(true);
                     clock = Some(now);
@@ -595,6 +607,7 @@ mod tests {
         result.unwrap();
         assert_eq!((tally, written.load(Ordering::Relaxed)), (Tally::default(), 0));
     }
+
     #[test]
     fn new_buffers_before_the_first_picture_is_written_still_start_the_recording() {
         let (route, written) = slow(0, u64::MAX);
@@ -673,6 +686,7 @@ mod tests {
         assert_eq!(written.load(Ordering::Relaxed), BATCH);
         assert_eq!(tally.owed(elapsed), MOST_BEHIND - BATCH);
     }
+
     #[test]
     fn a_failure_finishes_a_file_that_plays_and_leaves_one_that_does_not() {
         for plays in [true, false] {
@@ -716,5 +730,13 @@ mod tests {
                 (Attempt::Memory, 0),
             ]
         );
+    }
+    #[test]
+    fn an_offer_after_the_end_gets_no_buffers() {
+        let handover = Handover::default();
+        handover.offer(OFFER);
+        handover.end(Instant::now());
+        let work = handover.next(None, &Tally::default(), patient());
+        assert!(matches!(work, Work::Finish(None)));
     }
 }

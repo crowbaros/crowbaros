@@ -803,18 +803,20 @@ Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
 serves the recorder alone. The folder belongs to the group `crowbar-recorder`,
 which has no member: `recorder-run` gives it to the service, so no other
 program of the person's can open the socket. FFmpeg inherits it, so the script
-also leaves the person's own folders out of the service's `PATH`. A machine from an image without
-the group gets it from `crowbar_dev.py apply`. Until then nothing can record
-and the rest of the desktop is unaffected. The video is H.264 High in BT.709 at a constant
-60 frames a second, at most 3840x2160, or 2160x3840 when it is taller than
-wide. On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to
-NVENC, and FFmpeg only writes the file. On any other, the service gives FFmpeg
-each picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
+also keeps the person's own folders out of the service's `PATH` and gives it an
+empty `HOME`, `/var/empty`. A machine from an image without the group gets it
+from `crowbar_dev.py apply`. Until then nothing can record and the rest of the
+desktop is unaffected. The video is H.264 High in BT.709 at a constant 60
+frames a second, at most 3840x2160, or 2160x3840 when it is taller than wide.
+On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to NVENC, and
+FFmpeg only writes the file. On any other, the service gives FFmpeg each
+picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
 fails while nothing in the file plays gives way to the next, even once the
-recording has started. The clock then starts again and only what came before is
-missing. A start is answered within 30 seconds. When nothing on the screen changes, the last picture is
-repeated. A window that changes size is fitted inside the size it started at,
-with black around it.
+recording has started, and so does one with nothing that plays after five
+seconds. The clock then starts again and only what came before is missing. A
+start is answered within 30 seconds. When nothing on the screen changes, the
+last picture is repeated. A window that changes size is fitted inside the size
+it started at, with black around it.
 
 An encoder that falls behind loses pictures first. One that cannot write
 60 frames a second even so may be two seconds behind, and older frames are cut,

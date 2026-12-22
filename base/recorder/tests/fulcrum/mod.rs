@@ -49,6 +49,8 @@ const GLOBALS: [(&str, u32); 9] = [
 pub(crate) enum Do {
     Lock,
     CloseWindow,
+    /// Another window comes and goes.
+    PassingWindow,
     RemoveDisplay,
     Resize(u32, u32),
     HangUp,
@@ -74,6 +76,7 @@ pub(crate) struct Seen {
     pub(crate) in_gpu: bool,
     pub(crate) listed: bool,
     pub(crate) sessions: usize,
+    pub(crate) windows_destroyed: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +215,13 @@ impl Client {
             Do::CloseWindow => {
                 self.stop();
                 self.send(WINDOW_HANDLE, handle::Event::Closed);
+            }
+            Do::PassingWindow if self.list == 0 => {}
+            Do::PassingWindow => {
+                let toplevel = NewId(WINDOW_HANDLE + 1);
+                self.objects.insert(toplevel.0, handle::NAME);
+                self.send(self.list, list::Event::Toplevel { toplevel });
+                self.send(toplevel.0, handle::Event::Closed);
             }
             Do::RemoveDisplay => {
                 let name = DISPLAY_GLOBAL;
@@ -407,6 +417,13 @@ impl Client {
                 }
                 _ => {}
             },
+            handle::NAME => {
+                assert!(matches!(
+                    handle::Request::decode(opcode, args).unwrap(),
+                    handle::Request::Destroy
+                ));
+                self.seen.lock().unwrap().windows_destroyed += 1;
+            }
             wl_buffer::NAME => {
                 self.buffers.remove(&object);
             }

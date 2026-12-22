@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after its start a recording has something that plays.
+const FOOTAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long after its end a recording may take to get its last frames, to get
 /// out of the encoder, and to be rewritten. Each counts from the end or, when
@@ -288,13 +290,27 @@ impl Session<'_> {
             playable: &playable,
         };
         std::thread::scope(|scope| {
-            let writer = scope.spawn(|| {
-                handover.write(
-                    || Ok((options.routes)(plan.clone(), draft.file().try_clone()?)),
-                    |at| progress(Progress::Started(at)),
-                    limits,
-                )
-            });
+            let writer = std::thread::Builder::new()
+                .name("recorder-writer".into())
+                .spawn_scoped(scope, || {
+                    handover.write(
+                        || Ok((options.routes)(plan.clone(), draft.file().try_clone()?)),
+                        |at| progress(Progress::Started(at)),
+                        limits,
+                    )
+                });
+            let writer = match writer {
+                Ok(writer) => writer,
+                Err(error) => {
+                    return Taken {
+                        started: false,
+                        next: None,
+                        tally: Tally::default(),
+                        ending: Ending::Failed,
+                        error: Some(error),
+                    };
+                }
+            };
             let ended = follow(capture, &handover, draft, options.disk, begin_by, stop);
             *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             handover.end(ended.at);
@@ -385,6 +401,7 @@ fn pictures(
     let mut misses = 0;
     let mut ready = false;
     let mut size = None;
+    let mut footage_by = None;
     let mut ask_from = Instant::now();
     let mut disk_from = Instant::now();
     loop {
@@ -403,6 +420,13 @@ fn pictures(
         }
         if now >= begin_by && !handover.started() {
             return Err(io::Error::other("no encoder began in time"));
+        }
+        if handover.started() && now >= *footage_by.get_or_insert(now + FOOTAGE_TIMEOUT) {
+            if matches!(footage::plays(draft), Ok(false)) {
+                handover.give_up();
+                return Err(io::Error::other("the encoder writes nothing that plays"));
+            }
+            footage_by = Some(now + FOOTAGE_TIMEOUT);
         }
         if now >= disk_from {
             if disk.free(draft.file())? < disk.stop {
