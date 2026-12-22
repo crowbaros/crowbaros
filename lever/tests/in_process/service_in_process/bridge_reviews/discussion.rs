@@ -22,6 +22,7 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
         json!({}),
         json!({"collaborate":false}),
         json!({"collaborate":null}),
+        json!({"collaborate":true,"inherit":"yes"}),
         json!({"collaborate":true, "reuse_child":"other"}),
         json!({"collaborate":true,"context":"chosen","inherit":true}),
         json!({"collaborate":true,"history":"unverified"}),

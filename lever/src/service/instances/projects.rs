@@ -1134,14 +1134,17 @@ impl Service {
                 ids.insert(parent.session_instance.clone()?);
                 ids.extend(self.recorded().recovery_instances(request).ok()?);
             }
-            ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. } | ProjectCheck::Discussion { .. } => {
-                let child = check.destination_thread()?;
-                let instance = self.review_slot(child)?.0;
+            ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => {
+                ids.insert(start.instance.clone());
+            }
+            _ => {
                 let turn = match check {
                     ProjectCheck::Discussion { call, .. } => call.caller.turn,
                     ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => *turn,
                     _ => return None,
                 };
+                let child = check.destination_thread()?;
+                let instance = self.review_slot(child)?.0;
                 if let Some(parent) = self.recovery_parent_instance(child, turn) {
                     ids.insert(parent.into());
                 } else if self.review_verification(instance) != Some(crate::factory::ReviewVerification::Store) {
@@ -1149,10 +1152,6 @@ impl Service {
                 }
                 ids.insert(instance.into());
             }
-            ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => {
-                ids.insert(start.instance.clone());
-            }
-            _ => return None,
         }
         let mut accounts = Vec::new();
         let mut stores = Vec::new();

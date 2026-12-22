@@ -154,9 +154,15 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
-                if !args.is_object() || !args.get("research").is_none_or(super::super::decode::research_fields) {
+                if !args.is_object()
+                    || !args.get("research").is_none_or(|value| {
+                        super::super::decode::research_fields(value)
+                            && value.get("collaborate").is_none_or(Value::is_boolean)
+                            && value.get("inherit").is_none_or(Value::is_boolean)
+                    })
+                {
                     return Err(bad_request(
-                        "Use a research object with optional context and reuse_child, or omit it for independent reviews.",
+                        "Omit research for independent reviews. In research, use text for context and reuse_child and booleans for collaborate and inherit.",
                     ));
                 }
                 if !args

@@ -153,7 +153,10 @@ impl Service {
             && !self.session_disputed(instance, &caller.session)
             && !self.session_owned_or_loading_elsewhere(instance, thread, &caller.session)
             && self.task_session_available(instance, thread, &caller.session)
-            && matches!(self.verified_review_session(thread,active,folders,result),Ok(Some(sid)) if sid==caller.session)
+            && matches!(
+                self.verified_review_session(thread, active, folders, result),
+                Ok(Some(sid)) if sid == caller.session
+            )
     }
 
     pub(in super::super) fn checked_discussion(

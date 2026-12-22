@@ -582,7 +582,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. Otherwise capacity.available counts free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
+            "description":"List read-only review and research choices for this folder, even outside a project. If targets is empty, give the person only the message. Keep paths, internal IDs, access details and capacity out of failure reports. For task messages, choose instances from collaborators. Check capacity.available for free places across this parent’s groups. It reserves nothing and cannot guarantee launch. Use the exact instance, Model and effort. Ask before replacing a requested reviewer.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
@@ -595,7 +595,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
                 "research":{"type":"object","additionalProperties":false,
                     "description":"One read-only research assignment by default. Omit reuse_child to start fresh. An empty object sends only the assignment. Keep working or finish the turn to wait. The result returns to the original request.",
                     "properties":{
-                        "collaborate":{"type":"boolean","description":"Opt into visible messages for one to three supported research assignments. Keep blind reviews independent. Use task_messages with wait_ms in this turn to receive ordinary questions."},
+                        "collaborate":{"type":"boolean","description":"Opt into visible messages for one to three research assignments. Choose instances from collaborators in review_targets. Keep blind reviews independent. Use task_messages with wait_ms in this turn to receive ordinary questions."},
                         "inherit":{"type":"boolean","description":"For collaboration only, include recent eligible person and agent text from earlier turns. Omit context when inheriting. Never transfers shares, permissions, tool records or reasoning."},
                         "reuse_child":{"type":"string","minLength":1,"maxLength":128,"description":"Continue this parent’s idle child by thread ID, keeping its conversation. Match its folder, instance, Model and effort. Never reuse a child for an independent review."},
                         "context":{"type":"string","minLength":1,"description":"Only the text explicitly selected to accompany the brief. No parent history or shares are inherited."}
