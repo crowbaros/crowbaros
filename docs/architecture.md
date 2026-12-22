@@ -1450,7 +1450,10 @@ owner thread uses the client and render context. Both callbacks wake that
 thread through a stable pointer held until context release and synchronous
 player destruction. Events are read before the next poll invalidates their
 data. The software renderer writes into aligned four-byte pixels with a
-matching stride. Viewer keeps only the latest GPUI image. Captures use
+matching stride. The player asks FFmpeg to apply an MP4's edit list, as
+`ffprobe` does, so both leave out what the file hides and give a frame
+the same time. libmpv 0.37 turns that off unless it is asked for.
+Viewer keeps only the latest GPUI image. Captures use
 the source at the playback position, independent of display scaling.
 Explicit captures and background previews each have a bounded queue and
 a dedicated reader. Attaching a frame to Quote gives the queue, timestamp

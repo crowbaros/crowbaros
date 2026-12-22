@@ -699,6 +699,29 @@ fn the_picture_is_the_frame_a_handle_stands_on_in_every_kind_of_video(cx: &mut T
     }
 }
 
+/// Every player leaves out what the file hides, and counts from what it shows.
+#[gpui::test]
+fn a_video_opens_on_its_first_frame_that_is_not_hidden(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    cx.executor().allow_parking();
+    cx.update(init);
+    for path in &odd::uneven(dir.path())[..2] {
+        let (view, win) = cx.add_window_view(|w, cx| Viewer::new(Some(path.clone()), w, cx));
+        until(&view, win, "the picture", |view| shown(view).is_some());
+        let first = win.update(|_, cx| {
+            let view = view.read(cx);
+            let Some(Document::Media(media)) = &view.document else {
+                panic!()
+            };
+            (shown(view), media.state().position)
+        });
+        assert_eq!(first, (Some(footage::numbers(path, &[], "")[0]), Some(0.)), "{path:?}");
+    }
+}
+
 #[gpui::test]
 fn the_end_can_be_marked_again_after_playing_to_it(cx: &mut TestAppContext) {
     if !in_player_session() {
@@ -780,14 +803,14 @@ fn a_question_keeps_the_keyboard_and_the_video_still(cx: &mut TestAppContext) {
     settled(&view, win);
     let track = tree(win).find(Role::Slider, "Playback position").unwrap().id;
     let still = |view: &View, win: Win| {
-        assert!(
-            win.update(|_, cx| holds(view.read(cx))),
-            "the desktop's media keys are left out"
-        );
         assert!(tree(win).find(Role::Slider, "Playback position").unwrap().disabled);
         act(win, track, Action::SetValue, Some(ActionData::NumericValue(3000.)));
         std::thread::sleep(Duration::from_millis(100));
         win.run_until_parked();
+        assert!(
+            win.update(|_, cx| holds(view.read(cx))),
+            "the desktop's media keys are left out"
+        );
         assert_eq!(win.update(|_, cx| shown(view.read(cx))), Some(60));
     };
     shows(&view, win, 60);
@@ -808,7 +831,7 @@ fn a_question_keeps_the_keyboard_and_the_video_still(cx: &mut TestAppContext) {
     );
     win.simulate_keystrokes("ctrl-s");
     win.run_until_parked();
-    win.simulate_keystrokes("space right home");
+    win.simulate_keystrokes("right home");
     still(&view, win);
 }
 

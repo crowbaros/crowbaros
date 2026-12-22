@@ -191,7 +191,7 @@ impl Player {
             (c"audio-file-auto", c"no"),
             (c"cover-art-auto", c"no"),
             (c"demuxer", c"lavf"),
-            (c"demuxer-lavf-o", c"protocol_whitelist=file"),
+            (c"demuxer-lavf-o", c"protocol_whitelist=file,advanced_editlist=1"),
             (c"vo", c"libmpv"),
             (c"keep-open", c"yes"),
             (c"pause", c"yes"),
