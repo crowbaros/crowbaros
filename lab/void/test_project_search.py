@@ -17,16 +17,25 @@ class ProjectSearch(unittest.TestCase):
             database = str(Path(tmp) / 'lever.sqlite')
             with closing(sqlite3.connect(database)) as db:
                 db.executescript('''
-                    CREATE TABLE threads (id PRIMARY KEY,title,harness_session_id,session_instance,needs_history);
+                    CREATE TABLE threads (id PRIMARY KEY,title,harness_session_id,session_instance,needs_history,cwd,project_id);
                     INSERT INTO threads (id,title) VALUES ('timing-0000','Route notes 0000'),('timing-0001','Other');
                 ''')
                 with self.assertRaises(AssertionError):
-                    exec(search.offline_change(database, True), {})
-                exec(search.offline_change(database, False), {})
+                    exec(search.offline_change(database, 'remove'), {})
+                exec(search.offline_change(database, 'import'), {})
                 self.assertEqual(db.execute('SELECT id,needs_history,session_instance FROM threads ORDER BY id').fetchall(),
                                  [('timing-0000', 1, 'opencode'), ('timing-0001', None, None)])
-                exec(search.offline_change(database, True), {})
+                exec(search.offline_change(database, 'remove'), {})
                 self.assertEqual(db.execute('SELECT id FROM threads').fetchall(), [('timing-0001',)])
+                db.executescript('''
+                    UPDATE threads SET cwd='second', project_id='two' WHERE id='timing-0001';
+                    INSERT INTO threads (id,title,cwd,project_id) VALUES ('timing-0002','Route notes 0002','first','one');
+                ''')
+                exec(search.offline_change(database, 'move'), {})
+                self.assertEqual(db.execute('SELECT id,cwd,project_id,needs_history FROM threads ORDER BY id').fetchall(),
+                                 [('timing-0001', 'second', 'two', None), ('timing-0002', 'second', 'two', 1)])
+                with self.assertRaises(AssertionError):
+                    exec(search.offline_change(database, 'move'), {})
 
     def test_the_only_two_matching_messages_are_in_separate_projects_and_one_precedes_two_pages(self):
         for size, history in [('small', False), ('large', False), ('large', True)]:

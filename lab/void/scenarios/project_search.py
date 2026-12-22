@@ -1,5 +1,5 @@
 from desktop_session import AGENT_SUMMON
-from scenarios import drafts, project_timing
+from scenarios import drafts, drawer, project_timing
 from scenarios.agent_threads import StubModelSession
 
 
@@ -51,32 +51,38 @@ def run(session):
         exercise(stub, folders[0], projects[folders[0]])
 
 
-def offline_change(database, remove):
+def offline_change(database, action):
+    update = {
+        'remove': "DELETE FROM threads WHERE id='timing-0000' AND harness_session_id='ses_search_fixture'",
+        'import': """UPDATE threads SET needs_history=1, harness_session_id='ses_search_fixture',
+                     session_instance='opencode' WHERE id='timing-0000' AND title='Route notes 0000'
+                     AND harness_session_id IS NULL""",
+        'move': """UPDATE threads SET needs_history=1, harness_session_id='ses_return_fixture',
+                   session_instance='opencode', (cwd,project_id)=(SELECT cwd,project_id FROM threads
+                   WHERE id='timing-0001') WHERE id='timing-0002' AND title='Route notes 0002'
+                   AND harness_session_id IS NULL AND project_id !=
+                   (SELECT project_id FROM threads WHERE id='timing-0001')""",
+    }[action]
     return f"""
 from contextlib import closing
 import sqlite3
 
 with closing(sqlite3.connect({('file:' + database + '?mode=rw')!r}, uri=True)) as db, db:
     db.execute('PRAGMA foreign_keys=ON')
-    if {remove!r}:
-        change = db.execute("DELETE FROM threads WHERE id='timing-0000' AND harness_session_id='ses_search_fixture'")
-    else:
-        change = db.execute('''UPDATE threads SET needs_history=1, harness_session_id='ses_search_fixture',
-                               session_instance='opencode' WHERE id='timing-0000' AND title='Route notes 0000'
-                               AND harness_session_id IS NULL''')
+    change = db.execute({update!r})
     if change.rowcount != 1:
-        raise AssertionError('expected the long search fixture')
+        raise AssertionError('expected exactly one matching search fixture')
 """
 
 
-def restart_with_change(stub, *, remove):
+def restart_with_change(stub, action):
     session = stub.session
     database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
     session.run('sv stop /var/service/crowbar-lever')
     try:
         session.wait('the drawer sees the disconnection',
                      lambda: (v := session.agent_view()) and not v['state']['connected'])
-        session.python(offline_change(database, remove), stub.person)
+        session.python(offline_change(database, action), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
 
@@ -118,7 +124,7 @@ def exercise(stub, folder, project):
     session.key('ret')
     expect('the drawer reads back to the second reply', reading)
     session.capture('search-03-passage')
-    restart_with_change(stub, remove=False)
+    restart_with_change(stub, 'import')
     expect('reconnecting opens the saved passage without loading the imported session', reading)
     session.capture('search-04-reconnected')
     session.key('alt', 'left')
@@ -128,7 +134,7 @@ def exercise(stub, folder, project):
     expect('the keyboard can still widen the search', lambda v: results(v, True))
     session.key('ret')
     expect('Enter reopens the first result', reading)
-    restart_with_change(stub, remove=True)
+    restart_with_change(stub, 'remove')
     expect('Back stays available after removal', lambda v: v['state']['list_view'] and stub.control(v, 'search-back'))
     session.capture('search-06-removed')
     session.key('alt', 'left')
@@ -140,4 +146,38 @@ def exercise(stub, folder, project):
     drafts.composer(session, note + ' here', folder)
     session.capture('search-08-draft')
     session.check('Search, opening an older message and returning start no harness or Model request',
+                  project_timing.harness_starts(stub) == starts and stub.stub_requests() == calls)
+    session.key('ctrl', 'l')
+    drawer.expand_project(stub, project)
+    stub.click_control('thread:timing-0002', click=session.click)
+    origin = expect('an existing thread in the first project opens',
+                    lambda v: v['state']['thread'] == 'timing-0002' and v['state']['turns'] and not v['draft'])
+    destination = next(t for t in origin['state']['threads'] if t['thread'] == 'timing-0001')
+    starts = project_timing.harness_starts(stub)
+    calls = stub.stub_requests()
+    session.type(note)
+    expect('the thread owns the draft', lambda v: v['draft'] == note)
+    session.key('shift', 'left')
+    session.key('ctrl', 'k')
+    session.type('heron')
+    expect('the other project still has a match', lambda v: stub.control(v, OTHER))
+    session.key('ret')
+    expect('the other project opens', lambda v: v['state']['thread'] == 'timing-0001'
+           and stub.control(v, 'search-back'))
+    session.key('alt', 'left')
+    expect('Back returns to the draft and the same match', lambda v: v['state']['thread'] == 'timing-0002'
+           and v['draft'] == note and stub.control(v, OTHER))
+    session.key('esc')
+    expect('the original thread has focus', lambda v: v['draft'] == note and not stub.control(v, OTHER))
+    session.capture('search-09-original')
+    restart_with_change(stub, 'move')
+    expect('the original thread reopens in its current project', lambda v: v['state']['thread'] == 'timing-0002'
+           and v['draft'] == note and v['state'].get('cwd') == destination['cwd']
+           and any(t['thread'] == 'timing-0002' and t.get('project') == destination['project']
+                   for t in v['state']['threads']))
+    session.type('hs')
+    expect('typing replaces the last selected letter in the same thread',
+           lambda v: v['state']['thread'] == 'timing-0002' and v['draft'] == note + 's')
+    session.capture('search-10-moved')
+    session.check('Reopening the original thread after a move starts no harness or Model request',
                   project_timing.harness_starts(stub) == starts and stub.stub_requests() == calls)
