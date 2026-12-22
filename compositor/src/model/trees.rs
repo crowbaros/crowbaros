@@ -55,7 +55,7 @@ struct AppTree {
     client: ClientId,
     latest: Rc<Tree>,
     current: Option<Rc<Tree>>,
-    pending: Option<u32>,
+    pending_error_object: Option<u32>,
 }
 
 /// A watched window's tree.
@@ -117,13 +117,21 @@ impl Trees {
             client,
             ..AppTree::default()
         });
-        app.pending = Some(object);
+        app.pending_error_object = Some(object);
         Some(Rc::make_mut(&mut app.latest))
+    }
+
+    pub(crate) fn release_app_tree_binding(&mut self, client: ClientId, object: u32) {
+        for app in self.apps.values_mut() {
+            if app.client == client && app.pending_error_object == Some(object) {
+                app.pending_error_object = Some(fulcrum_wire::client::DISPLAY_ID);
+            }
+        }
     }
 
     pub(crate) fn pending_app_tree(&mut self, surface: SurfaceId) -> Option<(u32, &mut Rc<Tree>)> {
         let app = self.apps.get_mut(&surface)?;
-        Some((app.pending.take()?, &mut app.latest))
+        Some((app.pending_error_object.take()?, &mut app.latest))
     }
 
     pub(crate) fn apply_app_tree(&mut self, surface: SurfaceId, tree: Rc<Tree>) {

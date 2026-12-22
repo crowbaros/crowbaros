@@ -1,8 +1,12 @@
 use std::rc::Rc;
 
-use fulcrum_wire::protocol::{
-    crowbar_agent_v1::crowbar_agent_tree_update_v1::reason,
-    crowbar_app_tree_v1::crowbar_app_tree_v1::{Request, error},
+use fulcrum_wire::{
+    client::DISPLAY_ID,
+    protocol::{
+        crowbar_agent_v1::crowbar_agent_tree_update_v1::reason,
+        crowbar_app_tree_v1::crowbar_app_tree_v1::{Request, error},
+        wayland::wl_display,
+    },
 };
 
 use crate::{
@@ -18,7 +22,9 @@ use crate::{
 fn invalid(object: u32, (reason, message): (u32, String)) -> ProtocolError {
     ProtocolError {
         object,
-        code: if reason == reason::TOO_LARGE {
+        code: if object == DISPLAY_ID {
+            wl_display::error::INVALID_METHOD
+        } else if reason == reason::TOO_LARGE {
             error::TOO_LARGE
         } else {
             error::INVALID_TREE
@@ -40,7 +46,10 @@ impl State {
             | Request::Focus { surface, .. }
             | Request::Commands { surface, .. }
             | Request::Reset { surface } => self.checked_surface(client, surface),
-            Request::Destroy => return Ok(()),
+            Request::Destroy => {
+                self.trees.release_app_tree_binding(client, object);
+                return Ok(());
+            }
         };
         let too_large = |message: &str| ProtocolError {
             object,

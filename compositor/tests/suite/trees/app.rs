@@ -429,6 +429,21 @@ fn only_complete_trees_with_valid_commands_can_be_committed() {
 }
 
 #[test]
+fn an_invalid_commit_after_destroy_reports_the_error_on_the_display() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let tree = bind(&mut app);
+    let surface = ObjectId(app.create_surface().unwrap());
+    app.queue(tree, Request::Reset { surface }).unwrap();
+    app.request(tree, Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+    app.queue(surface.0, wl_surface::Request::Commit).unwrap();
+    assert!(app.roundtrip().is_err());
+    let error = app.error.unwrap();
+    assert_eq!((error.object, error.code), (1, wl_display::error::INVALID_METHOD));
+}
+
+#[test]
 fn a_replacement_tree_belongs_to_the_surface_even_after_the_binding_is_gone() {
     let mut w = world();
     let surface = ObjectId(w.window.surface);
