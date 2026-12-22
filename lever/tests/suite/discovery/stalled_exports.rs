@@ -543,29 +543,72 @@ fn a_session_that_keeps_updating_appears_while_an_older_export_is_stalled() {
     );
 }
 
+fn hold_active_export(dir: &Path, write_during_confirmation: bool) -> (RunningLever, UnixStream, File, File) {
+    let db = dir.join("opencode.db");
+    let held = hold_export(dir, "edited");
+    let (lever, watcher, older) = watch_stalled_session(dir, &db);
+    let snapshot = |minute| json!([session("old", 1), session("edited", minute)]);
+    write_sessions_file(&db, &snapshot(2));
+    let mut first = wait_for_reader(&held);
+    replace_with_fifo(&held);
+    write_sessions_file(&db, &snapshot(3));
+    first.write_all(NONEMPTY).unwrap();
+    drop(first);
+    let mut second = wait_for_reader(&held);
+    if !write_during_confirmation {
+        return (lever, watcher, older, second);
+    }
+    replace_with_fifo(&held);
+    replace_with_fifo(&db);
+    second.write_all(NONEMPTY).unwrap();
+    drop(second);
+    let reply = hold_listing_reply(&db, &snapshot(4));
+    write_sessions_file(&db, &snapshot(5));
+    let mut client = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    drop(reply);
+    let third = wait_for_reader(&held);
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    (lever, watcher, older, third)
+}
+
 #[test]
-fn a_conflicting_second_export_or_a_missing_session_cannot_confirm_an_active_thread() {
+fn alternating_writes_during_exports_and_listing_cannot_restart_confirmation() {
+    let dir = TempDir::new();
+    let (lever, mut watcher, mut older, mut third) = hold_active_export(&dir.0, true);
+    write_sessions_file(
+        &dir.0.join("opencode.db"),
+        &json!([session("old", 1), session("edited", 6)]),
+    );
+    third.write_all(NONEMPTY).unwrap();
+    drop(third);
+    let id = expect_arrival(&mut watcher, "edited", None);
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["threads"][0]["thread"], id);
+    assert_eq!(listed["threads"][0]["updated"], 1_775_815_560);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    expect_arrival(&mut watcher, "old", None);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 4);
+}
+
+fn reject_conflicting_export(write_during_confirmation: bool) {
     for current in [Some(CHILD), Some(EMPTY), Some(ARCHIVED), None] {
         let dir = TempDir::new();
         let db = dir.0.join("opencode.db");
-        let held = hold_export(&dir.0, "edited");
-        let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
-        write_sessions_file(&db, &json!([session("old", 1), session("edited", 2)]));
-        let mut first = wait_for_reader(&held);
-        replace_with_fifo(&held);
-        write_sessions_file(&db, &json!([session("old", 1), session("edited", 3)]));
-        first.write_all(NONEMPTY).unwrap();
-        drop(first);
-        let mut second = wait_for_reader(&held);
-        let mut latest = vec![session("old", 1), session("new", 5)];
+        let held = dir.0.join("export-ses_edited.json");
+        let (_lever, mut watcher, mut older, mut result) = hold_active_export(&dir.0, write_during_confirmation);
+        let mut latest = vec![session("old", 1), session("new", 7)];
         if current.is_some() {
-            latest.push(session("edited", 4));
+            latest.push(session("edited", 6));
         }
         fs::remove_file(&held).unwrap();
         fs::write(&held, current.unwrap_or(NONEMPTY)).unwrap();
         write_sessions_file(&db, &json!(latest));
-        second.write_all(current.unwrap_or(NONEMPTY)).unwrap();
-        drop(second);
+        result.write_all(current.unwrap_or(NONEMPTY)).unwrap();
+        drop(result);
         expect_arrival(&mut watcher, "new", None);
         older.write_all(NONEMPTY).unwrap();
         drop(older);
@@ -573,6 +616,16 @@ fn a_conflicting_second_export_or_a_missing_session_cannot_confirm_an_active_thr
         let listed = ask_lever(&mut watcher, json!({"op":"list"}));
         assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
     }
+}
+
+#[test]
+fn a_conflicting_second_export_or_a_missing_session_cannot_confirm_an_active_thread() {
+    reject_conflicting_export(false);
+}
+
+#[test]
+fn alternating_writes_cannot_hide_a_conflicting_export_or_a_missing_session() {
+    reject_conflicting_export(true);
 }
 
 #[test]

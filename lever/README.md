@@ -1652,9 +1652,12 @@ ACP today:
     a stamped result once two successive listings taken after the export
     show that session with the same stamp. If the stamp keeps changing,
     Lever needs two exports that agree about the parent, messages and
-    archive state, with a fresh listing after each. It checks each
-    session separately, so confirming one cannot confirm its neighbors.
-    A missing session or a conflicting export breaks the sequence.
+    archive state, with a fresh listing after each. If only the second
+    listing overlaps a write, Lever checks the list again. A further
+    stamp change then needs one more matching export and a fresh
+    listing. Lever checks each session separately, so confirming one
+    cannot confirm its neighbors. A missing session or a conflicting
+    export breaks the sequence.
 
     These checks establish what the harness reported. A store write
     alone does not say which session changed. If an archive or removal

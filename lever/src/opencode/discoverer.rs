@@ -403,16 +403,22 @@ impl OpenCodeSessionDiscoverer {
         work.unstamped_quiet.remove(&sid);
         if let Some(stamp) = &session.stamp {
             let check = match work.stamped.get(&sid) {
-                Some((before, StampedCheck::Exported(last)))
-                    if before != stamp && last.same_classification(&summary) =>
-                {
-                    StampedCheck::Matched {
+                Some(last) if last.stamp != *stamp && last.summary.same_classification(&summary) => match last.check {
+                    StampedCheck::Relisted => StampedCheck::Reconfirmed,
+                    _ => StampedCheck::Matched {
                         listing_wrote: known.listing_writes > 0,
-                    }
-                }
-                _ => StampedCheck::Exported(summary),
+                    },
+                },
+                _ => StampedCheck::Exported,
             };
-            work.stamped.insert(sid, (stamp.clone(), check));
+            work.stamped.insert(
+                sid,
+                StampedExport {
+                    stamp: stamp.clone(),
+                    summary,
+                    check,
+                },
+            );
         }
         found.sessions.push(session);
     }
@@ -462,17 +468,22 @@ impl OpenCodeSessionDiscoverer {
         verified.title = verified.title.or_else(|| held.title.clone());
         verified.is_subagent = held.is_subagent;
         if let Some(stamp) = &session.stamp {
-            let previous = work.stamped.get(id).map(|(_, check)| check);
-            if held.stamp != session.stamp && !matches!(previous, Some(StampedCheck::Matched { .. })) {
-                return false;
-            }
-            if matches!(previous, Some(StampedCheck::Relisted))
-                || known.listing_writes > 0 && matches!(previous, Some(StampedCheck::Matched { listing_wrote: true }))
-            {
+            let previous = work.stamped.get_mut(id);
+            let confirmed = match previous.as_deref().map(|last| &last.check) {
+                Some(StampedCheck::Reconfirmed) => true,
+                Some(StampedCheck::Matched { listing_wrote }) => *listing_wrote && known.listing_writes > 0,
+                _ if held.stamp != session.stamp => return false,
+                Some(StampedCheck::Relisted) => true,
+                _ => false,
+            };
+            if confirmed {
                 ready.push(verified);
                 return true;
             }
-            work.stamped.insert(id.clone(), (stamp.clone(), StampedCheck::Relisted));
+            if let Some(last) = previous {
+                last.stamp.clone_from(stamp);
+                last.check = StampedCheck::Relisted;
+            }
         } else if held.stamp.is_some() {
             return false;
         } else {
@@ -683,14 +694,21 @@ struct ExportWork {
     unstamped_quiet: HashMap<String, QuietExport>,
     inconclusive: HashSet<String>,
     verifications: HashMap<String, ForegroundCheck>,
-    stamped: HashMap<String, (String, StampedCheck)>,
+    stamped: HashMap<String, StampedExport>,
     listing_write: Option<(u64, DatabaseVersion, u8)>,
 }
 
+struct StampedExport {
+    stamp: String,
+    summary: ExportSummary,
+    check: StampedCheck,
+}
+
 enum StampedCheck {
-    Exported(ExportSummary),
+    Exported,
     Matched { listing_wrote: bool },
     Relisted,
+    Reconfirmed,
 }
 
 enum QuietExport {
@@ -708,11 +726,11 @@ enum ExportPlan {
 
 impl ExportWork {
     fn retain_listed(&mut self, unseen: &[ExternalSession], known: &KnownSessions) {
-        self.stamped.retain(|id, (stamp, _)| {
+        self.stamped.retain(|id, last| {
             known
                 .unverified
                 .get(id)
-                .is_some_and(|s| s.stamp.as_ref() == Some(stamp))
+                .is_some_and(|s| s.stamp.as_ref() == Some(&last.stamp))
         });
         if self.inconclusive.is_empty() && self.unstamped_quiet.is_empty() && self.verifications.is_empty() {
             return;
