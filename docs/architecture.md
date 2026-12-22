@@ -2160,7 +2160,7 @@ work from what CrowbarOS ships today.
 ## Hone
 
 [Hone](development/hone-plan.md) starts on the developer's side of the
-boundary. Its planned home is `hone/`, with a separately locked Python
+boundary. It lives in [`hone/`](../hone/README.md), with a separately locked Python
 environment. Base installs none of it. The desktop, Lever and the
 [Void lab](../lab/void/README.md) need none of its dependencies.
 
@@ -2938,6 +2938,10 @@ another crate can therefore fail the run that introduces the reader.
   crate. [The Python check](../.github/workflows/check_python.py) compiles
   the tracked sources and runs Ruff. The [workflow](../.github/workflows/ci.yml)
   pins the release.
+- **Hone has its own job.** Changes to code, experiments or the lockfile
+  under `hone/` run the [offline checks](../hone/README.md#verify-offline).
+  The job also runs for changes to the workflow or classifier and on full
+  runs. Only this job installs Hone's dependencies.
 - **Base shell scripts** run `Lab scripts` even inside a crate. The
   [shell check](../.github/workflows/check_shell.py) finds tracked scripts
   by their `.sh` suffix or `#!/bin/sh` line. It checks syntax with `sh -n`
