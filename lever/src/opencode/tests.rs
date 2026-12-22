@@ -61,6 +61,9 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
     let with_builtin_rules = |mut rules: Value| {
         rules["crowbar_request_secret"] = rules["crowbar_desktop_context"].clone();
         rules["crowbar_generate_image"] = rules["crowbar_delegate"].clone();
+        for tool in ["crowbar_start_recording", "crowbar_stop_recording"] {
+            rules[tool] = rules["crowbar_desktop_context"].clone();
+        }
         rules
     };
     assert_eq!(

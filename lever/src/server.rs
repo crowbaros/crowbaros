@@ -746,6 +746,8 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
     }
     if let Some(dir) = options.thread_files {
         service.set_thread_files(dir);
+        service.clear_deleted_files(log);
+        service.follow_up_recordings(log);
     }
     // Lazily connect the accessibility-bus tree bridge on Fulcrum's first tree request (#530).
     service.set_tree_bus(Box::new(|events| {

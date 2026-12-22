@@ -153,6 +153,43 @@ fn task_result_reads_only_the_assigned_answer_without_starting_or_resuming_work(
 }
 
 #[test]
+fn task_result_reports_the_assigned_failure_without_forwarding_private_details() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "Private partial answer");
+    db.execute_batch(
+        "UPDATE tasks SET state='failed',error='Private task error' WHERE id='item';
+         UPDATE turns SET state='failed',error='The harness exited unexpectedly.' WHERE thread_id='child' AND turn_number=1;
+         UPDATE turns SET state='failed',error='Private later error' WHERE thread_id='child' AND turn_number=2;",
+    )
+    .unwrap();
+    let mut read = || {
+        let reply = result_reply(&mut svc, &mut log, &auth, &json!({"task":"item"}));
+        assert_eq!(reply["ok"], true);
+        let text = reply["text"].as_str().unwrap();
+        assert!(!text.contains("Private"));
+        let result: Value = serde_json::from_str(text).unwrap();
+        assert!(result["answer"].is_null());
+        result["error"].as_str().unwrap().to_string()
+    };
+    assert!(read().contains("exited unexpectedly"));
+    for error in [
+        "Private failure",
+        "The harness exited unexpectedly. Private data",
+        "",
+        "Private\n/folder",
+    ] {
+        db.execute(
+            "UPDATE turns SET error=?1,review_source='{}' WHERE thread_id='child' AND turn_number=1",
+            [error],
+        )
+        .unwrap();
+        assert_eq!(read(), "The cause is unknown. Open the child thread to check its work.");
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn task_result_distinguishes_a_missing_answer_from_an_invalid_offset() {
     let dir = TempDir::new();
     let (mut svc, _handle, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);

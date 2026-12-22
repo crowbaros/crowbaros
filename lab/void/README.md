@@ -18,6 +18,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
@@ -391,6 +392,35 @@ list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
 
+### Review delegated work
+
+Run `lab/void/project_gallery.py --reviews` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Inspect the 104 numbered captures in order. Each set of thirteen uses fixed
+records. In Dark and then Light, check the 360 px drawer at default and
+large text, then the 760 px split view and 1024 px window at large text.
+
+1. Read the reason under the failed task and check that its completed
+   sibling still offers an answer. Shift+Tab twice from the composer
+   should outline the failed row including its reason. Enter opens the
+   child with the partial answer and a failure message. Escape should
+   restore focus to the same row. Tab twice and check that “Check this
+   first” appears in the parent draft.
+2. The sixth frame opens a separate scene with evidence expanded.
+   Check the assigned access, text, controls and scrolling space.
+3. In the `@` menu, read the capacity and the tools for each reviewer.
+   Down twice moves from **Reference files** to the command reviewer
+   and then to the file-only reviewer. Check that the rows stay put and
+   the scratch space label and keyboard hint fit in full.
+4. Up and Enter select the command reviewer. The next capture should
+   show “before merging” in the draft with that reviewer still selected.
+   The next scene has no available reviewers. Check the explanation and
+   confirm that **Reference files** remains available.
+5. In the last scene, check that each interrupted task gives its reason
+   above the recovery controls.
+
+The gallery uses no provider and does not switch between real threads.
+
 ### Review project search
 
 Run `lab/void/desktop_check.py --only project-search` in a disposable
@@ -718,7 +748,9 @@ clipboard. The full desktop check covers plain text in both themes.
 
 Run `lab/void/desktop_check.py --only recording`. It records with
 Super+Print in Dark and Light and with `crowbar record`, reads each file
-with `ffprobe` and compares frames from it with the display. A capture that
+with `ffprobe` and compares frames from it with the display. A scripted Model
+then has the Agent record for its thread
+([`agent_recordings.py`](scenarios/agent_recordings.py)). A capture that
 ends in `frame` comes from the video. The others show the display.
 
 | Input | Captures | What to see |
@@ -759,6 +791,12 @@ ends in `frame` comes from the video. The others show the display.
 | Record, lock, kill the shell, unlock | `shell-gone` | A notification says where the file is, and no card does |
 | Record a second display 360 pixels wide | `narrow-card`, `wide-without` | The card fits the narrow display and is not on the pointer's |
 | Record a window, drag it to the second display, `crowbar record pause`, Super+Print | `moved-card`, `moved-narrow-without` | The card is on the display the recording was started from |
+| The Agent records a window with **Record once**, then is told **Not now** | `agent-recording-window-*`, `mark`, `menu`, `in-thread` | The card says there is no sound. The window has the outline and the mark's **Stop** is clear of the drawer. The thread offers the file. |
+| The Agent records the display and what it plays with **Allow in thread**, and the person takes the sound back | `agent-recording-display-*`, `allowed` | The next recording asks nothing. It ends when one of its shares does. |
+| The Agent records a window with the sound it may record already | `agent-recording-window-heard-card` | The card says that everything the desktop plays is recorded, calls included |
+| YOLO mode is on and the Agent asks for the microphone | `agent-recording-yolo-ask`, `microphone-*` | The ask still shows, and Enter alone does not answer it. Its tone is in the file only after a yes. |
+| The desktop locks, and Super+Print, while the Agent records | `agent-recording-lock-last-frame`, `mark-named`, `stopped` | Each saves the file. With the drawer away the mark names the thread, and the notice says that Super+Print stopped the Agent's |
+| The Agent's recording begins while the picker is open with **Camera** on, then Ctrl+A | `agent-recording-beside-picker`, `beside-countdown`, `made-way`, `made-way-camera` | The picker stays, with the outline over it. The mark is back during the countdown, and the camera is off. The Agent's is saved once the person's own begins and the notice says so. With the drawer away the person sees themselves. |
 
 The guest has no GPU encoder, so it records through the CPU. Its cameras are
 [`usb_camera.py`](../../base/checks/usb_camera.py), which the kernel takes for a
@@ -948,7 +986,7 @@ tell us whether a live Model would notice or correct the defect.
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
 | `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
-| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
+| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `agent_recordings.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |

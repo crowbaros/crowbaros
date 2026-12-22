@@ -162,7 +162,7 @@ impl State {
             "unfocus_agent" => only(&[], &request)
                 .and_then(|()| self.unfocus_agent())
                 .map(|()| ok_reply()),
-            "grant_share" => only(&["thread", "kind", "scope", "target", "token"], &request)
+            "grant_share" => only(&["thread", "kind", "scope", "target", "token", "recording"], &request)
                 .and_then(|()| self.control_grant_share(&request))
                 .map(|()| ok_reply()),
             "grant_shares" => only(
@@ -174,6 +174,9 @@ impl State {
                     "visual_target",
                     "visual_scope",
                     "visual_token",
+                    "recording",
+                    "desktop_sound_scope",
+                    "desktop_sound_token",
                     "use_kind",
                     "use_target",
                     "use_scope",

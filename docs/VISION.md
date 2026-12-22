@@ -144,10 +144,26 @@ and the recording goes on.
 Fulcrum decides what a recording can show. Asks, the lock screen, notification
 cards, Screenshot's controls and the recording's own are never in it. Locking
 the desktop ends a recording and saves it, and the microphone and the camera are
-let go of before the lock screen appears. A recording is the person's to start:
-the Agent has no tool for one, and the recorder refuses a thread. The camera is
-never the Agent's, whoever starts a recording, and a display shared with a
-thread leaves the bubble out.
+let go of before the lock screen appears.
+
+The Agent can record too, a window or a display, to show the person what it
+did or to look into how something moves. It needs the same share as a capture,
+and one more for what the desktop plays, since a call is heard in it. The
+microphone is asked for anew each time, in the compositor's own ask, and no
+share, allowance or YOLO mode answers for the person. The camera is never the
+Agent's, whoever starts a recording, and a display shared with a thread leaves
+the bubble out. The mark names the thread, and the person can stop such a
+recording as they stop their own. It lasts ten minutes at most, ends with the
+turn, and stays with the thread's own files. One recording runs at a time,
+and the person's comes first. Super+Print ends the Agent's. One that begins
+while the person picks what to record leaves them to it, and ends and is saved
+when theirs starts. A camera they chose meanwhile comes on once their own runs.
+Once the person has ended a recording of the Agent's, that
+thread makes no other before its next turn.
+
+These rules hold what CrowbarOS records for the Agent. A harness that runs
+programs with the person's access can reach what the person's programs reach,
+and that includes the microphone.
 
 ## The time zone
 
@@ -231,7 +247,8 @@ asked. Suggestions start on. With them off no lookup is made.
    may give one thread a root allowance, or turn on one switch for the whole
    machine, YOLO mode, to let acts as root through without an ask and `sudo`
    take no password, for a time or until turned off; only a yes turns either
-   on.
+   on. Neither lets the Agent record the person's microphone: that takes a yes
+   each time.
    A person can take a thread back to before any of its turns. Lever keeps
    the thread's project as it was before each one.
 7. **Hands of its own.** The Agent can use any app, as a person does. A
@@ -379,6 +396,13 @@ The parent can work on while the child works, or wait. The results come
 back to the parent, which brings the answers together and says where they
 disagree or what is missing.
 
+The parent chooses how to divide the work and checks the result against
+the person's request. A child can ask the parent for missing context or
+a decision within its authority. The person only needs to step in for
+a choice the Agent cannot make. If work stalls or fails, the parent
+gets the reason when known, keeps what finished and continues where
+it can do so safely.
+
 The person sees the work where they asked for it. They can follow a child
 beside the parent when there is room, talk to it, visit its workspace, or
 make it an independent thread. Stop on the parent reaches all the work
@@ -395,6 +419,12 @@ when the Agent may delegate. The default is whenever useful. They can
 require a question first or limit delegation to work they ask for. A child
 gets no more access than its parent. A thread's shares and root allowance
 stay with that thread.
+
+Read-only work can include running commands and tests. A reviewer can
+inspect a change in Git and write temporary files in private without
+changing the original. Lever shows what each harness can do before the
+parent chooses one. Routine work within the granted limits needs no
+extra approval to set up or use that protection.
 
 Reviewers can work independently. Threads working together can exchange
 messages and build on one another's results. The person can keep a team

@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import project_search, visual_work
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
+from scenarios import agent_recordings, agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import assignment_recovery
 from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
@@ -198,6 +198,7 @@ def run_recording(session, built):
     for theme in ('dark', 'light'):
         notifications.use_theme(session, theme)
         _, mark = recording.records(session, theme)
+    agent_recordings.run(session)
     recording.endings(session, mark)
 
 

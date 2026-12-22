@@ -112,6 +112,8 @@ pub(crate) enum ObjectKind {
     AgentOp,
     /// One clipboard/selection descriptor read (`crowbar_agent_clipboard_read_v1`).
     AgentClipboardRead,
+    /// One recording a thread asked for (`crowbar_agent_recording_v1`).
+    AgentRecording,
     /// Lever's bridge from the accessibility bus (`crowbar_agent_tree_bridge_v1`).
     AgentTreeBridge,
     AppTree,
@@ -147,6 +149,9 @@ pub(crate) enum ObjectKind {
     ToplevelCaptureSourceManager,
     /// `crowbar_recorder_source_manager_v1`, on the recorder's socket.
     RecorderSourceManager,
+    /// What the recorder may record for a thread (`crowbar_recorder_grant_v1`),
+    /// by the recording's number, once it is granted.
+    RecorderGrant(Option<u64>),
     /// `ext_image_capture_source_v1`.
     CaptureSource(crate::model::ids::CaptureSourceId),
     XdgOutputManager,

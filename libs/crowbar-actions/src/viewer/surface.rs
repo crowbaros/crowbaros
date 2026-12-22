@@ -211,12 +211,10 @@ pub fn launch_person(presentation: &Presentation, command: Command, runtime: &Pa
     }
 }
 
-pub fn inspect(presentation: Presentation) -> Result<(), ActionError> {
+/// Has the launcher service at `launcher` show `presentation` to the person in Viewer.
+pub fn inspect(launcher: &Path, presentation: Presentation) -> Result<(), ActionError> {
     validate_presentation(&presentation)?;
-    apps::request_launch(
-        &apps::default_launcher_socket_path(),
-        &PersonRequest::InspectViewer { presentation },
-    )
+    apps::request_launch(launcher, &PersonRequest::InspectViewer { presentation })
 }
 
 fn destination(
@@ -292,7 +290,7 @@ pub fn present(mut presentation: Presentation, windows: &dyn WindowsPort) -> Res
                 launch(&presentation, command)?;
             }
         }
-        (None, Target::Person) => inspect(presentation.clone())?,
+        (None, Target::Person) => inspect(&apps::default_launcher_socket_path(), presentation.clone())?,
     }
     Ok(match presentation {
         Presentation::Jump(a) => Presented::Jumped {

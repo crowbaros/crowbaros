@@ -1,5 +1,5 @@
 //! The person's default terminal: the app `mimeapps.list` names for
-//! [`TERMINAL_HANDLER`], which Studio Settings writes, or foot, which Base
+//! [`TERMINAL_HANDLER`], or foot, which Base
 //! ships.
 
 use super::types::DesktopEntry;
@@ -19,26 +19,66 @@ pub const PERSONAL_MIMEAPPS: &str = ".config/mimeapps.list";
 /// The system's `mimeapps.list`, which the person's overrides.
 pub const SYSTEM_MIMEAPPS: &str = "/etc/xdg/mimeapps.list";
 
+const DEFAULTS: &str = "[Default Applications]";
+
+fn default_lines(text: &str) -> impl Iterator<Item = (&str, Option<(&str, &str)>)> {
+    let mut in_defaults = false;
+    text.split_inclusive('\n').map(move |raw| {
+        let line = raw.trim();
+        let entry = if line.starts_with('[') && line.ends_with(']') {
+            in_defaults = line == DEFAULTS;
+            None
+        } else if in_defaults {
+            line.split_once('=').map(|(key, value)| (key.trim(), value))
+        } else {
+            None
+        };
+        (raw, entry)
+    })
+}
+
 /// The desktop entry IDs a `mimeapps.list` names as the default apps for
 /// `mime`, in its order.
 pub fn default_apps_for<'a>(mimeapps: &'a str, mime: &str) -> Vec<&'a str> {
-    let mut in_defaults = false;
-    let mut named = Vec::new();
-    for line in mimeapps.lines().map(str::trim) {
-        if line.starts_with('[') && line.ends_with(']') {
-            in_defaults = line == "[Default Applications]";
+    default_lines(mimeapps)
+        .filter_map(|(_, entry)| entry)
+        .filter(|(key, _)| *key == mime)
+        .map(|(_, value)| value)
+        .last()
+        .unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect()
+}
+
+pub(crate) fn set_defaults(text: &str, mimes: &[&str], id: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len());
+    let mut insert = None;
+    for (raw, entry) in default_lines(text) {
+        if entry.is_some_and(|(key, _)| mimes.contains(&key)) {
             continue;
         }
-        if !in_defaults {
-            continue;
-        }
-        if let Some((key, value)) = line.split_once('=')
-            && key.trim() == mime
-        {
-            named = value.split(';').map(str::trim).filter(|id| !id.is_empty()).collect();
+        out.push_str(raw);
+        if raw.trim() == DEFAULTS && insert.is_none() {
+            if !out.ends_with('\n') {
+                out.push_str(newline);
+            }
+            insert = Some(out.len());
         }
     }
-    named
+    let at = insert.unwrap_or_else(|| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(newline);
+        }
+        out.push_str(DEFAULTS);
+        out.push_str(newline);
+        out.len()
+    });
+    let entries: String = mimes.iter().map(|mime| format!("{mime}={id}{newline}")).collect();
+    out.insert_str(at, &entries);
+    out
 }
 
 /// The terminal to start among the installed `entries`: the first default
@@ -91,6 +131,7 @@ mod tests {
             keywords: String::new(),
             icon_name: String::new(),
             mime_types: Vec::new(),
+            categories: Vec::new(),
             actions: Vec::new(),
         }
     }

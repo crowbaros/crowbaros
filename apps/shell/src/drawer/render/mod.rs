@@ -198,6 +198,38 @@ impl AgentSurface {
             && !self.model.read(cx).agent.header_menu_open()
     }
 
+    fn restore_review_focus(&mut self, state: &agent::AgentState, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.scroll.review_focus.as_mut() else {
+            return;
+        };
+        if state.thread() == Some(&saved.child) && saved.pending {
+            return;
+        }
+        if state.thread() != Some(&saved.parent) || state.list_view() {
+            self.scroll.review_focus = None;
+            return;
+        }
+        if !state.loading() && std::mem::take(&mut saved.pending) && self.focus.is_focused(window) {
+            cx.on_next_frame(window, |this, w, cx| {
+                let Some(saved) = &this.scroll.review_focus else {
+                    return;
+                };
+                let state = this.model.read(cx).agent.state();
+                if !this.focus.is_focused(w) || state.thread() != Some(&saved.parent) || state.list_view() {
+                    return;
+                }
+                if controls_on_display(&this.frame.borrow(), 0.)
+                    .iter()
+                    .any(|row| row.id == saved.control)
+                {
+                    w.focus(&saved.handle, cx);
+                } else {
+                    this.focus_composer(w, cx);
+                }
+            });
+        }
+    }
+
     fn header_keys(&self) -> Option<Rc<HeaderMenuFocus>> {
         self.scroll.header_menu.clone()
     }
@@ -298,6 +330,7 @@ impl Render for AgentSurface {
         };
         let mark = || ImageSource::Resource(Resource::Embedded(mark_asset.into()));
         let state = &controller.state;
+        self.restore_review_focus(state, window, cx);
         self.track_list_target(&previous, state.list_revision(), window, cx);
         let agent = &self.model.read(cx).agent;
         self.navigation_mut().check_search(agent);

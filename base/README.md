@@ -857,7 +857,16 @@ wanted, to
 [`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
 for the person's programs, such as
 [`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
-refuses every caller in Lever's control group.
+refuses every caller in a thread's control group. From Lever it takes a
+recording [for a thread](../docs/architecture.md#recording-for-a-thread),
+which it makes only as Fulcrum grants it, for ten minutes at most, into
+`recordings/` in that thread's folder of `--thread-files`
+(`~/.local/state/crowbaros/threads`), where Lever deletes it with the thread.
+Such a recording cannot be paused, and its microphone is the one Fulcrum
+named: if PipeWire has none with that serial, name and description, nothing is
+recorded. No notification says that it was saved, since its thread shows it.
+The recorder names its file as it begins. A start by the person ends it: the
+recorder saves it, for up to ten seconds, and then starts theirs.
 
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
 serves the recorder alone. The folder belongs to the group `crowbar-recorder`,

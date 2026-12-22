@@ -822,8 +822,11 @@ exercise the choices and verify which prompts reach the harness.
   to see the current order.
 - Type `@` to reference files or name a delegate. **Reference files**
   stays beside the message box while the delegates load. Down moves
-  from it to the first delegate. Each choice shows its effort. If two
-  harnesses have the same name, the drawer shows their instance IDs.
+  from it to the first delegate. Each choice shows its effort and
+  [review tools](../../lever/README.md#review-tools). The heading shows
+  free places when known. A choice whose tools change stays unavailable
+  under the pointer or keyboard highlight. Select the new choice to use it.
+  If two harnesses have the same name, the drawer shows their instance IDs.
   Enter on an unavailable delegate explains why. Removing a delegate
   returns the keyboard to the draft. Type `$` to look for a skill. Both lists
   keep the highlighted choice as results arrive. If it disappears or
@@ -1261,12 +1264,17 @@ exercise the choices and verify which prompts reach the harness.
   readable. Other groups and threads marked **Independent** beside the timer
   keep working.
   Each assignment renders inline at its chronological place as a row
-  (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
+  (`task:<id>`) showing the harness mark (with a tooltip naming the Model,
+  effort, assigned turn and tools when recorded),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
-  optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
-  a delegated row opens the child thread in the right-side pane beside the parent (at 760 pixels
-  wide or more) or full-width on narrow screens; **Back** (`review-back`) or Escape returns to
-  the parent. A refusal or deleted child has no thread to open. A partial review group notes
+  optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
+  A failure, interruption or refusal can add a reason and next step
+  within the same keyboard target. Clicking a delegated row opens the
+  child thread in the right-side pane beside the parent (at 760 pixels
+  wide or more) or full-width on narrow screens. **Back** (`review-back`)
+  or Escape returns to the parent. When you open a review by keyboard,
+  focus returns to its row if still visible. A refusal or deleted child
+  has no thread to open. A partial review group notes
   how many results are available and links straight to a single available result. **Waiting for
   you** above the parent conversation opens the asking child, even if the review is on an
   earlier page. Lever brings results back automatically when the parent is free; if the parent
@@ -1304,7 +1312,8 @@ exercise the choices and verify which prompts reach the harness.
   **Stop thread** reaches this branch. Stopping the former parent leaves
   the branch running. Super+Escape still stops everything.
 - **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
-  for the latest assigned turn. A change to the revision, folder or Lever settings
+  for the latest assigned turn and describes its tools when recorded.
+  A change to the revision, folder or Lever settings
   can make the answer stale. **Refresh** checks again without contacting a
   Model. A missing observation stays unknown. Choose the revision to copy
   it, or a turn to inspect its work. When the assigned turn has an
@@ -1395,7 +1404,8 @@ exercise the choices and verify which prompts reach the harness.
 - **YOLO mode and a thread's root allowance.**
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
   reads as the whole machine's: muted while YOLO mode is off, amber while it
-  is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
+  is on. While YOLO mode is on, only the Agent’s wish to record with the
+  microphone asks, and `sudo` takes no password.
   Press the muted shield to choose **15 minutes**, **1 hour**, **1 day**
   or **Until I turn it off**. No duration has focus at first. Tab and
   Shift+Tab or Down and Up cycle through the choices. Home and End go
@@ -2619,7 +2629,8 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**.
+command reads **Stop Recording**. For the Agent's it names the thread, which
+the recording stays with.
 
 A microphone takes the place of the mark's dot while the microphone hears.
 The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
@@ -2661,9 +2672,30 @@ recorder, so the recorder closes it if the shell goes.
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
 whole height of the strip the bar reserves, however low the bar. The
 mark says **Starting…** and **Saving…** in words, on a plain ground with
-a red edge. While the last recording is saved, Super+Print and **Record
-Screen** say so in the notice above the dock. Super+Print and **Stop**
+a red edge. While the person's last recording is saved, Super+Print and
+**Record Screen** say so in the notice above the dock. Super+Print and **Stop**
 also end a recording that is still starting, without a message.
+
+A recording the Agent makes has the same mark, with its thread's title
+before the time where the bar has room for it. Its menu says which thread it
+is for, and has no pause and no way to turn the microphone on. Super+Print
+stops it and says so in the notice above the dock, and starts the person's
+own at the next press, also while the Agent's is still saved. One that begins
+while the picker or the countdown is up leaves it open. The picker covers the whole display and so the mark, but
+not the outline of what is recorded. The mark shows during the countdown, on
+the display of the Agent's recording. When the person's own then starts, the
+recorder saves the Agent's first and the notice says that it was stopped. If
+theirs is refused, the Agent's has its mark back. When the microphone goes
+while its row in the menu has the keyboard, **Stop and save** takes it.
+
+The Agent's recording never has the camera, and its menu has no row for one.
+**Camera** chosen in the picker while the Agent records shows nothing in the
+countdown. It comes on once the person's own recording runs. The Agent cannot
+begin a recording while the person sees themselves in a countdown.
+
+The [card that asks](../../lever/README.md#recording) for a recording says
+every sound it is to have, also one the thread may record already. A share for
+once given there goes to Fulcrum as one for a recording.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
@@ -2705,8 +2737,8 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
 `countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
-`saving`, `floating`, `picker-cameras`, `camera`, `camera-menu` and
-`camera-keys`.
+`saving`, `floating`, `agent`, `agent-menu`, `picker-cameras`, `camera`,
+`camera-menu` and `camera-keys`.
 
 ## Clipboard history and characters
 

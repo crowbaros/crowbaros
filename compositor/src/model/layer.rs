@@ -155,6 +155,14 @@ impl LayerSurface {
     }
 }
 
+/// Each layer Fulcrum knows by name, and whether it is kept from a thread's
+/// capture and from a recording.
+#[cfg(any(test, feature = "test-support"))]
+pub fn layers_for_tests() -> impl Iterator<Item = (&'static str, bool, bool)> {
+    let known = LAYERS.iter();
+    known.map(|(name, from)| (*name, from.contains(&Viewer::Thread), from.contains(&Viewer::Recording)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1984,7 +1984,6 @@ dependencies = [
  "async-channel",
  "chrono",
  "crowbar-actions",
- "crowbar-fs",
  "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-spelling",

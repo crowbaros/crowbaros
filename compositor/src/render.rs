@@ -731,7 +731,7 @@ mod tests {
         renderer
             .gles
             .update(bar, &vec![marker; bar.height as usize], 1, (0, 0, 1, bar.height));
-        let mut captured = state.display_capture_scene_native(first, false).unwrap();
+        let mut captured = state.display_capture_scene_native(first, false, false).unwrap();
         renderer.draw_to_image(&state, &captured).unwrap();
         assert_eq!(renderer.frames.len(), count);
         decorate(&mut captured, 120);

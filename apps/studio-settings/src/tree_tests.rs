@@ -76,7 +76,6 @@ pub(crate) mod tests {
     use super::displays::Monitors;
     use crate::Settings;
     use crate::bluetooth::{BluetoothAdapter, BluetoothBackend, BluetoothDevice, BluetoothError, BluetoothState};
-    use crate::default_apps::DefaultAppsPaths;
     use crate::network::{
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
         WifiState, WifiStation,
@@ -364,12 +363,13 @@ pub(crate) mod tests {
         let config_dir = root.path().join("config");
         let apps_dir = root.path().join("applications");
         fs::create_dir_all(&config_dir).unwrap();
+        fs::create_dir_all(root.path().join(".config")).unwrap();
         fs::create_dir_all(&apps_dir).unwrap();
         fs::write(
-        apps_dir.join("firefox.desktop"),
-        "[Desktop Entry]\nName=Firefox\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nCategories=WebBrowser;\n",
-    )
-    .unwrap();
+            apps_dir.join("firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %U\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\nCategories=WebBrowser;\n",
+        )
+        .unwrap();
 
         let paths = window_paths(root, "config");
         crowbar_actions::appearance::save_checked(
@@ -429,11 +429,12 @@ pub(crate) mod tests {
                 gpu: "VirtIO GPU".into(),
                 disk: "4.0 GiB / 32.0 GiB (btrfs)".into(),
             }),
-            default_apps_paths: DefaultAppsPaths {
-                user_mimeapps: Some(config_dir.join("mimeapps.list")),
+            default_apps_paths: Ok(crowbar_actions::apps::FolderApps {
+                home: root.path().to_owned(),
+                uid: crowbar_ipc::peer::current_euid(),
                 system_mimeapps: config_dir.join("system-mimeapps.list"),
-                desktop_dirs: vec![apps_dir],
-            },
+                system_applications: vec![apps_dir],
+            }),
         };
         (paths, backends)
     }

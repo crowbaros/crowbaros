@@ -54,6 +54,10 @@ impl State {
         match owner {
             CaptureOwner::Thread(socket) => self.thread_source_size(socket, source),
             CaptureOwner::Recorder => self.recorder_source_size(source),
+            CaptureOwner::ThreadRecording(recording) => self
+                .recording_goes_on(recording)
+                .then(|| self.recorder_source_size(source))
+                .flatten(),
         }
     }
 
@@ -66,7 +70,10 @@ impl State {
     ) -> Option<Scene> {
         match (owner, source) {
             (CaptureOwner::Thread(_), CaptureSourceKind::Output(number)) => {
-                self.display_capture_scene_native(number, paint_cursors)
+                self.display_capture_scene_native(number, paint_cursors, false)
+            }
+            (CaptureOwner::ThreadRecording(_), CaptureSourceKind::Output(number)) => {
+                self.display_capture_scene_native(number, paint_cursors, true)
             }
             (CaptureOwner::Recorder, CaptureSourceKind::Output(number)) => {
                 self.recording_scene(number, None, paint_cursors)
@@ -75,7 +82,8 @@ impl State {
                 self.recording_scene(number, Some(region), paint_cursors)
             }
             (_, CaptureSourceKind::Window(surface)) => self.window_capture_scene_native(surface, owner, paint_cursors),
-            (CaptureOwner::Thread(_), CaptureSourceKind::Region(..)) | (_, CaptureSourceKind::Closed) => None,
+            (CaptureOwner::Thread(_) | CaptureOwner::ThreadRecording(_), CaptureSourceKind::Region(..))
+            | (_, CaptureSourceKind::Closed) => None,
         }
     }
 

@@ -12,6 +12,10 @@ use crate::{
     },
 };
 
+pub(crate) mod recordings;
+
+use recordings::{RecordingEnd, Recordings, SpentShare, WantedRecording};
+
 /// Origin of a pointer or keyboard event entering the seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputSource {
@@ -31,6 +35,9 @@ pub enum InputSource {
 pub(crate) enum ShareTarget {
     /// Unlocks both the clipboard and the primary selection.
     Clipboard,
+    /// What the desktop plays, in a recording. It is of the whole desktop and
+    /// names no window or display.
+    DesktopSound,
     /// Pinned to one mapped window for read-only captures.
     Window(SurfaceId),
     /// Pinned to one connected display by name for read-only captures.
@@ -45,6 +52,7 @@ impl ShareTarget {
     pub(crate) fn kind_str(&self) -> &'static str {
         match self {
             ShareTarget::Clipboard => "clipboard",
+            ShareTarget::DesktopSound => "desktop_sound",
             ShareTarget::Window(_) => "window",
             ShareTarget::Display(_) => "display",
             ShareTarget::UseWindow(_) => "use_window",
@@ -58,7 +66,7 @@ impl ShareTarget {
 
     pub(crate) fn target_json(&self) -> String {
         match self {
-            ShareTarget::Clipboard => "null".to_string(),
+            ShareTarget::Clipboard | ShareTarget::DesktopSound => "null".to_string(),
             ShareTarget::Window(surface) | ShareTarget::UseWindow(surface) => quote(&window_id(*surface)),
             ShareTarget::Display(name) | ShareTarget::UseDisplay(name) => quote(name),
         }
@@ -103,6 +111,9 @@ pub(crate) struct ShareGrant {
     /// Workspace that was showing when this grant was made (pins `use_display`
     /// shares to the workspace the person was looking at).
     pub(crate) workspace: u32,
+    /// Whether the person gave it for a recording. For once, it then pays for
+    /// that and for no capture, and one given for a capture for no recording.
+    pub(crate) for_recording: bool,
 }
 
 /// How long after a real human press on the Agent's surface Fulcrum accepts
@@ -123,9 +134,113 @@ pub(crate) struct Shares {
     agent_session: u64,
     next_outline: u64,
     capture_outlines: Vec<CaptureOutline>,
+    recordings: Recordings,
+}
+
+/// What a thread's shares say of one recording: whether its picture and the
+/// desktop's sound are allowed, by what lasts or by shares for once that it
+/// would use up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordingCover {
+    pub(crate) picture: bool,
+    pub(crate) desktop_sound: bool,
+    pub(crate) spends: Vec<SpentShare>,
 }
 
 impl Shares {
+    pub(crate) fn recordings(&self) -> &Recordings {
+        &self.recordings
+    }
+
+    pub(crate) fn recordings_mut(&mut self) -> &mut Recordings {
+        &mut self.recordings
+    }
+
+    /// Whether `thread` may see `target`, a window or a display, under what no
+    /// capture uses up: YOLO mode, an allowance, or a live use share.
+    fn has_standing_capture_share(
+        &self,
+        thread: &str,
+        target: &ShareTarget,
+        window_display_and_workspace: Option<(&str, u32)>,
+        current_workspace: u32,
+    ) -> bool {
+        match target {
+            ShareTarget::Window(surface) => {
+                self.has_standing_window_share(thread, *surface, window_display_and_workspace)
+            }
+            ShareTarget::Display(name) => {
+                self.has_allowance(thread, target)
+                    || self.has_live_use_display(self.agent_session, thread, name, current_workspace)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether YOLO mode, or an allowance of `thread`'s, covers `target`.
+    fn has_allowance(&self, thread: &str, target: &ShareTarget) -> bool {
+        self.yolo.is_on()
+            || self
+                .allowances
+                .get(&(thread.to_string(), target.clone()))
+                .is_some_and(|bound| bound.session_id == self.agent_session)
+    }
+
+    /// A share of `target` for one recording that `thread` holds.
+    fn once_share(&self, thread: &str, target: &ShareTarget) -> Option<SpentShare> {
+        self.once
+            .iter()
+            .filter(|((t, k, _), bound)| {
+                t == thread && k == target && bound.session_id == self.agent_session && bound.for_recording
+            })
+            .map(|((_, _, token), _)| token)
+            .min()
+            .map(|token| (target.clone(), token.clone()))
+    }
+
+    /// What covers the picture and the sound of `wanted`. `owned` is whether
+    /// the thread opened its window itself, `place` where the window is and the
+    /// workspace that shows, and `spent` what the recording used up when it
+    /// began.
+    pub(crate) fn recording_cover(
+        &self,
+        wanted: &WantedRecording,
+        owned: bool,
+        place: (Option<(&str, u32)>, u32),
+        spent: &[SpentShare],
+    ) -> RecordingCover {
+        let (thread, target) = (wanted.thread.as_str(), &wanted.target.share());
+        let mut spends = Vec::new();
+        let mut covered = |standing: bool, target: &ShareTarget| {
+            if standing || spent.iter().any(|(share, _)| share == target) {
+                return true;
+            }
+            let once = self.once_share(thread, target);
+            let covered = once.is_some();
+            spends.extend(once);
+            covered
+        };
+        let picture = covered(
+            owned || self.has_standing_capture_share(thread, target, place.0, place.1),
+            target,
+        );
+        let desktop_sound = !wanted.desktop_sound
+            || covered(
+                self.has_allowance(thread, &ShareTarget::DesktopSound),
+                &ShareTarget::DesktopSound,
+            );
+        RecordingCover {
+            picture,
+            desktop_sound,
+            spends,
+        }
+    }
+
+    /// Uses up a share for once.
+    pub(crate) fn spend(&mut self, thread: &str, (target, token): &SpentShare) {
+        self.once.remove(&(thread.to_string(), target.clone(), token.clone()));
+    }
+
     pub(crate) fn note_human_input_on_agent(&mut self) {
         self.last_human_input = Some(Instant::now());
     }
@@ -294,11 +409,9 @@ impl Shares {
         {
             return true;
         }
-        if self
-            .once
-            .iter()
-            .any(|((t, k, _), bound)| bound.session_id == session_id && t == thread && k == target)
-        {
+        if self.once.iter().any(|((t, k, _), bound)| {
+            bound.session_id == session_id && t == thread && k == target && !bound.for_recording
+        }) {
             return true;
         }
         match target {
@@ -380,13 +493,13 @@ impl Shares {
         let key_to_remove = if self
             .once
             .get(&(thread.to_string(), target.clone(), None))
-            .is_some_and(|b| b.session_id == session_id)
+            .is_some_and(|b| b.session_id == session_id && !b.for_recording)
         {
             Some((thread.to_string(), target.clone(), None))
         } else {
             self.once
                 .iter()
-                .filter(|((t, k, _), b)| b.session_id == session_id && t == thread && k == target)
+                .filter(|((t, k, _), b)| b.session_id == session_id && t == thread && k == target && !b.for_recording)
                 .map(|(k, _)| k.clone())
                 .min()
         };
@@ -510,6 +623,7 @@ impl Shares {
     pub(crate) fn agent_went(&mut self) {
         self.once.clear();
         self.allowances.clear();
+        self.recordings.end_where(RecordingEnd::Stopped, |_| true);
         self.agent_session = self.agent_session.wrapping_add(1);
     }
 
@@ -536,11 +650,13 @@ impl Shares {
     pub(crate) fn revoke_thread(&mut self, thread: &str) {
         self.once.retain(|(t, _, _), _| t != thread);
         self.allowances.retain(|(t, _), _| t != thread);
+        self.recordings.revoke_spent(Some(thread), |_| true);
     }
 
-    /// Ends the share for once that `thread` holds of `target` under `token`.
+    /// Ends the share for once that `thread` holds of `target` under `token`,
+    /// unless it is used up. A recording that used it up goes on.
     pub(crate) fn revoke_once(&mut self, thread: &str, target: &ShareTarget, token: String) {
-        self.once.remove(&(thread.to_string(), target.clone(), Some(token)));
+        self.spend(thread, &(target.clone(), Some(token)));
     }
 
     /// Ends every share and allowance `thread` holds of one kind of target.
@@ -548,12 +664,15 @@ impl Shares {
         let matches_kind = |target: &ShareTarget| target.kind_str() == kind;
         self.once.retain(|(t, k, _), _| !(t == thread && matches_kind(k)));
         self.allowances.retain(|(t, k), _| !(t == thread && matches_kind(k)));
+        self.recordings
+            .revoke_spent(Some(thread), |(share, _)| matches_kind(share));
     }
 
     /// Ends every share and the allowance `thread` holds of `target`.
     pub(crate) fn revoke_target(&mut self, thread: &str, target: &ShareTarget) {
         self.once.retain(|(t, k, _), _| !(t == thread && k == target));
         self.allowances.remove(&(thread.to_string(), target.clone()));
+        self.recordings.revoke_spent(Some(thread), |(share, _)| share == target);
     }
 
     /// What `from` holds is `thread`'s from now.
@@ -585,6 +704,7 @@ impl Shares {
     pub(crate) fn target_gone(&mut self, target: &ShareTarget, use_target: &ShareTarget) {
         self.once.retain(|(_, t, _), _| t != target && t != use_target);
         self.allowances.retain(|(_, t), _| t != target && t != use_target);
+        self.recordings.revoke_spent(None, |(share, _)| share == target);
     }
 
     /// What the capture outlines there are highlight.
@@ -632,6 +752,7 @@ mod tests {
         let grant = ShareGrant {
             session_id: 0,
             workspace: 1,
+            for_recording: false,
         };
         let item = ShareTarget::UseDisplay("TEST-1".into());
         shares.grant(ShareScope::Allowance, "other", item.clone(), None, grant);
@@ -669,6 +790,7 @@ mod tests {
         let grant = ShareGrant {
             session_id: 1,
             workspace: 1,
+            for_recording: false,
         };
         shares.once.insert(("t-1".into(), ShareTarget::Clipboard, None), grant);
         assert!(!shares.is_authorized(2, "t-1", &ShareTarget::Clipboard, None));
@@ -708,6 +830,7 @@ mod tests {
             ShareGrant {
                 session_id: 1,
                 workspace: 1,
+                for_recording: false,
             },
         );
         assert_eq!(

@@ -280,6 +280,7 @@ mod tests {
             desktop_sound: Source::On,
             microphone: Source::Off,
             camera: Source::Off,
+            thread: None,
         }
     }
 

@@ -472,6 +472,23 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => {
+            let Ok(defaults) = serde_json::from_value::<crate::default_apps::DefaultApps>(output.clone()) else {
+                return serde_json::to_string_pretty(output).unwrap_or_default();
+            };
+            let mut lines = Vec::new();
+            for category in defaults.categories {
+                lines.push(format!(
+                    "{}  {}",
+                    category.category.label(),
+                    printable(&category.current_label())
+                ));
+                for app in category.candidates {
+                    lines.push(format!("  {}  {}", printable(&app.id), printable(&app.name)));
+                }
+            }
+            lines.join("\n")
+        }
         ActionId::AppsList => {
             if let Ok(list) = serde_json::from_value::<AppList>(output.clone()) {
                 if list.apps.is_empty() {

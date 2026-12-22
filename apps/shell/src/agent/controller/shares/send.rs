@@ -201,6 +201,7 @@ impl Shares {
                             target: None,
                             scope,
                             token,
+                            for_recording: false,
                         });
                     }
                     if let Some((target, is_allowance)) = vis_active {
@@ -224,6 +225,7 @@ impl Shares {
                             target: Some(target.target().to_string()),
                             scope,
                             token,
+                            for_recording: false,
                         });
                     }
                     if let Some((target, is_allowance)) = use_active {
@@ -247,6 +249,7 @@ impl Shares {
                             target: Some(target.target().to_string()),
                             scope,
                             token,
+                            for_recording: false,
                         });
                     }
                     self.pending_new_thread_shares = Some(PendingNewThreadShares {
@@ -285,6 +288,7 @@ impl Shares {
                         target: None,
                         scope: ShareScope::Once,
                         token,
+                        for_recording: false,
                     });
                     route_via_share_worker = true;
                 } else {
@@ -323,6 +327,7 @@ impl Shares {
                             target: Some(target.target().to_string()),
                             scope: ShareScope::Once,
                             token,
+                            for_recording: false,
                         });
                         route_via_share_worker = true;
                     }
@@ -360,6 +365,7 @@ impl Shares {
                             target: Some(target.target().to_string()),
                             scope: ShareScope::Once,
                             token,
+                            for_recording: false,
                         });
                         route_via_share_worker = true;
                     }
@@ -391,7 +397,7 @@ impl Shares {
             match kind {
                 ShareKind::Window | ShareKind::UseWindow => Some(VisualShareTarget::Window(target)),
                 ShareKind::Display | ShareKind::UseDisplay => Some(VisualShareTarget::Display(target)),
-                ShareKind::Clipboard => None,
+                ShareKind::Clipboard | ShareKind::DesktopSound => None,
             }
         }
         if let Some(pending) = &self.pending_new_thread_shares {

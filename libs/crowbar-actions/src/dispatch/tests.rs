@@ -137,6 +137,49 @@ fn fixture(label: &str) -> (PathBuf, AppearancePaths) {
 }
 
 #[test]
+fn default_apps_dispatch_returns_the_same_six_choices_after_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppearancePaths::in_dir(dir.path().join("home"), dir.path().join("system"));
+    let apps = paths.system_themes_dir().join("applications");
+    fs::create_dir_all(&apps).unwrap();
+    fs::write(
+        apps.join("app.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Notes\nExec=notes %F\nMimeType=text/plain;\n",
+    )
+    .unwrap();
+    let run = |act, args| run_json("default-apps", act, args, &paths);
+    let (id, before) = run("get", json!({})).unwrap();
+    assert_eq!(id, ActionId::DefaultAppsGet);
+    assert_eq!(before["categories"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        before["categories"][3],
+        json!({
+            "category": "text-editor", "current": null, "varies_by_type": false,
+            "candidates": [{"id": "app.desktop", "name": "Notes"}]
+        })
+    );
+    assert!(format_human(id, &before).contains("app.desktop"));
+    for (act, input) in [
+        ("get", json!(null)),
+        ("get", json!({"id": "app.desktop"})),
+        ("set", json!({"category": "browser", "id": "app.desktop"})),
+        ("set", json!({"category": "unknown", "id": "app.desktop"})),
+        (
+            "set",
+            json!({"category": "text-editor", "id": "app.desktop", "extra": true}),
+        ),
+    ] {
+        assert_eq!(run(act, input).unwrap_err().kind, ErrorKind::InvalidInput);
+    }
+    assert!(!paths.config_dir().exists());
+    let (id, saved) = run("set", json!({"category": "text-editor", "id": "app.desktop"})).unwrap();
+    assert_eq!(id, ActionId::DefaultAppsSet);
+    assert_eq!(saved["categories"][3]["current"], "app.desktop");
+    assert_eq!(run("get", json!({})).unwrap().1, saved);
+    assert!(format_human(id, &saved).contains("Text Editor  Notes"));
+}
+
+#[test]
 fn every_described_action_dispatches_and_unknown_action_is_invalid_input() {
     let (root, paths) = fixture("all");
     let catalog = describe();
@@ -422,6 +465,7 @@ fn vendor_app_actions_dispatch_through_the_port_with_the_socket_and_the_output_a
         input_paths: None,
         spelling_paths: None,
         time_format_paths: None,
+        default_apps_paths: None,
         zone_suggestions_paths: None,
         power_paths: None,
         windows_paths: None,
@@ -527,6 +571,7 @@ fn actions_on_windows_dispatch_through_the_port_and_refuse_bad_input_before_send
         input_paths: None,
         spelling_paths: None,
         time_format_paths: None,
+        default_apps_paths: None,
         zone_suggestions_paths: None,
         power_paths: None,
         windows_paths: None,

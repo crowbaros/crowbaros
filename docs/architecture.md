@@ -291,7 +291,8 @@ again on unlock.
 The [recorder](../base/recorder/README.md) makes one recording at a time,
 as the person. It gets every picture from Fulcrum and writes the video.
 The shell chooses what to record, counts down and shows the mark. The
-`crowbar record` command starts and stops the same recorder.
+`crowbar record` command starts and stops the same recorder, and so does
+Lever [for a thread](#recording-for-a-thread).
 
 Super+Print sends the shell `record_screen`. The shell hosts the
 [picker](../apps/shell/src/picker.rs) with Region, Window and Display, counts
@@ -387,6 +388,10 @@ camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in th
   it over. A lock in the countdown is therefore answered as one in a recording.
   When the count is over and the camera gave no frame, the shell waits for up to
   five seconds before it starts the recording.
+- **A thread's recording has no camera.** The recorder refuses one while it
+  makes a thread's recording or redeems its ticket, and begins none for a thread
+  while a camera waits with a session. A camera the person chose meanwhile is
+  asked for again once their own recording runs.
 - **Only the recorder can open a camera.** Camera nodes belong to the group
   `video`, which no login has. `recorder-run` gives it to the service, and no
   app of the person's gains a camera by it. The group also opens the display
@@ -419,7 +424,48 @@ that is killed leaves a playable file. The recorder's next run gives that
 draft its name. A recording that ends in order is copied once, with its loudness
 evened out, into an MP4
 with its index at the front before it gets its name. Free disk space bounds
-a recording, since it has no time limit.
+the person's recording, since it has no time limit.
+
+#### Recording for a thread
+
+Three programs take part, and each trusts only the one that decides.
+
+1. The Agent calls Lever's `start_recording`. Lever asks the recorder whether
+   it is free and, for the microphone, which one is the default.
+2. Lever asks Fulcrum on the thread's own socket
+   (`crowbar_agent_ops_v1.record`). Fulcrum
+   [decides](../compositor/README.md#what-is-recorded-for-a-thread) from the
+   shares it holds, and asks the person about the microphone itself. What it
+   allows comes as a ticket: random, for one start, good for ten seconds.
+3. Lever gives the recorder the ticket and nothing beside it. The recorder
+   redeems it on its own socket. Fulcrum decides again, and tells the recorder
+   the thread, the target, the sound, the microphone and the time limit.
+4. The recorder checks that the microphone Fulcrum named is there, by its
+   serial, and records into the thread's private files. It keeps the grant
+   open. When Fulcrum ends that, it stops and saves.
+
+So the recorder believes nothing of what Lever says, and Lever cannot record
+more than the person allowed. A ticket that another thread learns starts the
+recording it stands for, into the files of the thread it was given to.
+The one rule is `decide_recording` in
+[`compositor/src/shares/recordings.rs`](../compositor/src/shares/recordings.rs),
+and it is asked again at every turn of Fulcrum's loop while the recording
+runs. If any part of what allowed it goes, the whole recording ends. A share
+for once pays for a recording only when it was given for one, and for a
+capture only when it was given for that.
+
+The recorder names a recording's file as it begins, and Lever keeps that name.
+So Lever's next run finds the file of the recording it left, and takes no
+other for it.
+
+A start by the person ends a thread's recording. The recorder saves that one
+first and then starts theirs. It takes no start from a thread while the
+person's own is under way.
+
+The recorder hides the person's recordings from a thread: it says that one
+runs, and no more. It tells the shell that a thread's recording runs and for
+which thread, for the mark, and nothing of its file. So no card and no
+notification says that it is finished. Its thread shows it.
 
 The recorder tells its followers when a recording has its file, with the
 file's path and size and why it ended. A shell that follows shows the [result
@@ -517,7 +563,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
-| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a process in Lever's control group | `crowbar record`, through `crowbar-actions` | `crowbar_protocol::recorder` |
+| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
@@ -840,15 +886,22 @@ that takes no other program's word for who is asking.
   shares, virtual input, the actions on windows, and every one of the Agent's
   globals. It is refused layer shell and session lock too, so only the shell
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
-- **Recording is the person's.** Fulcrum's recorder socket and the
-  recorder's own refuse a process anywhere in Lever's control group, a
-  thread's or a group a thread made there. The catalog names the three
-  `record` actions in `person_only`, and Lever makes no tool of them. A
-  recording spends no share and draws no outline. The shell's mark shows for
-  as long as the recorder makes one.
-- **The camera is the shell's to turn on.** The recorder takes a request for it
-  on the shell's socket alone, and lets go of it before a recording begins that
-  someone else asked for.
+- **Recording is the person's, and a thread's through Fulcrum.** Fulcrum's
+  recorder socket refuses every process in Lever's control group. The
+  recorder's own refuses a thread's, and takes from Lever's only a ticket that
+  Fulcrum gave. The catalog names the `record` actions in `person_only`, and
+  Lever makes no tool of them: `start_recording` and `stop_recording` are
+  Lever's own. The person's recording spends no share and draws no outline. A
+  thread's does both, and the shell's mark shows for as long as the recorder
+  makes either.
+- **Only the person's hand gives the Agent the microphone.** Fulcrum asks for
+  each recording that is to have it, and takes the answer from a real key or
+  button as it does for an act as root. No share names a microphone, so there
+  is none to give, keep or cover with YOLO mode.
+- **The camera is the shell's to turn on, and never in a thread's recording.**
+  The recorder takes a request for it on the shell's socket alone. It lets go of
+  it before a recording begins that someone else asked for, and gives nobody one
+  while a thread's is made or about to be.
 - **Only the recorder reaches Fulcrum's recorder socket.** Its folder is open
   to a group that runit's script gives that service and no login has, so a
   program of the person's gains no way to capture a covered window or to
@@ -991,6 +1044,12 @@ account, so the shares bound what a thread is given on its own socket and
 are no wall around a program that runs as the person. The vision keeps it
 so: the Agent acts with the person's permissions, and compartments are not
 part of the plan. See [the trade-offs](#trade-offs).
+
+PipeWire is one such place. It serves every program of the person's account, so
+a harness whose own sandbox leaves it open can listen to the microphone or to
+what the desktop plays without the recorder, and no ask or mark of ours shows
+it. [Lever's README](../lever/README.md#what-a-recording-holds-and-does-not)
+says which harnesses were found to reach it.
 
 ## The action layer
 
@@ -2111,6 +2170,39 @@ from what [Lever supports today](../lever/README.md#review).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **Check effects separately.** The parent can narrow its standing authority
+  for each assignment. Check file visibility, changes to the original or a
+  copy, temporary writes, command execution and network access independently.
+  A harness connection to a Model gives commands no network access. Enforce
+  the boundaries on the process and its descendants through OS isolation and
+  the adapter's verified settings. Keep ordinary thread launches separate.
+  Discovery describes what can be verified. Reject a missing requirement
+  before sending text, including after a restart or change of settings.
+  A file-only reviewer can still take work that requires only reading.
+- **Bind the tools to the child.** The adapter factory reports a
+  [reviewer's capabilities](../lever/README.md#review-tools) for the
+  checked folder. Resolve a named target once, including the tools in
+  the person's selection. Carry that choice through the queue. Record
+  the effective tools with the child in the assignment transaction.
+  A reused child keeps its tools. Older records without a selection
+  retain the adapter's original limits. Recheck the offer and verify
+  the live session separately. Discovery starts no harness.
+- **Isolate Claude Code commands.** The [Claude adapter](../lever/src/claude/sandbox.rs)
+  starts the trusted CLI through Bubblewrap with a read-only working
+  folder, private temporary storage, process and IPC namespaces and
+  a fresh environment. It exposes the CLI's account for session data.
+  The CLI retains its provider connection. Its own Linux sandbox
+  isolates Bash and its descendants, denies network access and hides
+  the account and provider variables. The adapter verifies the live
+  sandbox, settings and exact tool list before releasing a message.
+  It refuses contradictory evidence, including a change during work.
+  The outer process dies with its parent. Scratch files live only
+  for that process. Keep ordinary sessions on their existing launch path.
+- **Coordination carries no authority.** A collaborator can ask the parent
+  for context and engineering decisions. Keep independent reviews fresh.
+  Sharing context never transfers a protected decision, a credential, a share
+  or private reasoning. A parent can replace an automatic choice within the
+  same limits. Preserve a person's explicit instance, Model and effort.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -2129,7 +2221,9 @@ from what [Lever supports today](../lever/README.md#review).
   own origin. The person's queued messages go first. A stopped parent
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
-  resume it.
+  resume it. Retry only a known safe operation with bounded backoff.
+  Record the attempt and let Stop cancel it. Distinguish a lost process
+  from work still running or waiting on a decision.
 - **Recover only on the person's decision.** A lost harness or a restart
   holds an unclaimed group. Silence alone leaves a command or request
   active. The [recovery operation](../lever/README.md#recover-tasks)
@@ -2203,6 +2297,8 @@ from what [Lever supports today](../lever/README.md#review).
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working, the last act or partial answer after
   interruption, or a bounded single-line excerpt of a finished answer.
+  A failed task gives the parent a short reason and a next step from
+  Lever’s own vocabulary.
   Keep the child's brief, raw failure and full transcript out of summaries.
   List watches carry none of these excerpts. Opening a child reads its
   thread. A client never has to infer relationships from tool text or

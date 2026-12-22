@@ -1901,6 +1901,121 @@ fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     scripted_parent(dir, json!([]))
 }
 
+fn sandbox_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    let (lever, mut peer) = configured_parent_in(dir, json!({"version":"2.1.353"}), &dir.join("account"), &[]);
+    let cwd = dir.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let parent = start_review_parent(&mut peer, &cwd);
+    (lever, peer, parent)
+}
+
+#[test]
+#[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
+fn claude_review_command_isolation_is_checked_before_every_message() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
+    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
+    let receipt = review(&mut peer, &parent, "command");
+    let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    assert_eq!(task["task"]["tools"], "commands-with-scratch");
+    let child = receipt["child"].as_str().unwrap();
+    let cfg = dir.0.join("account");
+    let log = cfg.join("log");
+    let launch = live_log_entries(&log)
+        .into_iter()
+        .find(|v| v["event"] == "spawn" && v["argv"].as_array().unwrap().contains(&json!("Read,Glob,Grep,Bash")))
+        .unwrap();
+    assert_eq!(launch["cwd"], json!(dir.0.join("work")));
+    assert_eq!(launch["strict_mcp_config"], true);
+    assert_eq!(launch["has_crowbar_mcp_auth_env"], false);
+    common::write_script(
+        &cfg,
+        &json!({"version":"2.1.353","review_controls":{"sandbox_enabled":false}}),
+    );
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Withhold follow-up"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(turn_events(&mut peer, child, 2).last().unwrap()["event"], "failed");
+    assert!(!live_log_entries(&log).iter().any(|v| v["text"] == "Withhold follow-up"));
+}
+
+#[test]
+#[ignore = "requires Bubblewrap, socat and ripgrep for command discovery"]
+fn claude_review_command_isolation_keeps_a_narrower_assignment_on_reuse() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
+    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    assert_eq!(choices["targets"][0]["capabilities"]["tools"], "commands-with-scratch");
+    let first = call(
+        &mut peer,
+        json!({"op":"review","thread":parent,"turn":1,"key":"narrow",
+        "instance":"claude-code","model":"sonnet","effort":"high","tools":"files-only","brief":"Read fixture"}),
+    );
+    assert_eq!(first["reply"], "review-accepted", "{first}");
+    let ended = |peer: &mut UnixStream| read_until(peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    let task = ended(&mut peer);
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    assert_eq!(task["task"]["tools"], "files-only");
+    turn_events(&mut peer, &parent, 2);
+    let mut request = json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":"claude-code",
+        "model":"sonnet","effort":"high","brief":"Withhold command request","reuse_child":first["child"],"tools":"commands"});
+    let refused = call(&mut peer, request.clone());
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("tools"));
+    request.as_object_mut().unwrap().remove("tools");
+    request["brief"] = json!("Read again");
+    let accepted = call(&mut peer, request);
+    assert_eq!(accepted["child"], first["child"], "{accepted}");
+    let task = ended(&mut peer);
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    assert_eq!(task["task"]["tools"], "files-only");
+    let log = live_log_entries(&dir.0.join("account/log"));
+    assert!(!log.iter().any(|v| v["text"] == "Withhold command request"));
+    let reviews: Vec<_> = log
+        .iter()
+        .filter(|v| v["event"] == "spawn" && v["argv"].as_array().unwrap().contains(&json!("--restricted")))
+        .collect();
+    assert_eq!(reviews.len(), 2);
+    assert!(
+        reviews
+            .iter()
+            .all(|v| v["argv"].as_array().unwrap().contains(&json!("Read,Glob,Grep")))
+    );
+}
+
+#[test]
+#[ignore = "requires Bubblewrap user namespaces, socat and ripgrep"]
+fn claude_review_command_isolation_refuses_missing_or_contradictory_evidence() {
+    for mut script in [
+        json!({"review_controls":{"sandbox_enabled":null}}),
+        json!({"review_controls":{"sandbox_enabled":false}}),
+        json!({"review_controls":{"get_settings":{"effective":{"disableAllHooks":true}}}}),
+        json!({"review_init":{"tools":["Read","Glob","Grep"]}}),
+        json!({"review_init":{"tools":["Read","Glob","Grep","Bash","Agent"]}}),
+        json!({"review_init":{"sandbox_enabled":false}}),
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = sandbox_parent(&dir.0);
+        script["version"] = json!("2.1.353");
+        let cfg = dir.0.join("account");
+        common::write_script(&cfg, &script);
+        review(&mut peer, &parent, "bad");
+        let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+        assert_eq!(task["task"]["state"], "failed", "{script} {task}");
+        let reason = task["task"]["error"].as_str().unwrap();
+        assert!(reason.contains("isolation") || reason.contains("tools"), "{reason}");
+        assert!(
+            !live_log_entries(&cfg.join("log"))
+                .iter()
+                .any(|v| v["text"] == "Review fixture")
+        );
+    }
+}
+
 fn scripted_parent(dir: &Path, rules: Value) -> (RunningLever, UnixStream, String) {
     parent_with_script(dir, json!({"version":"2.1.345","rules":rules}))
 }
@@ -1910,12 +2025,16 @@ fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
 }
 
 fn configured_parent_with_args(dir: &Path, config: Value, extra: &[String]) -> (RunningLever, UnixStream) {
+    configured_parent_in(dir, config, dir, extra)
+}
+
+fn configured_parent_in(dir: &Path, config: Value, fixture: &Path, extra: &[String]) -> (RunningLever, UnixStream) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
-    let script = common::write_script(dir, &config);
+    let script = common::write_script(fixture, &config);
     let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg));
     instance["args"] = json!([]);
-    instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":dir.join("log")});
+    instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":fixture.join("log")});
     let settings = write_claude_settings(dir, json!([instance]));
     let mut args = vec!["--settings".into(), settings.display().to_string()];
     if config["ignore_interrupt"] == true {
@@ -1990,6 +2109,45 @@ fn claude_reassignment_keeps_the_childs_conversation() {
     assert_eq!(result["task"]["child"]["turn"], 2);
     let child = resume(&mut peer, first["child"].as_str().unwrap());
     assert_eq!(child["turns"][1]["answer"], "Stub reply (prior=1): Check the count");
+}
+
+#[test]
+fn claude_review_discloses_file_only_access_and_refuses_required_commands() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let choices = call(&mut peer, json!({"op":"review-targets","thread":parent}));
+    assert_eq!(choices["capacity"]["available"], 3);
+    let target = &choices["targets"][0];
+    assert_eq!(target["status"], "available", "{choices}");
+    assert_eq!(
+        target["capabilities"],
+        json!({
+            "tools":"files-only","file_reads":true,"project_writes":false,
+            "command_network":false,"provider_network":true,"integrations":[]
+        })
+    );
+    let mut request = json!({"op":"review","thread":parent,"turn":1,"key":"require","instance":"claude-code",
+        "model":"sonnet","effort":"high","tools":"commands","brief":"Review fixture"});
+    for tool in ["commands", "commands-with-scratch"] {
+        request["tools"] = json!(tool);
+        let reply = call(&mut peer, request.clone());
+        assert_eq!(reply["code"], "refused", "{reply}");
+        assert!(reply["message"].as_str().unwrap().contains("commands"));
+    }
+    assert!(
+        !live_log_entries(&dir.0.join("log"))
+            .iter()
+            .any(|v| v["text"] == "Review fixture")
+    );
+    request["tools"] = json!("files-only");
+    let accepted = call(&mut peer, request.clone());
+    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["tools"], "files-only");
+    assert_eq!(task["task"]["state"], "done");
+    assert_eq!(call(&mut peer, request.clone())["task"], accepted["task"]);
+    request["tools"] = json!("commands");
+    assert_eq!(call(&mut peer, request)["code"], "invalid-request");
 }
 
 #[test]
@@ -2078,6 +2236,13 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
         review(&mut peer, &parent, "bad");
         let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
         assert_eq!(task["task"]["state"], "failed", "{script} {task}");
+        let reason = task["task"]["error"].as_str().unwrap();
+        assert!(reason.len() <= 160 && !reason.contains("Review fixture"));
+        if script["review_init"]["tools"].is_array() {
+            assert!(reason.contains("tools"), "{reason}");
+        }
+        let history = resume(&mut peer, &parent);
+        assert_eq!(history["turns"][0]["tasks"][0]["error"], reason);
         assert!(
             !live_log_entries(&dir.0.join("log"))
                 .iter()

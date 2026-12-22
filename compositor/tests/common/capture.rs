@@ -858,6 +858,12 @@ impl ThreadWayland {
         output_name: &str,
         options: u32,
     ) -> Result<OpenCaptureSession, CaptureFailure> {
+        let source_id = self.display_source(output_name)?;
+        self.open_session_for_source(source_id, options)
+    }
+
+    /// A source for the display `output_name`, for a session to be opened from.
+    pub(crate) fn display_source(&mut self, output_name: &str) -> Result<u32, CaptureFailure> {
         let output_id = self.output_object(output_name)?;
         let source_id = self.raw.alloc_id();
         self.raw.send(
@@ -867,7 +873,7 @@ impl ThreadWayland {
                 output: ObjectId(output_id),
             },
         )?;
-        self.open_session_for_source(source_id, options)
+        Ok(source_id)
     }
 
     pub(crate) fn open_session_for_source(

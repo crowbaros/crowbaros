@@ -12,6 +12,10 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
+/// What the name of a deleted thread's folder begins with while it is removed.
+/// No thread ID begins with it.
+const LEAVING: &str = ".deleted-";
+
 /// Whether a thread ID names a directory of its own and nothing else: no
 /// separator, no `.` or `..`, nothing hidden, nothing that is not printable.
 fn is_plain_name(thread: &str) -> bool {
@@ -336,6 +340,21 @@ impl Service {
         self.thread_files = Some(dir);
     }
 
+    /// Removes what an earlier Lever left of the threads it was deleting when it
+    /// ended.
+    pub fn clear_deleted_files(&self, log: &mut Log) {
+        let entries = self.thread_files.as_ref().map(std::fs::read_dir);
+        for entry in entries.into_iter().flatten().flatten().flatten() {
+            let left = entry.file_name().as_encoded_bytes().starts_with(LEAVING.as_bytes());
+            if left && let Err(error) = std::fs::remove_dir_all(entry.path()) {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not remove {}: {error}", entry.path().display()),
+                );
+            }
+        }
+    }
+
     pub(super) fn handle_open_generated_image(
         &mut self,
         peer_id: u64,
@@ -398,9 +417,22 @@ impl Service {
         }
     }
 
+    /// The folder of a thread's own recordings, which is made if it is not
+    /// there. It goes with the thread's other files when the thread is deleted.
+    pub(super) fn thread_recordings_folder(&self, thread: &str) -> Result<PathBuf, String> {
+        let files = self
+            .thread_files
+            .as_ref()
+            .filter(|_| crowbar_ipc::cgroup::is_valid_thread_cgroup_name(thread))
+            .ok_or("this Lever keeps no files for threads")?;
+        let folder = files.join(thread).join(crowbar_protocol::recorder::THREAD_FOLDER);
+        crowbar_fs::ensure_dir(&folder, 0o700).map_err(|error| error.to_string())?;
+        Ok(folder)
+    }
+
     /// Removes a deleted thread's own files, such as its Chromium's profile, once its processes
-    /// have ended. A thread ID that is not a
-    /// plain name is never joined to the path.
+    /// have ended. The folder gets another name first, so that nobody writes into it by the old one
+    /// while it goes. A thread ID that is not a plain name is never joined to the path.
     fn remove_thread_files(&mut self, thread: &str, log: &mut Log) {
         let Some(dir) = self.thread_files.as_ref() else {
             return;
@@ -408,7 +440,11 @@ impl Service {
         if !is_plain_name(thread) {
             return;
         }
-        let path = dir.join(thread);
+        let mut path = dir.join(thread);
+        let leaving = dir.join(format!("{LEAVING}{thread}"));
+        if std::fs::rename(&path, &leaving).is_ok() {
+            path = leaving;
+        }
         match std::fs::remove_dir_all(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

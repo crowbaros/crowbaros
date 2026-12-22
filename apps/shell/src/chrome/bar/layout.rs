@@ -5,6 +5,7 @@ use crowbar_theme::typography::TextSize;
 
 use crate::{
     agent::{Mark, RootSign},
+    drawer_place,
     model::Model,
     recorder,
 };
@@ -50,27 +51,51 @@ pub(super) struct Layout {
     pub stop: f32,
     pub agent: f32,
     pub record: f32,
-    pub small_record: bool,
+    pub mark_room: MarkRoom,
     pub fits: bool,
 }
 
 /// What a second sign takes in the recording mark.
 const SECOND_SIGN: f32 = 14.;
 
-/// How wide the recording mark is, `small` where a bar has little room. `both` is whether it shows
-/// the camera and the microphone.
-pub(crate) fn recording_width(mark: recorder::Mark, both: bool, small: bool, text: TextSize) -> f32 {
+/// How much the recording mark has room to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkRoom {
+    /// The time, and Stop as a sign.
+    Small,
+    Whole,
+    /// The title of the thread it records for, too.
+    Named,
+}
+
+/// How wide the recording mark is. `both` is whether it shows the camera and the microphone.
+pub(crate) fn recording_width(mark: recorder::Mark, both: bool, room: MarkRoom, text: TextSize) -> f32 {
     let hours = matches!(mark, recorder::Mark::Recording(seconds) if seconds >= 3600);
     text.grow(
-        match (small, hours) {
-            (false, _) => 118.,
-            (true, false) => 74.,
-            (true, true) => 92.,
+        match (room, hours) {
+            (MarkRoom::Named, _) => 236.,
+            (MarkRoom::Whole, _) => 118.,
+            (MarkRoom::Small, false) => 74.,
+            (MarkRoom::Small, true) => 92.,
         } + if both { SECOND_SIGN } else { 0. },
     )
 }
 
+/// How much of a bar this wide the drawer covers, at its right.
+fn drawer_over(m: &Model, width: f32) -> f32 {
+    if m.agent.drawer_up() && !m.drawer_place.popped {
+        drawer_place::drawer_width(width, m.drawer_place.fraction)
+    } else {
+        0.
+    }
+}
+
 impl Layout {
+    /// Where the recording mark begins.
+    pub(super) fn mark_left(&self) -> f32 {
+        self.pad + self.left + self.gap + self.clock + self.gap
+    }
+
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
         let full = Self::with(m, width, numbers, threads, timer, Face::Time);
         if m.time_format == TimeFormat::TwentyFourHour {
@@ -109,16 +134,21 @@ impl Layout {
         if let Some(mark) = m.recording.in_bar() {
             let both = m.recording.flow.has_both_signs();
             let text = crate::ui::display_palette(m.palette(), width).text_size();
-            let whole = sized(recording_width(mark, both, false, text));
-            let small = Self {
-                small_record: true,
-                ..sized(recording_width(mark, both, true, text))
+            let with = |mark_room| Self {
+                mark_room,
+                ..sized(recording_width(mark, both, mark_room, text))
             };
-            let best = if width < 600. || !whole.fits || small.group < whole.group {
-                small
-            } else {
-                whole
-            };
+            let small = with(MarkRoom::Small);
+            let whole = with(MarkRoom::Whole);
+            let named = (m.recording.flow.thread().is_some()).then(|| with(MarkRoom::Named));
+            let best = [named, Some(whole)]
+                .into_iter()
+                .flatten()
+                .find(|larger| {
+                    let clear = larger.mark_left() + larger.record <= width - drawer_over(m, width);
+                    width >= 600. && larger.fits && small.group >= larger.group && clear
+                })
+                .unwrap_or(small);
             if best.fits {
                 return best;
             }
@@ -208,7 +238,7 @@ impl Layout {
             stop,
             agent,
             record,
-            small_record: false,
+            mark_room: MarkRoom::Whole,
             fits: false,
         };
         for group in [Group::None, Group::Workspaces, Group::Tools, Group::All] {

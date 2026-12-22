@@ -148,8 +148,9 @@ fn task_prefix(kind: &crowbar_protocol::lever::TaskKind) -> String {
 
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
     let status = if parent.independent { "Independent · " } else { "" };
+    let tools = parent.tools.map_or_default(|tools| format!(" · {}", tools.label()));
     format!(
-        "{status}{}{} from {} · turn {} · {}",
+        "{status}{}{} from {} · turn {} · {}{tools}",
         task_prefix(&parent.kind),
         plain(&parent.task),
         plain(&parent.thread),
@@ -187,6 +188,10 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     );
     if task.independent {
         line.push_str(" · independent");
+    }
+    if let Some(tools) = task.tools {
+        line.push_str(" · ");
+        line.push_str(tools.label());
     }
     if task.waiting {
         line.push_str(" · Waiting for you");
@@ -607,12 +612,21 @@ pub(crate) fn show_request(
     Ok(())
 }
 
+fn delegate_label(delegate: &TurnDelegate) -> String {
+    let mut label = plain(&delegate.label()).into_owned();
+    if let Some(tools) = delegate.tools {
+        label.push_str(" · ");
+        label.push_str(tools.label());
+    }
+    label
+}
+
 /// Prints a queued message's state change to standard error.
 pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str) -> Result<()> {
     let target = queued
         .delegate
         .as_ref()
-        .map_or_default(|delegate| format!(" [delegate: {}]", plain(&delegate.label())));
+        .map_or_default(|delegate| format!(" [delegate: {}]", delegate_label(delegate)));
     let line = match &queued.state {
         QueuedState::Queued => format!(
             "[waiting] {}{target} (`crowbar-agent --resume {} --unqueue {}` takes it back)",
@@ -637,7 +651,7 @@ pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str
 /// Prints the delegate target persisted on a turn, using the same label the drawer shows.
 pub(crate) fn show_delegate(answer: &mut Answer, delegate: &TurnDelegate) -> Result<()> {
     answer.make_way()?;
-    eprintln!("[delegate] {}", plain(&delegate.label()));
+    eprintln!("[delegate] {}", delegate_label(delegate));
     Ok(())
 }
 
@@ -992,6 +1006,7 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            tools: Some(crowbar_protocol::lever::ReviewTools::Commands),
             recovery: None,
             waiting: false,
             group_stopped: false,
@@ -1022,6 +1037,7 @@ mod tests {
             at: None,
             seq: None,
         };
+        assert!(super::task_line(&base, None).contains("Read-only commands"));
         assert!(activity.show_task(&mut answer, &base).is_ok());
         assert_eq!(
             activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),

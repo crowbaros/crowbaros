@@ -1139,6 +1139,7 @@ fn review_harness() -> AcpHarness {
     harness.session_modes.review = Some(AcpReview::new(
         "t".into(),
         crate::harness::ReviewSession {
+            tools: None,
             cwd: "/tmp".into(),
             model: "example".into(),
             effort: "high".into(),

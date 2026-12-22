@@ -1227,7 +1227,8 @@ ACP today:
   Fulcrum so turn-scoped (`once`) use shares and window ownership end immediately.
   When Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
   the tool call and broadcasts an inline `share-request` card (`Share once` /
-  `Allow in thread` / `Not now` for reads, or `Use this turn` / `Allow in thread` /
+  `Allow in thread` / `Not now` for reads, `Record once` / `Allow in thread` /
+  `Not now` for [a recording](#recording), or `Use this turn` / `Allow in thread` /
   `Not now` for `use_window` input tools). The person can choose `Show window` to
   check the target before deciding. Lever continues the same turn when the
   shell sends `answer-share`. For a yes, the shell first shares the target
@@ -1249,7 +1250,8 @@ ACP today:
   rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
   `crowbar_end_wait`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
-  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`, `crowbar_read_tree`,
+  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_start_recording`,
+  `crowbar_stop_recording`, `crowbar_read_terminal`, `crowbar_read_tree`,
   `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
   `crowbar_run_as_root_in_order`
@@ -2036,6 +2038,83 @@ lock rules apply whichever way the window gives its tree.
   read no accessibility bus: the bridge is tested against a fake bus, and the
   bus itself in the guest.
 
+### Recording
+
+`start_recording(window | display, desktop_sound?, microphone?, seconds?)`
+records one window or one display to a video. It answers once the recording
+runs, so that what the Agent does next is in it. `stop_recording()` ends it and
+gives the file, its length, why it ended and how much of each source was
+heard. It gives the same for one that ended by itself earlier in the turn.
+`viewer_frame` then shows any moment of it.
+
+- **Time.** A recording lasts 2 minutes unless `seconds` says otherwise, and 10
+  minutes at most (`THREAD_USUAL` and `THREAD_LIMIT` in
+  `crowbar_protocol::recorder`, and Fulcrum holds the limit). It ends with the
+  turn too. There is no pause.
+- **What it needs.** A share of the person's window or display, or none for a
+  window of the thread's own, and a share of `desktop_sound` when it is to have
+  what the desktop plays. Where one is missing the person gets one card for
+  both, and Fulcrum decides again after their yes. The card says every sound
+  that is asked for (`hears`), and apart from that whether a yes shares the
+  desktop's (`desktop_sound`). The card is settled once the
+  recording has begun or has failed, since the shell then takes back a share
+  for once. The microphone gets Fulcrum's own ask after that, every time, and
+  Lever has no way to answer it.
+- **How long it waits.** The tool waits up to 195 seconds for the person and
+  the first picture. Lever then withdraws the ask and says that nobody
+  answered. It asks nobody while another recording runs.
+- **When the person ends it.** After the person stops or discards a thread's
+  recording, or begins one of their own over it, `start_recording` refuses
+  until the thread's next turn and tells the Agent to ask them first.
+- **What it leaves.** An act of the kind `screen-recording` in the turn, whose
+  detail is `crowbar_protocol::lever::ThreadRecording`. Lever takes no such act
+  from a harness. The file is in the thread's private files and is deleted with
+  the thread.
+- **When something goes.** Lever holds the request open on the thread's socket,
+  so the recording ends when Lever does. The recorder saves it. The act that was
+  left working holds the path the recorder gave as it began, and Lever's next
+  run looks for that very file, again for as long as the recorder may work on
+  what it wrote (`SAVE_LIMIT` in `crowbar_protocol::recorder`). When the recorder
+  is killed, its next run saves the file. A tool that asks waits up to 70 seconds
+  for that, unless the thread is stopped or its turn ends, and the act stays at
+  work until the file is there or the limit is over. The length and the sound are
+  then not known. When the recorder says that it could not save a recording, or
+  not move it to the Trash, it also says why the recording ended, so one that the
+  person ended still counts as that. `stop_recording` fails for a
+  recording that was discarded or lost.
+
+`src/recorder.rs` speaks to Fulcrum and the recorder for one recording, in a
+thread of its own. `src/service/thread_recordings.rs` has the steps, and
+`src/service/captures/recordings.rs` what is under way.
+
+#### What a recording holds and does not
+
+The shares and the ask bound what CrowbarOS records for a thread. They do not
+bound the programs a harness runs, which are the person's and find PipeWire
+where any program does. Lever adds no sandbox to a harness. This was found on
+CrowbarOS in December 2026, by having each run `pw-record` with a tone on the
+default microphone:
+
+| Harness and access | Reached the microphone |
+| --- | --- |
+| OpenCode, Full access | Yes |
+| Codex 0.179, its sandbox with the network off | No. It could not connect to PipeWire |
+| Codex 0.179, its sandbox with the network on | Yes |
+| Codex 0.179, full access | Yes |
+| Claude Code, Antigravity | Not tried |
+
+What holds in every case:
+
+- `start_recording` never has the microphone without the person's yes to that
+  recording.
+- A recording that CrowbarOS makes shows its mark, with the thread's title and
+  Stop.
+
+What does not:
+
+- A harness that can reach PipeWire can listen with a program of its own. No
+  ask comes up, and no mark shows.
+
 ### Who can read a thread
 
 You can open your work across projects in the drawer or from a terminal.
@@ -2498,15 +2577,18 @@ Reading tasks starts no work and subscribes to no events.
 ```
 
 ```json
-{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
+{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","tools":"commands-with-scratch","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
 ```
 
 Each page holds up to 16 groups, newest group first. Pass the reply's
 `before` in the next request for older groups. The terminal follows the
 pages. Within a group, tasks appear in the order requested, starting at
 position zero. Each names the parent turn, requested harness instance,
-Model and optional effort. A named review has a `purpose` and a named
-group has a `group_purpose` on each task. Both are optional. A refusal
+Model and optional effort. The task and its child’s `parent` link include
+the assigned [`tools`](#review-tools) when recorded. This describes the
+assignment even if the harness fails its launch check. A named review
+has a `purpose` and a named group has a `group_purpose` on each task.
+Both are optional. A refusal
 can have an `error` and no child.
 The terminal lists [Stop group](#stop-group) once per group that can
 still stop. Use the `group` ID with the parent thread. An independent task
@@ -2571,6 +2653,10 @@ linked to requests. If a repeat is interrupted, fails or stops before dispatch,
 progress. `child.turn` still identifies the latest attempt. A finished assigned
 turn can show a bounded single-line `excerpt` of its answer even if
 related work was interrupted.
+On failure or interruption, `error` gives a short reason
+and a next step for the assigned turn if the child is still available.
+Lever uses fixed explanations and says when the cause is unknown.
+Refusals carry the admission reason. Stop is a separate outcome.
 The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
@@ -2972,6 +3058,35 @@ details meant only for the child in the brief or selected text. A task
 marked `done` means its child turn finished. The parent checks the result
 against the person’s request and any later corrections.
 
+#### Review tools
+
+The [reviewer list](#review-targets) shows what each instance can offer
+in this folder. In the drawer type `@` to see the same choices. A direct
+`review` or `research` request or an individual `delegate` assignment can
+include an optional `tools` field. Leave it out for the available tools
+on a new assignment. Require the capability the work depends on.
+
+| `tools` | Effect |
+| --- | --- |
+| `files-only` | Read files without running commands. Claude Code can narrow to this choice. OpenCode and Antigravity offer only this choice. |
+| `commands` | Require offline commands, for example to inspect a Git diff. Codex offers this. Claude Code with private scratch space also qualifies. |
+| `commands-with-scratch` | Require offline commands and private temporary writes. An eligible Claude Code reviewer can use `$TMPDIR` for test output. |
+
+Every choice keeps the original folder read-only. A harness can send
+the brief and what it reads to its Model provider. No choice grants a
+Crowbar bridge, a parent’s shares or a root allowance. A file-only
+reviewer can examine a named file without a shell. If the work needs
+commands, specify that requirement so an incompatible harness receives
+no brief. Other eligible group members can still start.
+
+The saved choice follows the child through follow-ups, reuse, promotion
+and restart. A follow-up checks the original tools again. An unavailable
+choice leaves the message unsent. A file-only Claude Code session keeps
+that limit even if commands become available. Older records without
+`tools` keep their original adapter restrictions. A Side keeps its own
+read-only checks. When retrying with the same key, repeat the exact
+request, including any explicit tool requirement.
+
 #### `review`
 
 Only the person socket accepts this request, and only from the person.
@@ -3014,8 +3129,9 @@ harness, Model, effort, outcome and link to the assigned child turn when
 available. A successful answer contributes at most 4,096 bytes of UTF-8.
 When an answer is truncated, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
-the parent to treat excerpts as untrusted evidence. It leaves out the brief, raw
-errors and follow-ups. Deleting the child before delivery removes the
+the parent to treat excerpts as untrusted evidence. Failed and interrupted
+tasks carry the same safe explanation as history and `task_result`. The
+message leaves out the brief, raw errors and follow-ups. Deleting the child before delivery removes the
 answer and link. A delivered excerpt belongs to the parent's record.
 The copied transcript, title prompt and handoff include the review
 heading and the parent's answer. They omit the return prompt.
@@ -3055,7 +3171,34 @@ follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
 or later with no extra instance arguments. Lever trusts the configured
 program and instance environment, including the account directory and
 provider settings. It checks the effective session before sending any
-review text. Only Read, Glob and Grep are available.
+review text. The file-only session offers Read, Glob and Grep.
+
+Claude Code 2.1.353 or later can also offer Bash on Linux with Bubblewrap,
+socat and ripgrep installed under `/usr/bin`. Base includes these tools.
+The project must have a real, separate path from the account directory.
+A missing helper or incompatible folder can leave only file access in the
+list. The actual launch still needs working user namespaces and matching
+settings. If a check fails after selection, Lever reports the failure
+and withholds the brief. There is no automatic unsandboxed retry.
+
+Lever mounts the working folder read-only and gives each new process
+private temporary storage. Use `$TMPDIR` for builds and tests that write
+files. Keep the result in the answer. Temporary files disappear with the
+process. Git metadata outside the folder, including a linked worktree’s
+external Git directory, personal tools and home caches may be unavailable.
+Network installs and tests that write into the original will fail.
+The CLI can still save its session in its account. A file-only review of a
+folder that contains the account, such as the home folder, can therefore
+change files under it. The target then carries `"session_in_folder":true`
+and its description says so. It says the same when the keyring supplies
+`HOME` or `CLAUDE_CONFIG_DIR`, since Lever cannot tell where the account is
+until launch. A review with commands is not offered there. The
+isolated CLI does not inherit proxy or certificate settings from Lever, so
+set those on the instance. The command sandbox
+blocks access to that account and the provider environment. Files in
+the project itself can be read, including hidden files. See the
+[launch checks](../docs/architecture.md#delegation-between-threads)
+and [Claude Code review evidence](../docs/development/lever-claude-commands-2026-12-21.md).
 
 Pressing Stop while Claude Code opens or resumes the session ends the
 process. Once the session is ready, Lever compares its working directory
@@ -3206,7 +3349,9 @@ and report cannot authorize a review.
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
-   instance, Model and effort exactly as listed.
+   instance, Model and effort exactly as listed. Check
+   `capabilities.tools` and give each assignment any required
+   [review tools](#review-tools).
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
@@ -3329,8 +3474,18 @@ folder.
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","targets":[{"instance":"work","name":"Work","status":"unverified","models":[{"id":"work/one","efforts":["low","high"]}]}]}
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","capacity":{"limit":3,"active":1,"available":2},"targets":[{"instance":"work","name":"Work","status":"available","capabilities":{"tools":"commands-with-scratch","file_reads":true,"project_writes":false,"command_network":false,"provider_network":true,"integrations":[]},"models":[{"id":"work/one","efforts":["low","high"]}]},{"instance":"other","name":"Other","status":"unverified","models":[]}]}
 ```
+
+For an available target, `capabilities` describes [review tools](#review-tools),
+file reads, changes to the project, networking for commands and for the
+provider, and any external integrations. Provider access permits the
+harness to contact the Model. It cannot guarantee a connection.
+`free_hosted` appears for OpenCode’s verified free hosted choices.
+The catalogs supply no per-task price. An omitted price is unknown.
+With an available target and a parent thread, `capacity` gives the
+current limit, active count and available places when known. The list
+reserves no place. Lever checks again on assignment.
 
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the
@@ -4916,14 +5071,16 @@ Request:
   mode. One that changes an existing thread's mode comes with a
   `thread-updated` event before the turn's `message`.
 - `delegate`: optional single delegation target attached by the person from the
-  composer (`{"kind":"exact","instance":"...","model":"...","effort":"..."}`)
+  composer (`{"kind":"exact","instance":"...","model":"...","effort":"...","tools":"files-only"}`)
   or terminal client (`{"kind":"named","name":"..."}`). Lever resolves it
   against the same live `review-targets` list, access, folder limit and
   capacity checks before starting the turn, refusing unknown, disabled,
   stale or ambiguous targets with a clear reason. The parent thread's own
   harness, Model, effort and mode stay unchanged. The resolved target is
   persisted on the turn (and queued message) and shown identically on
-  `message`, `queued` and `resume`. If the parent later calls `delegate`
+  `message`, `queued` and `resume`. A selection with `tools` keeps that
+  exact choice through the queue and assignment. Check the available
+  reviewers again if the tools changed. If the parent later calls `delegate`
   with another target or more than one assignment on that turn, Lever asks
   the person to confirm before replacing the requested delegate.
 
