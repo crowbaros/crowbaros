@@ -152,18 +152,24 @@ impl Link {
     /// the shell is not connected or too many wait, is closed at once; an
     /// update that cannot go leaves its card as it was. A close for a card
     /// not known to be open goes only while the bucket for those has tokens.
-    pub(crate) fn send(&self, message: ToShell) {
-        self.send_at(message, Instant::now());
+    /// Returns whether the message went.
+    pub(crate) fn send(&self, message: ToShell) -> bool {
+        self.send_at(message, Instant::now())
     }
 
-    fn send_at(&self, message: ToShell, now: Instant) {
+    /// Whether the shell has this card, as far as the service has heard.
+    pub(crate) fn is_open(&self, id: u32) -> bool {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner).contains(id)
+    }
+
+    fn send_at(&self, message: ToShell, now: Instant) -> bool {
         let (ToShell::Show { id, .. } | ToShell::Close { id }) = message;
         let show = matches!(message, ToShell::Show { .. });
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let was_open = open.contains(id);
         let stray = !show && !was_open;
         if stray && !open.stray_ready(now) {
-            return;
+            return false;
         }
         let sent = self.connected.load(Ordering::Acquire) && self.queue.try_send(message).is_ok();
         match (show, sent) {
@@ -180,6 +186,7 @@ impl Link {
             }
             _ => {}
         }
+        sent
     }
 }
 
@@ -301,7 +308,7 @@ fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crowbar_ipc::frames::{read_frame, read_frame_bytes, states_version, write_frame};
     use crowbar_protocol::notifications::Urgency;
@@ -328,7 +335,7 @@ mod tests {
         }
     }
 
-    type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
+    pub(crate) type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
 
     fn recorder() -> (OnClosed, Seen) {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -636,11 +643,17 @@ mod tests {
         assert!(open.take(12));
     }
 
-    fn full_link() -> (Link, Receiver<ToShell>, Seen) {
-        let (queue, waiting) = sync_channel(1);
+    /// A link that counts as connected, and what it would write to the shell.
+    pub(crate) fn connected_link(queue: usize) -> (Link, Receiver<ToShell>, Seen) {
+        let (queue, waiting) = sync_channel(queue);
         let (on_closed, seen) = recorder();
         let link = Link::new(queue, on_closed);
         link.connected.store(true, Ordering::Release);
+        (link, waiting, seen)
+    }
+
+    fn full_link() -> (Link, Receiver<ToShell>, Seen) {
+        let (link, waiting, seen) = connected_link(1);
         link.send(show(1));
         link.send(show(2));
         (link, waiting, seen)

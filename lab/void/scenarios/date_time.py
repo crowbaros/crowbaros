@@ -8,7 +8,7 @@ from scenarios import notifications
 CLOCK = (440, 0, 400, 28)
 LOOKUPS = '/run/zone-lookups'
 CARD_SHOWN = 'SHELL notification show'
-SWITCH = (1000, 130)
+SWITCH = (992, 149)
 THREAD_CGROUP = '/sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab'
 
 
