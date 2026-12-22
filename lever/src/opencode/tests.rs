@@ -1432,6 +1432,65 @@ done
 }
 
 #[test]
+fn a_write_after_a_live_reply_with_only_a_stalled_export_gets_one_more_listing() {
+    use crate::discovery::{DiscoverySchedule, PassEnd, RECONCILE_AFTER, listing_fingerprint};
+
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    fake.write("slow-ses_old", "");
+    let old = vec![fake.session("ses_old", "2026-01-01T00:00:01Z")];
+    let source = fake.discoverer(Duration::from_secs(2));
+    let initial = source.classify_sessions(old.clone(), &listing_now());
+    assert!(initial.pending);
+    let listing = listing_now();
+    initial.rescan_when_done.unwrap().join().unwrap();
+    let mut runner = DiscoveryRunner::new(Box::new(source)).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+
+    let mut schedule = DiscoverySchedule::new(Duration::ZERO, Duration::from_secs(2));
+    let first = Instant::now().checked_sub(RECONCILE_AFTER).unwrap();
+    let end = PassEnd::Listed {
+        fingerprint: listing_fingerprint(&old),
+        changed_after: true,
+        progressed: false,
+    };
+    schedule.request(first);
+    for _ in 0..5 {
+        assert!(schedule.take_due(first));
+        schedule.store_changed(first, true);
+        schedule.pass_finished(first, end);
+    }
+    let now = Instant::now();
+    assert!(schedule.take_due(now));
+    let background = schedule.writes.background;
+    runner.request_classify(old, listing);
+    let mut fd = libc::pollfd {
+        fd: runner.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    fake.write("data/opencode/opencode.db-wal", "new session");
+    assert!(watcher.drain_changed());
+    let write = Instant::now();
+    schedule.store_changed(write, true);
+    let (outcome, _) = runner.take_result().unwrap();
+    let (mut found, _) = outcome.unwrap();
+    assert!(found.pending && found.changed_after);
+    schedule.observe_handoff(&mut found);
+    schedule.pass_finished(write, end);
+    assert!(schedule.take_due(write));
+    schedule.store_changed(write, true);
+    schedule.observe_handoff(&mut found);
+    schedule.pass_finished(write, end);
+    assert_eq!(schedule.wait(write), None);
+    assert_eq!(schedule.writes.background, background);
+    assert_eq!(fake.calls(), ["export ses_old"]);
+}
+
+#[test]
 fn a_first_message_after_a_quiet_delayed_export_gets_one_foreground_check() {
     use crate::discovery::{DiscoverySchedule, PassEnd, RECONCILE_AFTER, listing_fingerprint};
 

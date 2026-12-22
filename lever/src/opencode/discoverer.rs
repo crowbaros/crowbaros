@@ -661,6 +661,9 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             }
             found.changed_after = true;
             let export_started = Instant::now();
+            if !foreground_only {
+                found.export_write_since.get_or_insert(export_started);
+            }
             let check = verification.map(|plan| plan.start(export_started, known, &self.config));
             let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
                 let check = confirm

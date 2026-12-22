@@ -816,7 +816,7 @@ impl Service {
                 known.listing_writes = u8::from(known.writes.latest >= Some(started));
                 known.writes = writes;
             }
-            if (pending || sessions.iter().any(|s| known.unseen(s)))
+            if (pending || known.listing_writes > 0 || sessions.iter().any(|s| known.unseen(s)))
                 && let Some(runner) = self
                     .discovery
                     .by_instance
