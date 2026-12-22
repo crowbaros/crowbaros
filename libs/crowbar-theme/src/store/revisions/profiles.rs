@@ -148,7 +148,10 @@ impl AppearanceProfile {
             if !current.wallpaper_pinned() {
                 next.artwork.picture = None;
             }
-            next.artwork.wallpaper = wallpaper;
+            next.artwork.wallpaper = match self.background.as_deref() {
+                Some(file) => Wallpaper::of_background(file).unwrap_or(next.artwork.wallpaper),
+                None => wallpaper,
+            };
         }
         next.background = CatalogBackground {
             filename: self.background.clone().or_else(|| {

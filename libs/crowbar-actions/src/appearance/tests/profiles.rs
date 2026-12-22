@@ -635,6 +635,124 @@ fn invalid_inputs_collisions_and_stale_saves_do_not_replace_the_library() {
 }
 
 #[test]
+fn a_following_app_names_the_design_on_each_side_even_when_a_variant_is_missing() {
+    let fx = fixture("profile-app-labels");
+    run_json(
+        "appearance",
+        "set",
+        json!({"apps":{"editor":"always-light"}}),
+        &fx.paths,
+    )
+    .unwrap();
+    save(&fx, "Light");
+    apply_theme(&fx.paths, "nord", None).unwrap();
+    let preview = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Light".into(),
+        },
+    )
+    .unwrap();
+    let diff = preview.differences.iter().find(|d| d.label == "Editor");
+    assert!(
+        diff.is_some_and(|d| d.from == "Nord" && d.to == "Nullkeel Light"),
+        "{:?}",
+        preview.differences
+    );
+}
+
+#[test]
+fn a_preset_visited_between_uses_of_the_same_theme_picture_needs_no_apply() {
+    let fx = fixture("profile-preset-since");
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    save(&fx, "Work");
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            wallpaper: Some(Wallpaper::Nightwatch),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    for pinned in [false, true] {
+        if pinned {
+            set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[22; 4]).unwrap();
+        }
+        let original = revision(&fx);
+        assert_eq!(original.choice().preferences().wallpaper, Wallpaper::Nightwatch);
+        let comparison = profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: "Work".into(),
+            },
+        )
+        .unwrap();
+        assert!(comparison.differences.is_empty(), "{:?}", comparison.differences);
+        assert!(comparison.to.is_current);
+        let saved = profiles::apply(
+            &fx.paths,
+            &ProfileApplyArgs {
+                name: "Work".into(),
+                review: comparison.to.review,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.revision, original);
+    }
+}
+
+#[test]
+fn a_design_without_artwork_and_the_preset_can_share_one_wallpaper() {
+    let fx = fixture("profile-shared-preset");
+    save(&fx, "Dark");
+    apply_theme(&fx.paths, "plain", None).unwrap();
+    for pinned in [false, true] {
+        if pinned {
+            set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[33; 4]).unwrap();
+        }
+        let comparison = profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: "Dark".into(),
+            },
+        )
+        .unwrap();
+        assert!(!comparison.to.is_current);
+        assert_eq!(comparison.from.wallpaper, comparison.to.wallpaper);
+        assert!(
+            !comparison.differences.iter().any(|d| d.label == "Wallpaper"),
+            "{:?}",
+            comparison.differences
+        );
+    }
+}
+
+#[test]
+fn the_same_picture_from_two_sources_names_the_origin_of_each() {
+    let fx = fixture("same-artwork");
+    save(&fx, "Initial");
+    apply_theme(&fx.paths, "nullkeel-dark", Some("signal-feather.png")).unwrap();
+    let preview = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Initial".into(),
+        },
+    )
+    .unwrap();
+    let diff = preview.differences.iter().find(|d| d.label == "Wallpaper");
+    assert!(
+        diff.is_some_and(|d| d.from.contains("Nullkeel") && d.to.contains("Built")),
+        "{:?}",
+        preview.differences
+    );
+}
+
+#[test]
 fn applying_the_current_design_with_the_same_picture_does_not_add_an_undo_step() {
     let fx = fixture("matching-profile");
     for (id, file) in [("fixture", "first.png"), ("fixture", "second.png")] {

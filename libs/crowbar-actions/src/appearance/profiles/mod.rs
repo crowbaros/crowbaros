@@ -215,7 +215,7 @@ struct Prepared {
     picture: Picture,
     review: String,
     is_current: bool,
-    picture_changed: bool,
+    picture_updated: bool,
 }
 
 impl Prepared {
@@ -240,9 +240,10 @@ impl Prepared {
         ))
         .map_err(|_| ActionError::internal("Cannot identify the reviewed profile."))?;
         let choice = plan.choice();
+        let picture_updated = !picture.unchanged(store, current);
         let picture_changed = choice.background() != current.background()
             || choice.preferences().wallpaper != current.preferences().wallpaper
-            || !picture.unchanged(store, current);
+            || picture_updated;
         let is_current =
             choice.same_design(current) && choice.personalization() == current.personalization() && !picture_changed;
         Ok(Self {
@@ -250,7 +251,7 @@ impl Prepared {
             picture,
             review: format!("{:x}", Sha256::digest(data)),
             is_current,
-            picture_changed,
+            picture_updated,
         })
     }
 }

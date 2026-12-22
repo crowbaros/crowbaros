@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use super::{AppearanceProfile, Picture, Prepared, SavedAppearance, StyleField, Summary, ThemeStore};
-use crate::appearance::{Appearance, WallpaperKind};
+use crate::appearance::{Appearance, Wallpaper, WallpaperKind};
 use crowbar_theme::{
     ThemeColors,
     applications::Application,
     personalization::{Accent, Source},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Preview {
@@ -26,9 +27,17 @@ fn swatches(saved: &SavedAppearance) -> [u32; 5] {
     [colors.canvas, colors.surface, colors.text, colors.accent, colors.focus]
 }
 
-fn wallpaper(label: Option<&str>, pinned: bool) -> String {
-    let Some(label) = label else {
+fn wallpaper(picture: Option<(Wallpaper, Option<&str>)>, personal: bool, pinned: bool) -> String {
+    let Some((preset, file)) = picture else {
         return if pinned { "Pinned picture" } else { "Current picture" }.into();
+    };
+    let label = match file {
+        None => preset.label(),
+        Some(name) if personal => name,
+        Some(name) => Wallpaper::ALL
+            .into_iter()
+            .find(|choice| choice.background_filename() == name)
+            .map_or(name, |choice| choice.label()),
     };
     if pinned {
         format!("Pinned picture · {label} underneath")
@@ -37,11 +46,24 @@ fn wallpaper(label: Option<&str>, pinned: bool) -> String {
     }
 }
 
+fn app_designs(saved: &SavedAppearance) -> BTreeMap<Application, (String, String)> {
+    Application::ALL
+        .into_iter()
+        .filter(|&app| saved.personalization().app(app).follows_tone())
+        .filter_map(|app| {
+            saved
+                .app_theme(app)
+                .map(|theme| (app, (theme.theme_name, theme.theme_id)))
+        })
+        .collect()
+}
+
 pub(super) struct Side {
     preview: Preview,
     colors: Option<ThemeColors>,
+    apps: BTreeMap<Application, (String, String)>,
     theme_picture: bool,
-    picture_changed: bool,
+    picture_updated: bool,
 }
 
 impl Side {
@@ -60,10 +82,7 @@ impl Side {
                 visuals: active.visuals,
             },
             renamed_from: None,
-            wallpaper: wallpaper(
-                picture.map(|(preset, file)| file.unwrap_or(preset.label())),
-                appearance.wallpaper_pinned,
-            ),
+            wallpaper: wallpaper(picture, current.personal_theme(), appearance.wallpaper_pinned),
             appearance: Some(appearance),
             swatches: Some(swatches(current)),
             unavailable: None,
@@ -72,8 +91,9 @@ impl Side {
         Self {
             preview,
             colors: Some(current.colors().clone()),
+            apps: app_designs(current),
             theme_picture: matches!(picture, Some((_, Some(_)))),
-            picture_changed: false,
+            picture_updated: false,
         }
     }
 
@@ -83,9 +103,8 @@ impl Side {
             renamed_from: None,
             is_current: false,
             wallpaper: wallpaper(
-                profile
-                    .wallpaper
-                    .map(|preset| profile.background.as_deref().unwrap_or(preset.label())),
+                profile.wallpaper.map(|preset| (preset, profile.background.as_deref())),
+                profile.personal_theme,
                 current.wallpaper_pinned(),
             ),
             appearance: None,
@@ -93,10 +112,10 @@ impl Side {
             unavailable: None,
             review: None,
         };
-        let (colors, picture_changed) = match Prepared::new(store, current, profile) {
+        let (colors, apps, picture_updated) = match Prepared::new(store, current, profile) {
             Err(error) => {
                 preview.unavailable = Some(error.message);
-                (None, false)
+                (None, BTreeMap::new(), false)
             }
             Ok(prepared) => {
                 preview.is_current = prepared.is_current;
@@ -115,14 +134,19 @@ impl Side {
                 preview.appearance = Some(appearance);
                 preview.swatches = Some(swatches(choice));
                 preview.review = Some(prepared.review);
-                (Some(choice.colors().clone()), prepared.picture_changed)
+                (
+                    Some(choice.colors().clone()),
+                    app_designs(choice),
+                    prepared.picture_updated,
+                )
             }
         };
         Self {
             preview,
             colors,
+            apps,
             theme_picture: profile.background.is_some(),
-            picture_changed,
+            picture_updated,
         }
     }
 
@@ -144,7 +168,7 @@ impl Side {
                 };
                 return (source(self), source(other));
             }
-            if a.review.is_none() && a.unavailable.is_none() && other.picture_changed {
+            if a.review.is_none() && a.unavailable.is_none() && other.picture_updated {
                 return (
                     format!("{} · Current", a.wallpaper),
                     format!("{} · Updated", b.wallpaper),
@@ -240,14 +264,16 @@ impl Comparison {
             compare("Cursor", a.cursor.family_label(), b.cursor.family_label());
             compare("Cursor size", a.cursor.size_label(), b.cursor.size_label());
             for app in Application::ALL {
-                if let (Some(before), Some(after)) = (a.apps.get(&app), b.apps.get(&app))
-                    && before.choice.follows_tone()
-                {
-                    compare(
-                        app.label(),
-                        before.theme_id.clone().unwrap_or_default(),
-                        after.theme_id.clone().unwrap_or_default(),
-                    );
+                if let (Some((before, old_id)), Some((after, new_id))) = (left.apps.get(&app), right.apps.get(&app)) {
+                    if before == after && old_id != new_id {
+                        compare(
+                            app.label(),
+                            format!("{before} · {old_id}"),
+                            format!("{after} · {new_id}"),
+                        );
+                    } else {
+                        compare(app.label(), before.clone(), after.clone());
+                    }
                 }
             }
         }
