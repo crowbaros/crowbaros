@@ -199,6 +199,11 @@ pub fn builtin_codex() -> HarnessInstanceConfig {
 pub(crate) struct ProductionHarnessFactory;
 
 impl HarnessFactory for ProductionHarnessFactory {
+    #[cfg(any(test, feature = "test-support"))]
+    fn isolate_stores_for_test(&self) -> bool {
+        false
+    }
+
     fn spawn(
         &mut self,
         config: &HarnessConfig,
