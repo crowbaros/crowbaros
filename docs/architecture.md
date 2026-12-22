@@ -132,11 +132,13 @@ presenting each frame on the same Wayland connection. Fulcrum bounds the
 tree and makes it current with that surface's commit, before answering a
 wait for a draw. Places are logical coordinates inside the window frame.
 
-Without the protocol GPUI uses the accessibility bus. For a window whose
-app gives no tree, Fulcrum asks [Lever's bridge](../lever/README.md#the-tree-of-a-windows-controls)
-for one from the bus. The app's first committed tree ends any watch on that
-window. A thread reads one tree through `crowbar_agent_ops_v1.read_tree`.
-Fulcrum checks the same ownership, shares and lock on both paths.
+Without the protocol GPUI uses the accessibility bus. For a window whose app
+gives no tree, Fulcrum asks [Lever's
+bridge](../lever/README.md#the-tree-of-a-windows-controls) for one from the bus.
+The app's first committed tree ends any watch on that window. A thread reads one
+tree through `crowbar_agent_ops_v1.read_tree`. Fulcrum checks the same
+ownership, shares and lock on both paths. A layer of the shell's is no window,
+so no share gives a thread its controls.
 
 ### Window frames
 

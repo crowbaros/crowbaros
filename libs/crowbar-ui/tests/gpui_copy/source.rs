@@ -387,6 +387,21 @@ fn a_layer_moves_once_its_margin_is_set() {
     assert!(place(".set_margin(top, right, bottom, left);") < place("state.surface.commit();"));
 }
 
+/// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
+/// renderer gave it to the compositor, and one it could not present does not.
+#[test]
+fn a_scene_counts_once_it_was_presented() {
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn presentations(&self) -> usize"));
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let counted = "state.presentations += 1;";
+    assert_eq!(wayland.matches(counted).count(), 1);
+    let drawn = between(&wayland, "if renderer.draw_with_before_present(scene, ", "renderer.needs_redraw()");
+    let (presented, failed) = drawn.split_once("} else {").unwrap();
+    assert!(presented.contains(counted));
+    assert!(failed.contains("state.presentation.failed()"));
+}
+
 #[test]
 fn wayland_targets_the_layer_at_the_output_named_by_its_display_id() {
     let display = source("gpui_linux/src/linux/wayland/display.rs");
