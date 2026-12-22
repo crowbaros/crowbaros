@@ -1048,7 +1048,7 @@ mod tests {
                 serde_json::from_str::<Event>(&initial).unwrap(),
                 Event::State { status: State::Idle }
             );
-            writer.set_nonblocking(true).unwrap();
+            writer.set_write_timeout(Some(Duration::from_millis(10))).unwrap();
             let mut queued = 0;
             loop {
                 match (&writer).write(&[0; 4096]) {
@@ -1058,7 +1058,7 @@ mod tests {
                     Err(error) => panic!("{error}"),
                 }
             }
-            writer.set_nonblocking(false).unwrap();
+            writer.set_write_timeout(Some(CLIENT_TIMEOUT)).unwrap();
             service.settle(Outcome::Saved(saved.clone()), &sync_channel(1).0);
             let budget = Duration::from_millis(50);
             let start = Instant::now();
