@@ -625,12 +625,13 @@ impl Session<'_> {
                 return Ok(Ended::new(Ending::Failed));
             }
             let wishes = stop.wishes();
-            if handover.started() && wishes.paused != paused {
+            let started = handover.started();
+            if started && wishes.paused != paused {
                 paused = wishes.paused;
                 self.turn(capture, handover, &wishes)?;
                 ask_from = now;
             }
-            let now_is = (wishes, handover.started());
+            let now_is = (wishes, started);
             if heard
                 .as_ref()
                 .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
@@ -646,7 +647,7 @@ impl Session<'_> {
             if !filled && now >= first_by {
                 return Err(io::Error::other("no picture came"));
             }
-            if now >= begin_by && !handover.started() {
+            if now >= begin_by && !started {
                 return Err(io::Error::other("no encoder began in time"));
             }
             if now >= disk_from {
@@ -666,7 +667,7 @@ impl Session<'_> {
                 until = now + Duration::from_millis(2);
             }
             if ready && !paused && !capture.asked() {
-                if filled && !handover.started() {
+                if filled && !started {
                     until = now + Duration::from_millis(2);
                 } else if now < ask_from {
                     until = until.min(ask_from);

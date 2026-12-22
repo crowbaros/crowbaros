@@ -404,8 +404,8 @@ def sound(session, recordings):
     tally, capture = last_tally(session)
     session.log(tally)
     # A change can wait for the capture under way and then for its own.
-    most = max(.04, 2 * capture)
-    session.check('sound is usually within 40 ms of the picture, or two captures where those take longer',
+    most = min(.08, max(.04, 2 * capture))
+    session.check('sound is usually within 40 ms of the picture, or two captures up to 80 ms where those take longer',
                   -most < middle < .04, f'{middle} s, with a capture each {capture:.4f} s')
     halves = [sorted(offset for flash, offset in found['offsets'] if (flash < length / 2) == first) for first in (True, False)]
     before_pause, after = (half[len(half) // 2] for half in halves)
