@@ -3,9 +3,10 @@ use super::super::controls::{FolderRowSpec, control_id};
 use super::*;
 use crate::agent::controller::{CloneStep, ProjectFormState, ProjectPanel};
 use crate::drawer::ProjectCursor;
-use crowbar_protocol::lever::ProjectSummary;
+use crowbar_protocol::lever::{ProjectSummary, ThreadSummary};
 use std::collections::HashMap;
 
+mod archive;
 mod clone;
 mod moves;
 
@@ -22,6 +23,41 @@ pub(in crate::drawer::render) struct ProjectItem {
     detail: String,
     folder_key: Option<u64>,
     pick: Pick,
+}
+
+fn action(glyph: &'static str, name: &str, detail: &str, action: ThreadAction) -> ProjectItem {
+    ProjectItem {
+        glyph,
+        name: name.into(),
+        detail: detail.into(),
+        folder_key: None,
+        pick: Pick::Action(action),
+    }
+}
+
+fn summary_card(id: &'static str, lines: Vec<String>, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(lines.join("\n"))
+        .w_full()
+        .max_h(px(226.))
+        .min_h_0()
+        .overflow_y_scroll()
+        .px(px(14.))
+        .py(px(6.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .children(lines.into_iter().enumerate().map(|(i, line)| {
+            div()
+                .w_full()
+                .flex_none()
+                .text_size(p.interface.px(style::UI))
+                .line_height(p.interface.line(19.))
+                .text_color(rgb(if i < 2 { p.text } else { p.muted }))
+                .child(line)
+        }))
 }
 
 fn folder_key(project: &ProjectSummary, path: &str) -> u64 {
@@ -143,7 +179,11 @@ impl ProjectCursor {
     }
 }
 
-pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &str) -> Vec<ProjectItem> {
+pub(in crate::drawer::render) fn project_items(
+    proj: &ProjectFormState,
+    threads: &[ThreadSummary],
+    query: &str,
+) -> Vec<ProjectItem> {
     let source = |key, glyph, name: &str, detail: &str| ProjectItem {
         glyph,
         name: name.into(),
@@ -195,6 +235,10 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
             items
         }
         ProjectPanel::ReviewMove { .. } | ProjectPanel::Moved(_) | ProjectPanel::Recover { .. } => moves::items(proj),
+        ProjectPanel::ReviewArchive { .. }
+        | ProjectPanel::Archived
+        | ProjectPanel::ArchivedProject(_)
+        | ProjectPanel::ArchivedThread { .. } => archive::items(proj, threads),
         ProjectPanel::Make(_) => project_sources("")
             .into_iter()
             .map(|(key, glyph, name, detail)| source(key, glyph, name, detail))
@@ -226,7 +270,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     .iter()
                     .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone()))),
             );
-            if !proj.hidden.is_empty() {
+            if proj.hidden.iter().any(|project| project.archive.is_none()) {
                 items.push(ProjectItem {
                     glyph: "refresh",
                     name: "Recover projects".into(),
@@ -235,11 +279,22 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     pick: Pick::Action(ThreadAction::HiddenProjects),
                 });
             }
+            if proj.hidden.iter().any(|project| project.archive.is_some())
+                || threads.iter().any(|thread| thread.archived)
+            {
+                items.push(action(
+                    "folder",
+                    "Archived",
+                    "Read or restore projects and threads",
+                    ThreadAction::Archived,
+                ));
+            }
             items
         }
         ProjectPanel::Hidden => proj
             .hidden
             .iter()
+            .filter(|project| project.archive.is_none())
             .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone())))
             .collect(),
         ProjectPanel::Inspect(id) => {
@@ -677,6 +732,17 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
             (ProjectStep::Sources, ProjectPanel::Launch { .. }) => "Start in background…".into(),
             (ProjectStep::Sources, ProjectPanel::Hidden) => "Recover projects".into(),
+            (ProjectStep::Sources, ProjectPanel::Archived) => "Archived".into(),
+            (ProjectStep::Sources, ProjectPanel::ArchivedProject(id)) => proj
+                .archived(id)
+                .map_or_else(|| "Archived project".into(), |p| p.name.clone()),
+            (ProjectStep::Sources, ProjectPanel::ArchivedThread { thread, .. }) => {
+                state.threads().iter().find(|row| &row.thread == thread).map_or_else(
+                    || "Archived thread".into(),
+                    |row| rows::row_title_or_untitled(&row.title),
+                )
+            }
+            (ProjectStep::Sources, ProjectPanel::ReviewArchive { .. }) => "Archive project?".into(),
             (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
                 .recoverable(id)
                 .map_or_else(|| "Project".into(), |p| p.name.clone()),
@@ -697,7 +763,13 @@ impl AgentSurface {
         };
         let back = step != ProjectStep::Sources
             || (inspecting && proj.from_projects)
-            || proj.panel == ProjectPanel::Hidden
+            || matches!(
+                proj.panel,
+                ProjectPanel::Hidden
+                    | ProjectPanel::Archived
+                    | ProjectPanel::ArchivedProject(_)
+                    | ProjectPanel::ArchivedThread { .. }
+            )
             || matches!(
                 proj.panel,
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
@@ -770,8 +842,17 @@ impl AgentSurface {
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
                 let mut folder_names = HashMap::new();
-                if let Some(info) = moves::summary(proj, p) {
-                    card = card.child(info.track_scroll(self.project_review_scroll()));
+                if let Some(info) = moves::summary(proj, p).or_else(|| archive::summary(proj, p)) {
+                    let ready = matches!(
+                        proj.panel,
+                        ProjectPanel::ArchivedThread {
+                            transcript: Some(_),
+                            ..
+                        }
+                    );
+                    card = card.child(info.track_scroll(self.project_review_scroll()).when(ready, |info| {
+                        info.child(tracked(&self.frame, "archived-transcript".into(), false))
+                    }));
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.recoverable(id) {
@@ -842,7 +923,7 @@ impl AgentSurface {
                     };
                     card = card.child(div().px(px(14.)).py(px(4.)).text_color(rgb(p.muted)).child(hint));
                 }
-                let items = project_items(proj, &query);
+                let items = project_items(proj, state.threads(), &query);
                 let on = self.project_row.highlighted(&items, &query);
                 if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
@@ -1297,6 +1378,12 @@ impl AgentSurface {
                 ) =>
             {
                 &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc back"]
+            }
+            ProjectStep::Sources if matches!(proj.panel, ProjectPanel::ReviewArchive { .. }) => {
+                &["↑↓ move", "Enter pick", "PgUp/Dn review", "Esc cancel"]
+            }
+            ProjectStep::Sources if matches!(proj.panel, ProjectPanel::ArchivedThread { .. }) => {
+                &["PgUp/Dn read", "Enter restore", "Esc back"]
             }
             ProjectStep::Sources if back => &["↑↓ move", "Enter pick", "Esc back"],
             ProjectStep::Sources => source_keys,

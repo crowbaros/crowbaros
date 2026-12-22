@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod archive;
 mod clone;
 mod drafts;
 mod launch;

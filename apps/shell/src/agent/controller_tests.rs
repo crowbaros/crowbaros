@@ -749,6 +749,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         turns: Vec::new(),
     }));
 
+    let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::AskDelete));
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Delete));
     assert!(has_command(&effects, |cmd| matches!(
         cmd,
@@ -6395,12 +6396,21 @@ fn archive_restore_from_either_wire_path_changes_visibility_without_reopening_or
     for announced in [false, true] {
         let mut ctrl = controller_with_a_draft_behind();
         ctrl.handle_event(AgentEvent::Lifecycle {
-            thread: "t-1".into(), deleted: false, warning: None, announced,
+            thread: "t-1".into(),
+            deleted: false,
+            warning: None,
+            announced,
         });
         let restored = if announced {
-            super::wire::agent_event_of_event(Event::Archived { thread: "t-1".into(), archived: false })
+            super::wire::agent_event_of_event(Event::Archived {
+                thread: "t-1".into(),
+                archived: false,
+            })
         } else {
-            super::wire::agent_event_of_reply(Reply::Archived { thread: "t-1".into(), archived: false })
+            super::wire::agent_event_of_reply(Reply::Archived {
+                thread: "t-1".into(),
+                archived: false,
+            })
         };
         let effects = ctrl.handle_event(restored.unwrap());
         assert!(ctrl.state().threads().iter().any(|t| t.thread == "t-1" && !t.archived));

@@ -493,6 +493,11 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Transcript { .. } => "transcript",
                 AgentCommand::OpenProject { .. } => "open-project",
                 AgentCommand::RemoveProject(_) => "remove-project",
+                AgentCommand::PreviewProjectArchive { .. } => "preview-project-archive",
+                AgentCommand::ArchiveProject { .. } => "archive-project",
+                AgentCommand::RestoreProject { .. } => "restore-project",
+                AgentCommand::FinishThread { .. } => "finish-thread",
+                AgentCommand::RestoreThread(_) => "lifecycle",
                 AgentCommand::UpdateProject(_) => "update-project",
                 AgentCommand::AddProjectFolder { .. } => "add-project-folder",
                 AgentCommand::MoveToProject(_) => "move-to-project",
@@ -644,6 +649,41 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::RecoverProjectFolder(request) => ClientRequest::RecoverProjectFolder(request),
                 AgentCommand::ChooseProject { thread, project } => ClientRequest::ChooseProject { thread, project },
                 AgentCommand::RemoveProject(project) => ClientRequest::RemoveProject { project },
+                AgentCommand::PreviewProjectArchive { project, request } => ClientRequest::PreviewProjectArchive {
+                    project,
+                    request: Some(request),
+                },
+                AgentCommand::ArchiveProject {
+                    project,
+                    revision,
+                    request,
+                } => ClientRequest::ArchiveProject {
+                    project,
+                    revision,
+                    request: Some(request),
+                },
+                AgentCommand::RestoreProject {
+                    project,
+                    archive,
+                    request,
+                } => ClientRequest::RestoreProject {
+                    project,
+                    archive,
+                    request: Some(request),
+                },
+                AgentCommand::FinishThread {
+                    thread,
+                    turns,
+                    finished,
+                } => ClientRequest::FinishThread {
+                    thread,
+                    turns,
+                    finished,
+                },
+                AgentCommand::RestoreThread(thread) => ClientRequest::Archive {
+                    thread,
+                    archived: Some(false),
+                },
                 AgentCommand::UpdateProject(change) => ClientRequest::UpdateProject(change),
                 AgentCommand::MakeProject {
                     thread,
@@ -835,6 +875,9 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 let request_id = match request {
+                    ClientRequest::PreviewProjectArchive { request, .. }
+                    | ClientRequest::ArchiveProject { request, .. }
+                    | ClientRequest::RestoreProject { request, .. } => request,
                     ClientRequest::ForkThread(request) => Some(request.key),
                     ClientRequest::RecoverTasks(request) => Some(request.group),
                     ClientRequest::AnswerShare { request, .. } | ClientRequest::AnswerSecret { request, .. } => {
@@ -846,7 +889,7 @@ pub(super) fn start_with_stream_clone(
                 match op {
                     "send" | "resume" | "lifecycle" | "make-project" | "list-dirs" | "rename" | "regenerate-title"
                     | "transcript" | "read-attachment" | "open-project" | "add-project-folder" | "choose-project"
-                    | "update-project" => {
+                    | "update-project" | "remove-project" | "finish-thread" => {
                         let _ = events_for_cmds.send(AgentEvent::Error {
                             code: DISCONNECTED.into(),
                             message: "The Agent is not reachable right now.".into(),
@@ -861,6 +904,9 @@ pub(super) fn start_with_stream_clone(
                         });
                     }
                     "fork-thread"
+                    | "preview-project-archive"
+                    | "archive-project"
+                    | "restore-project"
                     | "recover-tasks"
                     | "project-copies"
                     | "create-project-copy"

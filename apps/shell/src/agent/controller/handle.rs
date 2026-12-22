@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::{
-    AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, Visit, draft_key,
+    AgentController, AgentEffect, AgentIntent, FocusTarget, ProjectPanel, QuoteTarget, RootOp, ThreadAction, Undo,
+    Visit, draft_key,
 };
 use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState, ThreadSource};
 
@@ -58,6 +59,9 @@ impl AgentController {
             return;
         };
         let Some(project) = self.project.destination(current) else {
+            if self.project.archived(&current.id).is_some() {
+                self.shares.clear_new_thread_shares();
+            }
             if self.fetches.checking_start() {
                 self.fetches.cancel_start();
                 self.state.forget_folder_catalog();
@@ -118,7 +122,92 @@ impl AgentController {
                 | AgentEvent::Resumed(_)
                 | AgentEvent::Recovered(_)
         );
+        let archived_open = match &event {
+            AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => self
+                .state
+                .thread()
+                .filter(|id| threads.iter().any(|t| t.archived && t.thread == *id))
+                .map(str::to_owned),
+            _ => None,
+        };
+        let undo_visible = matches!(
+            event,
+            AgentEvent::Threads { .. }
+                | AgentEvent::ThreadChanges { .. }
+                | AgentEvent::ThreadUpdated { .. }
+                | AgentEvent::ThreadFinished { .. }
+                | AgentEvent::Lifecycle { .. }
+                | AgentEvent::ThreadRestored(_)
+                | AgentEvent::Projects(..)
+        ) && self.in_hand.organization.label(&self.state, &self.project).is_some();
+        self.in_hand.organization.observe(&event);
         let mut effects = match event {
+            AgentEvent::ProjectArchivePreview(reply) => {
+                let ProjectPanel::ReviewArchive {
+                    project,
+                    request,
+                    preview,
+                } = &mut self.project.panel
+                else {
+                    return Vec::new();
+                };
+                if self.project.saving || reply.project != *project || reply.request.as_ref() != Some(request) {
+                    return Vec::new();
+                }
+                request.clear();
+                *preview = Some(reply);
+                vec![AgentEffect::NotifyDrawer]
+            }
+            AgentEvent::ProjectArchived {
+                project,
+                archive,
+                request: Some(request),
+            } => {
+                if !matches!(&self.project.archive_request, Some((id, key)) if *id == project && *key == request) {
+                    return Vec::new();
+                }
+                self.project.archive_request = None;
+                self.project.saving = false;
+                if let Some(archive) = archive {
+                    self.in_hand
+                        .organization
+                        .remember(Undo::ArchiveProject { project, archive });
+                } else {
+                    self.in_hand.organization.dismiss();
+                }
+                let mut effects = vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
+                self.leave_archive(&mut effects);
+                effects
+            }
+            AgentEvent::Error {
+                request: Some(key),
+                message,
+                ..
+            } if key.starts_with("archive-") => {
+                if !self.project.archive_error(&key) {
+                    return Vec::new();
+                }
+                if self.project.is_open() {
+                    self.project.error = Some(message);
+                } else {
+                    self.state.show_error(message);
+                }
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
+            }
+            AgentEvent::Transcript { thread, markdown }
+                if matches!(&self.project.panel,
+                ProjectPanel::ArchivedThread { thread: id, .. } if thread == *id) =>
+            {
+                if let ProjectPanel::ArchivedThread { transcript, .. } = &mut self.project.panel {
+                    *transcript = Some(markdown.into());
+                }
+                vec![AgentEffect::NotifyDrawer]
+            }
+            AgentEvent::RowRefused { thread, message } | AgentEvent::EndRefused { thread, message, .. } if matches!(&self.project.panel, ProjectPanel::ArchivedThread { thread: id, .. } if thread == *id) =>
+            {
+                self.project.error = Some(message);
+                vec![AgentEffect::NotifyDrawer]
+            }
             AgentEvent::LaunchFinished { key, outcome } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 if let Some(recovery) = self.in_hand.launch.finish(&key, outcome) {
@@ -185,12 +274,45 @@ impl AgentController {
             }
             event => self.update_event(event),
         };
+        if let Some(thread) = archived_open {
+            effects.extend(self.update_event(AgentEvent::Lifecycle {
+                thread,
+                deleted: false,
+                warning: None,
+                announced: true,
+            }));
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+        }
         if selection_changed {
             self.keep_selection();
+        }
+        if undo_visible && self.in_hand.organization.label(&self.state, &self.project).is_none() {
+            self.in_hand.organization.dismiss();
         }
         self.mark_visible_thread_seen(&mut effects);
         self.composer.save_changes(&self.state, &self.in_hand, &mut effects);
         effects
+    }
+
+    fn leave_archive(&mut self, effects: &mut Vec<AgentEffect>) {
+        if matches!(
+            self.project.panel,
+            ProjectPanel::ReviewArchive { .. }
+                | ProjectPanel::Archived
+                | ProjectPanel::ArchivedProject(_)
+                | ProjectPanel::ArchivedThread { .. }
+        ) {
+            self.project.close();
+            if self.drawer_up {
+                effects.push(AgentEffect::Focus(
+                    if self.state.list_view() || self.state.needs_first_run_card() {
+                        FocusTarget::Surface
+                    } else {
+                        self.in_hand.focus(&self.state)
+                    },
+                ));
+            }
+        }
     }
 
     fn keep_selection(&mut self) {
@@ -441,7 +563,9 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
-                if self.project.panel == super::ProjectPanel::Hidden && self.project.hidden.is_empty() {
+                if self.project.panel == ProjectPanel::Hidden
+                    && !self.project.hidden.iter().any(|row| row.archive.is_none())
+                {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
@@ -509,6 +633,11 @@ impl AgentController {
             AgentEvent::Instances(_) | AgentEvent::ModeSet { .. } | AgentEvent::Resumed(_) | AgentEvent::Recovered(_)
         ) {
             self.fetches.forget_review_targets();
+        }
+        if let AgentEvent::ThreadRestored(thread) = &event
+            && matches!(&self.project.panel, ProjectPanel::ArchivedThread { thread: id, project: None, .. } if thread == id)
+        {
+            self.leave_archive(&mut effects);
         }
         if let AgentEvent::Lifecycle { thread, deleted, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);

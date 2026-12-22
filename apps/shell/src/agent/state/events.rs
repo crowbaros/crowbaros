@@ -241,14 +241,24 @@ impl AgentState {
                         .is_some_and(|turn| turn.append_act_slice(part))
             }
             AgentEvent::ThreadRestored(thread) => {
-                let Some(row) = Arc::make_mut(&mut self.threads).iter_mut().find(|row| row.thread == thread) else {
+                let Some(row) = Arc::make_mut(&mut self.threads)
+                    .iter_mut()
+                    .find(|row| row.thread == thread)
+                else {
                     return false;
                 };
                 row.archived = false;
                 true
             }
-            AgentEvent::ThreadFinished { thread, turns, finished } => {
-                let Some(row) = Arc::make_mut(&mut self.threads).iter_mut().find(|row| row.thread == thread && row.turns == turns && !row.archived) else {
+            AgentEvent::ThreadFinished {
+                thread,
+                turns,
+                finished,
+            } => {
+                let Some(row) = Arc::make_mut(&mut self.threads)
+                    .iter_mut()
+                    .find(|row| row.thread == thread && row.turns == turns && !row.archived)
+                else {
                     return false;
                 };
                 row.finished = finished;

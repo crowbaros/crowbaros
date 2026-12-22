@@ -3,6 +3,7 @@ mod drafts;
 mod navigation;
 
 pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
+pub(super) use navigation::ProjectOrder;
 pub(crate) use navigation::{DrawerHistory, Selection};
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,16 @@ use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, Sn
 pub(crate) use crate::compositor::{ShareKind, ShareScope, YoloDuration};
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use crowbar_protocol::quote::{MAX_PATH_CHARS, MAX_TITLE_CHARS, MAX_URL_CHARS};
+
+#[derive(Debug)]
+pub(super) struct DiscardedDraft {
+    pub(super) index: usize,
+    pub(super) row: UnsentThreadDraft,
+    pub(super) quotes: Vec<StagedQuote>,
+    pub(super) images: Vec<StagedImage>,
+    pub(super) documents: Vec<StagedDocument>,
+    pub(super) delegate: Option<crowbar_protocol::lever::TurnDelegate>,
+}
 
 /// Active clipboard Share mode shown in the composer for the current thread (or new thread).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -239,6 +250,25 @@ pub(crate) enum ThreadAction {
         turn: u64,
     },
     Archive,
+    FinishThread {
+        thread: String,
+        finished: bool,
+    },
+    RestoreThread(String),
+    Archived,
+    ArchivedProject(String),
+    ArchivedThread(String),
+    PreviewProjectArchive(String),
+    ConfirmProjectArchive {
+        project: String,
+        revision: String,
+    },
+    RestoreProject {
+        project: String,
+        archive: String,
+    },
+    UndoOrganization,
+    DismissUndo,
     AddProject,
     HiddenProjects,
     CloneProject,

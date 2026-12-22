@@ -245,11 +245,30 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
         WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
         WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
-        WireReply::ThreadFinished { thread, turns, finished } => Some(AgentEvent::ThreadFinished { thread, turns, finished }),
+        WireReply::ThreadFinished {
+            thread,
+            turns,
+            finished,
+        } => Some(AgentEvent::ThreadFinished {
+            thread,
+            turns,
+            finished,
+        }),
         WireReply::ProjectArchivePreview(preview) => Some(AgentEvent::ProjectArchivePreview(preview)),
-        WireReply::ProjectArchived { project, archive, request } => Some(AgentEvent::ProjectArchived { project, archive, request }),
+        WireReply::ProjectArchived {
+            project,
+            archive,
+            request,
+        } => Some(AgentEvent::ProjectArchived {
+            project,
+            archive,
+            request,
+        }),
         WireReply::ProjectUpdated { project, revision } => Some(AgentEvent::ProjectUpdated { project, revision }),
-        WireReply::Archived { thread, archived: false } => Some(AgentEvent::ThreadRestored(thread)),
+        WireReply::Archived {
+            thread,
+            archived: false,
+        } => Some(AgentEvent::ThreadRestored(thread)),
         WireReply::Archived { thread, archived: true } => Some(AgentEvent::Lifecycle {
             thread,
             deleted: false,
@@ -363,7 +382,10 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             warning,
             announced: true,
         }),
-        WireEvent::Archived { thread, archived: false } => Some(AgentEvent::ThreadRestored(thread)),
+        WireEvent::Archived {
+            thread,
+            archived: false,
+        } => Some(AgentEvent::ThreadRestored(thread)),
         WireEvent::Archived { thread, archived: true } => Some(AgentEvent::Lifecycle {
             thread,
             deleted: false,

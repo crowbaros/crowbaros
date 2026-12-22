@@ -163,6 +163,9 @@ impl ProjectFormState {
             return None;
         }
         let project = state.draft_project()?;
+        if self.archived(&project.id).is_some() {
+            return None;
+        }
         if self
             .hidden
             .iter()

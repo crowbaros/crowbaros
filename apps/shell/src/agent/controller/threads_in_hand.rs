@@ -85,6 +85,7 @@ impl Visit {
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
+    pub(super) organization: super::organization::Organization,
     pub(super) review: super::review::Review,
     pub(super) forks: super::forks::Forks,
     pub(super) launch: super::launch::Launch,
@@ -120,6 +121,7 @@ pub(super) struct ThreadsInHand {
 impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
+            organization: Default::default(),
             review: Default::default(),
             forks: Default::default(),
             launch: Default::default(),

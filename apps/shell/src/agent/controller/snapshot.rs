@@ -10,6 +10,7 @@ use crate::agent::types::ListSnapshot;
 #[derive(Clone, Debug)]
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
+    pub(crate) undo: Option<&'static str>,
     pub(crate) fork_folders: Option<ForkFolders>,
     pub(crate) forking: bool,
     pub(crate) launch: Option<LaunchNotice>,
@@ -192,6 +193,7 @@ impl AgentController {
         let review_parent = self.in_hand.review.parent(&self.state);
         let recheck = self.state.thread().and_then(|id| self.composer.rechecks.get(id));
         let mut unsent_threads = self.composer.unsent_threads.clone();
+        unsent_threads.retain(|draft| !self.project.draft_in_archive(draft));
         for draft in &mut unsent_threads {
             let folder = draft.project.as_ref().map(|p| p.primary.as_str());
             self.state.draft_labels(
@@ -264,6 +266,7 @@ impl AgentController {
                 .filter(|_| !self.panel_covers_thread())
                 .map(str::to_string),
             project: self.project.clone(),
+            undo: self.in_hand.organization.label(&self.state, &self.project),
             project_form_open: self.project_form_open(),
             expanded_acts: self.unfolded.expanded_acts.clone(),
             whole_acts: self.unfolded.whole_acts.clone(),
