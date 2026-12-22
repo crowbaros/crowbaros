@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! One capture session on the socket Fulcrum keeps for the recorder.
 
-use crate::encode::{Memory, Offer};
+use crate::encode::{DmabufOffer, Memory, Offer};
+use crate::gpu::Format;
 use crate::picture::Size;
 use crowbar_protocol::recorder::{Ending, Target};
 use fulcrum_wire::client::{self, Connect, Received, SendError, Session};
@@ -17,6 +18,7 @@ use fulcrum_wire::protocol::ext_image_copy_capture_v1::{
     ext_image_copy_capture_frame_v1 as frame, ext_image_copy_capture_manager_v1 as manager,
     ext_image_copy_capture_session_v1 as session,
 };
+use fulcrum_wire::protocol::linux_dmabuf_v1::{zwp_linux_buffer_params_v1 as params, zwp_linux_dmabuf_v1 as dmabuf};
 use fulcrum_wire::protocol::wayland::{wl_buffer, wl_callback, wl_output, wl_shm, wl_shm_pool};
 use fulcrum_wire::{ArgReader, ConnectionError, Encode, Incoming, ObjectId};
 use std::collections::{HashMap, VecDeque};
@@ -32,6 +34,8 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(50);
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 /// The version of `wl_output` that says a display's name.
 const OUTPUT_VERSION: u32 = 4;
+/// The version of `zwp_linux_dmabuf_v1` that lists no formats when bound.
+const DMABUF_VERSION: u32 = 4;
 
 /// Why there is no session.
 #[derive(Debug)]
@@ -135,6 +139,7 @@ pub(crate) struct Capture {
     windows: HashMap<u32, Option<String>>,
     list: u32,
     shm: u32,
+    dmabuf: u32,
     lock: u32,
     session: u32,
     subject: Option<Subject>,
@@ -158,12 +163,14 @@ impl Capture {
             windows: HashMap::new(),
             list: 0,
             shm: 0,
+            dmabuf: 0,
             lock: 0,
             session: 0,
             subject: None,
             offer: Offer {
                 size: nothing,
                 shm_formats: Vec::new(),
+                dmabuf: None,
             },
             size: nothing,
             buffers: Vec::new(),
@@ -332,31 +339,70 @@ impl Capture {
         }
         self.size = size;
         let [width, height] = [size.width, size.height].map(|length| i32::try_from(length).unwrap_or(i32::MAX));
-        for Memory::Shm { fd, format, stride } in memory {
-            let stride = i32::try_from(stride).map_err(io::Error::other)?;
-            let pool = self.wayland.new_id(wl_shm_pool::NAME);
+        for memory in memory {
             let id = self.wayland.new_id(wl_buffer::NAME);
-            let bytes = stride.saturating_mul(height);
-            self.send(
-                self.shm,
-                wl_shm::Request::CreatePool {
-                    id: pool,
-                    fd,
-                    size: bytes,
-                },
-            )?;
-            self.send(
-                pool.0,
-                wl_shm_pool::Request::CreateBuffer {
-                    id,
-                    offset: 0,
-                    width,
-                    height,
-                    stride,
+            match memory {
+                Memory::Shm { fd, format, stride } => {
+                    let stride = i32::try_from(stride).map_err(io::Error::other)?;
+                    let pool = self.wayland.new_id(wl_shm_pool::NAME);
+                    let bytes = stride.saturating_mul(height);
+                    self.send(
+                        self.shm,
+                        wl_shm::Request::CreatePool {
+                            id: pool,
+                            fd,
+                            size: bytes,
+                        },
+                    )?;
+                    self.send(
+                        pool.0,
+                        wl_shm_pool::Request::CreateBuffer {
+                            id,
+                            offset: 0,
+                            width,
+                            height,
+                            stride,
+                            format,
+                        },
+                    )?;
+                    self.send(pool.0, wl_shm_pool::Request::Destroy)?;
+                }
+                Memory::Dmabuf {
+                    planes,
                     format,
-                },
-            )?;
-            self.send(pool.0, wl_shm_pool::Request::Destroy)?;
+                    modifier,
+                } => {
+                    if self.dmabuf == 0 {
+                        self.dmabuf = self.bind(dmabuf::NAME, DMABUF_VERSION)?;
+                    }
+                    let params_id = self.wayland.new_id(params::NAME);
+                    self.send(self.dmabuf, dmabuf::Request::CreateParams { params_id })?;
+                    for (plane_idx, plane) in (0..).zip(planes) {
+                        self.send(
+                            params_id.0,
+                            params::Request::Add {
+                                fd: plane.descriptor,
+                                plane_idx,
+                                offset: plane.offset,
+                                stride: plane.stride,
+                                modifier_hi: (modifier >> 32) as u32,
+                                modifier_lo: modifier as u32,
+                            },
+                        )?;
+                    }
+                    self.send(
+                        params_id.0,
+                        params::Request::CreateImmed {
+                            buffer_id: id,
+                            width,
+                            height,
+                            format,
+                            flags: 0,
+                        },
+                    )?;
+                    self.send(params_id.0, params::Request::Destroy)?;
+                }
+            }
             self.buffers.push(id.0);
         }
         Ok(())
@@ -474,10 +520,25 @@ impl Capture {
         match event {
             session::Event::BufferSize { width, height } => self.offer.size = Size { width, height },
             session::Event::ShmFormat { format } => self.offer.shm_formats.push(format),
-            session::Event::DmabufDevice { .. } | session::Event::DmabufFormat { .. } => {}
+            session::Event::DmabufDevice { device } => {
+                self.offer.dmabuf = device.try_into().ok().map(|device| DmabufOffer {
+                    device: u64::from_ne_bytes(device),
+                    formats: Vec::new(),
+                });
+            }
+            session::Event::DmabufFormat { format, modifiers } => {
+                if let Some(offer) = &mut self.offer.dmabuf {
+                    let modifiers = modifiers.as_chunks().0.iter().copied().map(u64::from_ne_bytes);
+                    offer.formats.push(Format {
+                        fourcc: format,
+                        modifiers: modifiers.collect(),
+                    });
+                }
+            }
             session::Event::Done => {
                 let offer = self.offer.clone();
                 self.offer.shm_formats.clear();
+                self.offer.dmabuf = None;
                 self.happenings.push_back(Happening::Offer(offer));
             }
             session::Event::Stopped => {

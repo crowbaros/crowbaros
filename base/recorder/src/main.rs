@@ -7,6 +7,12 @@ mod desktop;
 mod encode;
 mod ffmpeg;
 mod footage;
+#[cfg_attr(
+    all(feature = "test-support", not(test)),
+    expect(dead_code, reason = "only the program that measures the GPU paints pictures")
+)]
+mod gpu;
+mod graphics;
 mod pace;
 mod picture;
 mod recording;

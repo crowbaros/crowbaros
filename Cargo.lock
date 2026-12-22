@@ -1682,6 +1682,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-protocol",
  "fulcrum-wire",
+ "libloading",
  "nix",
  "proptest",
  "rustix",

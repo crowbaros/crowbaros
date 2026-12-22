@@ -5,6 +5,7 @@
 //! The capture never waits for the encoder. One picture waits at most, and a
 //! newer one takes its place, so a slow encoder loses pictures and not time.
 
+use crate::gpu::{Format, Plane};
 use crate::pace::{Tally, due_at, frames_by};
 use crate::picture::Size;
 use std::io;
@@ -22,11 +23,29 @@ pub(crate) struct Offer {
     pub size: Size,
     /// The `wl_shm` formats it writes.
     pub shm_formats: Vec<u32>,
+    /// The GPU's memory it draws into, where it has a GPU.
+    pub dmabuf: Option<DmabufOffer>,
+}
+
+/// The device Fulcrum draws with, and the formats it draws in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DmabufOffer {
+    pub device: u64,
+    pub formats: Vec<Format>,
 }
 
 /// Memory for one picture, as the capture makes a `wl_buffer` of it.
 pub(crate) enum Memory {
-    Shm { fd: OwnedFd, format: u32, stride: u32 },
+    Shm {
+        fd: OwnedFd,
+        format: u32,
+        stride: u32,
+    },
+    Dmabuf {
+        planes: Vec<Plane>,
+        format: u32,
+        modifier: u64,
+    },
 }
 
 /// One way from Fulcrum's pictures to an encoded file. Every call comes from
@@ -258,6 +277,7 @@ mod tests {
     const OFFER: Offer = Offer {
         size: Size { width: 2, height: 2 },
         shm_formats: Vec::new(),
+        dmabuf: None,
     };
 
     struct Slow {

@@ -3,7 +3,7 @@
 //! file, it is drawn once as NV12, and FFmpeg reads that for each frame.
 
 use crate::encode::{BUFFERS, Memory, Offer, Route};
-use crate::ffmpeg::{Encoding, encoders};
+use crate::ffmpeg::{self, Encoding};
 use crate::picture::{Size, draw};
 use fulcrum_wire::protocol::wayland::wl_shm::format;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
@@ -32,19 +32,6 @@ impl Shm {
             frame: Vec::new(),
             encoding: None,
         }
-    }
-
-    fn start(&mut self, video: Size) -> io::Result<Encoding> {
-        for encoder in encoders(video) {
-            match encoder.start(video, &self.output, &self.frame) {
-                Ok(encoding) => {
-                    eprintln!("Recording {}x{} with {}.", video.width, video.height, encoder.name());
-                    return Ok(encoding);
-                }
-                Err(error) => eprintln!("{} did not start: {error}", encoder.name()),
-            }
-        }
-        Err(io::Error::other("No video encoder could start."))
     }
 }
 
@@ -93,7 +80,7 @@ impl Route for Shm {
             && left > 0
             && let Some(video) = self.video
         {
-            self.encoding = Some(self.start(video)?);
+            self.encoding = Some(ffmpeg::start(video, &self.output, &self.frame)?);
             left -= 1;
         }
         if let Some(encoding) = &mut self.encoding {

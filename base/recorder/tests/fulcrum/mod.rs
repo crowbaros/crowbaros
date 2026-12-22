@@ -14,6 +14,7 @@ use fulcrum_wire::protocol::ext_image_copy_capture_v1::{
     ext_image_copy_capture_frame_v1 as frame, ext_image_copy_capture_manager_v1 as manager,
     ext_image_copy_capture_session_v1 as session,
 };
+use fulcrum_wire::protocol::linux_dmabuf_v1::{zwp_linux_buffer_params_v1 as params, zwp_linux_dmabuf_v1 as dmabuf};
 use fulcrum_wire::protocol::wayland::{
     wl_buffer, wl_callback, wl_display, wl_output, wl_registry, wl_shm, wl_shm_pool,
 };
@@ -40,7 +41,7 @@ const GLOBALS: [(&str, u32); 9] = [
     (output_sources::NAME, 1),
     (manager::NAME, 1),
     (recorder::NAME, 1),
-    ("zwp_linux_dmabuf_v1", 4),
+    (dmabuf::NAME, 4),
     ("zxdg_output_manager_v1", 3),
 ];
 
@@ -60,6 +61,7 @@ pub(crate) struct Seen {
     pub(crate) region: Option<[i32; 4]>,
     pub(crate) window: bool,
     pub(crate) pictures: u64,
+    pub(crate) in_gpu: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -70,6 +72,8 @@ pub(crate) struct Scene {
     pub(crate) locked: bool,
     /// How many connections are turned away first.
     pub(crate) turned_away: usize,
+    /// The device, format and modifier of the GPU's memory that is offered.
+    pub(crate) gpu: Option<(u64, u32, u64)>,
 }
 
 pub(crate) struct Fulcrum {
@@ -109,7 +113,8 @@ impl Fulcrum {
 }
 
 struct Buffer {
-    file: Arc<File>,
+    /// Its pixels, or none for one in the GPU's memory.
+    file: Option<Arc<File>>,
     size: (u32, u32),
 }
 
@@ -224,6 +229,11 @@ impl Client {
         for format in [wl_shm::format::ARGB8888, wl_shm::format::XRGB8888] {
             self.send(self.session, session::Event::ShmFormat { format });
         }
+        if let Some((device, format, modifier)) = self.scene.gpu {
+            let (device, modifiers) = (device.to_ne_bytes().to_vec(), modifier.to_ne_bytes().to_vec());
+            self.send(self.session, session::Event::DmabufDevice { device });
+            self.send(self.session, session::Event::DmabufFormat { format, modifiers });
+        }
         self.send(self.session, session::Event::Done);
     }
 
@@ -246,10 +256,10 @@ impl Client {
         let shade = (seen.pictures * 5) as u8;
         drop(seen);
         let (width, height) = buffer.size;
-        buffer
-            .file
-            .write_all_at(&vec![shade; (width * height * 4) as usize], 0)
-            .unwrap();
+        if let Some(file) = &buffer.file {
+            file.write_all_at(&vec![shade; (width * height * 4) as usize], 0)
+                .unwrap();
+        }
         self.painted = Some(Instant::now());
         self.waiting = None;
         self.send(frame, frame::Event::Ready);
@@ -332,13 +342,42 @@ impl Client {
                 } => {
                     assert_eq!(stride, width * 4);
                     self.objects.insert(id.0, wl_buffer::NAME);
-                    let file = Arc::clone(&self.pools[&object]);
+                    let file = Some(Arc::clone(&self.pools[&object]));
                     let size = (width as u32, height as u32);
                     self.buffers.insert(id.0, Buffer { file, size });
                 }
                 _ => {
                     self.pools.remove(&object);
                 }
+            },
+            dmabuf::NAME => {
+                if let dmabuf::Request::CreateParams { params_id } = dmabuf::Request::decode(opcode, args).unwrap() {
+                    self.objects.insert(params_id.0, params::NAME);
+                }
+            }
+            params::NAME => match params::Request::decode(opcode, args).unwrap() {
+                params::Request::Add {
+                    modifier_hi,
+                    modifier_lo,
+                    ..
+                } => {
+                    let modifier = (u64::from(modifier_hi) << 32) | u64::from(modifier_lo);
+                    assert_eq!(Some(modifier), self.scene.gpu.map(|(_, _, modifier)| modifier));
+                }
+                params::Request::CreateImmed {
+                    buffer_id,
+                    width,
+                    height,
+                    format,
+                    ..
+                } => {
+                    assert_eq!(Some(format), self.scene.gpu.map(|(_, format, _)| format));
+                    self.objects.insert(buffer_id.0, wl_buffer::NAME);
+                    let size = (width as u32, height as u32);
+                    self.buffers.insert(buffer_id.0, Buffer { file: None, size });
+                    self.seen.lock().unwrap().in_gpu = true;
+                }
+                _ => {}
             },
             wl_buffer::NAME => {
                 self.buffers.remove(&object);

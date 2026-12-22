@@ -24,6 +24,7 @@ const SCENE: Scene = Scene {
     changes: Some(Duration::from_millis(20)),
     locked: false,
     turned_away: 0,
+    gpu: None,
 };
 /// An encoder that keeps what it is given beside it, and writes one fragment.
 const STUB: &str = r#"here=$(dirname "$0")

@@ -22,12 +22,24 @@ const COMPLAINT_TIMEOUT: Duration = Duration::from_millis(700);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const PIPE_BYTES: usize = 1 << 20;
 const BT709: &str = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+/// A video that plays up to where it stops, whatever stops it.
+const FRAGMENTS: [&str; 9] = [
+    "-movflags",
+    "+empty_moov+default_base_moof+frag_keyframe",
+    "-frag_duration",
+    "500000",
+    "-flush_packets",
+    "1",
+    "-f",
+    "mp4",
+    "pipe:1",
+];
 const PLAIN_PIXELS: u64 = 1920 * 1080;
 const MANY_CORES: usize = 8;
 
 /// An H.264 encoder to try.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Encoder {
+enum Encoder {
     Nvenc,
     Vaapi(PathBuf),
     Software(&'static str),
@@ -35,7 +47,7 @@ pub(crate) enum Encoder {
 
 /// The encoders to try for a video of this size, best first. The last one
 /// needs no GPU.
-pub(crate) fn encoders(video: Size) -> Vec<Encoder> {
+fn encoders(video: Size) -> Vec<Encoder> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let nvidia = Path::new("/dev/nvidiactl").exists();
     let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
@@ -67,6 +79,20 @@ fn order(video: Size, cores: usize, nvidia: bool, nodes: Vec<PathBuf>) -> Vec<En
         .collect()
 }
 
+/// Start the first encoder that takes the first frame, writing to `output`.
+pub(crate) fn start(video: Size, output: &File, first: &[u8]) -> io::Result<Encoding> {
+    for encoder in encoders(video) {
+        match encoder.start(video, output, first) {
+            Ok(encoding) => {
+                eprintln!("Recording {}x{} with {}.", video.width, video.height, encoder.name());
+                return Ok(encoding);
+            }
+            Err(error) => eprintln!("{} did not start: {error}", encoder.name()),
+        }
+    }
+    Err(io::Error::other("No video encoder could start."))
+}
+
 fn quiet() -> Command {
     let mut command = Command::new(FFMPEG);
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
@@ -74,7 +100,7 @@ fn quiet() -> Command {
 }
 
 impl Encoder {
-    pub(crate) fn name(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Self::Nvenc => "h264_nvenc",
             Self::Vaapi(_) => "h264_vaapi",
@@ -105,15 +131,13 @@ impl Encoder {
         };
         command
             .args(["-profile:v", "high", "-bf", "0", "-g", &(RATE * 2).to_string()])
-            .args(["-movflags", "+empty_moov+default_base_moof+frag_keyframe"])
-            .args(["-frag_duration", "500000", "-flush_packets", "1"])
-            .args(["-f", "mp4", "pipe:1"]);
+            .args(FRAGMENTS);
         command
     }
 
     /// Start encoding into `output`, which is emptied first, and hand over the
     /// first frame. It has started once it has written the head of the file.
-    pub(crate) fn start(&self, video: Size, mut output: &File, first: &[u8]) -> io::Result<Encoding> {
+    fn start(&self, video: Size, mut output: &File, first: &[u8]) -> io::Result<Encoding> {
         output.set_len(0)?;
         output.rewind()?;
         let by = Instant::now() + START_TIMEOUT;
@@ -166,6 +190,24 @@ pub(crate) struct Encoding {
 }
 
 impl Encoding {
+    /// Put H.264 that is already encoded into `output`, which is emptied first.
+    pub(crate) fn wrap(mut output: &File) -> io::Result<Self> {
+        output.set_len(0)?;
+        output.rewind()?;
+        let mut child = quiet()
+            .args(["-probesize", "32", "-analyzeduration", "0"])
+            .args(["-f", "h264", "-framerate", &RATE.to_string(), "-i", "pipe:0"])
+            .args(["-c", "copy"])
+            .args(FRAGMENTS)
+            .stdin(Stdio::piped())
+            .stdout(output.try_clone()?)
+            .spawn()?;
+        let input = child.stdin.take();
+        let encoding = Self { child, input };
+        encoding.prepare()?;
+        Ok(encoding)
+    }
+
     fn prepare(&self) -> io::Result<()> {
         if let Some(input) = &self.input {
             rustix::io::ioctl_fionbio(input, true)?;

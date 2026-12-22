@@ -4,8 +4,8 @@
 use crate::capture::{Capture, Fulcrum, Happening, NoSession};
 use crate::encode::{End, Handover, Route};
 use crate::footage::{self, Disk};
+use crate::graphics::Fitting;
 use crate::pace::Tally;
-use crate::shm::Shm;
 use crowbar_fs::capture::{Draft, Kind};
 use crowbar_protocol::recorder::{Ending, Refusal, Saved, Target};
 use std::io;
@@ -106,7 +106,7 @@ fn locked() -> Outcome {
 
 /// The route from Fulcrum's pictures to the draft's file.
 fn route(draft: &Draft) -> io::Result<Box<dyn Route>> {
-    Ok(Box::new(Shm::new(draft.file().try_clone()?)))
+    Ok(Box::new(Fitting::new(draft.file().try_clone()?)))
 }
 
 /// Record `target` until `stop` or something else ends it.
