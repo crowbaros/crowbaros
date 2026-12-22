@@ -138,7 +138,7 @@ pub(crate) enum Effect {
     CountDown,
     Send(Request),
     Say(String),
-    /// Say something of a recording that has its file.
+    /// Say something of a recording that has its file, once the desktop is unlocked.
     SayOf(Saved, String),
 }
 
@@ -261,9 +261,6 @@ impl Flow {
             Input::Discarded => self.say(DISCARDED),
             Input::SavedFirst(saved) => {
                 self.not_ended();
-                if self.locked {
-                    return Vec::new();
-                }
                 vec![Effect::SayOf(saved, SAVED_FIRST.to_owned())]
             }
             Input::Refused(asked, why) => self.refused(asked, why),
@@ -636,11 +633,7 @@ mod tests {
                 assert_eq!(self.open, None);
                 assert!(!effects.iter().any(|effect| matches!(
                     effect,
-                    Effect::Pick
-                        | Effect::CountDown
-                        | Effect::Say(_)
-                        | Effect::SayOf(..)
-                        | Effect::Send(Request::Start { .. })
+                    Effect::Pick | Effect::CountDown | Effect::Say(_) | Effect::Send(Request::Start { .. })
                 )));
             }
             match input {
@@ -799,7 +792,7 @@ mod tests {
 
                 if let Input::SavedFirst(saved) = &input {
                     let said = vec![Effect::SayOf(saved.clone(), SAVED_FIRST.to_owned())];
-                    prop_assert_eq!(effects, if desktop.locked { vec![] } else { said });
+                    prop_assert_eq!(effects, said);
                 }
                 let mark = flow.mark();
                 if desktop.recording {

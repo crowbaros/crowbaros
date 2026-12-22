@@ -4,7 +4,7 @@
 mod flow;
 mod link;
 
-use crowbar_protocol::recorder::Saved;
+use crowbar_protocol::recorder::{Saved, Target};
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
 
 pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run};
@@ -17,6 +17,14 @@ pub(crate) struct Place {
     pub(crate) output: String,
     /// `None` when it is not known, for the display Fulcrum gives a layer that names none.
     pub(crate) display: Option<DisplayId>,
+}
+
+/// A recording the recorder told of, and where it was started. Its window may go elsewhere.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Started {
+    pub(crate) id: u64,
+    pub(crate) target: Target,
+    pub(crate) place: Place,
 }
 
 /// How far a move of a recording's file to the Trash is.
@@ -65,7 +73,12 @@ pub(crate) struct Shown {
 pub(crate) struct Recording {
     pub(crate) flow: Flow,
     pub(crate) client: Client,
+    /// Where the mark is, which follows a recorded window.
     pub(crate) place: Option<Place>,
+    /// What the shell last asked to record, and where the person chose it.
+    pub(crate) asking: Option<(Target, Place)>,
+    /// Kept by its ID until its file is saved, also while no connection follows the recorder.
+    pub(crate) started: Option<Started>,
     pub(crate) area: Option<Area>,
     /// The mark's windows: one, or one of each form while it is not known which Fulcrum shows.
     pub(crate) marks: Vec<Shown>,
@@ -81,6 +94,8 @@ pub(crate) struct Recording {
     pub(crate) ticking: Option<Task<()>>,
     /// Its card is shown once an unlocked desktop has a display for it.
     pub(crate) waiting: Option<Finished>,
+    /// What the card of a finished recording is to say when it opens.
+    pub(crate) late: Option<(Saved, String)>,
     /// Finds the display for that card.
     pub(crate) placing: Option<Task<()>>,
 }
@@ -91,6 +106,8 @@ impl Recording {
             flow: Flow::default(),
             client,
             place: None,
+            asking: None,
+            started: None,
             area: None,
             marks: Vec::new(),
             by_bar: false,
@@ -99,6 +116,7 @@ impl Recording {
             finding: None,
             ticking: None,
             waiting: None,
+            late: None,
             placing: None,
         }
     }

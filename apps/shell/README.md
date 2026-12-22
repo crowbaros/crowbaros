@@ -2538,7 +2538,9 @@ The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
 arrows, Tab, Home and End move through it, and Enter or Space chooses. While
 paused, the mark is outlined with a pause sign and its time stands still. A
 lost microphone says so in its row, and choosing it tries again. **Discard**
-moves the file to the Trash and says so in the notice above the dock.
+moves the file to the Trash and says so in the notice above the dock. When
+something else ended the recording first, as a lock can, it is saved, and its
+card says so and keeps **Delete**.
 
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
@@ -2556,8 +2558,10 @@ answers again. A refused start shows the recorder's reason in the notice
 above the dock.
 
 A finished recording has the card a screenshot has, on the display the
-recording was started from. It shows a frame, the length and the size, and
-why the recording ended when you did not stop it.
+recording was started from, wherever a recorded window went since. For a
+recording that ran before the shell did, it is the display the window was on
+when the shell first saw it. The card shows a frame, the length and the size,
+and why the recording ended when you did not stop it.
 
 - **Open** shows the file in your default video app, which is Viewer until
   you choose another. Viewer starts paused. Press Space to play.

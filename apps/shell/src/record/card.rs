@@ -19,7 +19,7 @@ use crate::{
     global_quote,
     model::Model,
     quote_intake::PreparedQuote,
-    recorder::{Finished, Removal},
+    recorder::{Finished, Place, Removal},
     result_card::{self, Card, Content, Host, Thumbnail},
     screenshot,
     ui::CAPTURE_NOTICE_LAYER,
@@ -372,7 +372,14 @@ fn may_show(model: &Entity<Model>, cx: &App) -> bool {
 pub(super) fn saved(model: &Entity<Model>, saved: Saved, cx: &mut App) {
     log::info!("SHELL recording saved ending={:?}", saved.ending);
     model.update(cx, |m, _| {
-        let place = m.recording.place.clone();
+        let mark = m.recording.place.clone();
+        let place = m.recording.started.take().map(|started| {
+            let same = mark.filter(|mark| mark.output == started.place.output);
+            Place {
+                display: started.place.display.or_else(|| same?.display),
+                ..started.place
+            }
+        });
         m.recording.waiting = Some(Finished {
             saved,
             place,
@@ -383,14 +390,14 @@ pub(super) fn saved(model: &Entity<Model>, saved: Saved, cx: &mut App) {
     show_waiting(model, cx);
 }
 
-/// Says something of a finished recording on its card, which a notice would take the place of.
-/// False if its card is not up.
+/// Says something of a finished recording on its card, which a notice would take the place of, or
+/// has the card say it when it opens. False if its card is neither up nor waiting.
 pub(super) fn say(model: &Entity<Model>, saved: &Saved, message: &str, cx: &mut App) -> bool {
     let shown = model
         .read(cx)
         .screenshot_notice
         .and_then(|card| card.downcast::<RecordingCard>());
-    shown.is_some_and(|card| {
+    let said = shown.is_some_and(|card| {
         card.update(cx, |s, w, cx| {
             let its = s.finished.saved.path == saved.path;
             if its {
@@ -399,6 +406,11 @@ pub(super) fn say(model: &Entity<Model>, saved: &Saved, message: &str, cx: &mut 
             its
         })
         .unwrap_or(false)
+    });
+    said || model.update(cx, |m, _| {
+        m.recording.late = Some((saved.clone(), message.to_owned()));
+        let waiting = m.recording.waiting.as_ref();
+        waiting.is_some_and(|waiting| waiting.saved.path == saved.path)
     })
 }
 
@@ -461,6 +473,10 @@ fn open(model: &Entity<Model>, display: Option<DisplayId>, cx: &mut App) {
     let Some(finished) = model.update(cx, |m, _| m.recording.waiting.take()) else {
         return;
     };
+    let late = model
+        .update(cx, |m, _| m.recording.late.take())
+        .filter(|(saved, _)| saved.path == finished.saved.path)
+        .map(|(_, message)| message.into());
     screenshot::close_notice(model, cx);
     let (owner, kept) = (model.clone(), finished.clone());
     let view = result_card::open(model, CAPTURE_NOTICE_LAYER, display, cx, move |cx| {
@@ -472,7 +488,8 @@ fn open(model: &Entity<Model>, display: Option<DisplayId>, cx: &mut App) {
         })
         .detach();
         let removal = finished.removal;
-        let mut card = Card::new((removal == Removal::Failed).then(|| NOT_MOVED.into())).held();
+        let failed = (removal == Removal::Failed).then(|| NOT_MOVED.into());
+        let mut card = Card::new(failed.or(late)).held();
         let mut fate = Fate::There;
         if removal == Removal::Moving {
             fate = Fate::Leaving;

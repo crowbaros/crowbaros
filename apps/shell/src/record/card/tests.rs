@@ -7,18 +7,18 @@ use std::{
     time::Duration,
 };
 
-use crowbar_protocol::recorder::{Ending, Saved, Source, State, Target};
+use crowbar_protocol::recorder::{Ending, Request, Saved, Source, State, Target};
 use crowbar_ui::{TreeReport, assert_window_tree};
 use gpui::{Bounds, ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::{Value, json};
 
 use super::{Fate, GONE, RETRY, RecordingCard};
 use crate::{
-    compositor::{CompositorClient, Snapshot, test_support::scripted},
+    compositor::{Client as WindowClient, CompositorClient, Snapshot, test_support::scripted},
     events::Event,
     launcher_client::LauncherClient,
     model::Model,
-    recorder::{self, Place},
+    recorder::{self, Place, Started},
     result_card::IDLE,
     tests::test_model,
 };
@@ -608,6 +608,112 @@ fn the_card_opens_on_the_display_that_was_recorded_and_elsewhere_once_that_is_go
     }
 }
 
+/// How the shell comes to know of the recording of a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Known {
+    /// The person chose the window in the shell's picker, and moved it before the first frame.
+    Chosen,
+    /// It was begun outside the shell.
+    Told,
+    /// The connection to the recorder ends and comes back once the window has moved.
+    Again,
+    /// The shell started while it ran, once the window had moved here from the first display.
+    Running,
+    /// The recorder told of it before Fulcrum told of the window.
+    BeforeTheWindow,
+}
+
+#[gpui::test]
+fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &mut TestAppContext) {
+    use Known::*;
+    let window = |output: &str| {
+        let client = WindowClient {
+            address: "0x1".into(),
+            output: output.into(),
+            ..WindowClient::default()
+        };
+        Event::Snapshot(Snapshot {
+            connected: true,
+            clients: vec![client],
+            ..Snapshot::default()
+        })
+    };
+    let target = Target::Window { id: "0x1".into() };
+    let state = |paused| {
+        Event::Recorder(recorder::Event::State(State::Recording {
+            id: 1,
+            target: target.clone(),
+            elapsed_ms: 0,
+            paused,
+            desktop_sound: Source::On,
+            microphone: Source::Off,
+        }))
+    };
+    for known in [Chosen, Told, Again, Running, BeforeTheWindow] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        let [_, other] = second_display(&model, 8, cx);
+        if known == Chosen {
+            let (client, _sent) = recorder::Client::capture();
+            cx.update(|cx| {
+                model.update(cx, |m, _| {
+                    m.recording.client = client;
+                    m.recording.place = Some(Place {
+                        output: OTHER.into(),
+                        display: Some(other),
+                    });
+                });
+                let start = Request::Start {
+                    target: target.clone(),
+                    pointer: true,
+                    desktop_sound: true,
+                    microphone: false,
+                };
+                super::super::run(&model, recorder::Effect::Send(start), cx);
+            });
+        } else {
+            if known != BeforeTheWindow {
+                happens(&model, window(OTHER), cx);
+            }
+            happens(&model, state(false), cx);
+            happens(&model, window(OTHER), cx);
+        }
+        if known == Again {
+            happens(&model, Event::Recorder(recorder::Event::Lost), cx);
+        }
+        happens(&model, window("Virtual-1"), cx);
+        happens(&model, state(true), cx);
+        let mark = model.read_with(cx, |m, _| m.recording.place.clone().unwrap().output);
+        assert_eq!(mark, "Virtual-1", "{known:?}: the mark follows the window");
+        finish(&model, Ending::Stopped, cx);
+        assert_eq!(shown_on(&model, cx), other, "{known:?}");
+        assert!(model.read_with(cx, |m, _| m.recording.started.is_none()));
+        cx.simulate_display_removed(other);
+    }
+}
+
+#[gpui::test]
+fn a_start_that_was_refused_does_not_place_a_later_recording(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    let target = Target::Window { id: "0x1".into() };
+    model.update(cx, |m, _| {
+        let place = Place {
+            output: OTHER.into(),
+            display: None,
+        };
+        m.recording.asking = Some((target, place));
+    });
+    let start = Request::Start {
+        target: Target::Window { id: "0x1".into() },
+        pointer: true,
+        desktop_sound: true,
+        microphone: false,
+    };
+    happens(&model, Event::Recorder(recorder::Event::Answered(start, Err(None))), cx);
+    assert!(model.read_with(cx, |m, _| m.recording.asking.is_none()));
+}
+
 #[gpui::test]
 fn a_card_whose_window_fulcrum_closes_comes_back_and_one_the_shell_closed_does_not(cx: &mut TestAppContext) {
     let (client, _) = launcher(works);
@@ -651,9 +757,13 @@ fn the_newest_recording_has_the_card_however_long_each_display_takes_to_find(cx:
         cx.update(|cx| {
             for (path, looked_up) in [(PATH, true), (LATER, newest_is_looked_up)] {
                 model.update(cx, |m, _| {
-                    m.recording.place = Some(Place {
-                        output: if looked_up { OTHER } else { "Virtual-1" }.into(),
-                        display: (!looked_up).then_some(first),
+                    m.recording.started = Some(Started {
+                        id: 1,
+                        target: Target::Window { id: "0x1".into() },
+                        place: Place {
+                            output: if looked_up { OTHER } else { "Virtual-1" }.into(),
+                            display: (!looked_up).then_some(first),
+                        },
                     });
                 });
                 let told = recorder::Event::Saved(Saved {
@@ -816,32 +926,77 @@ fn a_file_on_its_way_to_the_trash_is_read_only_once_it_is_known_to_stay(cx: &mut
     }
 }
 
+/// What the shell hears before the answer to a discard that came too late.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Before {
+    /// The file, and its card is up.
+    Card,
+    /// The file, and the display for its card is looked up.
+    Waiting,
+    /// The file and the lock, which its card waits behind.
+    Locked,
+    /// Nothing yet.
+    Nothing,
+}
+
 #[gpui::test]
 fn a_discard_that_came_too_late_is_said_on_the_card_which_keeps_its_delete(cx: &mut TestAppContext) {
-    let too_late = "The recording was saved before it could be discarded.";
-    for card_first in [true, false] {
+    for before in [Before::Card, Before::Waiting, Before::Locked, Before::Nothing] {
         let (client, _) = launcher(works);
         let model = desk(client, cx);
+        let ends = || Event::Recorder(recorder::Event::Saved(saved(Ending::WindowClosed)));
         let answered = || Event::Recorder(recorder::Event::SavedFirst(saved(Ending::WindowClosed)));
-        if !card_first {
-            happens(&model, answered(), cx);
-            assert!(card(&model, cx).is_none());
-        }
-        finish(&model, Ending::WindowClosed, cx);
-        if card_first {
-            happens(&model, answered(), cx);
-        }
-        let mut win = card(&model, cx).unwrap();
-        let words = if card_first {
-            too_late
-        } else {
-            "Window closed · 01:23 · 12.3 MB"
+        let desktop = |locked| {
+            Event::Snapshot(Snapshot {
+                connected: true,
+                locked,
+                ..Snapshot::default()
+            })
         };
-        let tree = says(&mut win, words);
-        assert!(!tree.find(Role::Button, "Delete").unwrap().disabled);
+        let mut other = None;
+        match before {
+            Before::Card => {
+                happens(&model, ends(), cx);
+                assert!(card(&model, cx).is_some());
+                happens(&model, answered(), cx);
+            }
+            Before::Waiting => {
+                let [_, second] = second_display(&model, 2, cx);
+                other = Some(second);
+                record_on_the_other(&model, cx);
+                model.update(cx, |m, _| m.recording.place = None);
+                cx.update(|cx| {
+                    crate::handle_events(&model, vec![ends()], cx);
+                    assert!(model.read(cx).recording.waiting.is_some());
+                    crate::handle_events(&model, vec![answered()], cx);
+                    assert!(model.read(cx).screenshot_notice.is_none(), "no notice comes before it");
+                });
+                cx.run_until_parked();
+            }
+            Before::Locked => {
+                happens(&model, desktop(true), cx);
+                happens(&model, ends(), cx);
+                happens(&model, answered(), cx);
+                assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+                happens(&model, desktop(false), cx);
+            }
+            Before::Nothing => {
+                happens(&model, answered(), cx);
+                assert!(card(&model, cx).is_none());
+                assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+                happens(&model, ends(), cx);
+            }
+        }
+        let mut win = card(&model, cx).unwrap_or_else(|| panic!("{before:?}: no card"));
+        let tree = says(&mut win, "The recording was saved before it could be discarded.");
+        assert!(!tree.find(Role::Button, "Delete").unwrap().disabled, "{before:?}");
         cx.executor().advance_clock(IDLE);
         cx.run_until_parked();
-        assert!(card(&model, cx).is_none(), "it closes in its time");
+        assert!(card(&model, cx).is_none(), "{before:?}: it closes in its time");
+        assert!(model.read_with(cx, |m, _| m.recording.late.is_none()));
+        if let Some(other) = other {
+            cx.simulate_display_removed(other);
+        }
     }
 }
 

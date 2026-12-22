@@ -104,12 +104,12 @@ impl Controls {
     }
 
     /// End the recording now and move it to the Trash, unless something ended
-    /// it before. Returns whether nothing had.
-    pub(crate) fn discard(&self) -> bool {
-        self.end(Ending::Stopped, true)
+    /// it before.
+    pub(crate) fn discard(&self) {
+        self.end(Ending::Stopped, true);
     }
 
-    fn end(&self, ending: Ending, discard: bool) -> bool {
+    fn end(&self, ending: Ending, discard: bool) {
         self.end
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -118,8 +118,7 @@ impl Controls {
                 ending,
                 discard,
                 hurried: None,
-            })
-            .discard
+            });
     }
 
     /// Ask for something else. Gives the revision that asks for it.

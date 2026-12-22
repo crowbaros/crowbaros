@@ -141,10 +141,6 @@ fn refused(refusal: Refusal, message: impl Into<String>) -> Reply {
     }
 }
 
-fn saving() -> Reply {
-    refused(Refusal::Unavailable, "The recording is already being saved.")
-}
-
 fn not_recording() -> Reply {
     refused(Refusal::NotRecording, "Nothing is being recorded.")
 }
@@ -392,10 +388,7 @@ impl Service {
     }
 
     fn stop(&self, id: Option<u64>) -> Reply {
-        self.end(id, |controls| {
-            controls.ask(Ending::Stopped);
-            true
-        })
+        self.end(id, |controls| controls.ask(Ending::Stopped))
     }
 
     fn discard(&self, id: Option<u64>) -> Reply {
@@ -403,16 +396,14 @@ impl Service {
     }
 
     /// End the recording as `ask` does, and answer with what became of it.
-    fn end(&self, id: Option<u64>, ask: impl FnOnce(&Controls) -> bool) -> Reply {
+    fn end(&self, id: Option<u64>, ask: impl FnOnce(&Controls)) -> Reply {
         let (finished, answer) = sync_channel(1);
         {
             let mut inner = self.lock();
             if !inner.is(id) {
                 return not_recording();
             }
-            if !ask(&inner.controls) {
-                return saving();
-            }
+            ask(&inner.controls);
             inner.waiting.push(finished);
         }
         match answer.recv() {
@@ -963,6 +954,48 @@ mod tests {
         service.settle(Outcome::Discarded, &sync_channel(1).0);
         assert!(told.try_recv().is_err());
         assert!(events.try_iter().all(|event| matches!(event, Event::State { .. })));
+    }
+
+    #[test]
+    fn a_discard_after_something_else_ended_the_recording_is_answered_with_its_file() {
+        for ending in [Ending::Locked, Ending::WindowClosed, Ending::Stopped] {
+            for saving in [false, true] {
+                let case = format!("{ending:?}, saving {saving}");
+                let folder = tempfile::tempdir().unwrap();
+                let service = served(folder.path(), "/another-group", Disk::PERSONS);
+                let socket = folder.path().join("late");
+                let door = Door::Shell(crowbar_ipc::current_euid());
+                service.listen(UnixListener::bind(&socket).unwrap(), door).unwrap();
+                let (follower, _) = follow(&socket);
+                let target = Target::Window { id: "0x2a".into() };
+                let (first, _answer) = sync_channel(1);
+                service.advance(Progress::Started(Clock::default()), &target, &first);
+                service.lock().controls.ask(ending);
+                if saving {
+                    service.advance(Progress::Saving, &target, &first);
+                }
+                let mut stream = UnixStream::connect(&socket).unwrap();
+                write_json_line(&mut stream, &Request::Discard { id: None }).unwrap();
+                stream.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+                let early = (&stream).read(&mut [0; 1]);
+                assert!(early.is_err(), "{case}: answered before the file is saved");
+                let saved = Saved {
+                    path: "/v.mp4".into(),
+                    bytes: 7,
+                    ending,
+                };
+                service.settle(Outcome::Saved(saved.clone()), &first);
+                stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+                let line = read_buffered_bounded_bytes(&mut BufReader::new(&stream), MAX_LINE, false).unwrap();
+                let reply: Reply = serde_json::from_slice(&line).unwrap();
+                assert_eq!(reply, Reply::Saved(saved.clone()), "{case}");
+                let told = BufReader::new(&follower)
+                    .lines()
+                    .map(|line| serde_json::from_str::<Event>(&line.unwrap()).unwrap())
+                    .find(|event| !matches!(event, Event::State { .. }));
+                assert_eq!(told, Some(Event::Saved(saved)), "{case}");
+            }
+        }
     }
 
     #[test]

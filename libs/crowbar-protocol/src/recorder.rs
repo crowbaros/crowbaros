@@ -72,7 +72,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u64>,
     },
-    /// End the recording and move its file to the Trash.
+    /// End the recording and move its file to the Trash. When something else ended
+    /// it first, the reply is [`Reply::Saved`], once the file is saved.
     Discard {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u64>,

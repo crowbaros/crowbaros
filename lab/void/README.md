@@ -670,6 +670,7 @@ ends in `frame` comes from the video. The others show the display.
 | Open on the card, then the file in Chromium | `in-viewer`, `in-chromium` | Both play it |
 | Record, lock, kill the shell, unlock | `shell-gone` | A notification says where the file is, and no card does |
 | Record a second display 360 pixels wide | `narrow-card`, `wide-without` | The card fits the narrow display and is not on the pointer's |
+| Record a window, drag it to the second display, `crowbar record pause`, Super+Print | `moved-card`, `moved-narrow-without` | The card is on the display the recording was started from |
 
 The guest has no GPU encoder, so it records through the CPU.
 

@@ -735,6 +735,47 @@ def elsewhere(session, recordings):
         session.check(f'no card is on the pointer\'s display in {theme}',
                       differing(of['wide-before'], of['wide-without'], CARD) is None)
         time.sleep(5)
+    moved(session, recordings, 1280 + 360)
+
+
+def moved(session, recordings, across):
+    """The card of a window's recording opens where it was started, though the window went to the other display."""
+    def window():
+        listed = json.loads(session.run(f'chpst -u {recordings.person}:{recordings.person} env -i HOME={recordings.home} '
+                                        'PATH=/usr/local/bin:/usr/bin:/bin crowbar windows list --json'))
+        return next((w for w in listed['windows'] if w['app_id'] == 'com.crowbaros.Calc'), None)
+
+    session.as_app('crowbaros-calc', '/tmp/recording-calc.log')
+    found = session.wait('Calculator opens', window)
+    session.check('Calculator opens on the wide display', found['display'] == 'Virtual-1', json.dumps(found))
+    time.sleep(1)
+    before = recordings.files()
+    recordings.crowbar(f"start --window {found['id']} --no-pointer")
+    time.sleep(1.5)
+    x, y = found['geometry']['x'] + 60, found['geometry']['y'] + 39
+    session.qmp.pointer(x / across, y / 960)
+    session.button(True)
+    for along in (700, 1200, 1280 + 80):
+        session.qmp.pointer(along / across, y / 960)
+    session.button(False)
+    session.wait('the window is on the narrow display', lambda: window()['display'] == 'Virtual-2')
+    recordings.crowbar('pause')
+    session.qmp.pointer(640 / across, 480 / 960)
+    time.sleep(1)
+    session.capture('recording-moved-narrow-before', 1)
+    session.capture('recording-moved-wide-before')
+    carded(session, lambda: session.key('meta_l', 'sysrq'), 'a window that moved', hold=False)
+    session.capture('recording-moved-narrow-without', 1)
+    session.capture('recording-moved-card')
+    recordings.new_file(before, 'a window that moved is saved')
+    of = {name: guest.png_pixels(session.work / f'recording-moved-{name}.png')[2]
+          for name in ('narrow-before', 'narrow-without', 'wide-before', 'card')}
+    box = differing(of['wide-before'], of['card'], CARD)
+    session.check('the card is on the display the recording was started from',
+                  box is not None and box[2] > 340 and box[3] > 50, str(box))
+    session.check('no card is on the display the window went to',
+                  differing(of['narrow-before'], of['narrow-without'], (0, 480, 360, 160)) is None)
+    session.run('pkill -x crowbaros-calc')
 
 
 def opened(session, recordings):

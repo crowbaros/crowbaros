@@ -23,7 +23,7 @@ use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 use crate::{
     chrome::recording_width,
     model::{Model, close_active_popover},
-    recorder::{self, Asked, Effect, Input, Layer, Mark, Place},
+    recorder::{self, Asked, Effect, Input, Layer, Mark, Place, Started},
     screenshot,
 };
 #[cfg(feature = "gallery")]
@@ -57,8 +57,8 @@ pub(crate) fn displays_changed(model: &Entity<Model>, cx: &mut App) {
 pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App) {
     let input = match event {
         recorder::Event::State(state) => {
-            if let State::Starting { target, .. } | State::Recording { target, .. } = &state {
-                find(model, target, cx);
+            if let State::Starting { id, target } | State::Recording { id, target, .. } = &state {
+                find(model, *id, target, cx);
             }
             Input::Heard(state)
         }
@@ -91,7 +91,12 @@ pub(crate) fn tell(model: &Entity<Model>, input: Input, cx: &mut App) {
     let now = cx.background_executor().now();
     let marked = |model: &Entity<Model>, cx: &App| model.read(cx).recording.flow.mark().map(Mark::can_stop);
     let before = marked(model, cx);
-    let effects = model.update(cx, |m, _| m.recording.flow.step(input, now));
+    let effects = model.update(cx, |m, _| {
+        if matches!(input, Input::Refused(Asked::Start, _)) {
+            m.recording.asking = None;
+        }
+        m.recording.flow.step(input, now)
+    });
     for effect in effects {
         run(model, effect, cx);
     }
@@ -122,23 +127,27 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
         Effect::Send(request) => {
             let asked = asked(&request);
             log::info!("SHELL recording asked={asked:?}");
+            if let Request::Start { target, .. } = &request {
+                model.update(cx, |m, _| {
+                    m.recording.asking = m.recording.place.clone().map(|place| (target.clone(), place));
+                });
+            }
             if !model.read(cx).recording.client.send(request) {
                 tell(model, Input::Refused(asked, None), cx);
             }
         }
         Effect::Say(message) => screenshot::status(model, message, cx),
         Effect::SayOf(saved, message) => {
-            if !card::say(model, &saved, &message, cx) {
+            if !card::say(model, &saved, &message, cx) && !model.read(cx).recording.flow.is_locked() {
                 screenshot::status(model, message, cx);
             }
         }
     }
 }
 
-/// Keeps the display a recording is of, which one started outside the shell names alone.
-fn find(model: &Entity<Model>, target: &Target, cx: &mut App) {
-    let m = model.read(cx);
-    let output = match target {
+/// The display that shows what is recorded. A window's is not known before Fulcrum tells of it.
+fn shows(m: &Model, target: &Target) -> Option<String> {
+    match target {
         Target::Display { output } | Target::Region { output, .. } => Some(output.clone()),
         Target::Window { id } => m
             .snapshot
@@ -147,7 +156,53 @@ fn find(model: &Entity<Model>, target: &Target, cx: &mut App) {
             .find(|client| client.address == *id)
             .map(|client| client.output.clone())
             .filter(|output| !output.is_empty()),
-    };
+    }
+}
+
+/// Keeps where recording `id` was started: where the person chose it, or for one begun outside the
+/// shell, or before it, the display that shows it when the shell first knows of one.
+fn keep_start(model: &Entity<Model>, id: u64, target: &Target, output: Option<&str>, cx: &mut App) {
+    model.update(cx, |m, _| {
+        let recording = &mut m.recording;
+        let kept = recording.started.as_ref();
+        if kept.is_some_and(|started| started.id == id && !started.place.output.is_empty()) {
+            return;
+        }
+        let chosen = recording.asking.take().filter(|(asked, _)| asked == target);
+        let place = chosen.map_or_else(
+            || Place {
+                output: output.unwrap_or_default().to_owned(),
+                display: None,
+            },
+            |(_, place)| place,
+        );
+        recording.started = Some(Started {
+            id,
+            target: target.clone(),
+            place,
+        });
+    });
+}
+
+/// Looks for a recording's display again when Fulcrum had not told of its window yet.
+fn find_late(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    let unplaced = m
+        .recording
+        .started
+        .as_ref()
+        .filter(|started| started.place.output.is_empty() && m.recording.flow.mark().is_some())
+        .filter(|started| shows(m, &started.target).is_some());
+    if let Some(Started { id, target, .. }) = unplaced.cloned() {
+        find(model, id, &target, cx);
+    }
+}
+
+/// Keeps the display a recording is on, which one started outside the shell names alone.
+fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
+    let output = shows(model.read(cx), target);
+    keep_start(model, id, target, output.as_deref(), cx);
+    let m = model.read(cx);
     if let Some(place) = &m.recording.place
         && output.as_ref().is_none_or(|output| *output == place.output)
     {
@@ -223,6 +278,7 @@ fn bar_display(cx: &mut App) -> Option<DisplayId> {
 
 /// Shows the mark as the recording and the windows on its display now want it.
 pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
+    find_late(model, cx);
     menu::sync(model, cx);
     card::show_waiting(model, cx);
     let recording = &model.read(cx).recording;
