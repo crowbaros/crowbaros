@@ -165,8 +165,8 @@ the pin before replacing the picture. Cycling and rotation respect the pin.
 
 Support per-display choices, fit, fill, stretch, center and tile, brightness,
 dimming and blur. Remember display assignments locally. Losing a display
-must leave the others usable. Rotation, time-of-day artwork and deriving
-an accent from each image are opt-in. A locked accent always wins.
+must leave the others usable. Rotation and deriving an accent from each
+image are opt-in. A locked accent always wins.
 
 **Automatic** can switch variants by clock time or sunrise and sunset.
 Use a location the person chooses for solar times. Offer fixed times when
