@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::drawer::focus::{reveal_labeled_input, reveal_on_focus};
+use crate::drawer::focus::reveal_labeled_input;
 use crowbar_protocol::launcher::web_url_host;
 
 pub(super) fn receipt(req: &agent::Request, view: &agent::RequestView, p: Palette) -> Stateful<Div> {
@@ -172,7 +172,7 @@ impl AgentSurface {
                         .text_ellipsis_start()
                         .child(host.to_owned()),
                 );
-            let open = reveal_on_focus(open, &[&scroll], window, cx);
+            let open = self.scrolling_decision_button(open, DecisionButton::OpenLink, &scroll, window, cx);
             let row = div()
                 .id("secret-link-row")
                 .flex()
@@ -213,7 +213,7 @@ impl AgentSurface {
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip.clone(), p)).into())
                     .child(self.control(id, false))
                     .child(icon(if masked { "eye" } else { "eye-off" }, p.text, 17.));
-                let toggle = reveal_on_focus(toggle, &[&scroll], window, cx);
+                let toggle = self.scrolling_decision_button(toggle, DecisionButton::Reveal(index), &scroll, window, cx);
                 let shown = ask.clone();
                 row = row.child(activate_once(
                     toggle,
@@ -267,8 +267,13 @@ impl AgentSurface {
                 .child(self.control(id, false))
                 .child(label);
             actions = actions.child(choice.when(enabled, |button| {
+                let key = if submit {
+                    DecisionButton::Submit
+                } else {
+                    DecisionButton::Decline
+                };
                 activate_once(
-                    button,
+                    self.decision_button(button, key, cx),
                     move |this, w, cx| {
                         this.answer_private(&shown, submit, w, cx);
                     },

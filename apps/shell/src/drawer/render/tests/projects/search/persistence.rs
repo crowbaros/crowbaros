@@ -1088,29 +1088,251 @@ fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAp
     }
 }
 
+fn set_waiting_on_parent(view: &Entity<AgentSurface>, win: &mut VisualTestContext, request: Value) -> Value {
+    let mut rows = threads();
+    let share = request["kind"] == "clipboard";
+    let mut parent = request_source("parent")["source"].take();
+    parent["cwd"] = json!("/studio/Books");
+    parent["turns"][0]["thoughts"] = json!([{"thought":"plan","text":"Checking the connection","at":0}]);
+    rows["threads"][0]["working"] = json!(true);
+    rows["threads"][0]["waiting"] = json!(true);
+    rows["threads"][0]["pending"] = json!([
+        {"link":{"thread":"parent","turn":1,"request":"same","share":share},"title":request["title"]}
+    ]);
+    let turn = &mut parent["turns"][0];
+    if share {
+        turn["requests"] = json!([]);
+        turn["share_requests"] = json!([request]);
+    } else {
+        turn["requests"] = json!([request]);
+    }
+    deliver(view, win, rows);
+    parent["reply"] = json!("resumed");
+    deliver(view, win, parent.clone());
+    parent.as_object_mut().unwrap().remove("reply");
+    parent
+}
+
+fn request_choices(commands: &Receiver<AgentCommand>) -> Vec<AgentCommand> {
+    commands
+        .try_iter()
+        .filter(|cmd| {
+            matches!(
+                cmd,
+                AgentCommand::Answer { .. }
+                    | AgentCommand::AnswerQuestion { .. }
+                    | AgentCommand::AnswerShare { .. }
+                    | AgentCommand::AnswerSecret { .. }
+                    | AgentCommand::Send { .. }
+            )
+        })
+        .collect()
+}
+
+fn permission_on_parent() -> Value {
+    json!({"request":"same","kind":"command","title":"Run the check?","state":"waiting",
+           "answers":[{"answer":"once","name":"Allow once"},{"answer":"no","name":"Reject"}]})
+}
+
+fn question_on_parent() -> Value {
+    json!({"request":"same","kind":"question","title":"Which part?","state":"waiting",
+           "answers":[{"answer":"no","name":"Skip"}],"questions":[{"id":"part","prompt":"Which part?"}]})
+}
+
+#[gpui::test]
+fn search_returns_to_the_same_decision_before_enter_acts(cx: &mut TestAppContext) {
+    for (control, expected) in [("Reject", "no"), ("Allow once", "once"), ("Decline to answer", "no")] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let question = control == "Decline to answer";
+        let request = if question {
+            win.simulate_keystrokes("ctrl-a backspace");
+            win.run_until_parked();
+            question_on_parent()
+        } else {
+            permission_on_parent()
+        };
+        let parent = set_waiting_on_parent(&view, win, request);
+        if question {
+            win.simulate_input("Tomorrow");
+            win.run_until_parked();
+        }
+        crate::drawer::render::tests::focus_button(win, control);
+        assert_eq!(focused(win), control);
+        assert!(request_choices(&commands).is_empty());
+        visit_old_reply(&view, win, &commands);
+        return_to_waiting_parent(&view, win, &commands, parent);
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(focused(win), control);
+        assert!(request_choices(&commands).is_empty());
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.input.read(cx).text(), if question { "Tomorrow" } else { DRAFT });
+        });
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::Answer {thread, request, answer}]
+            if thread == "parent" && request == "same" && answer == expected),
+            "{control}: {sent:?}"
+        );
+        if !question {
+            view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+        }
+    }
+}
+
+#[gpui::test]
+fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut TestAppContext) {
+    for gone in [false, true] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let mut parent = set_waiting_on_parent(&view, win, permission_on_parent());
+        crate::drawer::render::tests::focus_button(win, "Allow once");
+        assert!(request_choices(&commands).is_empty());
+        visit_old_reply(&view, win, &commands);
+        if gone {
+            deliver(&view, win, threads());
+            parent["working"] = json!(false);
+            parent["turns"] = json!(turns(1, 1));
+        } else {
+            parent["turns"][0]["requests"][0]["detail"] = json!("Run a different check");
+        }
+        return_to_waiting_parent(&view, win, &commands, parent);
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            if gone {
+                assert!(v.input.focus_handle(cx).is_focused(w));
+            } else {
+                assert!(v.decision_focus().unwrap().heading.is_focused(w));
+            }
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+        });
+        if !gone {
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                assert!(v.model.read(cx).agent.pending_ask().unwrap().collapsed);
+            });
+        }
+        assert!(request_choices(&commands).is_empty());
+    }
+}
+
+#[gpui::test]
+fn search_keeps_a_folded_question_and_its_partial_answer(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 427.);
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.run_until_parked();
+    let parent = set_waiting_on_parent(&view, win, question_on_parent());
+    win.simulate_input("Tomorrow");
+    win.run_until_parked();
+    crate::drawer::render::tests::focus_button(win, "Collapse Question");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Expand Question");
+    assert!(request_choices(&commands).is_empty());
+    visit_old_reply(&view, win, &commands);
+    return_to_waiting_parent(&view, win, &commands, parent);
+    assert_eq!(focused(win), "Expand Question");
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Collapse Question");
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), "Tomorrow"));
+    assert!(request_choices(&commands).is_empty());
+}
+
+#[gpui::test]
+fn search_preserves_sharing_choices_and_question_controls_without_activating_them(cx: &mut TestAppContext) {
+    for control in [
+        "Share once",
+        "Not now",
+        "Allow in thread",
+        "Next",
+        "Previous",
+        "Submit",
+        "Second",
+        "Custom answer",
+    ] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let share = matches!(control, "Share once" | "Not now" | "Allow in thread");
+        let request = if share {
+            json!({"request":"same","kind":"clipboard","title":"Share clipboard?","state":"waiting"})
+        } else {
+            win.simulate_keystrokes("ctrl-a backspace");
+            win.run_until_parked();
+            let mut question = question_on_parent();
+            question["questions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"order","prompt":"Order?",
+                "options":[{"id":"first","label":"First"},{"id":"second","label":"Second"}]}));
+            question
+        };
+        let parent = set_waiting_on_parent(&view, win, request);
+        if !share {
+            win.simulate_input("Tomorrow");
+            win.run_until_parked();
+            if control != "Next" {
+                win.simulate_keystrokes("enter");
+                win.run_until_parked();
+                win.simulate_input("Another order");
+                win.run_until_parked();
+            }
+        }
+        let notice = "Answers accept text only.";
+        if control == "Submit" {
+            win.update(|w, cx| {
+                view.update(cx, |v, cx| {
+                    v.dispatch_intent(AgentIntent::TextInputFailed(notice.into()), w, cx)
+                });
+            });
+            win.run_until_parked();
+            assert!(has(win, Role::Status, notice));
+        }
+        for _ in 0..32 {
+            win.simulate_keystrokes("shift-tab");
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            if focused(win) == control {
+                break;
+            }
+        }
+        assert_eq!(focused(win), control);
+        assert!(request_choices(&commands).is_empty());
+        visit_old_reply(&view, win, &commands);
+        return_to_waiting_parent(&view, win, &commands, parent);
+        assert_eq!(focused(win), control);
+        if control == "Submit" {
+            assert!(has(win, Role::Status, notice));
+        }
+        assert!(request_choices(&commands).is_empty());
+    }
+}
+
 #[gpui::test]
 fn back_restores_the_current_request_control_without_restoring_private_input(cx: &mut TestAppContext) {
-    for (control, withdrawn) in [("Review request", false), ("Code", false), ("Code", true)] {
+    for (control, withdrawn) in [
+        ("Review request", false),
+        ("Decline", false),
+        ("Show Code", false),
+        ("Code", false),
+        ("Code", true),
+    ] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 420.);
-        let mut rows = threads();
-        let mut parent = request_source("parent")["source"].take();
-        parent["cwd"] = json!("/studio/Books");
-        parent["turns"][0]["thoughts"] = json!([{"thought":"plan","text":"Checking the connection","at":0}]);
-        parent["turns"][0]["requests"] = json!([{
-            "request":"same","kind":"request_secret","title":"Example sign-in","state":"waiting",
-            "secret":{"reason":"Connect to the service","expires_at":4102444800_i64,"ttl_seconds":86400,
-                "fields":[{"name":"login","label":"Login","secret":false},{"name":"code","label":"Code"}]}
-        }]);
-        rows["threads"][0]["working"] = json!(true);
-        rows["threads"][0]["waiting"] = json!(true);
-        rows["threads"][0]["pending"] = json!([
-            {"link":{"thread":"parent","turn":1,"request":"same"},"title":"Example sign-in"}
-        ]);
-        deliver(&view, win, rows);
-        parent["reply"] = json!("resumed");
-        deliver(&view, win, parent.clone());
-        parent.as_object_mut().unwrap().remove("reply");
+        let mut parent = set_waiting_on_parent(
+            &view,
+            win,
+            json!({
+                "request":"same","kind":"request_secret","title":"Example sign-in","state":"waiting",
+                "secret":{"reason":"Connect to the service","expires_at":4102444800_i64,"ttl_seconds":86400,
+                    "fields":[{"name":"login","label":"Login","secret":false},{"name":"code","label":"Code"}]}
+            }),
+        );
         if control == "Code" {
             click_drawer_control(&view, win, "secret-field:same:1");
             win.simulate_input("unfinished-fixture");

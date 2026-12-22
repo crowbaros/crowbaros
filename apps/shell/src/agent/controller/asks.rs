@@ -172,6 +172,8 @@ impl Asks {
                 prev.link,
                 SavedQuestionProgress {
                     question_index: prev.question_index,
+                    collapsed: prev.collapsed,
+                    input_notice: prev.input_notice,
                     drafts: prev.drafts,
                     resume_answer: true,
                 },
@@ -273,6 +275,7 @@ impl Asks {
             && let Some(saved) = self.saved_question_progress.get_mut(link)
         {
             saved.resume_answer = true;
+            saved.collapsed = false;
         }
         self.chosen = request;
     }
@@ -499,9 +502,11 @@ impl QueuedAsk<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct SavedQuestionProgress {
     pub(super) question_index: usize,
+    pub(super) collapsed: bool,
+    pub(super) input_notice: Option<String>,
     pub(super) drafts: HashMap<String, PendingQuestionDraft>,
     resume_answer: bool,
 }

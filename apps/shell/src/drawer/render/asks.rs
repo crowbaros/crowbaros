@@ -636,6 +636,25 @@ impl AgentSurface {
         box_div
     }
 
+    pub(super) fn decision_button(&self, button: Stateful<Div>, key: DecisionButton, cx: &App) -> Stateful<Div> {
+        button.when_some(self.decision_focus(), |b, focus| b.track_focus(&focus.button(key, cx)))
+    }
+
+    fn scrolling_decision_button(
+        &self,
+        button: Stateful<Div>,
+        key: DecisionButton,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let target = self.decision_focus().map(|focus| focus.button(key, cx));
+        let (button, focus) = super::super::focus::track_picker_focus_with(button, target.as_ref(), window, cx);
+        button.when(focus.reveal, |b| {
+            b.child(super::super::focus::reveal_picker_row(&[scroll]))
+        })
+    }
+
     fn docked_ask_header(&self, header: DockedAskHeader, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let DockedAskHeader {
             toggle_id,
@@ -777,7 +796,9 @@ impl AgentSurface {
                     .when(!interactive, |d| d.opacity(0.45))
                     .child(if short_label { "Decline" } else { "Decline to answer" })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Send no answer to this request", p)).into())
-                    .when(interactive, |button| activate_once(button, decline, cx)),
+                    .when(interactive, |button| {
+                        activate_once(self.decision_button(button, DecisionButton::Decline, cx), decline, cx)
+                    }),
             );
         }
 
@@ -858,7 +879,9 @@ impl AgentSurface {
             .aria_label(label.clone())
             .aria_disabled(!answerable)
             .relative()
-            .when(answerable, |d| d.tab_index(0))
+            .when(answerable, |d| {
+                self.decision_button(d.tab_index(0), DecisionButton::Choice(index), cx)
+            })
             .when(!compact, |d| d.w_full().min_h(p.grow(36.)).px(px(10.)).gap(px(8.)))
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
             .py(px(if compact { 4. } else { 6. }))
@@ -995,7 +1018,8 @@ impl AgentSurface {
         if !self.reachable || !matches!(ask.kind, agent::PendingAskKind::Share { sending: None, .. }) {
             return button.aria_disabled(true).opacity(0.45);
         }
-        let button = button
+        let button = self
+            .decision_button(button, DecisionButton::ShowWindow, cx)
             .tab_index(0)
             .focus(style::button_focus(p))
             .cursor_pointer()
@@ -1448,7 +1472,7 @@ impl AgentSurface {
     }
 
     pub(super) fn answer_field(
-        input: Entity<composer::Composer>,
+        &self,
         q: &agent::PendingQuestionSnapshot,
         focused: bool,
         window: &Window,
@@ -1502,7 +1526,13 @@ impl AgentSurface {
                     |b| b.child(if tight { "Other answer" } else { label }),
                 )
                 .cursor_text()
-                .map(|button| activate_button(button, focus_answer, cx))
+                .map(|button| {
+                    activate_button(
+                        self.decision_button(button, DecisionButton::CustomAnswer, cx),
+                        focus_answer,
+                        cx,
+                    )
+                })
         });
         div()
             .w_full()
@@ -1556,7 +1586,7 @@ impl AgentSurface {
                             .min_h(px(0.))
                             .h(composer::box_height(1, p) + px(2.))
                     })
-                    .child(input)
+                    .child(self.input.clone())
                     .when(tiny, |input| {
                         div()
                             .w_full()
@@ -1804,7 +1834,7 @@ impl AgentSurface {
                     .when(interactive, |b| activate_once(b.tab_index(0), select, cx));
 
                 let row_btn = row_btn.when(interactive, |d| {
-                    super::super::focus::reveal_on_focus(d.relative(), &[&scroll], window, cx)
+                    self.scrolling_decision_button(d.relative(), DecisionButton::Choice(opt_idx), &scroll, window, cx)
                 });
                 let mut opt_block = div().w_full().flex().flex_col().child(row_btn);
                 if let Some(preview) = opt.preview.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

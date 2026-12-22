@@ -69,7 +69,7 @@ mod turn;
 mod viewer;
 
 use super::{
-    focus::{DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
+    focus::{DecisionButton, DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
     reading::{NEWEST_HEIGHT, ReadingColumn},
 };
 use chrome::{HeaderContext, View, project_items, wait_came_line};

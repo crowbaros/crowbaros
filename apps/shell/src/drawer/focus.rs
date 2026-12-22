@@ -2,7 +2,12 @@
 use super::AgentSurface;
 use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+};
 
 pub(super) fn activate_button(
     button: Stateful<Div>,
@@ -55,12 +60,25 @@ pub(super) fn activate_once(
         }))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum DecisionButton {
+    Choice(usize),
+    Decline,
+    ShowWindow,
+    CustomAnswer,
+    Previous,
+    Submit,
+    OpenLink,
+    Reveal(usize),
+}
+
 pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
     pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
+    buttons: RefCell<HashMap<DecisionButton, FocusHandle>>,
     displayed: Option<Rc<Cell<bool>>>,
 }
 
@@ -72,8 +90,24 @@ impl DecisionFocus {
             secret: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
+            buttons: RefCell::default(),
             displayed: None,
         }
+    }
+
+    pub(super) fn button(&self, key: DecisionButton, cx: &App) -> FocusHandle {
+        self.buttons
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    pub(super) fn focused_button(&self, window: &Window) -> Option<DecisionButton> {
+        self.buttons
+            .borrow()
+            .iter()
+            .find_map(|(&key, handle)| handle.is_focused(window).then_some(key))
     }
 
     pub(super) fn same_panel(&self, ask: &PendingAskSnapshot) -> bool {

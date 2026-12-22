@@ -2303,7 +2303,12 @@ impl AgentSurface {
             })
             .when(!ready, |b| b.opacity(0.45))
             .when(ready, |b| {
-                b.tab_index(0)
+                let key = if advance {
+                    DecisionButton::Submit
+                } else {
+                    DecisionButton::Previous
+                };
+                self.decision_button(b.tab_index(0), key, cx)
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(if advance { p.on_accent } else { p.focus })))
                     .hover(move |s| {
@@ -2960,15 +2965,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    Self::answer_field(
-                                        self.input.clone(),
-                                        q,
-                                        focused && self.reachable,
-                                        window,
-                                        beside_input,
-                                        p,
-                                        cx,
-                                    )
+                                    self.answer_field(q, focused && self.reachable, window, beside_input, p, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()

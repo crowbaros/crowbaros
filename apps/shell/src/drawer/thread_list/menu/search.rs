@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
+use crate::drawer::focus::DecisionButton;
 use crowbar_protocol::lever::{
     HistoryCursor, HistoryLink, HistoryPage, HistoryPassage, HistoryPosition, HistoryQuery, ProjectSummary,
 };
@@ -97,6 +98,7 @@ enum SearchFocus {
     Heading(Arc<agent::PendingAskSnapshot>),
     Review(Arc<agent::PendingAskSnapshot>),
     Private(Arc<agent::PendingAskSnapshot>, usize),
+    Button(Arc<agent::PendingAskSnapshot>, DecisionButton),
 }
 
 impl SearchFocus {
@@ -108,6 +110,9 @@ impl SearchFocus {
             if focus.review.is_focused(w) {
                 return Self::Review(focus.shown.clone());
             }
+            if let Some(key) = focus.focused_button(w) {
+                return Self::Button(focus.shown.clone(), key);
+            }
             if let Some(index) = focus.secret.as_ref().and_then(|form| form.focused(w, cx)) {
                 return Self::Private(focus.shown.clone(), index);
             }
@@ -115,21 +120,26 @@ impl SearchFocus {
         Self::Control(w.focused(cx).unwrap_or_else(|| view.focus.clone()))
     }
 
-    fn resolve(&self, view: &AgentSurface, cx: &App) -> Option<FocusHandle> {
+    fn resolve(&self, view: &AgentSurface, w: &Window, cx: &App) -> Option<FocusHandle> {
         let state = view.model.read(cx).agent.state();
-        let current = |saved: &agent::PendingAskSnapshot| {
-            view.decision_focus().filter(|focus| {
-                state.configured()
-                    && state.connected()
-                    && focus.shown.same_request(saved)
-                    && state.request_waits(&saved.link)
-            })
-        };
+        let waiting = view
+            .decision_focus()
+            .filter(|focus| state.configured() && state.connected() && state.request_waits(&focus.shown.link));
+        let current = |saved: &agent::PendingAskSnapshot| waiting.filter(|focus| focus.shown.same_request(saved));
         match self {
             Self::Control(handle) => Some(handle.clone()),
             Self::Heading(ask) => Some(current(ask)?.heading.clone()),
             Self::Review(ask) => Some(current(ask)?.review.clone()),
             Self::Private(ask, index) => Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx)),
+            Self::Button(ask, key) => {
+                let focus = waiting.filter(|focus| focus.shown.link.thread == ask.link.thread)?;
+                Some(
+                    current(ask)
+                        .map(|same| same.button(*key, cx))
+                        .filter(|button| button.is_rendered(w))
+                        .unwrap_or_else(|| focus.heading.clone()),
+                )
+            }
         }
     }
 }
@@ -421,7 +431,7 @@ impl AgentSurface {
                 self.restore_row(row, w, cx);
             } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
                 self.navigation_mut().focus_first = true;
-            } else if let Some(handle) = search.previous.resolve(self, cx).filter(|h| h.is_rendered(w)) {
+            } else if let Some(handle) = search.previous.resolve(self, w, cx).filter(|h| h.is_rendered(w)) {
                 w.focus(&handle, cx);
             } else if matches!(search.previous, SearchFocus::Private(..)) {
                 self.interrupt_private_input(w, cx);
