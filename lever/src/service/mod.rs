@@ -393,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_recovery_finishes_an_assigned_stale_subagent() {
+    fn losing_a_stale_subagent_interrupts_the_assignment_and_preserves_the_completed_turn() {
         let dir = std::env::temp_dir().join(format!("crowbar-lever-assigned-subagent-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -443,15 +443,17 @@ mod tests {
                 .unwrap(),
             "interrupted"
         );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM tasks WHERE id='task' AND ended_at IS NOT NULL",
+        let outcome: (String, String, String, Option<i64>) = db
+            .query_row(
+                "SELECT t.state, c.state, g.delivery, g.return_turn FROM tasks t
+                 JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                 JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.id='task' AND t.ended_at IS NOT NULL",
                 [],
-                |row| row.get::<_, String>(0)
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .unwrap(),
-            "done"
-        );
+            .unwrap();
+        assert_eq!(outcome, ("interrupted".into(), "done".into(), "manual".into(), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 

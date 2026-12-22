@@ -466,11 +466,17 @@ fn a_recovered_prompt_waits_for_the_cold_parent_to_bind_its_session() {
         if session == "main" {
             wait_for_project_prompt(&mut svc, &handle, &mut log, &child, 2);
         } else {
-            let idle = svc.wait_poll_fds().len();
-            svc.on_wake(&mut log);
-            finish_checks(&mut svc, &mut log, idle);
-            let current = send_reply(&mut svc, &mut log, &history);
-            assert_eq!(current["tasks"][0]["state"], "failed", "{current}");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                svc.on_wake(&mut log);
+                let current = send_reply(&mut svc, &mut log, &history);
+                if current["tasks"][0]["state"] != "working" {
+                    assert_eq!(current["tasks"][0]["state"], "failed", "{current}");
+                    break;
+                }
+                assert!(Instant::now() < deadline, "the assignment stayed active: {current}");
+                std::thread::yield_now();
+            }
         }
         svc.on_wake(&mut log);
         assert_eq!(
