@@ -1,9 +1,6 @@
 CROWBAROS — BRAND KIT 1.0
 Created 13 November 2026
 
-START HERE
-  CrowbarOS-brand-overview.png — one-page visual overview
-
 All fonts, images and tokens are local. Nothing in this kit installs or
 changes a desktop configuration. For what CrowbarOS is, use ../../VISION.md;
 for how the identity is applied in native interfaces, use ../../../DESIGN.md.
@@ -52,7 +49,7 @@ REBUILD
   build_identity.py uses Python 3 + fontTools (temporary import path can be
   adapted). Run it first.
   render_assets.cjs uses Sharp to export the logo and wallpaper PNGs.
-  render_layouts.cjs renders the overview and social layouts with Playwright
+  render_layouts.cjs renders the social layouts with Playwright
   and local Chromium.
   Runtime paths reflect the authoring workstation; adjust them for another
   machine. Shipped assets need no build dependencies.

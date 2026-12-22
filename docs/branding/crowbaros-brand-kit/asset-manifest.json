@@ -4,17 +4,9 @@
   "date": "2026-11-14",
   "files": [
     {
-      "path": "CrowbarOS-brand-overview.png",
-      "bytes": 808647,
-      "sha256": "d141c07685aec4a499c6760f0301824c950f4407c8bb4cefae39b1d4ca1767a2",
-      "width": 1800,
-      "height": 1200,
-      "mode": "RGB"
-    },
-    {
       "path": "README.txt",
-      "bytes": 4573,
-      "sha256": "50402a4fab1f883f8209e513436dfa3782215cb728ac1b745615a65599e4f924"
+      "bytes": 3179,
+      "sha256": "9f8f86c05d2507819dc8cfd3a80b8726271dcf85b91fdd3d562c5760c1d42019"
     },
     {
       "path": "fonts/IBMPlexMono-OFL.txt",
@@ -405,8 +397,8 @@
     },
     {
       "path": "source/brand-layouts.html",
-      "bytes": 3822,
-      "sha256": "bc07705c25afbfe61aa24f7c1e001c7f6c11d673ec75a2d5ce2185de6cbae4fb"
+      "bytes": 3732,
+      "sha256": "03bef2f92a269b86acd23cc27d9f3b6cf3d8016d14cb5af4de70866392924c5b"
     },
     {
       "path": "source/build_identity.py",
@@ -420,13 +412,13 @@
     },
     {
       "path": "source/image-prompts.json",
-      "bytes": 5104,
-      "sha256": "75ba1952bfc275a21e1b267528aa2dc0b083e36cc9feb5a33b9d81f5a6c0e4be"
+      "bytes": 5060,
+      "sha256": "63fd48e1b4ed2a3db9216143008c7a6fe1b6e0e03a39833405bd691d4c9eb4e2"
     },
     {
       "path": "source/provenance.json",
-      "bytes": 6551,
-      "sha256": "2bba611ef4f3b1c1a75ee2acd01acc6a01b76768b307f94b84da782151ad79b6"
+      "bytes": 6459,
+      "sha256": "7f80d6515720a003364c8e52c45fe91ad0ab67f73ad29af1303ea606f5ccdd6b"
     },
     {
       "path": "source/references/cyan-crow-name-studies.png",
@@ -446,13 +438,13 @@
     },
     {
       "path": "source/render_assets.cjs",
-      "bytes": 3790,
-      "sha256": "358835ed55112dce0c319fd2fbcfbb1e328b8d58f196910dd9322d8136d1fcf7"
+      "bytes": 1339,
+      "sha256": "4debeeb39e8f336383ce8a6a201a43d122b7aec01fe8ecbb4ac97c11d0e001b3"
     },
     {
       "path": "source/render_layouts.cjs",
-      "bytes": 1152,
-      "sha256": "5804ab54724a9cefd23fbeab2bff6a346894b8f5355d804f0d953cdafa1d4f04"
+      "bytes": 1035,
+      "sha256": "a4e62604ece1b5d5bbd7843cc7dd08019317375134c875fb167a8a2a1e84641f"
     },
     {
       "path": "tokens/contrast-ratios.json",
