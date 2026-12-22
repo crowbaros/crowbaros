@@ -11,7 +11,7 @@ use crate::{
     theme::Palette,
     ui::{
         CRAMPED_DISPLAY_BELOW, RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, bar_strip, display_palette, layer,
-        layer_display_size, with_margin,
+        layer_display_size, once_shown, with_margin,
     },
 };
 
@@ -35,6 +35,8 @@ pub(crate) struct MarkView {
     model: Entity<Model>,
     form: Form,
     input: Vec<Bounds<Pixels>>,
+    /// How wide its display was when it was last drawn, and at which scale.
+    display: Option<(Pixels, u32)>,
 }
 
 pub(super) fn clock(seconds: u64) -> String {
@@ -211,11 +213,18 @@ fn open(
         if form == Form::Desktop {
             w.set_input_region(Some(&[]));
         }
-        w.observe_window_display(|w, _| w.refresh()).detach();
+        let changed = owner.clone();
+        w.observe_window_display(move |w, cx| {
+            w.refresh();
+            let model = changed.clone();
+            cx.defer(move |cx| camera::measure_again(&model, cx));
+        })
+        .detach();
         cx.new(|_| MarkView {
             model: owner,
             form,
             input: Vec::new(),
+            display: None,
         })
     })
 }
@@ -313,10 +322,6 @@ impl MarkView {
             Mark::Saving => ("Saving…".into(), named("Saving the recording")),
         };
         let listens = m.recording.flow.listens();
-        if watches && m.recording.camera.unsigned.is_some() {
-            let model = self.model.clone();
-            cx.defer(move |cx| camera::signed(&model, cx));
-        }
         let sign = if paused || watches || listens {
             let signs = [
                 (paused, "Pause sign", Icon::Pause),
@@ -454,6 +459,19 @@ impl Render for MarkView {
         if across < px(1.) {
             return div();
         }
+        if m.recording.flow.watches()
+            && let Some(opening) = m.recording.camera.unsigned
+        {
+            let model = self.model.clone();
+            once_shown(w, move |cx| camera::signed(&model, opening, cx));
+        }
+        let display = Some((across, w.scale_factor().to_bits()));
+        let before = std::mem::replace(&mut self.display, display);
+        if before.is_some() && before != display {
+            let model = self.model.clone();
+            cx.defer(move |cx| camera::measure_again(&model, cx));
+        }
+        let m = self.model.read(cx);
         let p = display_palette(m.palette(), across.into());
         let width = whole_width(m, mark, p);
         let card = card_size(px(width), p);

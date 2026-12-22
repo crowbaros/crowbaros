@@ -307,3 +307,12 @@ move one. `Window::set_layer_margin` sets them on an open layer and commits,
 and the shell moves the camera's bubble with it. `Window::layer_margin` gives
 those set last. `TestWindow` keeps them, so the shell's tests can assert where
 a layer is.
+
+### presentations
+
+GPUI builds a scene that it may not present: the first of a new window, or any
+while the GPU is recovering. `Window::presentations` counts those the renderer
+gave to the compositor. The shell says that the sign of the camera is up, and
+that a picture of it was seen, only once the scene that holds it was counted.
+`VisualTestContext::simulate_presentation` runs one turn of a test window's
+frame loop, which nothing else does in a test.

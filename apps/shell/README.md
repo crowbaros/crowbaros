@@ -2651,7 +2651,10 @@ the camera off. A camera that is unplugged takes the bubble along, and **Camera
 lost. Try again** in the menu looks for the same one again. If that one is gone,
 the next press takes a camera that is there. If the bubble cannot be shown, the
 shell turns the camera off and says so. The mark stays over a bubble that is
-dragged onto it. The shell holds the camera through a connection to the
+dragged onto it. On a window that lies across two displays the bubble is on the
+one with its middle: when you let go of it, it moves off the edge between them.
+While you drag it, move it by keyboard or move the window, the part past the
+edge is not shown. The shell holds the camera through a connection to the
 recorder, so the recorder closes it if the shell goes.
 
 **Stop** takes a click in at least 24

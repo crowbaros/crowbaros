@@ -13,7 +13,7 @@ use std::{
 use crowbar_ipc::line::{LineError, read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{MAX_FRAME_SIDE, MAX_LINE, Refusal, Reply, Seen, Shown, Told};
 
-/// How long a frame may wait to be shown before no more is read. The recorder closes a camera
+/// How long the shell may show no frame before no more is read. The recorder closes a camera
 /// whose frames nobody reads.
 const UNSHOWN: Duration = Duration::from_secs(1);
 
@@ -41,7 +41,7 @@ pub(crate) struct Frame {
 #[derive(Default)]
 struct Link {
     shared: Mutex<Shared>,
-    /// Told when a frame is taken, and when the mirror is dropped.
+    /// Told when a frame was shown, and when the mirror is dropped.
     changed: Condvar,
 }
 
@@ -49,7 +49,7 @@ struct Link {
 struct Shared {
     /// The newest frame that nobody has taken.
     frame: Option<Frame>,
-    /// Since when one waits.
+    /// Since when one was not shown.
     waits: Option<Instant>,
     stream: Option<UnixStream>,
     shown: Option<Shown>,
@@ -109,15 +109,26 @@ impl Mirror {
     }
 
     pub(crate) fn take_frame(&self) -> Option<Frame> {
-        let mut shared = self.link.lock();
-        shared.waits = None;
+        self.link.lock().frame.take()
+    }
+
+    /// Says that the frames taken so far were shown.
+    pub(crate) fn seen(&self) {
+        self.link.lock().waits = None;
         self.link.changed.notify_all();
-        shared.frame.take()
     }
 
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn give_frame(&self, frame: Frame) {
-        self.link.lock().frame = Some(frame);
+        let mut shared = self.link.lock();
+        shared.frame = Some(frame);
+        shared.waits.get_or_insert_with(Instant::now);
+    }
+
+    /// Whether a frame waits to be shown.
+    #[cfg(test)]
+    pub(crate) fn has_unseen(&self) -> bool {
+        self.link.lock().waits.is_some()
     }
 
     #[cfg(test)]
@@ -292,13 +303,15 @@ mod tests {
             give(&mut stream).unwrap();
             assert_eq!(heard.recv_blocking(), Ok(Sight::Frame));
             assert!(mirror.take_frame().is_some());
+            mirror.seen();
         }
         let held_up = Instant::now();
         let stalled = (0..1000).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
+            mirror.take_frame();
             give(&mut stream).is_err()
         });
-        assert!(stalled, "it is read by a shell that shows nothing");
+        assert!(stalled, "it is read by a shell that takes frames and shows none");
         assert!((1..8).contains(&held_up.elapsed().as_secs()), "{:?}", held_up.elapsed());
         drop(mirror);
         while heard.recv_blocking() != Ok(Sight::Closed(None)) {

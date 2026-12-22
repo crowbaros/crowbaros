@@ -3,8 +3,9 @@
 //! leaves this one out of recordings.
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use crowbar_protocol::recorder::{MAX_FRAME_SIDE, Refusal, Request, Shown, Stage, Target};
+use crowbar_protocol::settings_bridge::OutputInfo;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{is_at, locate, tell};
@@ -13,7 +14,7 @@ use crate::{
     model::Model,
     recorder::{Area, Input, Mirror, Sight, Spot, Watching, Whereabouts},
     screenshot,
-    ui::{RECORDING_CAMERA_LAYER, display_palette, layer, with_margin},
+    ui::{RECORDING_CAMERA_LAYER, display_palette, layer, once_shown, with_margin},
 };
 
 /// How near its edge a drag makes the bubble larger or smaller.
@@ -39,6 +40,8 @@ struct Drag {
 pub(crate) struct CameraView {
     model: Entity<Model>,
     picture: Option<Arc<RenderImage>>,
+    /// Whether the picture was not drawn yet.
+    unseen: bool,
     hover: bool,
     drag: Option<Drag>,
     /// The size its input region was last made for.
@@ -67,7 +70,8 @@ fn recorded(m: &Model) -> Option<Bounds<Pixels>> {
             x, y, width, height, ..
         } => {
             let [x, y, width, height] = [x, y, width, height].map(|length| px(length as f32));
-            Some(Bounds::new(point(x, y), size(width, height)))
+            let whole = Bounds::new(Point::default(), recording.area?.display);
+            Some(Bounds::new(point(x, y), size(width, height)).intersect(&whole))
         }
         Target::Window { .. } => {
             let Some(there) = &recording.camera.window_at else {
@@ -83,19 +87,73 @@ fn spot(m: &Model, area: Size<Pixels>) -> Spot {
     m.recording.camera.spot.unwrap_or_else(|| Spot::new(area))
 }
 
-/// The display the bubble goes on, by its ID where that is needed. Nothing while it is not known
-/// which of several it is.
-fn display(m: &Model, cx: &App) -> Option<Option<DisplayId>> {
+/// The display the bubble goes on.
+#[derive(Clone, Copy, PartialEq)]
+enum On {
+    /// This one, or the only one there is.
+    Display(Option<DisplayId>),
+    /// It is being looked up which of several it is.
+    LookedUp,
+    Nowhere,
+}
+
+fn display(m: &Model, cx: &App) -> On {
     let displays = cx.displays();
     if displays.len() > 1
         && let Some((_, bounds)) = shown_on(m)
     {
         let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let found = displays.iter().find(|display| is_at(corner, display.as_ref()));
-        return found.map(|display| Some(display.id()));
+        if let Some(display) = found {
+            return On::Display(Some(display.id()));
+        }
     }
     let known = m.recording.place.as_ref().and_then(|place| place.display);
-    (known.is_some() || displays.len() < 2).then_some(known)
+    if known.is_some() || displays.len() < 2 {
+        On::Display(known)
+    } else if m.recording.finding.is_some() {
+        On::LookedUp
+    } else {
+        On::Nowhere
+    }
+}
+
+/// How large a display is in logical pixels, of those Fulcrum has.
+fn logical_size(outputs: &[OutputInfo], name: &str) -> Option<Size<Pixels>> {
+    let found = outputs.iter().find(|found| found.name == name && found.scale > 0)?;
+    let logical = |length: i32| px((length as f32 * 120. / found.scale as f32).round());
+    Some(size(logical(found.width), logical(found.height)))
+}
+
+/// Asks again how large the display is that is recorded, or that has the region, and puts the
+/// bubble where that has it. Fulcrum tells of a window by itself.
+pub(super) fn measure_again(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    let Some(Target::Display { output } | Target::Region { output, .. }) = &m.recording.target else {
+        return;
+    };
+    if m.recording.area.is_none() {
+        return;
+    }
+    let (output, compositor) = (output.clone(), m.compositor.clone());
+    let work = cx.background_executor().spawn(async move { compositor.outputs() });
+    let owner = model.clone();
+    let task = cx.spawn(async move |cx| {
+        let outputs = work.await.unwrap_or_default();
+        cx.update(|cx| {
+            let Some(now) = logical_size(&outputs, &output) else {
+                return;
+            };
+            let changed = owner.update(cx, |m, _| {
+                let area = m.recording.area.as_mut().filter(|area| area.display != now);
+                area.map(|area| area.display = now).is_some()
+            });
+            if changed {
+                place(&owner, cx);
+            }
+        });
+    });
+    model.update(cx, |m, _| m.recording.camera.measuring = Some(task));
 }
 
 /// Holds a camera, and shows the person themselves once it gives a frame.
@@ -159,11 +217,9 @@ fn learn_the_area(model: &Entity<Model>, turn: u64, camera: String, stage: Stage
     let task = cx.spawn(async move |cx| {
         let outputs = work.await.unwrap_or_default();
         cx.update(|cx| {
-            let Some(found) = outputs.iter().find(|found| found.name == output && found.scale > 0) else {
+            let Some(display) = logical_size(&outputs, &output) else {
                 return refuse(&owner, turn, cx);
             };
-            let logical = |length: i32| px((length as f32 * 120. / found.scale as f32).round());
-            let display = size(logical(found.width), logical(found.height));
             owner.update(cx, |m, _| {
                 m.recording.area = Some(Area {
                     display,
@@ -255,16 +311,20 @@ pub(super) fn heard(model: &Entity<Model>, turn: u64, sight: Sight, cx: &mut App
             if let Some(before) = view.picture.replace(picture) {
                 let _ = w.drop_image(before);
             }
+            view.unseen = true;
             cx.notify();
         });
+    } else if let Some(mirror) = &model.read(cx).recording.camera.mirror {
+        mirror.seen();
     }
 }
 
-/// The sign of the camera is drawn, which an opening waits for.
-pub(super) fn signed(model: &Entity<Model>, cx: &mut App) {
+/// The sign of the camera is shown for this opening, which waits for that.
+pub(super) fn signed(model: &Entity<Model>, opening: u64, cx: &mut App) {
     model.update(cx, |m, _| {
         let camera = &mut m.recording.camera;
-        if let (Some(mirror), Some(opening)) = (&camera.mirror, camera.unsigned.take()) {
+        let waits = camera.unsigned.take_if(|unsigned| *unsigned == opening);
+        if let (Some(mirror), Some(opening)) = (&camera.mirror, waits) {
             mirror.signed(opening);
         }
     });
@@ -318,6 +378,29 @@ pub(super) fn arrange(model: &Entity<Model>, change: impl FnOnce(&mut Spot, Size
     place(model, cx);
 }
 
+/// Moves a bubble that lies across the edge of a display onto the one with its middle, as far as
+/// the recorded window is on that.
+fn fit_on_one_display(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    let shown = shown_on(m).map(|(_, display)| Bounds::new(Point::default(), display.size));
+    let whole = recorded(m)
+        .zip(shown)
+        .map(|(area, display)| (area, area.intersect(&display)));
+    arrange(
+        model,
+        |spot, size| {
+            let Some((area, room)) = whole else { return };
+            let bubble = spot.bounds(size);
+            let least = room.origin - area.origin;
+            let most = (least + point(room.size.width, room.size.height)
+                - point(bubble.size.width, bubble.size.height))
+            .max(&least);
+            spot.move_to(bubble.origin.clamp(&least, &most), size);
+        },
+        cx,
+    );
+}
+
 /// Where the bubble is on the display.
 pub(super) fn bounds(m: &Model) -> Option<Bounds<Pixels>> {
     let area = recorded(m)?;
@@ -334,7 +417,7 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
     };
     let shows = m.recording.flow.camera() == Some(Watching::On);
     let on = display(m, cx);
-    if m.recording.camera.window.map(|(_, on)| on) != on {
+    if m.recording.camera.window.map(|(_, on)| On::Display(on)) != Some(on) {
         hide(model, cx);
         if shows && let Err(error) = open(model, cx) {
             return give_up(model, &error, cx);
@@ -365,10 +448,14 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-/// Shows the bubble, once its display is known.
+/// Shows the bubble, unless its display is still looked up.
 fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
     let m = model.read(cx);
-    let Some(display) = display(m, cx) else { return Ok(()) };
+    let display = match display(m, cx) {
+        On::Display(display) => display,
+        On::LookedUp => return Ok(()),
+        On::Nowhere => bail!("It is not known which display it goes on"),
+    };
     let bounds = bounds(m).context("It is not known what is recorded")?;
     let side = f32::from(bounds.size.width);
     let mut options = with_margin(
@@ -397,6 +484,7 @@ fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
             CameraView {
                 model: owner,
                 picture: None,
+                unseen: false,
                 hover: false,
                 drag: None,
                 input: px(0.),
@@ -490,6 +578,14 @@ fn distance(one: Point<Pixels>, other: Point<Pixels>) -> Pixels {
 
 impl Render for CameraView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.unseen) {
+            let model = self.model.clone();
+            once_shown(w, move |cx| {
+                if let Some(mirror) = &model.read(cx).recording.camera.mirror {
+                    mirror.seen();
+                }
+            });
+        }
         let side = w.viewport_size().width;
         if self.input != side {
             self.input = side;
@@ -530,7 +626,7 @@ impl Render for CameraView {
                                 let model = view.model.clone();
                                 cx.defer(move |cx| {
                                     model.update(cx, |m, _| m.recording.camera.held_on = None);
-                                    place(&model, cx);
+                                    fit_on_one_display(&model, cx);
                                 });
                             }
                             cx.notify();

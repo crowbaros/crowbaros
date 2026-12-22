@@ -37,7 +37,7 @@ const WHOLE: f32 = 436.;
 const SMALL: f32 = 284.;
 
 /// The button that opens the menu beside a switch.
-const CHOICE: f32 = 20.;
+const CHOICE: f32 = 24.;
 
 /// `switches` are those there are, each with whether it has a menu beside it.
 fn fit(switches: &[(&Switch, bool)], size: Pt, p: Palette) -> Fit {

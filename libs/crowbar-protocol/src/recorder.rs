@@ -93,7 +93,7 @@ pub struct Shown {
 pub enum Told {
     /// The bubble moved or changed its size.
     Shows(Shown),
-    /// The sign is drawn for the opening that [`Seen::Opening`] told of.
+    /// The sign is shown for the opening that [`Seen::Opening`] told of.
     Signed { opening: u64 },
 }
 

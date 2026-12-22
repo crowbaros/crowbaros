@@ -126,6 +126,8 @@ pub(crate) struct CameraShown {
     pub(crate) looking: Option<Task<()>>,
     /// Asks how large the display is that is recorded.
     pub(crate) learning: Option<Task<()>>,
+    /// Asks the same again once the display changed.
+    pub(crate) measuring: Option<Task<()>>,
 }
 
 /// The shell's one recording.

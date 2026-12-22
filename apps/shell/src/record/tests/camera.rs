@@ -124,6 +124,10 @@ fn the_picker_has_a_switch_for_a_camera_a_choice_of_two_and_nothing_for_none(cx:
             "it starts on"
         );
         assert_eq!(tree.find(Role::Button, "Choose a camera").is_some(), cameras.len() > 1);
+        if cameras.len() > 1 {
+            let choice = win.debug_bounds("Choose a camera").expect("the chooser is not drawn");
+            assert!(choice.size.width >= px(24.) && choice.size.height >= px(24.), "{choice:?}");
+        }
         for key in keys.split(' ') {
             win.simulate_keystrokes(key);
             win.run_until_parked();
@@ -454,6 +458,12 @@ fn the_camera_is_on_the_display_that_has_it_while_its_window_lies_across_two(cx:
     win.simulate_mouse_up(point(px(400.), px(50.)), MouseButton::Left, Modifiers::default());
     win.run_until_parked();
     assert_eq!(shown(cx), (other, point(px(150.), px(100.))));
+
+    let mut win = view(&model, cx).unwrap();
+    win.simulate_mouse_down(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_up(point(px(-130.), px(50.)), MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    assert_eq!(shown(cx), (other, point(px(0.), px(100.))), "part of it is past the edge");
 }
 
 #[gpui::test]
@@ -518,6 +528,17 @@ fn the_recorder_is_told_once_the_sign_is_drawn(cx: &mut TestAppContext) {
     cx.run_until_parked();
     settle(&mut mark, 800.);
     assert!(mark.debug_bounds("Camera sign").is_some());
+    for _ in 0..3 {
+        mark.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.refresh();
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(signed_for(cx), None, "it is told of a sign that was drawn and not shown");
+    mark.simulate_presentation();
+    assert_eq!(signed_for(cx), None, "it is told before the compositor asks for more");
+    mark.simulate_presentation();
     assert_eq!(signed_for(cx), Some(7));
 }
 
@@ -776,6 +797,12 @@ fn the_camera_stays_in_a_window_that_moves_and_resizes_and_in_a_region(cx: &mut 
         *target = region;
     }
     hear(&model, running, cx);
+    model.update(cx, |m, _| {
+        m.recording.area = Some(Area {
+            display: size(px(800.), px(600.)),
+            recorded: None,
+        });
+    });
     cx.update(|cx| crate::record::tell(&model, Input::Camera(Some("a".into())), cx));
     gives_a_frame(&model, cx);
     let Ok(Request::Camera { shown, .. }) = sent.try_recv() else {
@@ -841,4 +868,113 @@ fn the_camera_is_as_sharp_as_its_display_as_soon_as_that_is_known(cx: &mut TestA
         win.run_until_parked();
         assert_eq!(placed(&model, cx).pixels, pixels, "at {scale}");
     }
+}
+
+#[gpui::test]
+fn a_picture_of_the_camera_counts_as_seen_once_it_was_shown(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    let unseen = |cx: &TestAppContext| {
+        model.read_with(cx, |m, _| m.recording.camera.mirror.as_ref().unwrap().has_unseen())
+    };
+    let mut win = view(&model, cx).unwrap();
+    for _ in 0..3 {
+        win.simulate_presentation();
+    }
+    assert!(!unseen(cx));
+    gives_a_frame(&model, cx);
+    for _ in 0..3 {
+        win.update(|w, cx| {
+            w.simulate_next_frame(cx);
+            w.refresh();
+        });
+        cx.run_until_parked();
+    }
+    assert!(unseen(cx), "it was drawn and not shown");
+    for _ in 0..2 {
+        win.simulate_presentation();
+    }
+    assert!(!unseen(cx));
+}
+
+#[gpui::test]
+fn the_camera_stays_on_a_display_that_changes_its_scale_and_where_it_is_in_the_video(cx: &mut TestAppContext) {
+    let region = Recorded::Region {
+        output: OUTPUT.into(),
+        x: 900,
+        y: 100,
+        width: 1000,
+        height: 900,
+    };
+    for (target, now) in [
+        (Recorded::Display { output: OUTPUT.into() }, [0, 0, 1280, 720]),
+        (region, [900, 100, 380, 620]),
+    ] {
+        let (model, _sent) = seen(ONE, cx);
+        let mut running = recording(0);
+        if let State::Recording { target: recorded, .. } = &mut running {
+            *recorded = target;
+        }
+        hear(&model, running, cx);
+        model.update(cx, |m, _| {
+            m.recording.area = Some(Area {
+                display: size(px(1920.), px(1080.)),
+                recorded: None,
+            });
+        });
+        cx.update(|cx| crate::record::tell(&model, Input::Camera(Some("a".into())), cx));
+        gives_a_frame(&model, cx);
+        let share = |cx: &TestAppContext| {
+            let Bubble { x, y, side, of } = placed(&model, cx).bubble;
+            [
+                f64::from(x) / f64::from(of[0] - side),
+                f64::from(y) / f64::from(of[1] - side),
+            ]
+        };
+        let (_, mut mark) = marked(&model, cx).unwrap();
+        settle(&mut mark, 1920.);
+        cx.run_until_parked();
+        let before = share(cx);
+        let reply = json!({"reply": "outputs", "outputs": [{
+            "name": OUTPUT, "width": 1920, "height": 1080, "refresh": 60000, "x": 0, "y": 0, "scale": 180,
+        }]});
+        let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
+        let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies)]);
+        model.update(cx, |m, _| m.compositor = CompositorClient::from_adapter(Arc::new(adapter)));
+        settle(&mut mark, 1280.);
+        cx.run_until_parked();
+        let bubble = placed(&model, cx).bubble;
+        assert_eq!(bubble.of, [now[2], now[3]], "the video is told of another place");
+        let after = share(cx);
+        for (before, after) in before.into_iter().zip(after) {
+            assert!((before - after).abs() < 0.01, "{before} and {after}");
+        }
+        let at = on_display(&mut view(&model, cx).unwrap());
+        assert_eq!(at.origin, point(px((now[0] + bubble.x) as f32), px((now[1] + bubble.y) as f32)));
+        let display = Bounds::new(point(px(0.), px(0.)), size(px(1280.), px(720.)));
+        assert_eq!(at.intersect(&display), at, "it is off the display");
+    }
+}
+
+#[gpui::test]
+fn a_camera_with_no_display_to_go_on_is_let_go_of_once_that_was_looked_up(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    says(&model, Sight::Resting, cx);
+    says(&model, Sight::Opening(1), cx);
+    let _displays = second_display(&model, 1, cx);
+    model.update(cx, |m, cx| {
+        m.recording.place = Some(crate::recorder::Place {
+            output: OUTPUT.into(),
+            display: None,
+        });
+        m.recording.finding = Some(cx.background_executor().spawn(std::future::pending()));
+    });
+    gives_a_frame(&model, cx);
+    assert!(holds(&model, cx) && view(&model, cx).is_none(), "it does not wait for the lookup");
+    model.update(cx, |m, _| m.recording.finding = None);
+    gives_a_frame(&model, cx);
+    assert!(!holds(&model, cx), "it films a person who does not see themselves");
+    assert!(signed(&model, cx));
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let said = assert_window_tree(&mut window(notice, size(px(384.), px(72.)), cx));
+    assert!(said.find(Role::Status, "The camera could not be shown. Try again.").is_some());
 }

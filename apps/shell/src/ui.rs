@@ -87,6 +87,22 @@ pub(crate) fn display_extent(window: &Window, cx: &App) -> Option<Size<Pixels>> 
     Some(display.bounds().size)
 }
 
+/// Does `then` once what the window draws now was given to the compositor to show, and the compositor
+/// asked for the next. A scene may be drawn and not be presented.
+pub(crate) fn once_shown(w: &Window, then: impl FnOnce(&mut App) + 'static) {
+    once_shown_after(w, w.presentations(), then);
+}
+
+fn once_shown_after(w: &Window, before: usize, then: impl FnOnce(&mut App) + 'static) {
+    w.on_next_frame(move |w, cx| {
+        if w.presentations() > before {
+            then(cx);
+        } else {
+            once_shown_after(w, before, then);
+        }
+    });
+}
+
 pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
     let extent = display_extent(window, cx)?;
     Some(if window.scale_factor().fract() == 0. {

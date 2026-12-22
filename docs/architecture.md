@@ -342,18 +342,20 @@ camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in th
 
 - **One connection on the shell's socket holds the camera.** The pictures go one
   way on it and the bubble's place the other. The camera is open only as long as
-  the connection is, so a shell that goes, or whose interface shows no picture
-  for a few seconds, closes it. The recorder hangs up once the camera is closed,
-  so the end of the connection says that it is. Nobody but the shell can ask for
-  one, and a recording that anyone else starts begins without a camera.
+  the connection is, so a shell that goes closes it. One whose interface shows
+  no picture for a few seconds loses it, and hears so once it reads again. The
+  recorder hangs up once the camera is closed, so the end of the connection says
+  that it is. Nobody but the shell can ask for one, and a recording that anyone
+  else starts begins without a camera.
 - **The sign is up from before the camera is opened until after it is closed.**
   `Seen` in `crowbar-protocol` states what each side does for it. The recorder
   says `opening` before every opening, after a pause too, and opens the camera
-  only once the shell answers that it drew the sign for it. A shell that does
-  not within two seconds, as one that stands still, loses the camera unopened.
-  The recorder says `resting` or `lost` or hangs up only once the kernel has
-  closed the camera, however slow its driver is. The shell keeps the sign up for
-  a camera it lets go of until it hears that.
+  only once the shell answers that it showed the sign for it, which a scene that
+  is built and not presented does not. A shell that does not within two seconds,
+  as one that stands still, loses the camera unopened. The recorder says
+  `resting` or `lost` or hangs up only once the kernel has closed the camera,
+  however slow its driver is. The shell keeps the sign up for a camera it lets
+  go of until it hears that.
 - **The camera the person chose is looked for at every opening.** Its ID says
   where it is plugged in and which one it is, and for one with no serial number
   also when it was plugged in: that one has to be chosen again once it was taken
