@@ -40,6 +40,7 @@ jobs:
     outputs:
       code: ${{ steps.classify.outputs.code }}
       lab_scripts: ${{ steps.classify.outputs.lab_scripts }}
+      hone: ${{ steps.classify.outputs.hone }}
       rust_packages: ${{ steps.classify.outputs.rust_packages }}
       interface_packages: ${{ steps.classify.outputs.interface_packages }}
       saved_appearance: ${{ steps.classify.outputs.saved_appearance }}
@@ -97,6 +98,30 @@ jobs:
           python3 -m unittest discover -s base -p "test_*.py"
           python3 -m unittest discover -s lab/void -p "test_*.py"
           python3 -m unittest discover -s third_party/gpui/packaging -p "test_*.py"
+
+  hone:
+    name: Hone
+    needs: changes
+    if: needs.changes.outputs.hone == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: hone
+
+      - name: Prepare the locked Hone environment
+        run: |
+          python3 -m pip --isolated --disable-pip-version-check install \
+            --target "$RUNNER_TEMP/hone-tools" --no-deps --only-binary=:all: --require-hashes -r /dev/stdin <<'REQUIREMENTS'
+          uv==0.14.0 --hash=sha256:db600d1278ae358b79cad74f956e1e147a9d234303dbf67c2749bb9f0446bb66
+          REQUIREMENTS
+          "$RUNNER_TEMP/hone-tools/bin/uv" sync --project hone --locked --no-build --no-python-downloads
+
+      - name: Verify offline review and rescoring
+        run: hone/.venv/bin/python -EsB hone/offline.py --test
 
   guardrails:
     name: Guardrails
@@ -796,7 +821,7 @@ jobs:
   gate:
     name: CI passed
     if: always()
-    needs: [changes, check, guardrails, rust, shell, compositor, verify, boot]
+    needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

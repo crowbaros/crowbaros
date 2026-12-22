@@ -334,6 +334,7 @@ def classify(repo_root, env):
         return {
             "code": "true",
             "lab_scripts": "true",
+            "hone": "true",
             "compositor": "true",
             "boot": "true",
             "rust_packages": " ".join(non_gpui_all),
@@ -345,6 +346,7 @@ def classify(repo_root, env):
 
     code = False
     lab_scripts = False
+    hone = False
     compositor = False
     boot = False
     verify_all = False
@@ -365,6 +367,12 @@ def classify(repo_root, env):
         code = True
         if shell or f.endswith(b".py") or f in SCRIPT_TEST_SOURCES:
             lab_scripts = True
+
+        if f.startswith(b"hone/"):
+            hone = True
+            continue
+        if f in (b".github/workflows/ci.yml", b".github/workflows/classify.py"):
+            hone = True
 
         matched = False
 
@@ -472,6 +480,7 @@ def classify(repo_root, env):
     return {
         "code": "true" if code else "false",
         "lab_scripts": "true" if lab_scripts else "false",
+        "hone": "true" if hone else "false",
         "compositor": "true" if compositor else "false",
         "boot": "true" if boot else "false",
         "rust_packages": " ".join(rust_pkgs),
