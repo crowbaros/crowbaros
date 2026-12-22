@@ -24,6 +24,7 @@ use std::io;
 pub enum ChangeSource {
     Appearance,
     Theme,
+    Profile,
     Wallpaper,
     Restore,
     Undo,

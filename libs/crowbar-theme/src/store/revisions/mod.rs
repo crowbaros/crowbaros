@@ -4,6 +4,7 @@ mod favorites;
 pub(super) mod files;
 mod history;
 mod personalization;
+mod profiles;
 mod remembered;
 mod retention;
 
@@ -26,6 +27,7 @@ use personalization::StagedPersonalization;
 pub use personalization::{
     AccentChange, CursorChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft,
 };
+pub use profiles::{AppearanceProfile, ProfilePlan};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
