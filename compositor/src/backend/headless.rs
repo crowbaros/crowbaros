@@ -87,13 +87,9 @@ impl Backend for Headless {
                 return Drawn::Nothing;
             };
             let tracker = self.damage.entry(output).or_default();
-            if !tracker.changes(state, &scene) {
-                return Drawn::Nothing;
-            }
-            let Some(image) = state.render_output(output) else {
+            let Some(image) = tracker.picture(state, &scene, false, |scene| Some(state.draw_scene(scene))) else {
                 return Drawn::Nothing;
             };
-            tracker.damage(state, &scene, 1);
             self.frames.insert(output, image);
             return Drawn::Sent;
         };

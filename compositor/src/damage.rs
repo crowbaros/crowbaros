@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use crate::{
     State,
     geometry::Rect,
+    image::Image,
     model::{
         damage::{DamageTracker, Drawn},
         scene::{Element, Scene},
@@ -52,6 +53,24 @@ impl DamageTracker {
                     .surface(*surface)
                     .map_or(*commits != 0, |surface| surface.has_damage_since(*commits))
             })
+    }
+
+    /// The picture `draw` makes of a scene, for a backend that draws all of
+    /// it: none where the last one drawn still holds, unless one is `due`
+    /// all the same.
+    pub(crate) fn picture(
+        &mut self,
+        state: &State,
+        scene: &Scene,
+        due: bool,
+        draw: impl FnOnce(&Scene) -> Option<Image>,
+    ) -> Option<Image> {
+        if !due && !self.changes(state, scene) {
+            return None;
+        }
+        let image = draw(scene)?;
+        self.damage(state, scene, 1);
+        Some(image)
     }
 
     /// What to draw of `scene` into a buffer that holds the frame drawn
