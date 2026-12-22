@@ -10,7 +10,7 @@ const UNREACHABLE: &str = "Screen recording is unavailable. Try again.";
 const SAVING: &str = "The last recording is still being saved.";
 const UNREADABLE: &str = "The display could not be read. Try again.";
 const DISCARDED: &str = "Recording moved to Trash";
-const SAVED_FIRST: &str = "The recording was saved before it could be discarded.";
+const SAVED_FIRST: &str = "Saved. Too late to discard.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {

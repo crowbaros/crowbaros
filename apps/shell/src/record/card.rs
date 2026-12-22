@@ -368,12 +368,17 @@ fn may_show(model: &Entity<Model>, cx: &App) -> bool {
 }
 
 /// Shows the card of a recording that has its file, as soon as the desktop may. It takes the place
-/// of an earlier one that still waits.
+/// of an earlier one that still waits. An interrupted one may be from an earlier run of the recorder,
+/// and leaves the display of the recording that runs to that one.
 pub(super) fn saved(model: &Entity<Model>, saved: Saved, cx: &mut App) {
     log::info!("SHELL recording saved ending={:?}", saved.ending);
     model.update(cx, |m, _| {
         let mark = m.recording.place.clone();
-        let place = m.recording.started.take().map(|started| {
+        let started = match saved.ending {
+            Ending::Interrupted => m.recording.started.clone(),
+            _ => m.recording.started.take(),
+        };
+        let place = started.map(|started| {
             let same = mark.filter(|mark| mark.output == started.place.output);
             Place {
                 display: started.place.display.or_else(|| same?.display),

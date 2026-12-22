@@ -608,6 +608,20 @@ fn the_card_opens_on_the_display_that_was_recorded_and_elsewhere_once_that_is_go
     }
 }
 
+#[gpui::test]
+fn a_recovered_recording_leaves_the_one_that_runs_its_display(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    let [_, other] = second_display(&model, 4, cx);
+    record_on_the_other(&model, cx);
+    finish(&model, Ending::Interrupted, cx);
+    assert!(card(&model, cx).is_some());
+    model.update(cx, |m, _| m.recording.place = None);
+    finish(&model, Ending::Stopped, cx);
+    assert_eq!(shown_on(&model, cx), other);
+    cx.simulate_display_removed(other);
+}
+
 /// How the shell comes to know of the recording of a window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Known {
@@ -988,7 +1002,16 @@ fn a_discard_that_came_too_late_is_said_on_the_card_which_keeps_its_delete(cx: &
             }
         }
         let mut win = card(&model, cx).unwrap_or_else(|| panic!("{before:?}: no card"));
-        let tree = says(&mut win, "The recording was saved before it could be discarded.");
+        let words = "Saved. Too late to discard.";
+        let tree = says(&mut win, words);
+        let (mut font, size) = model.read_with(cx, |m, _| {
+            let interface = &m.palette().interface;
+            (interface.font(), interface.px(13.))
+        });
+        font.weight = model.read_with(cx, |m, _| m.palette().interface.emphasis());
+        let wide = crate::ui::text_sizes::shaped(&mut win, words, font, size);
+        let room = tree.find(Role::Status, words).unwrap().bounds.unwrap().width();
+        assert!(wide <= room, "{wide} px is cut off in {room} px");
         assert!(!tree.find(Role::Button, "Delete").unwrap().disabled, "{before:?}");
         cx.executor().advance_clock(IDLE);
         cx.run_until_parked();
@@ -1008,10 +1031,7 @@ fn what_is_said_of_another_recording_is_not_said_on_the_card_that_is_up(cx: &mut
     };
     for (event, words) in [
         (recorder::Event::Discarded, "Recording moved to Trash"),
-        (
-            recorder::Event::SavedFirst(another),
-            "The recording was saved before it could be discarded.",
-        ),
+        (recorder::Event::SavedFirst(another), "Saved. Too late to discard."),
     ] {
         let (client, _) = launcher(works);
         let model = desk(client, cx);
