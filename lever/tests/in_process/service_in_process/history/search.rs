@@ -39,6 +39,45 @@ fn search(svc: &mut Service, log: &mut Log, request: Value) -> Value {
 }
 
 #[test]
+fn the_person_can_search_a_new_project_while_the_turn_that_made_it_finishes() {
+    let mut h = History::start();
+    let query = json!({"op":"search-history","request":1,"text":"Caller"});
+    let old = search(&mut h.svc, &mut h.log, query)["matches"][0]["link"].clone();
+    assert_eq!(old["thread"], h.caller);
+    assert_eq!(h.make_project("New")["ok"], true);
+    assert_eq!(h.call("list_threads", json!({}))["ok"], false);
+    let list = h.person(json!({"op":"list"}));
+    let project = &list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == h.caller)
+        .unwrap()["project"];
+    assert!(project.is_string());
+    assert_ne!(project, &old["project"]);
+
+    let scoped = json!({"op":"search-history","request":2,"text":"Caller","project":project});
+    let page = search(&mut h.svc, &mut h.log, scoped);
+    let mut current = old.clone();
+    current["project"] = project.clone();
+    assert_eq!(page["matches"][0]["link"], current);
+    for link in [old, current, json!({"thread":h.caller,"project":project})] {
+        let open = json!({"op":"open-history","request":3,"link":link});
+        let outcome = h.svc.handle_request(3, false, false, &open, &mut h.log);
+        let reply = outcome.reply.unwrap();
+        if &link["project"] == project {
+            assert_eq!(outcome.subscribe.as_deref(), Some(h.caller.as_str()));
+            assert_eq!(reply["source"]["thread"], h.caller);
+            assert_eq!(reply["passage"].is_object(), link["point"].is_object());
+        } else {
+            assert!(outcome.subscribe.is_none() && reply["source"].is_null() && reply["passage"].is_null());
+        }
+    }
+    assert_eq!(h.call("list_threads", json!({}))["ok"], false);
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn generated_prompts_are_hidden_but_their_replies_are_searchable() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
