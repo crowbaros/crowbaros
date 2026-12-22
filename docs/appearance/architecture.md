@@ -290,8 +290,8 @@ No source image path goes in the record.
    blocks publication, including recovery. A display can fall back to
    embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
-As variants, placement, further locks, app choices, profiles,
-rules and further access settings arrive, extend the record of intent.
+As variants, placement, further locks, app choices, profiles
+and further access settings arrive, extend the record of intent.
 The resolved snapshot and app configs remain reproducible outputs.
 
 ## Apply, preview and recovery
@@ -301,7 +301,7 @@ resolved values. Under one per-person lock, check the expected revision
 and bundle identity again. Merge disjoint edits against the latest state.
 Return overlapping fields and current revision on conflict, keeping the
 draft. An explicit personal change supersedes an unattended change. Suppress
-scheduled switches during edits. Do not retry conflicting Agent edits blindly.
+wallpaper rotation during edits. Do not retry conflicting Agent edits blindly.
 
 Write a complete immutable revision and atomically replace the private
 reference to the active revision last. Include the history link in that
@@ -571,7 +571,7 @@ whose notice arrived before the reply.
 
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
-revision, keeps both access switches and pauses appearance rules. The record's
+revision, keeps both access switches and pauses automatic changes. The record's
 `last_reset` is zero until recovery. It survives further saves, Restore
 and Undo. The launcher drops older trials and the editor refuses older
 drafts, even if the visible design is unchanged. Personal themes, pins
@@ -1091,7 +1091,7 @@ Update the command, generated catalog and readers together.
 | `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
 | `theme undo` | Latest or named edit, optional Agent check, review or overlap decision and expected revision | Proposed or applied changes, overlapping values, saved choice and any app updates |
 | `appearance restore` | Retained revision and optional expected revision | Restored fields, saved choice and any app updates |
-| `appearance reset` | Recovery request | Safe appearance and paused rules |
+| `appearance reset` | Recovery request | Safe appearance and paused automatic changes |
 | `theme drafts`, `theme create` | Offset, detail request, or name and optional source and choices | Page of summaries, individual details, or a new draft at revision 1 with any [import report](#local-color-imports) |
 | `theme edit`, `theme save` | Draft ID, reviewed revision and edit or catalog name | Edited draft summary, or an independent personal theme ID and name |
 | [`theme export`](../../libs/crowbar-actions/README.md#export-a-theme) | Saved draft or local release, new destination and optional review code | Credits, included and excluded files, fallbacks, review code and whether the folder was written |
@@ -1119,7 +1119,7 @@ A second preview from the same terminal replaces its first trial. Bind
 a trial to the invoking client context and verify ownership on replacement,
 Apply or Cancel. Applying a different selection resolves it afresh.
 Use `appearance set` for common fields such as accent, style and typography. Give new operations
-such as rule editing and pinning the same typed coverage as their controls. Mark
+such as pinning the same typed coverage as their controls. Mark
 queries read-only and changes, including temporary trials, as mutating.
 Personal appearance changes require no root. Never let a package request
 installation of software. Return structured invalid-input, conflict,

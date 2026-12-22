@@ -2,7 +2,7 @@
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{menu_is_open, tell, toggle_menu};
+use super::{camera, menu_is_open, tell, toggle_menu};
 use crate::{
     chrome::{Bar, recording_width},
     compositor::{AGENT_WORKSPACE, Snapshot},
@@ -11,10 +11,11 @@ use crate::{
     theme::Palette,
     ui::{
         CRAMPED_DISPLAY_BELOW, RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, bar_strip, display_palette, layer,
-        layer_display_size, with_margin,
+        layer_display_size, once_shown, with_margin,
     },
 };
 
+const CAMERA_ON: &str = ", camera on";
 const CHIP: f32 = 18.;
 const CARD: (f32, f32) = (5., 4.);
 const EDGE: f32 = 8.;
@@ -34,6 +35,8 @@ pub(crate) struct MarkView {
     model: Entity<Model>,
     form: Form,
     input: Vec<Bounds<Pixels>>,
+    /// How wide its display was when it was last drawn, and at which scale.
+    display: Option<(Pixels, u32)>,
 }
 
 pub(super) fn clock(seconds: u64) -> String {
@@ -77,7 +80,7 @@ fn forms(snapshot: &Snapshot, output: Option<&str>) -> &'static [Form] {
 }
 
 /// What the mark says of a recording that runs, to who cannot see it.
-fn told(time: &str, run: Option<Run>) -> String {
+fn told(time: &str, run: Option<Run>, watches: bool) -> String {
     let state = if run.is_some_and(|run| run.paused) {
         "Recording paused"
     } else {
@@ -88,17 +91,22 @@ fn told(time: &str, run: Option<Run>) -> String {
     } else {
         ""
     };
-    format!("{state}, {time}{microphone}")
+    let camera = if watches { CAMERA_ON } else { "" };
+    format!("{state}, {time}{microphone}{camera}")
 }
 
 fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
     size(width + px(2. * CARD.0 + 2.), p.grow(CHIP) + px(2. * CARD.1 + 2.))
 }
 
+fn whole_width(m: &Model, mark: Mark, p: Palette) -> f32 {
+    recording_width(mark, m.recording.flow.has_both_signs(), false, p.text_size())
+}
+
 /// Where the mark is drawn, on a display this wide.
 pub(super) fn bounds(m: &Model, form: Form, across: Pixels, p: Palette) -> Bounds<Pixels> {
     let mark = m.recording.flow.mark().unwrap_or(Mark::Recording(0));
-    let card = card_size(px(recording_width(mark, false, p.text_size())), p);
+    let card = card_size(px(whole_width(m, mark, p)), p);
     let slot = Bar::recording_slot(m, across).filter(|_| form == Form::Desktop);
     if let Some(slot) = slot {
         return Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), slot.height));
@@ -183,7 +191,7 @@ fn open(
             KeyboardInteractivity::None,
         ),
         Form::Floating => {
-            let card = card_size(px(recording_width(mark, false, p.text_size())), p);
+            let card = card_size(px(whole_width(model.read(cx), mark, p)), p);
             with_margin(
                 layer(
                     RECORDING_FLOATING_MARK_LAYER,
@@ -205,11 +213,18 @@ fn open(
         if form == Form::Desktop {
             w.set_input_region(Some(&[]));
         }
-        w.observe_window_display(|w, _| w.refresh()).detach();
+        let changed = owner.clone();
+        w.observe_window_display(move |w, cx| {
+            w.refresh();
+            let model = changed.clone();
+            cx.defer(move |cx| camera::measure_again(&model, cx));
+        })
+        .detach();
         cx.new(|_| MarkView {
             model: owner,
             form,
             input: Vec::new(),
+            display: None,
         })
     })
 }
@@ -291,22 +306,39 @@ impl MarkView {
         let run = m.recording.flow.run();
         let open = menu_is_open(m);
         let paused = run.is_some_and(|run| run.paused);
+        let watches = m.recording.flow.watches();
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let busy = !matches!(mark, Mark::Recording(_));
         let plain = busy || paused;
         let (fill, ink) = if plain { (p.surface, p.text) } else { (red, p.canvas) };
+        let named = |doing: &str| format!("{doing}{}", if watches { CAMERA_ON } else { "" }).into();
         let (words, name): (SharedString, SharedString) = match mark {
             Mark::Recording(seconds) => {
                 let time = clock(seconds);
-                (time.clone().into(), told(&time, run).into())
+                (time.clone().into(), told(&time, run, watches).into())
             }
-            Mark::Starting => ("Starting…".into(), "Recording is starting".into()),
-            Mark::Saving => ("Saving…".into(), "Saving the recording".into()),
+            Mark::Ready => ("Camera on".into(), "The camera is on for the recording".into()),
+            Mark::Starting => ("Starting…".into(), named("Recording is starting")),
+            Mark::Saving => ("Saving…".into(), named("Saving the recording")),
         };
-        let sign = if paused {
-            p.icon(Icon::Pause, ink, 10.).flex_none().into_any_element()
-        } else if m.recording.flow.listens() {
-            p.icon(Icon::Microphone, ink, 10.).flex_none().into_any_element()
+        let listens = m.recording.flow.listens();
+        let sign = if paused || watches || listens {
+            let signs = [
+                (paused, "Pause sign", Icon::Pause),
+                (watches, "Camera sign", Icon::Camera),
+                (listens, "Microphone sign", Icon::Microphone),
+            ];
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(2.))
+                .children(
+                    signs
+                        .into_iter()
+                        .filter(|(shows, ..)| *shows)
+                        .map(|(_, name, icon)| div().debug_selector(|| name.into()).child(p.icon(icon, ink, 10.))),
+                )
+                .into_any_element()
         } else {
             div()
                 .debug_selector(|| "Recording dot".into())
@@ -427,8 +459,21 @@ impl Render for MarkView {
         if across < px(1.) {
             return div();
         }
+        if m.recording.flow.watches()
+            && let Some(opening) = m.recording.camera.unsigned
+        {
+            let model = self.model.clone();
+            once_shown(w, move |cx| camera::signed(&model, opening, cx));
+        }
+        let display = Some((across, w.scale_factor().to_bits()));
+        let before = std::mem::replace(&mut self.display, display);
+        if before.is_some() && before != display {
+            let model = self.model.clone();
+            cx.defer(move |cx| camera::measure_again(&model, cx));
+        }
+        let m = self.model.read(cx);
         let p = display_palette(m.palette(), across.into());
-        let width = recording_width(mark, false, p.text_size());
+        let width = whole_width(m, mark, p);
         let card = card_size(px(width), p);
         if self.form == Form::Floating {
             fit(w, card, cx);

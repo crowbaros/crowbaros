@@ -67,6 +67,7 @@ pub(crate) const CAPTURE_LAYER: &str = "capture";
 pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const CAPTURE_STATUS_LAYER: &str = "capture-status";
 pub(crate) const CAPTURE_PINS_LAYER: &str = "capture-pins";
+pub(crate) const RECORDING_CAMERA_LAYER: &str = "recording-camera";
 pub(crate) const RECORDING_COUNTDOWN_LAYER: &str = "recording-countdown";
 pub(crate) const RECORDING_FLOATING_MARK_LAYER: &str = "recording-floating-mark";
 pub(crate) const RECORDING_MARK_LAYER: &str = "recording-mark";
@@ -84,6 +85,22 @@ pub(crate) fn display_extent(window: &Window, cx: &App) -> Option<Size<Pixels>> 
         return Some(physical.to_pixels(scale));
     }
     Some(display.bounds().size)
+}
+
+/// Does `then` once what the window draws now was given to the compositor to show, and the compositor
+/// asked for the next. A scene may be drawn and not be presented.
+pub(crate) fn once_shown(w: &Window, then: impl FnOnce(&mut App) + 'static) {
+    once_shown_after(w, w.presentations(), then);
+}
+
+fn once_shown_after(w: &Window, before: usize, then: impl FnOnce(&mut App) + 'static) {
+    w.on_next_frame(move |w, cx| {
+        if w.presentations() > before {
+            then(cx);
+        } else {
+            once_shown_after(w, before, then);
+        }
+    });
 }
 
 pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
@@ -357,8 +374,8 @@ mod key_tests {
 mod layer_tests {
     use super::{
         AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LAUNCHER_LAYER,
-        LOCK_LAYER, MARK_LAYER, NOTIFICATIONS_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, RECORDING_COUNTDOWN_LAYER,
-        RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, RECORDING_MENU_LAYER, layer,
+        LOCK_LAYER, MARK_LAYER, NOTIFICATIONS_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, RECORDING_CAMERA_LAYER,
+        RECORDING_COUNTDOWN_LAYER, RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, RECORDING_MENU_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -399,6 +416,7 @@ mod layer_tests {
             ("capture_status", CAPTURE_STATUS_LAYER),
             ("capture_pins", CAPTURE_PINS_LAYER),
             ("notifications", NOTIFICATIONS_LAYER),
+            ("recording_camera", RECORDING_CAMERA_LAYER),
             ("recording_countdown", RECORDING_COUNTDOWN_LAYER),
             ("recording_floating_mark", RECORDING_FLOATING_MARK_LAYER),
             ("recording_mark", RECORDING_MARK_LAYER),

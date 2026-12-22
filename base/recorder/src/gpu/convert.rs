@@ -6,7 +6,9 @@
 use super::{
     egl::{Context, Fence, GL_COLOR_BUFFER_BIT, GL_R8, GL_RG8, GL_TEXTURE_2D, Program, Texture, signed},
     error::Error,
+    overlay::Overlay,
 };
+use crate::bubble::{Worn, disc};
 use crate::picture::{Place, Size};
 use std::rc::Rc;
 
@@ -86,6 +88,13 @@ pub(super) struct Converter {
     luma: Plane,
     chroma: Plane,
     vertices: u32,
+    /// The bubble to be in the frame, and whether it is drawn as it is.
+    worn: Option<Worn>,
+    dressed: bool,
+    /// Made with the first bubble.
+    overlay: Option<Overlay>,
+    /// Where the picture drawn last is.
+    place: Option<Place>,
 }
 
 impl Converter {
@@ -111,7 +120,42 @@ impl Converter {
             luma,
             chroma,
             vertices,
+            worn: None,
+            dressed: true,
+            overlay: None,
+            place: None,
         })
+    }
+
+    /// Has the camera's bubble in what is drawn from here on, or none.
+    pub(super) fn wear(&mut self, bubble: Option<Worn>) {
+        if Worn::differs(self.worn.as_ref(), bubble.as_ref()) {
+            self.worn = bubble;
+            self.dressed = false;
+        }
+    }
+
+    /// Draws the bubble as it is to be over the last picture. False means it
+    /// was already.
+    pub(super) fn dress(&mut self) -> Result<bool, Error> {
+        let Some(place) = self.place.filter(|_| !self.dressed) else {
+            return Ok(false);
+        };
+        self.context.enter()?;
+        self.dressed = true;
+        let targets = [&self.luma.target, &self.chroma.target];
+        match (&self.worn, &mut self.overlay) {
+            (None, None) => return Ok(false),
+            (None, Some(overlay)) => overlay.lift(targets)?,
+            (Some(worn), overlay) => {
+                let overlay = match overlay {
+                    Some(overlay) => overlay,
+                    none => none.insert(Overlay::new(&self.context, VERTEX, self.vertices)?),
+                };
+                overlay.lay(&worn.face, disc(worn.bubble, place), targets)?;
+            }
+        }
+        Ok(true)
     }
 
     pub(super) fn luma(&self) -> &Texture {
@@ -124,7 +168,7 @@ impl Converter {
 
     /// Draws a picture in the middle of the frame, scaled down if it is larger.
     /// The context is current when this returns.
-    pub(super) fn draw(&self, picture: &Texture) -> Result<Reading, Error> {
+    pub(super) fn draw(&mut self, picture: &Texture) -> Result<Reading, Error> {
         self.context.enter()?;
         let from = Size {
             width: picture.width,
@@ -134,6 +178,12 @@ impl Converter {
         for plane in [&self.luma, &self.chroma] {
             self.draw_plane(plane, picture, drawn(from, place.size), place)?;
         }
+        self.place = Some(place);
+        if let Some(overlay) = &mut self.overlay {
+            overlay.covered();
+        }
+        self.dressed = self.worn.is_none();
+        self.dress()?;
         let fence = Fence::after_work(&self.context)?;
         self.context.check("drawing a frame")?;
         Ok(Reading(fence))
@@ -187,6 +237,7 @@ fn drawn(from: Size, to: Size) -> Size {
 
 impl Drop for Converter {
     fn drop(&mut self) {
+        self.overlay = None;
         if self.context.enter().is_ok() {
             // SAFETY: the context is current and the name is this one's.
             unsafe { (self.context.gl.delete_vertex_arrays)(1, &raw const self.vertices) };

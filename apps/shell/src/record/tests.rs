@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod camera;
+
 use std::{sync::Arc, time::Duration};
 
 use crowbar_protocol::recorder::{Refusal, Request, Source, State, Target as Recorded};
@@ -8,6 +10,7 @@ use gpui::{
     VisualTestContext, accesskit::Toggled, point, px, size,
 };
 use proptest::prelude::*;
+use serde_json::json;
 
 use super::{choose, countdown, mark};
 use crate::{
@@ -50,6 +53,30 @@ fn desk(cx: &mut TestAppContext) -> (Entity<Model>, Receiver<Request>) {
         m.lock_time = "11:59 PM".into();
     });
     (model, sent)
+}
+
+pub(super) const OTHER: &str = "Virtual-2";
+
+/// Adds a second display and gives it to Fulcrum as [`OTHER`], for `lookups` questions.
+pub(super) fn second_display(model: &Entity<Model>, lookups: usize, cx: &mut TestAppContext) -> [DisplayId; 2] {
+    let first = cx.update(|cx| cx.primary_display().unwrap());
+    let other = DisplayId::new(7);
+    let place = Bounds::new(point(px(2560.), px(0.)), size(px(1280.), px(800.)));
+    cx.simulate_display_added(other, None);
+    cx.simulate_display_geometry_change(other, place, None);
+    let output = |name: &str, bounds: Bounds<Pixels>| {
+        json!({
+            "name": name, "width": 1280, "height": 800, "refresh": 60000,
+            "x": f32::from(bounds.origin.x) as i32, "y": f32::from(bounds.origin.y) as i32, "scale": 120,
+        })
+    };
+    let reply = json!({"reply": "outputs", "outputs": [output("Virtual-1", first.bounds()), output(OTHER, place)]});
+    let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
+    let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies); lookups]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    [first.id(), other]
 }
 
 fn choosing(model: &Entity<Model>, target: Target, cx: &mut TestAppContext) -> VisualTestContext {
@@ -98,6 +125,7 @@ fn heard(elapsed_ms: u64, paused: bool, microphone: Source) -> State {
         paused,
         desktop_sound: Source::On,
         microphone,
+        camera: Source::Off,
     }
 }
 
@@ -236,53 +264,73 @@ fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
         (1920., 1080.),
     ] {
         for pixels in text_sizes::WALK {
-            let (model, _sent) = desk(cx);
-            text_sizes::set(&model, pixels, cx);
-            let mut target = on(&[]);
-            (target.width, target.height) = (width as i32, height as i32);
-            let mut win = choosing(&model, target, cx);
-            win.simulate_keystrokes("ctrl-a");
-            win.run_until_parked();
-            let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
-            let mut win = VisualTestContext::from_window(*view, cx);
-            let card = win.update(|w, _| w.bounds().size);
-            assert!(card.width >= px(1.) && card.height >= px(1.), "{card:?}");
-            if width < 1. {
-                continue;
-            }
-            assert!(card.width <= px(width) && card.height <= px(height), "{card:?}");
-            settle(&mut win, card.width.into());
-            let tree = assert_window_tree(&mut win);
-            text_sizes::assert_apart(&mut win, &tree, &[Role::Timer, Role::Button]);
-            for (role, name) in [
-                (Role::Timer, "Recording starts in 3"),
-                (Role::Button, "Start recording now"),
-                (Role::Button, "Cancel recording"),
-            ] {
-                let shown = bounds(&mut win, &tree, role, name);
-                assert!(shown.size.width >= px(16.), "{name}, {pixels} px at {width}: {shown:?}");
-            }
-            let start = if win.debug_bounds("Start").is_some() {
-                "Start"
-            } else {
-                "or click to start"
-            };
-            let edge = Bounds::new(point(px(0.), px(0.)), card);
-            let shown = ["Enter key", start, "Esc key", "Cancel"].map(|label| {
-                let shown = win
-                    .debug_bounds(label)
-                    .unwrap_or_else(|| panic!("no {label}, {pixels} px at {width}"));
-                assert!(
-                    shown.left() >= edge.left() + px(4.)
-                        && shown.right() <= edge.right() - px(4.)
-                        && shown.top() >= edge.top()
-                        && shown.bottom() <= edge.bottom(),
-                    "{label} is clipped, {pixels} px at {width}: {shown:?} in {card:?}"
-                );
-                shown
-            });
-            for (index, one) in shown.iter().enumerate() {
-                assert!(shown[..index].iter().all(|other| !one.intersects(other)), "{shown:?}");
+            for camera in [false, true] {
+                let (model, _sent) = desk(cx);
+                text_sizes::set(&model, pixels, cx);
+                let mut target = on(&[]);
+                (target.width, target.height) = (width as i32, height as i32);
+                if camera {
+                    model.update(cx, |m, _| {
+                        m.recording.client = Client::capture_with(&[("a", "Lab Camera")]).0;
+                        m.recording.camera.there = m.recording.client.cameras();
+                    });
+                }
+                let mut win = choosing(&model, target, cx);
+                win.simulate_keystrokes(if camera { "b ctrl-a" } else { "ctrl-a" });
+                win.run_until_parked();
+                let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
+                let mut win = VisualTestContext::from_window(*view, cx);
+                let card = win.update(|w, _| w.bounds().size);
+                assert!(card.width >= px(1.) && card.height >= px(1.), "{card:?}");
+                if width < 1. {
+                    continue;
+                }
+                assert!(card.width <= px(width) && card.height <= px(height), "{card:?}");
+                settle(&mut win, card.width.into());
+                let waiting = "Waiting for the camera";
+                if camera {
+                    for _ in 0..3 {
+                        cx.executor().advance_clock(Duration::from_secs(1));
+                        cx.run_until_parked();
+                    }
+                }
+                let tree = assert_window_tree(&mut win);
+                text_sizes::assert_apart(&mut win, &tree, &[Role::Timer, Role::Button]);
+                for (role, name) in [
+                    (Role::Timer, if camera { waiting } else { "Recording starts in 3" }),
+                    (Role::Button, "Start recording now"),
+                    (Role::Button, "Cancel recording"),
+                ] {
+                    let shown = bounds(&mut win, &tree, role, name);
+                    assert!(shown.size.width >= px(16.), "{name}, {pixels} px at {width}: {shown:?}");
+                }
+                let start = if win.debug_bounds("Start").is_some() {
+                    "Start"
+                } else {
+                    "or click to start"
+                };
+                let edge = Bounds::new(point(px(0.), px(0.)), card);
+                let labels = ["Enter key", start, "Esc key", "Cancel"]
+                    .into_iter()
+                    .chain(camera.then_some(waiting));
+                let shown: Vec<_> = labels
+                    .map(|label| {
+                        let shown = win
+                            .debug_bounds(label)
+                            .unwrap_or_else(|| panic!("no {label}, {pixels} px at {width}"));
+                        assert!(
+                            shown.left() >= edge.left() + px(4.)
+                                && shown.right() <= edge.right() - px(4.)
+                                && shown.top() >= edge.top()
+                                && shown.bottom() <= edge.bottom(),
+                            "{label} is clipped, {pixels} px at {width}: {shown:?} in {card:?}"
+                        );
+                        shown
+                    })
+                    .collect();
+                for (index, one) in shown.iter().enumerate() {
+                    assert!(shown[..index].iter().all(|other| !one.intersects(other)), "{shown:?}");
+                }
             }
         }
     }
@@ -902,6 +950,7 @@ fn a_recording_begun_elsewhere_is_marked_on_its_own_display(cx: &mut TestAppCont
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Off,
+        camera: Source::Off,
     };
     hear(&model, state, cx);
     peer.join().unwrap();

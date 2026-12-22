@@ -12,7 +12,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use gpui::{Context, Entity, Keystroke, Window};
+use gpui::{Context, Entity, Keystroke, SharedString, Window};
 
 use crate::{
     capture::{FrozenOutput, LastRegion, PixelRect, Selection},
@@ -56,6 +56,23 @@ pub(crate) struct Switch {
     pub(crate) starts_on: bool,
     /// Whether choosing it takes the selection when one is already made.
     pub(crate) takes: bool,
+    /// What there is to choose of it, where the host offers more than one.
+    pub(crate) choice: Option<&'static Choice>,
+}
+
+/// A menu beside a switch, for what it turns on.
+pub(crate) struct Choice {
+    pub(crate) name: &'static str,
+    pub(crate) hint: &'static str,
+    pub(crate) keys: &'static str,
+    pub(crate) pressed: fn(&Keystroke) -> bool,
+}
+
+/// What a switch offers on this machine.
+#[derive(Default)]
+struct Offer {
+    names: Vec<SharedString>,
+    chosen: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +119,8 @@ pub(crate) trait Host: Sized + 'static {
 enum Sheet {
     Shortcuts(Shortcuts),
     Modes(Mode),
+    /// The choice of the switch at one index, and the one of its names that is highlighted.
+    Choice(usize, usize),
 }
 
 pub(crate) struct Picker {
@@ -109,6 +128,8 @@ pub(crate) struct Picker {
     aim: Aim,
     frozen: Arc<FrozenOutput>,
     on: Vec<bool>,
+    /// What each switch offers, or nothing for one that is not there to be turned on.
+    offers: Vec<Option<Offer>>,
     sheet: Option<Sheet>,
     repeat: Repeat,
     fresh: FreshPress,
@@ -128,6 +149,7 @@ impl Picker {
             aim: Aim::new(target, setup.opens_in, pointer),
             frozen,
             on: setup.switches.iter().map(|switch| switch.starts_on).collect(),
+            offers: setup.switches.iter().map(|_| Some(Offer::default())).collect(),
             sheet: None,
             repeat: Repeat::default(),
             fresh: FreshPress::default(),
@@ -152,6 +174,51 @@ impl Picker {
             .iter()
             .zip(&self.on)
             .any(|(switch, on)| switch.id == id && *on)
+    }
+
+    /// Says what a switch turns on: one of these names, or nothing at all, which hides it.
+    pub(crate) fn offer(&mut self, id: &str, names: Vec<SharedString>, chosen: usize) {
+        for ((switch, on), offer) in self.setup.switches.iter().zip(&mut self.on).zip(&mut self.offers) {
+            if switch.id == id {
+                *on &= !names.is_empty();
+                *offer = (!names.is_empty()).then(|| Offer {
+                    chosen: chosen.min(names.len() - 1),
+                    names: names.clone(),
+                });
+            }
+        }
+    }
+
+    /// Which of its names a switch that is on turns on.
+    pub(crate) fn chosen(&self, id: &str) -> Option<usize> {
+        let mut switches = self.setup.switches.iter().zip(&self.on).zip(&self.offers);
+        let ((_, on), offer) = switches.find(|((switch, _), _)| switch.id == id)?;
+        offer.as_ref().filter(|_| *on).map(|offer| offer.chosen)
+    }
+
+    /// The switches there are, by their index.
+    fn offered(&self) -> impl Iterator<Item = (usize, &'static Switch, &Offer)> {
+        let switches = self.setup.switches.iter().zip(&self.offers).enumerate();
+        switches.filter_map(|(index, (switch, offer))| Some((index, switch, offer.as_ref()?)))
+    }
+
+    /// The first switch there is that `is` takes, by its index.
+    fn offered_where(&self, is: impl Fn(&Switch, &Offer) -> bool) -> Option<usize> {
+        let mut offered = self.offered();
+        offered.find_map(|(index, switch, offer)| is(switch, offer).then_some(index))
+    }
+
+    /// The menu beside a switch, where there is more than one thing to choose.
+    fn choice(switch: &Switch, offer: &Offer) -> Option<&'static Choice> {
+        switch.choice.filter(|_| offer.names.len() > 1)
+    }
+
+    fn choose(&mut self, index: usize, chosen: usize) {
+        if let Some(Some(offer)) = self.offers.get_mut(index) {
+            offer.chosen = chosen;
+            self.turn(index, true);
+        }
+        self.close_sheet();
     }
 
     pub(crate) fn dragging(&self) -> bool {

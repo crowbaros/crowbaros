@@ -1,5 +1,7 @@
 //! External harness session discovery, store settling, classification, history import, delete races, and retry backoff.
 
+mod stalled_exports;
+
 use crate::common;
 
 use common::*;
