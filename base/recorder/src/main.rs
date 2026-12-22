@@ -3,6 +3,7 @@
 //! socket for it to a video in the person's folder.
 
 mod capture;
+mod clock;
 mod desktop;
 mod encode;
 mod ffmpeg;
@@ -18,6 +19,7 @@ mod picture;
 mod recording;
 mod service;
 mod shm;
+mod sound;
 
 #[cfg(test)]
 mod tests;
@@ -119,7 +121,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
         home: arguments.home,
         disk: footage::Disk::PERSONS,
         devices: arguments.devices,
-        routes: |plan, output| Box::new(graphics::Fitting::new(plan, output)),
+        routes: |plan, output, feed| Box::new(graphics::Fitting::new(plan, output, feed)),
         start_limit: START_LIMIT,
     };
     let service = Service::new(options, notifier.sender(), DEFAULT_LEVER_CGROUP_PATH.to_owned());

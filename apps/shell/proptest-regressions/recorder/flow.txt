@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 534133aa489de9ffc735397c10a1b25c2467af1d727158c3e8de6b6a52876b01 # shrinks to told = [Heard(Recording { id: 1, target: Display { output: "DP-1" }, elapsed_ms: 0, paused: false, desktop_sound: On, microphone: Off }), Toggle, Refused(Stop, None), Microphone(false)]

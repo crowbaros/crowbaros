@@ -209,7 +209,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Screen recording",
-        actions: &["RecordStart", "RecordStop", "RecordStatus"],
+        actions: &[
+            "RecordStart",
+            "RecordStop",
+            "RecordStatus",
+            "RecordPause",
+            "RecordResume",
+            "RecordDiscard",
+        ],
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["Command::new(\"crowbar-recorder\")"])],
         forbidden_files: &[],

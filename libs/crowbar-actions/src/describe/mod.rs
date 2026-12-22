@@ -140,6 +140,9 @@ pub enum ActionId {
     RecordStart,
     RecordStop,
     RecordStatus,
+    RecordPause,
+    RecordResume,
+    RecordDiscard,
     TimeZoneGet,
     TimeZoneList,
     TimeZoneSet,
@@ -152,7 +155,7 @@ pub enum ActionId {
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 105;
+    pub const COUNT: usize = 108;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -253,6 +256,9 @@ impl ActionId {
         Self::RecordStart,
         Self::RecordStop,
         Self::RecordStatus,
+        Self::RecordPause,
+        Self::RecordResume,
+        Self::RecordDiscard,
         Self::TimeZoneGet,
         Self::TimeZoneList,
         Self::TimeZoneSet,
@@ -363,20 +369,31 @@ impl ActionId {
             Self::RecordStart => 94,
             Self::RecordStop => 95,
             Self::RecordStatus => 96,
-            Self::TimeZoneGet => 97,
-            Self::TimeZoneList => 98,
-            Self::TimeZoneSet => 99,
-            Self::ClockStatus => 100,
-            Self::TimeFormatGet => 101,
-            Self::TimeFormatSet => 102,
-            Self::ZoneSuggestionsGet => 103,
-            Self::ZoneSuggestionsSet => 104,
+            Self::RecordPause => 97,
+            Self::RecordResume => 98,
+            Self::RecordDiscard => 99,
+            Self::TimeZoneGet => 100,
+            Self::TimeZoneList => 101,
+            Self::TimeZoneSet => 102,
+            Self::ClockStatus => 103,
+            Self::TimeFormatGet => 104,
+            Self::TimeFormatSet => 105,
+            Self::ZoneSuggestionsGet => 106,
+            Self::ZoneSuggestionsSet => 107,
         }
     }
 
     /// Whether a thread is always refused this action.
     pub fn is_the_persons_alone(self) -> bool {
-        matches!(self, Self::RecordStart | Self::RecordStop | Self::RecordStatus)
+        matches!(
+            self,
+            Self::RecordStart
+                | Self::RecordStop
+                | Self::RecordStatus
+                | Self::RecordPause
+                | Self::RecordResume
+                | Self::RecordDiscard
+        )
     }
 
     pub const fn thing(self) -> &'static str {
@@ -400,7 +417,12 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
-            Self::RecordStart | Self::RecordStop | Self::RecordStatus => "record",
+            Self::RecordStart
+            | Self::RecordStop
+            | Self::RecordStatus
+            | Self::RecordPause
+            | Self::RecordResume
+            | Self::RecordDiscard => "record",
             Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
             Self::ClockStatus => "clock",
             Self::ZoneSuggestionsGet | Self::ZoneSuggestionsSet => "zone-suggestions",
@@ -522,6 +544,9 @@ impl ActionId {
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
             Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
+            Self::RecordPause => "pause",
+            Self::RecordResume => "resume",
+            Self::RecordDiscard => "discard",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
             Self::TimeZoneGet | Self::ZoneSuggestionsGet => "get",
             Self::TimeZoneList => "list",
@@ -620,6 +645,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::RecordStart => record::describe(id, record::Action::Start),
         ActionId::RecordStop => record::describe(id, record::Action::Stop),
         ActionId::RecordStatus => record::describe(id, record::Action::Status),
+        ActionId::RecordPause => record::describe(id, record::Action::Pause),
+        ActionId::RecordResume => record::describe(id, record::Action::Resume),
+        ActionId::RecordDiscard => record::describe(id, record::Action::Discard),
         ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
         ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
         ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),

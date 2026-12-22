@@ -88,6 +88,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::RecordStart => args_type::<crate::record::RecordStartArgs>(),
         ActionId::RecordStop => args_type::<crate::record::RecordStopArgs>(),
         ActionId::RecordStatus => args_type::<crate::record::RecordStatusArgs>(),
+        ActionId::RecordPause => args_type::<crate::record::RecordPauseArgs>(),
+        ActionId::RecordResume => args_type::<crate::record::RecordResumeArgs>(),
+        ActionId::RecordDiscard => args_type::<crate::record::RecordDiscardArgs>(),
         ActionId::TimeZoneGet => args_type::<crate::time_zone::TimeZoneGetArgs>(),
         ActionId::TimeZoneList => args_type::<crate::time_zone::TimeZoneListArgs>(),
         ActionId::TimeZoneSet => args_type::<crate::time_zone::TimeZoneSetArgs>(),
@@ -754,6 +757,13 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
 fn the_catalog_keeps_recording_for_the_person() {
     assert_eq!(
         super::describe().person_only,
-        ["record start", "record stop", "record status"]
+        [
+            "record start",
+            "record stop",
+            "record status",
+            "record pause",
+            "record resume",
+            "record discard"
+        ]
     );
 }

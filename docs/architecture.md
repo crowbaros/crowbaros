@@ -286,13 +286,36 @@ clears when the recorder goes away.
 Fulcrum decides what a recording holds. Its scene is what the display
 shows, less the asks and the layers that the
 [layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
-recording mark, the floating mark, the countdown, notifications, the
+recording mark, the floating mark, its menu, the countdown, notifications, the
 capture and its notice. Screenshot's overlay is left out because the frozen
 picture it shows can hold a notification card. A pinned screenshot stays in.
 The bar's mark is a layer of its own over a space the bar leaves free, since
 Fulcrum leaves out whole layers. A lock stops every capture before the lock
 screen draws, and the recorder saves what it has. Every recording passes
 through this scene, so nothing reads a display below Fulcrum.
+
+The recorder takes the sound from PipeWire through `pw-record`, one for each
+source it is to hear, as the person. Desktop sound is a copy of what the
+default output plays and follows it to another output. The microphone is the
+default one at the moment it is turned on, and no other takes its place: when
+it goes, the recording says so and goes on without it. The recorder mixes the
+two and gives `ffmpeg` one track beside the picture. A pause, a lock and the
+end each end those programs, and nothing else holds a microphone. `setpriv`
+has the kernel end them with a recorder that is killed.
+
+One clock counts the recording for the picture, the sound and the mark. A
+pause stops it, so paused time is in none of them. The sound is written 60 ms
+behind it, for the sources to deliver, and up to 250 ms behind when one is
+late. When an encoder falls behind, the sound waits with the picture, so
+frames left out take their own sound along. Each source is read by when its
+samples arrive and stretched by at most 0.4% to keep step, because a sound
+card's clock drifts from the machine's.
+
+When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
+displays blank until the recorder has ended them, or for 300 ms. The recorder
+lets go of the microphone first, so a lock screen that shows says that
+nothing listens, unless the recorder was stuck for those 300 ms. A stuck
+recorder does not keep a person from the lock screen.
 
 The recorder allocates the buffers Fulcrum draws into. It uses the first of
 these routes that starts:
@@ -305,7 +328,8 @@ these routes that starts:
 
 A child `ffmpeg` writes fragmented MP4 into a private draft, so a recorder
 that is killed leaves a playable file. The recorder's next run gives that
-draft its name. A recording that ends in order is copied once into an MP4
+draft its name. A recording that ends in order is copied once, with its loudness
+evened out, into an MP4
 with its index at the front before it gets its name. Free disk space bounds
 a recording, since it has no time limit.
 

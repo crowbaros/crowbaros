@@ -521,7 +521,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         }
         ActionId::RecordStart => record::started(output),
         ActionId::RecordStop => record::saved(output),
-        ActionId::RecordStatus => record::status(output),
+        ActionId::RecordStatus | ActionId::RecordPause | ActionId::RecordResume => record::status(output),
+        ActionId::RecordDiscard => "Moved the recording to the Trash.".into(),
         ActionId::TimeZoneGet => time_zone::current(output),
         ActionId::TimeZoneSet => time_zone::changed(output),
         ActionId::TimeZoneList => time_zone::list(output),

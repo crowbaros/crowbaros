@@ -86,6 +86,7 @@ impl State {
                     }
                 }
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
+                TimerKey::LockScreenHeld => self.show_lock_screen(),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),
@@ -130,6 +131,9 @@ impl State {
     }
 
     fn reconcile_turn(&mut self) {
+        if self.lock_screen_held() && !self.recorder_holds_session() {
+            self.show_lock_screen();
+        }
         self.reconcile_idle_art();
         if let Some(path) = self.manual_screensaver()
             && let Some(visit) = self.invite_idle_player(&path, true)

@@ -40,6 +40,8 @@ pub(crate) struct Lock {
     suspend_after: Option<Duration>,
     last_input: Instant,
     timer: Option<TimerId>,
+    /// The lock screen is not drawn yet, for as long as this at the most.
+    screen_held: Option<TimerId>,
 }
 
 impl Default for Lock {
@@ -54,6 +56,7 @@ impl Default for Lock {
             suspend_after: None,
             last_input: Instant::now(),
             timer: None,
+            screen_held: None,
         }
     }
 }
@@ -78,6 +81,23 @@ impl Lock {
     pub(crate) fn release(&mut self) {
         self.locked = false;
         self.locked_from.clear();
+    }
+
+    /// Keep the lock screen from being drawn until [`Lock::show_screen`], for
+    /// which `timer` is set.
+    pub(crate) fn hold_screen(&mut self, timer: TimerId) {
+        self.screen_held = Some(timer);
+    }
+
+    /// Whether the displays stay blank though there is a lock screen.
+    pub(crate) fn screen_held(&self) -> bool {
+        self.screen_held.is_some()
+    }
+
+    /// Draw the lock screen from now on. Returns the timer that was set for it
+    /// if it was held.
+    pub(crate) fn show_screen(&mut self) -> Option<TimerId> {
+        self.screen_held.take()
     }
 
     /// The outputs that do not yet show the session locked, by name.

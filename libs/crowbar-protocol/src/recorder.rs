@@ -60,23 +60,74 @@ pub enum Request {
     Start {
         target: Target,
         pointer: bool,
+        /// Whether what the desktop plays is recorded.
+        desktop_sound: bool,
+        microphone: bool,
     },
     /// End the recording and save it. The reply comes once the file is saved.
-    Stop,
+    ///
+    /// This and the requests after it are for the recording with this `id`, or
+    /// without one for whichever runs.
+    Stop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+    },
+    /// End the recording and move its file to the Trash.
+    Discard {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+    },
+    /// Leave out what comes until [`Request::Resume`]. No source is heard once
+    /// the reply comes.
+    Pause {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+    },
+    Resume {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+    },
+    /// Turn the microphone on or off. One that is lost is looked for again.
+    Microphone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        on: bool,
+    },
     Status,
     Subscribe,
 }
 
-/// What the recorder is doing.
+/// How a source of sound fares in a recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    #[default]
+    Off,
+    /// It is recorded, except while the recording is paused.
+    On,
+    /// It is wanted, and it is missing or went away.
+    Lost,
+}
+
+/// What the recorder is doing. An `id` names one recording, and no other until
+/// the machine starts again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State {
     #[default]
     Idle,
     /// A start is accepted and no frame is in yet.
-    Starting { target: Target },
-    /// `elapsed_ms` is the length recorded when this was sent.
-    Recording { target: Target, elapsed_ms: u64 },
+    Starting { id: u64, target: Target },
+    /// `elapsed_ms` is the length recorded when this was sent, without the time
+    /// it was paused.
+    Recording {
+        id: u64,
+        target: Target,
+        elapsed_ms: u64,
+        paused: bool,
+        desktop_sound: Source,
+        microphone: Source,
+    },
     /// Capture is over and the file is being finished.
     Saving,
 }
@@ -133,6 +184,10 @@ pub enum Refusal {
 pub enum Reply {
     Started,
     Saved(Saved),
+    /// The recording is in the Trash.
+    Discarded,
+    /// The recording is as it was asked to be.
+    Changed,
     Status {
         status: State,
     },
@@ -178,11 +233,25 @@ mod tests {
         assert_eq!(
             there_and_back(&Request::Start {
                 target: region,
-                pointer: true
+                pointer: true,
+                desktop_sound: true,
+                microphone: false,
             }),
-            r#"{"op":"start","target":{"kind":"region","output":"DP-1","x":1,"y":2,"width":3,"height":4},"pointer":true}"#
+            r#"{"op":"start","target":{"kind":"region","output":"DP-1","x":1,"y":2,"width":3,"height":4},"pointer":true,"desktop_sound":true,"microphone":false}"#
         );
-        assert_eq!(there_and_back(&Request::Stop), r#"{"op":"stop"}"#);
+        for (request, line) in [
+            (Request::Stop { id: None }, r#"{"op":"stop"}"#),
+            (Request::Stop { id: Some(7) }, r#"{"op":"stop","id":7}"#),
+            (Request::Discard { id: Some(7) }, r#"{"op":"discard","id":7}"#),
+            (Request::Pause { id: None }, r#"{"op":"pause"}"#),
+            (Request::Resume { id: None }, r#"{"op":"resume"}"#),
+            (
+                Request::Microphone { id: None, on: true },
+                r#"{"op":"microphone","on":true}"#,
+            ),
+        ] {
+            assert_eq!(there_and_back(&request), line);
+        }
         assert_eq!(there_and_back(&Request::Status), r#"{"op":"status"}"#);
         assert_eq!(there_and_back(&Request::Subscribe), r#"{"op":"subscribe"}"#);
     }
@@ -201,11 +270,15 @@ mod tests {
         assert_eq!(
             there_and_back(&Event::State {
                 status: State::Recording {
+                    id: 7,
                     target: Target::Window { id: "0x2a".into() },
-                    elapsed_ms: 1500
+                    elapsed_ms: 1500,
+                    paused: false,
+                    desktop_sound: Source::On,
+                    microphone: Source::Lost,
                 }
             }),
-            r#"{"event":"state","status":{"state":"recording","target":{"kind":"window","id":"0x2a"},"elapsed_ms":1500}}"#
+            r#"{"event":"state","status":{"state":"recording","id":7,"target":{"kind":"window","id":"0x2a"},"elapsed_ms":1500,"paused":false,"desktop_sound":"on","microphone":"lost"}}"#
         );
         assert_eq!(
             there_and_back(&Reply::Refused {
@@ -221,8 +294,18 @@ mod tests {
         let target = Target::Display { output: "DP-1".into() };
         assert!(!State::Idle.is_busy());
         for state in [
-            State::Starting { target: target.clone() },
-            State::Recording { target, elapsed_ms: 0 },
+            State::Starting {
+                id: 1,
+                target: target.clone(),
+            },
+            State::Recording {
+                id: 1,
+                target,
+                elapsed_ms: 0,
+                paused: false,
+                desktop_sound: Source::Off,
+                microphone: Source::Off,
+            },
             State::Saving,
         ] {
             assert!(state.is_busy(), "{state:?}");

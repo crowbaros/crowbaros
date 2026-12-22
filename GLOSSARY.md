@@ -230,11 +230,11 @@ _Avoid_: Agent settings, preferences
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
 **Recording**:
-A silent video of a display, a window or a region, which the person starts with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks.
+A video of a display, a window or a region, with desktop sound and the microphone where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
 _Avoid_: Screencast, capture (which is one picture)
 
 **Recording mark**:
-The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time and Stop. It is apart from the Agent's mark.
+The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears. It is apart from the Agent's mark.
 _Avoid_: Recording indicator
 
 **Mark**:

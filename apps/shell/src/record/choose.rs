@@ -10,27 +10,61 @@ use crate::{
 };
 
 pub(super) const POINTER: &str = "record-pointer";
+pub(super) const DESKTOP_SOUND: &str = "record-desktop-sound";
+pub(super) const MICROPHONE: &str = "record-microphone";
 
 pub(super) static SETUP: Setup = Setup {
     name: "Recording controls",
     mode_name: "Record mode",
     opens_in: Mode::Region,
     modes: &[Mode::Region, Mode::Window, Mode::Display],
-    switches: &[Switch {
-        id: POINTER,
-        name: "Show pointer",
-        label: "Show pointer",
-        short: "Pointer",
-        hint: "Show pointer · P",
-        keys: "P",
-        pressed: |stroke: &Keystroke| stroke.key == "p" && !stroke.modifiers.modified(),
-        look: Look::Check {
-            width: 124.,
-            small: 76.,
+    switches: &[
+        Switch {
+            id: POINTER,
+            name: "Show pointer",
+            label: "Show pointer",
+            short: "Pointer",
+            hint: "Show pointer · P",
+            keys: "P",
+            pressed: |stroke: &Keystroke| stroke.key == "p" && !stroke.modifiers.modified(),
+            look: Look::Check {
+                width: 124.,
+                small: 76.,
+            },
+            starts_on: true,
+            takes: false,
         },
-        starts_on: true,
-        takes: false,
-    }],
+        Switch {
+            id: DESKTOP_SOUND,
+            name: "Record desktop sound",
+            label: "Desktop sound",
+            short: "Sound",
+            hint: "Record desktop sound · S",
+            keys: "S",
+            pressed: |stroke: &Keystroke| stroke.key == "s" && !stroke.modifiers.modified(),
+            look: Look::Check {
+                width: 132.,
+                small: 68.,
+            },
+            starts_on: true,
+            takes: false,
+        },
+        Switch {
+            id: MICROPHONE,
+            name: "Record the microphone",
+            label: "Microphone",
+            short: "Mic",
+            hint: "Record the microphone · V",
+            keys: "V",
+            pressed: |stroke: &Keystroke| stroke.key == "v" && !stroke.modifiers.modified(),
+            look: Look::Check {
+                width: 116.,
+                small: 54.,
+            },
+            starts_on: false,
+            takes: false,
+        },
+    ],
     one_switch: false,
     prompt: |_, _, _| None,
     confirm: |_| Confirm {
@@ -78,6 +112,8 @@ const SHORT_KEYS: &[Shortcut] = &[
     ("D", "Select display"),
     ("Ctrl+A", "Record display"),
     ("P", "Show pointer"),
+    ("S", "Desktop sound"),
+    ("V", "Microphone"),
     ("Space", "Move controls"),
     ("Space + drag", "Slide region"),
     ("Alt · Z", "Hold or toggle loupe"),
@@ -99,6 +135,8 @@ const KEYS: &[Shortcut] = &[
     ("D", "Select the display"),
     ("Ctrl+A", "Record the display"),
     ("P", "Show or hide the pointer"),
+    ("S", "Record desktop sound or not"),
+    ("V", "Record the microphone or not"),
     ("Space", "Move controls to the other edge"),
     ("Space + drag", "Slide the whole region"),
     ("Hold Alt · Z", "Show or toggle the loupe"),

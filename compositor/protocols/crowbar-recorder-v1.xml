@@ -30,7 +30,7 @@
 
     Every capture session on that socket records for the person. Its scene is
     what the display shows, less the asks and the layers Fulcrum leaves out of
-    a recording by name: the recording marks, the countdown, notification
+    a recording by name: the recording marks, their menu, the countdown, notification
     cards, and Screenshot's overlay and result card. While the desktop is locked no source can be captured, and the lock
     stops every session.
   </description>
@@ -55,7 +55,9 @@
         Sent once when the manager is bound and again on each change. On a
         lock it comes before the stopped event of every session the lock ends,
         so the recorder can tell a lock from a closed window or a display that
-        went away.
+        went away. The lock screen shows once the recorder has ended those
+        sessions, or shortly without that, so it first lets go of what else it
+        holds for the recording.
       </description>
       <arg name="state" type="uint" enum="lock_state"/>
     </event>

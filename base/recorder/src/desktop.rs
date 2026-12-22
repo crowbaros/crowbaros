@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The desktop notification that says what became of a recording.
 
+use crate::sound::Sources;
 use crowbar_protocol::notifications::{BUS_NAME, CloseReason, OBJECT_PATH};
-use crowbar_protocol::recorder::{Ending, Event, Saved};
+use crowbar_protocol::recorder::{Ending, Event, Saved, Source};
 use std::collections::HashMap;
 use std::io;
 use std::path::Path;
@@ -54,6 +55,22 @@ impl Notice {
                 body: message.clone(),
             }),
         }
+    }
+}
+
+impl Notice {
+    /// What to tell the person of the sources of sound that were just lost.
+    pub(crate) fn of_sources(before: Sources, now: Sources) -> impl Iterator<Item = Self> {
+        let lost = |before: Source, now: Source| now == Source::Lost && before != Source::Lost;
+        let microphone = lost(before.microphone, now.microphone).then(|| Self {
+            summary: "Microphone lost",
+            body: "The recording goes on without the microphone. Turn it on again from the recording mark.".into(),
+        });
+        let desktop = lost(before.desktop, now.desktop).then(|| Self {
+            summary: "Desktop sound lost",
+            body: "The recording goes on without desktop sound, and records it again once it is back.".into(),
+        });
+        microphone.into_iter().chain(desktop)
     }
 }
 

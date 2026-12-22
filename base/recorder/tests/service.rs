@@ -7,6 +7,8 @@ mod fulcrum;
 #[cfg(test)]
 mod program;
 #[cfg(test)]
+mod sound;
+#[cfg(test)]
 mod tools;
 
 use crowbar_ipc::line::line_exchange_with_timeouts;
@@ -26,7 +28,10 @@ fn a_recording_is_one_at_a_time_and_followed_from_start_to_file() {
     let recorder = Recorder::start(SCENE, Some(STUB));
     let mut follower = recorder.follow();
     assert_eq!(follower.next(), Event::State { status: State::Idle });
-    assert_eq!(refusal(recorder.ask(&Request::Stop)), Refusal::NotRecording);
+    assert_eq!(
+        refusal(recorder.ask(&Request::Stop { id: None })),
+        Refusal::NotRecording
+    );
     let region = Target::Region {
         output: DISPLAY.into(),
         x: 1,
@@ -38,12 +43,14 @@ fn a_recording_is_one_at_a_time_and_followed_from_start_to_file() {
     let reply = recorder.ask(&Request::Start {
         target: region.clone(),
         pointer: false,
+        desktop_sound: false,
+        microphone: false,
     });
     assert_eq!(reply, Reply::Started);
     assert_eq!(refusal(recorder.begin(display())), Refusal::AlreadyRecording);
     std::thread::sleep(Duration::from_millis(400));
     let Reply::Status {
-        status: State::Recording { target, elapsed_ms },
+        status: State::Recording { target, elapsed_ms, .. },
     } = recorder.ask(&Request::Status)
     else {
         panic!("not recording");
@@ -53,7 +60,7 @@ fn a_recording_is_one_at_a_time_and_followed_from_start_to_file() {
         (400..=began.elapsed().as_millis() as u64).contains(&elapsed_ms),
         "{elapsed_ms}"
     );
-    let file = saved(recorder.ask(&Request::Stop));
+    let file = saved(recorder.ask(&Request::Stop { id: None }));
     assert_eq!(file.ending, Ending::Stopped);
     let states: Vec<_> = std::iter::from_fn(|| match follower.next() {
         Event::State { status: State::Idle } => None,
@@ -98,7 +105,7 @@ fn a_recording_can_follow_the_last_though_fulcrum_still_holds_its_connection() {
     );
     for _ in 0..3 {
         assert_eq!(recorder.begin(display()), Reply::Started);
-        saved(recorder.ask(&Request::Stop));
+        saved(recorder.ask(&Request::Stop { id: None }));
     }
     assert_eq!(recorder.files().len(), 3);
 }
@@ -112,7 +119,7 @@ fn a_still_screen_is_recorded_for_as_long_as_it_stays() {
     let started = Instant::now();
     std::thread::sleep(Duration::from_secs(1));
     let least = started.elapsed();
-    saved(recorder.ask(&Request::Stop));
+    saved(recorder.ask(&Request::Stop { id: None }));
     let most = before.elapsed();
     let bytes = std::fs::metadata(recorder.folder.path().join("tools/frames"))
         .unwrap()
@@ -185,7 +192,7 @@ fn a_request_it_cannot_read_is_refused() {
     let recorder = Recorder::start(SCENE, Some(STUB));
     let socket = recorder.folder.path().join("person/socket");
     let long = "x".repeat(MAX_LINE + 1);
-    for request in [serde_json::json!({"op": "pause"}), serde_json::json!(long)] {
+    for request in [serde_json::json!({"op": "rewind"}), serde_json::json!(long)] {
         let reply = line_exchange_with_timeouts(&socket, &request, MAX_LINE, WAIT, WAIT).unwrap();
         assert_eq!(refusal(reply), Refusal::BadRequest);
     }
@@ -203,7 +210,7 @@ fn a_finished_recording_is_ordinary_h264_at_sixty_frames_a_second() {
     recorder.fulcrum.tell(Do::Resize(200, 400));
     std::thread::sleep(Duration::from_millis(800));
     let least = started.elapsed().as_secs_f64();
-    let file = saved(recorder.ask(&Request::Stop));
+    let file = saved(recorder.ask(&Request::Stop { id: None }));
     let video = probe(&file.path);
     for (name, value) in [
         ("codec_name", "h264"),
@@ -270,6 +277,30 @@ fn a_killed_recorder_leaves_footage_that_its_next_run_saves() {
 }
 
 #[test]
+fn a_request_for_a_recording_of_a_killed_recorder_reaches_none_of_its_next_run() {
+    let mut recorder = Recorder::start(SCENE, Some(STUB));
+    let begun = |recorder: &Recorder| {
+        let until = Instant::now() + WAIT;
+        while recorder.begin(display()) != Reply::Started {
+            assert!(Instant::now() < until, "nothing records");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let State::Recording { id, .. } = recorder.status() else {
+            panic!("not recording");
+        };
+        id
+    };
+    let before = begun(&recorder);
+    recorder.signal(Signal::SIGKILL);
+    recorder.child = Recorder::spawn(recorder.folder.path(), &recorder.fulcrum);
+    let after = begun(&recorder);
+    assert_ne!(before, after);
+    let stale = recorder.ask(&Request::Discard { id: Some(before) });
+    assert_eq!(refusal(stale), Refusal::NotRecording);
+    assert!(matches!(recorder.status(), State::Recording { id, .. } if id == after));
+}
+
+#[test]
 fn a_recorder_told_to_end_saves_first_and_in_time() {
     let Some(mut recorder) = Recorder::on_the_cpu(SCENE) else {
         return;
@@ -316,7 +347,7 @@ fn an_encoder_that_cannot_open_and_stays_does_not_hold_up_the_next() {
     assert_eq!(recorder.begin(display()), Reply::Started);
     let took = asked.elapsed();
     assert!(took < Duration::from_secs(4), "{took:?}");
-    saved(recorder.ask(&Request::Stop));
+    saved(recorder.ask(&Request::Stop { id: None }));
 }
 
 #[test]
@@ -365,7 +396,10 @@ fn a_stop_before_the_first_frame_ends_the_encoder_and_starts_no_other() {
             std::thread::sleep(Duration::from_millis(5));
         }
         let asked = Instant::now();
-        assert_eq!(refusal(recorder.ask(&Request::Stop)), Refusal::NotRecording);
+        assert_eq!(
+            refusal(recorder.ask(&Request::Stop { id: None })),
+            Refusal::NotRecording
+        );
         assert_eq!(refusal(start.join().unwrap()), Refusal::Unavailable);
         assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
     });
@@ -387,7 +421,7 @@ fn an_encoder_stuck_in_the_middle_of_a_frame_holds_up_neither_stop_nor_the_end_o
             recorder.fulcrum.tell(Do::Resize(640, 480));
             std::thread::sleep(Duration::from_millis(200));
             let asked = Instant::now();
-            saved(recorder.ask(&Request::Stop));
+            saved(recorder.ask(&Request::Stop { id: None }));
             assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
         });
         scope.spawn(|| {

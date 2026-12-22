@@ -1361,14 +1361,18 @@ fn a_crowded_bar_shows_the_time_in_either_format_beside_everything_that_must_sta
 
 fn heard_recording(m: &mut Model, elapsed_ms: Option<u64>, now: std::time::Instant) {
     use crate::recorder::Input;
-    use crowbar_protocol::recorder::{State, Target};
+    use crowbar_protocol::recorder::{Source, State, Target};
     m.recording.by_bar = true;
     let heard = elapsed_ms.map_or(Input::Lost, |elapsed_ms| {
         Input::Heard(State::Recording {
+            id: 1,
             target: Target::Display {
                 output: "Virtual-1".into(),
             },
             elapsed_ms,
+            paused: false,
+            desktop_sound: Source::On,
+            microphone: Source::Off,
         })
     });
     m.recording.flow.step(heard, now);

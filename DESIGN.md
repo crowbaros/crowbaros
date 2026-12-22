@@ -383,11 +383,13 @@ On hover, show **Edit**, **Copy**, **Save**, **Ask** and Close beside the pictur
 
 ### Recording controls
 
-Record uses the screenshot controls with Region, Window and Display and one switch, **Show pointer**. Its filled button reads **Record**.
+Record uses the screenshot controls with Region, Window and Display and three switches: **Show pointer** and **Desktop sound**, which start on, and **Microphone**, which starts off. Its filled button reads **Record**.
 
 Count down from 3 in a small card beside the region or window, or in the middle of a whole display. Name Enter and Escape on it. With reduced motion, change the number without movement. Take the card away before the first frame.
 
 Mark a recording with a filled pill in the danger color, a dot, the time and **Stop**. Keep a space for it to the right of the clock so nothing in the bar is covered. Over a fullscreen window show the same pill alone at the top center. While it starts or saves, use an outlined pill and say **Starting…** or **Saving…**, so the state never rests on color. Super+Print and **Stop Recording** in the launcher are its keyboard paths, since the bar takes no keyboard focus. Keep the mark apart from the Agent's.
+
+Put a microphone in place of the dot while the microphone hears. When paused, use the outlined pill with a pause sign and hold the time still. The mark keeps its width through each. The time opens a menu under the mark, and so does Super+Shift+Print, with **Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. Turning the microphone on or off leaves the menu open. Discard is in the danger color and asks nothing, since the file goes to the Trash.
 
 ### Theme choices
 

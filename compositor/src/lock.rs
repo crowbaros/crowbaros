@@ -10,7 +10,10 @@
 //! it is on; every other display is blank. Input goes to the lock screen
 //! alone: nothing else can be under the pointer or have the keyboard, and no
 //! chord of the compositor's acts. The person's recorder is told, and each of
-//! its sessions stops, before `lock` returns.
+//! its sessions stops, before `lock` returns. The recorder lets go of the
+//! microphone and then ends those sessions, and the displays stay blank until
+//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps
+//! nobody from the lock screen. Else one that shows says that nothing listens.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock
@@ -45,7 +48,22 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 /// does not hold it longer.
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
+/// The longest the lock screen waits for the recorder to end the sessions the
+/// lock stopped.
+pub const LOCK_SCREEN_HELD_WITHIN: Duration = Duration::from_millis(300);
+
 impl State {
+    /// Shows the lock screen from now on, if it was held.
+    pub(crate) fn show_lock_screen(&mut self) {
+        if let Some(timer) = self.lock.show_screen() {
+            self.cancel_timer(timer);
+            self.queue_redraw_all();
+            if let Some(surface) = self.keyboard_focus_surface() {
+                self.lock_layer_shown(surface);
+            }
+        }
+    }
+
     /// Offers a private display connection after eligible idle time.
     /// The lock and power deadlines continue independently.
     pub fn offer_idle_art(&mut self, socket: PathBuf, after: Duration) {
@@ -133,6 +151,10 @@ impl State {
         self.end_idle_art();
         self.lock.engage();
         self.recorder_lock_changed();
+        if self.recorder_holds_session() {
+            let timer = self.set_timer(Instant::now() + LOCK_SCREEN_HELD_WITHIN, TimerKey::LockScreenHeld);
+            self.lock.hold_screen(timer);
+        }
         self.ask_on_lock();
         self.clear_clipboard_history();
         self.screenshot_output = None;
@@ -156,6 +178,9 @@ impl State {
             return;
         }
         log::info!("session unlocked");
+        if let Some(timer) = self.lock.show_screen() {
+            self.cancel_timer(timer);
+        }
         self.lock.release();
         self.recorder_lock_changed();
         self.agent_input_on_unlock();
@@ -178,7 +203,11 @@ impl State {
     /// A layer surface was shown. A lock screen shown while the session is
     /// locked, and given the keyboard, says so in the log.
     pub(crate) fn lock_layer_shown(&self, surface: SurfaceId) {
-        if self.locked() && self.is_lock_screen(surface) && self.keyboard_focus_surface() == Some(surface) {
+        if self.locked()
+            && !self.lock_screen_held()
+            && self.is_lock_screen(surface)
+            && self.keyboard_focus_surface() == Some(surface)
+        {
             log::info!("lock screen shown");
         }
     }

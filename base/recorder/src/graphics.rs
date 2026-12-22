@@ -8,8 +8,10 @@ use crate::gpu::{self, Buffer, Gpu, NvidiaEncoder, PictureReader, Reading};
 use crate::pace::{By, RATE};
 use crate::picture::Size;
 use crate::shm::Shm;
+use crate::sound::Feed;
 use std::fs::File;
 use std::io;
+use std::sync::Arc;
 
 impl From<gpu::Error> for io::Error {
     fn from(error: gpu::Error) -> Self {
@@ -28,6 +30,7 @@ struct Graphics {
     /// FFmpeg's encoders on a GPU, for pictures read back.
     plan: Plan,
     output: File,
+    feed: Arc<Feed>,
     video: Size,
     way: Way,
     encoding: Option<Encoding>,
@@ -40,7 +43,7 @@ struct Graphics {
 }
 
 impl Graphics {
-    fn open(plan: Plan, offer: &DmabufOffer, picture: Size, output: File) -> io::Result<Self> {
+    fn open(plan: Plan, offer: &DmabufOffer, picture: Size, output: File, feed: Arc<Feed>) -> io::Result<Self> {
         let gpu = Gpu::open_device(offer.device)?;
         let video = picture.of_video();
         let way = match plan.attempt {
@@ -52,6 +55,7 @@ impl Graphics {
             next: plan.clone().next(),
             plan,
             output,
+            feed,
             video,
             way,
             encoding: None,
@@ -112,11 +116,17 @@ impl Route for Graphics {
             (Way::Nvidia(encoder), Some(encoding)) => encoding.write(encoder.tick()?, by)?,
             (Way::Readback(reader), Some(encoding)) => encoding.write(reader.tick()?, by)?,
             (Way::Nvidia(encoder), encoding) => {
-                *encoding = Some(Encoding::wrap(&self.output, encoder.tick_at_once()?, by)?);
+                *encoding = Some(Encoding::wrap(&self.output, encoder.tick_at_once()?, &self.feed, by)?);
             }
             (Way::Readback(reader), encoding) => {
-                let (started, after) =
-                    ffmpeg::start(self.video, &self.output, reader.tick()?, &self.plan.hardware, by)?;
+                let (started, after) = ffmpeg::start(
+                    self.video,
+                    &self.output,
+                    reader.tick()?,
+                    &self.feed,
+                    &self.plan.hardware,
+                    by,
+                )?;
                 *encoding = Some(started);
                 self.next = self.plan.clone().past(after);
             }
@@ -151,15 +161,17 @@ impl Route for Graphics {
 pub(crate) struct Fitting {
     plan: Plan,
     output: File,
+    feed: Arc<Feed>,
     chosen: Option<Box<dyn Route>>,
 }
 
 impl Fitting {
-    /// A route that writes the recording to `output`.
-    pub(crate) fn new(plan: Plan, output: File) -> Self {
+    /// A route that writes the recording to `output`, with the sound of `feed`.
+    pub(crate) fn new(plan: Plan, output: File, feed: Arc<Feed>) -> Self {
         Self {
             plan,
             output,
+            feed,
             chosen: None,
         }
     }
@@ -172,9 +184,10 @@ impl Fitting {
 
     fn fitted(&self, plan: Plan, offer: &Offer) -> io::Result<(Box<dyn Route>, Vec<Memory>)> {
         let output = self.output.try_clone()?;
+        let feed = Arc::clone(&self.feed);
         let mut route: Box<dyn Route> = match (plan.attempt, &offer.dmabuf) {
-            (Attempt::Memory, _) => Box::new(Shm::new(plan, output)),
-            (_, Some(dmabuf)) => Box::new(Graphics::open(plan, dmabuf, offer.size, output)?),
+            (Attempt::Memory, _) => Box::new(Shm::new(plan, output, feed)),
+            (_, Some(dmabuf)) => Box::new(Graphics::open(plan, dmabuf, offer.size, output, feed)?),
             (_, None) => return Err(io::Error::other("Fulcrum offers none of the GPU's memory.")),
         };
         let memory = route.allocate(offer)?;
@@ -255,6 +268,8 @@ mod tests {
             .args([
                 "-v",
                 "error",
+                "-select_streams",
+                "v",
                 "-count_frames",
                 "-show_entries",
                 entries,
@@ -302,7 +317,14 @@ mod tests {
                 .open(&path)
                 .unwrap();
             let first = offer(&gpu, device, PICTURE);
-            let mut route = match Graphics::open(plan(attempt), first.dmabuf.as_ref().unwrap(), PICTURE, output) {
+            let feed = Arc::new(Feed::default());
+            let mut route = match Graphics::open(
+                plan(attempt),
+                first.dmabuf.as_ref().unwrap(),
+                PICTURE,
+                output,
+                Arc::clone(&feed),
+            ) {
                 Ok(route) => route,
                 Err(error) => {
                     gpu::tests::skipped(error);
@@ -327,6 +349,7 @@ mod tests {
                 }
                 for _ in 0..frames {
                     route.emit(&|| by).unwrap();
+                    drop(feed.take());
                     assert!(path.metadata().unwrap().len() > 0, "{attempt:?}");
                 }
             }
@@ -354,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_device_that_is_not_there_leaves_ordinary_memory() {
-        let mut route = Fitting::new(plan(Attempt::Nvidia), tempfile::tempfile().unwrap());
+        let mut route = Fitting::new(plan(Attempt::Nvidia), tempfile::tempfile().unwrap(), Arc::default());
         let offer = Offer {
             size: PICTURE,
             shm_formats: vec![fulcrum_wire::protocol::wayland::wl_shm::format::XRGB8888],

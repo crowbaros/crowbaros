@@ -36,6 +36,9 @@ rectangle in `windows`, in the same order.
 The shell decides what it does: open the picker, cancel the countdown, or
 stop the recording.
 
+`recording_menu` says the person pressed Super+Shift+Print there. The shell
+opens the menu of the recording that runs, or does nothing.
+
 `thread` names the thread that opened a window, and decides what may be done
 with it. `agent` says that Fulcrum frames the window as the Agent's, which is
 also so for a dialog another program opened over a thread's window. The shell

@@ -11,14 +11,15 @@ use crate::footage::Disk;
 use crate::gpu::Plane;
 use crate::graphics::Fitting;
 use crate::pace::By;
-use crate::recording::{Options, Outcome, Progress, Stop, record};
+use crate::recording::{Controls, Options, Outcome, Progress, record, wait_out_a_pause};
+use crate::sound::Feed;
 use crowbar_protocol::recorder::{Ending, Refusal, START_LIMIT, Target};
 use fulcrum::{DISPLAY, Do, Fulcrum, Refuses, Scene, Seen, WINDOW};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const PLENTY: u64 = u64::MAX;
@@ -42,8 +43,8 @@ pub(crate) const SCENE: Scene = Scene {
     refuses: Refuses::Nothing,
 };
 
-pub(crate) fn fitting(plan: Plan, output: File) -> Box<dyn Route> {
-    Box::new(Fitting::new(plan, output))
+pub(crate) fn fitting(plan: Plan, output: File, feed: Arc<Feed>) -> Box<dyn Route> {
+    Box::new(Fitting::new(plan, output, feed))
 }
 
 fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync) -> (Outcome, usize) {
@@ -57,7 +58,7 @@ fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync)
 }
 
 fn recorded_by(
-    routes: fn(Plan, File) -> Box<dyn Route>,
+    routes: fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
     scene: Scene,
     target: &Target,
     disk: Disk,
@@ -74,7 +75,7 @@ fn recorded_by(
         start_limit: START_LIMIT,
     };
     let outcome = std::thread::scope(|scope| {
-        record(&options, target, true, &Stop::default(), &|progress| {
+        record(&options, target, true, &Controls::default(), &|progress| {
             if matches!(progress, Progress::Started(_)) {
                 scope.spawn(|| once_started(&fulcrum));
             }
@@ -125,14 +126,14 @@ impl Route for Broken {
 
 const OFFERED: (u64, u32, u64) = (0, 1, 2);
 
-fn broken(plan: Plan, _: File) -> Box<dyn Route> {
+fn broken(plan: Plan, _: File, _: Arc<Feed>) -> Box<dyn Route> {
     Box::new(Broken(plan))
 }
 
-fn broken_gpu(plan: Plan, output: File) -> Box<dyn Route> {
+fn broken_gpu(plan: Plan, output: File, feed: Arc<Feed>) -> Box<dyn Route> {
     match plan.attempt {
-        Attempt::Memory => fitting(plan, output),
-        _ => broken(plan, output),
+        Attempt::Memory => fitting(plan, output, feed),
+        _ => broken(plan, output, feed),
     }
 }
 
@@ -220,13 +221,13 @@ impl Drop for Going {
     }
 }
 
-fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+fn wrong(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> {
     let memory = Plan {
         attempt: Attempt::Memory,
         hardware: Vec::new(),
     };
     Box::new(Wrong {
-        inner: fitting(memory, output.try_clone().unwrap()),
+        inner: fitting(memory, output.try_clone().unwrap(), feed),
         plan,
         output,
         frames: 0,
@@ -237,11 +238,11 @@ fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
     })
 }
 
-fn all_but_the_last(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+fn all_but_the_last(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> {
     if plan.attempt == Attempt::Memory && plan.hardware.is_empty() {
-        fitting(plan, output)
+        fitting(plan, output, feed)
     } else {
-        wrong(plan, output, how)
+        wrong(plan, output, feed, how)
     }
 }
 
@@ -257,11 +258,16 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
     }
     for (routes, sessions, starts) in [
         (
-            (|plan, output| all_but_the_last(plan, output, How::AfterTheHead)) as fn(Plan, File) -> Box<dyn Route>,
+            (|plan, output, feed| all_but_the_last(plan, output, feed, How::AfterTheHead))
+                as fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
             3,
             3,
         ),
-        (|plan, output| all_but_the_last(plan, output, How::PanicAtOnce), 3, 1),
+        (
+            |plan, output, feed| all_but_the_last(plan, output, feed, How::PanicAtOnce),
+            3,
+            1,
+        ),
     ] {
         let started = AtomicU64::new(0);
         let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
@@ -280,7 +286,7 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
 #[test]
 fn what_ends_a_recording_while_a_failed_encoder_goes_is_not_missed() {
     for order in [Do::Lock, Do::RemoveDisplay] {
-        let routes = |plan, output| all_but_the_last(plan, output, How::SlowToGo);
+        let routes = |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo);
         let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
             std::thread::sleep(Duration::from_millis(300));
             fulcrum.tell(order);
@@ -307,7 +313,7 @@ fn windows_that_come_and_go_leave_nothing_in_fulcrum() {
 
 #[test]
 fn a_file_that_cannot_be_read_is_kept_and_no_other_encoder_gets_it() {
-    let routes = |plan, output| wrong(plan, output, How::Unreadable);
+    let routes = |plan, output, feed| wrong(plan, output, feed, How::Unreadable);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
         matches!(&outcome, Outcome::Lost(message) if message.contains("It is kept")),
@@ -321,7 +327,7 @@ fn a_panic_after_the_start_keeps_what_plays() {
     if !tools::installed(&["ffmpeg"]) {
         return;
     }
-    let routes = |plan, output| wrong(plan, output, How::PanicLater);
+    let routes = |plan, output, feed| wrong(plan, output, feed, How::PanicLater);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
         matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Failed),
@@ -334,7 +340,7 @@ fn a_panic_after_the_start_keeps_what_plays() {
 fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_away() {
     let folder = tempfile::tempdir().unwrap();
     let fulcrum = Fulcrum::start(folder.path(), SCENE);
-    let limit = Duration::from_millis(900);
+    let limit = Duration::from_secs(2);
     let devices = folder.path().join("dev");
     std::fs::create_dir_all(devices.join("dri")).unwrap();
     File::create(devices.join("nvidiactl")).unwrap();
@@ -345,11 +351,13 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
             home: folder.path().to_owned(),
             disk: Disk::PERSONS,
             devices: devices.clone(),
-            routes: |plan, output| wrong(plan, output, How::Hang),
+            routes: |plan, output, feed| wrong(plan, output, feed, How::Hang),
             start_limit: limit,
         };
         let asked = Instant::now();
-        let outcome = record(&options, &display(), true, &Stop::default(), &|_| panic!("it started"));
+        let outcome = record(&options, &display(), true, &Controls::default(), &|progress| {
+            assert!(matches!(progress, Progress::Done(_)), "it started");
+        });
         assert!(
             matches!(outcome, Outcome::Refused(Refusal::Unavailable, _)),
             "{outcome:?}"
@@ -487,4 +495,222 @@ fn a_recording_is_made_in_the_memory_of_the_gpu_that_fulcrum_offers() {
         assert!(seen.in_gpu && seen.pictures > 10, "{seen:?}");
         assert_eq!(seen.sessions == 1, refuses == Refuses::Nothing, "{seen:?}");
     }
+}
+
+#[test]
+fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recording_goes_on() {
+    for (resumes, order, ending) in [
+        (true, None, None),
+        (false, None, Some(Ending::Stopped)),
+        (false, Some(Do::Lock), Some(Ending::Locked)),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let fulcrum = Fulcrum::start(
+            folder.path(),
+            Scene {
+                turned_away: 0,
+                ..SCENE
+            },
+        );
+        let socket = crate::capture::Fulcrum::new(fulcrum.socket.clone());
+        let controls = Controls::default();
+        assert_eq!(
+            wait_out_a_pause(&socket, &controls, |_| panic!("it is not paused")),
+            None
+        );
+        controls.wish(|wishes| wishes.paused = true);
+        let began = Instant::now();
+        let looked = AtomicU64::new(0);
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| {
+                wait_out_a_pause(&socket, &controls, |wishes| {
+                    assert!(wishes.paused);
+                    looked.fetch_add(1, Ordering::Relaxed);
+                })
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(!waits.is_finished());
+            match order {
+                Some(order) => fulcrum.tell(order),
+                None if resumes => _ = controls.wish(|wishes| wishes.paused = false),
+                None => controls.ask(Ending::Stopped),
+            }
+            assert_eq!(waits.join().unwrap(), ending);
+        });
+        assert!(looked.into_inner() > 1 && began.elapsed() < Duration::from_secs(4));
+        assert_eq!(fulcrum.seen().sessions, 0);
+    }
+}
+
+#[test]
+fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: fitting,
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let refused = AtomicU64::new(0);
+    let outcome = std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) => {
+                scope.spawn(|| a_while_later(&fulcrum));
+            }
+            Progress::Saving => {
+                refused.fetch_add(u64::from(!controls.discard()), Ordering::Relaxed);
+            }
+            _ => {}
+        })
+    });
+    assert!(
+        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        "{outcome:?}"
+    );
+    assert_eq!(refused.into_inner(), 1);
+}
+
+#[test]
+fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it_ends() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo),
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (starts, pauses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let outcome = std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    controls.wish(|wishes| wishes.paused = true);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    assert_eq!(pauses.load(Ordering::Relaxed), 1);
+                    assert_eq!((starts.load(Ordering::Relaxed), fulcrum.seen().sessions), (1, 1));
+                    controls.wish(|wishes| wishes.paused = false);
+                });
+            }
+            Progress::Started(_) if fulcrum.seen().sessions == 3 => {
+                scope.spawn(|| a_while_later(&fulcrum));
+            }
+            Progress::Turned(clock) => {
+                assert!(clock.is_paused());
+                pauses.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        })
+    });
+    assert!(
+        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn what_is_asked_is_done_once_that_is_told() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: fitting,
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (done, paused) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) => {
+                scope.spawn(|| {
+                    for turn in 1..=12_u64 {
+                        let revision = controls.wish(|wishes| wishes.paused = turn % 2 == 1);
+                        assert_eq!(revision, turn);
+                        let asked = Instant::now();
+                        while done.load(Ordering::Acquire) < revision {
+                            assert!(asked.elapsed() < Duration::from_secs(5));
+                            std::thread::yield_now();
+                        }
+                        assert_eq!(paused.load(Ordering::Acquire), turn % 2);
+                    }
+                    controls.ask(Ending::Stopped);
+                });
+            }
+            Progress::Turned(clock) => paused.store(u64::from(clock.is_paused()), Ordering::Release),
+            Progress::Done(revision) => done.store(revision, Ordering::Release),
+            _ => {}
+        });
+    });
+}
+
+#[test]
+fn a_pause_that_comes_as_another_encoder_begins_is_done_only_once_nothing_more_is_captured() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: |plan, output, feed| {
+            if plan.attempt == Attempt::Memory {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            all_but_the_last(plan, output, feed, How::AfterTheHead)
+        },
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (starts, done) = (AtomicU64::new(0), AtomicU64::new(0));
+    let paused = AtomicBool::new(false);
+    let until = |there: &dyn Fn() -> bool| {
+        let from = Instant::now();
+        while !there() {
+            assert!(from.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+    };
+    std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
+                scope.spawn(|| {
+                    until(&|| fulcrum.seen().sessions == 3);
+                    let pauses = controls.wish(|wishes| wishes.paused = true);
+                    until(&|| done.load(Ordering::Acquire) >= pauses);
+                    let told = paused.load(Ordering::Acquire);
+                    let pictures = fulcrum.seen().pictures;
+                    std::thread::sleep(Duration::from_millis(500));
+                    let more = fulcrum.seen().pictures - pictures;
+                    controls.ask(Ending::Stopped);
+                    assert_eq!((told, more), (true, 0));
+                });
+            }
+            Progress::Turned(clock) => paused.store(clock.is_paused(), Ordering::Release),
+            Progress::Done(revision) => done.store(revision, Ordering::Release),
+            _ => {}
+        });
+    });
 }

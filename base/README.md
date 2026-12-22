@@ -850,7 +850,8 @@ the LocalSend engine.
 runit starts [`crowbar-recorder`](recorder/) through
 [`desktop/recorder-run`](desktop/recorder-run), as the person in the apps'
 environment, as it starts Transfer. It records one display, window or region at
-a time, without sound, to `~/Videos/Recordings`. It listens on
+a time, with desktop sound and the microphone where they are wanted, to
+`~/Videos/Recordings`. It listens on
 `/run/crowbar-recorder/surface` for the shell and on
 [`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
 for the person's programs, such as
@@ -878,9 +879,24 @@ repeated. A window that changes size is fitted inside the size it started at,
 with black around it.
 
 An encoder that falls behind loses pictures first. One that cannot write
-60 frames a second even so may be two seconds behind, and older frames are cut,
+60 frames a second even so may be two seconds behind. It then shows fewer
+pictures, each still where it was captured, so that it keeps step with the
+sound. The sound waits with it. Past two seconds what is owed is cut from both,
 which makes the video that much shorter. The log gives the pictures captured,
 repeated and dropped and the frames cut for each recording.
+
+Sound comes from `pw-record`, one process for each source, which PipeWire
+shows as `crowbar-recorder-desktop` and `crowbar-recorder-microphone`. The
+recorder mixes them at 48 kHz, bends peaks below full scale and hands FFmpeg
+one stereo track, encoded as AAC at 192 kbit/s. The first tenth of a second is
+silent, because FFmpeg writes the head of the file only once it has that much
+sound. A source that ends, or gives nothing for five seconds, is lost: a
+notification says which, and the recording goes on. Desktop sound is looked
+for again every two seconds. The microphone is not, so that no other one takes
+its place unasked. It is the one that was the default when it was turned on,
+by its name, also after a pause. Each is opened once the recording has started,
+since nothing shows it before. A recording that was never to have sound has no sound
+track, or a silent one if the recorder was interrupted.
 
 A recording ends when it is stopped, the desktop locks, its window closes, its
 display goes away, the disk runs low or something fails. The frames still owed
@@ -890,7 +906,8 @@ notification says where and why. Recording needs 1 GiB free to start and stops
 below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so the file
 plays up to its last half second or so if the recorder is killed. A recording
 that ends in the ordinary way is rewritten with its index first, without
-encoding it again. If that fails or the disk has no room for a second copy, the
+encoding the picture again. Its sound is made evenly loud, with its peaks 2 dB
+below full scale, or copied when that fails. If the rewrite fails or the disk has no room for a second copy, the
 fragmented file is kept.
 
 The service's next run gives a name to a file left by a recorder that was

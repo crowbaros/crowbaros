@@ -1041,7 +1041,14 @@ fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContex
     for (state, title, subtitle, on) in [
         (State::Idle, "Record Screen", idle, false),
         (
-            State::Recording { target, elapsed_ms: 0 },
+            State::Recording {
+                id: 1,
+                target,
+                elapsed_ms: 0,
+                paused: false,
+                desktop_sound: crowbar_protocol::recorder::Source::On,
+                microphone: crowbar_protocol::recorder::Source::Off,
+            },
             "Stop Recording",
             "Save it to Videos/Recordings",
             true,

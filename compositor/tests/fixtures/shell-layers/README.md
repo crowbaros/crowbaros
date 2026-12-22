@@ -4,12 +4,13 @@ The shell draws each of its surfaces as a layer, and names each one. Fulcrum
 recognizes the Agent's surface, the launcher, the mark, the lock screen, the screenshot
 capture, its preview, standalone status and pinned cards, the global Quote
 popover, the global Quote landing pill, notification cards, and a
-recording's countdown and two marks. Which display each one goes on,
+recording's countdown, menu and two marks. Which display each one goes on,
 what it may cover, what the lock leaves drawn, and what a recording leaves
 out all follow from the name.
 
 A recording of a display does not hold `recording_mark`,
-`recording_floating_mark`, `recording_countdown`, `notifications`, `capture`
+`recording_floating_mark`, `recording_countdown`, `recording_menu`,
+`notifications`, `capture`
 or `capture_notice`, or their popups. The last two show a picture of the
 display with the others in it. `capture_pins` and `capture_status` stay in a
 recording. Fulcrum draws `mark` and `recording_floating_mark`, and gives

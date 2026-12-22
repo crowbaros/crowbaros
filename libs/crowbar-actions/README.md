@@ -92,7 +92,8 @@ conventions:
      sets one display's mode, place or scale. `displays keep` and
      `displays revert` end a mode's trial.
    - [Screen recording](#screen-recording) needs no root. `record start`,
-     `record stop` and `record status` are the person's alone.
+     `record stop`, `record status`, `record pause`, `record resume` and
+     `record discard` are the person's alone.
    - [Spelling](#spelling) needs no root. `spelling get` reads the
      preference. `spelling set`, `spelling add` and `spelling remove`
      save an explicit choice.
@@ -266,6 +267,7 @@ conventions:
      `apps_list`, `apps_start`, `git_clone`,
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `record_start`, `record_stop`, `record_status`,
+     `record_pause`, `record_resume`, `record_discard`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -673,8 +675,13 @@ crowbar record start
 crowbar record start --display DP-1 --no-pointer
 crowbar record start --window 0x2a
 crowbar record start --region DP-1:0,0,1280x720
+crowbar record start --microphone
+crowbar record start --no-sound
 crowbar record status
+crowbar record pause
+crowbar record resume
 crowbar record stop
+crowbar record discard
 ```
 
 `record start` takes one of a display, a window and a region, which is in the
@@ -683,10 +690,16 @@ one, and otherwise names the displays to choose from. There is no countdown. It
 answers once the recording runs, and `record stop` once the file is saved, with
 its path and why the recording ended.
 
+What the desktop plays is recorded unless `--no-sound` is given. The default
+microphone is recorded only with `--microphone`. `record pause` answers once no
+source is heard, and `record resume` once they are again. Both say what the
+recorder is doing, as `record status` does. `record discard` ends the recording
+and moves its file to the Trash.
+
 A second start, or a stop with nothing recording, is `conflict`. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog has no mark for an
-action only the person may take, so Lever lists these three to the Agent. The
+action only the person may take, so Lever lists these six to the Agent. The
 recorder refuses every one from a thread as `permission-denied`, and their
 summaries say so.
 

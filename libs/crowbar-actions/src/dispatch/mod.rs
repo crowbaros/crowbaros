@@ -32,7 +32,9 @@ use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
-use crate::record::{self, RecordStartArgs, RecordStatusArgs, RecordStopArgs};
+use crate::record::{
+    self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
+};
 #[cfg(test)]
 use crate::root_helper;
 use crate::services::{self, ServiceAct, ServiceNameArgs, ServicesListArgs};
@@ -209,6 +211,9 @@ pub fn run_json_streaming_in(
             | ActionId::RecordStart
             | ActionId::RecordStop
             | ActionId::RecordStatus
+            | ActionId::RecordPause
+            | ActionId::RecordResume
+            | ActionId::RecordDiscard
             | ActionId::ZoneSuggestionsSet
     );
     let args = match args {
@@ -565,6 +570,22 @@ pub fn run_json_streaming_in(
             let parsed: RecordStatusArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record status: {e}")))?;
             serde_json::json!(record::status(&parsed)?)
+        }
+        ActionId::RecordPause => {
+            let parsed: RecordPauseArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record pause: {e}")))?;
+            serde_json::json!(record::pause(&parsed)?)
+        }
+        ActionId::RecordResume => {
+            let parsed: RecordResumeArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record resume: {e}")))?;
+            serde_json::json!(record::resume(&parsed)?)
+        }
+        ActionId::RecordDiscard => {
+            let parsed: RecordDiscardArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record discard: {e}")))?;
+            record::discard(&parsed)?;
+            serde_json::json!({})
         }
         ActionId::InputGet => {
             let paths = ctx
