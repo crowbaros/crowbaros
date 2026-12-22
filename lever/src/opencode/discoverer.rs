@@ -612,6 +612,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             .as_ref()
             .is_some_and(|previous| previous.repeated(known, &self.config));
         let repeated_write = known.listing_writes > 0 && repeated;
+        found.repeated_startup = known.startup_writes == Some(1) && repeated;
         if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
         {
             let writes = std::mem::take(&mut check.writes_during_listing);

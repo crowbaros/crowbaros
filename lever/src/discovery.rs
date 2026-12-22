@@ -213,6 +213,8 @@ pub struct Classified {
     pub reconcile: Option<Instant>,
     /// The earliest point when another write could invalidate a skipped quiet session.
     pub quiet_since: Option<Instant>,
+    /// Whether this listing repeated a single startup write seen on the previous listing.
+    pub repeated_startup: bool,
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
@@ -520,11 +522,18 @@ impl DiscoverySchedule {
     }
 
     pub(crate) fn observe_handoff(&mut self, found: &mut Classified) {
-        if let Some(since) = found.reconcile.or(found.quiet_since) {
+        let quiet = found
+            .final_check
+            .as_ref()
+            .is_some_and(|check| check.covered && self.missed < Some(check.at));
+        let expected = usize::from(!quiet || found.repeated_startup);
+        if let Some(since) = found.reconcile.or(found.quiet_since)
+            && self.busy_writes[expected] > Some(since)
+        {
             if matches!(self.reconciliation, Reconciliation::Done { .. }) {
-                self.check_extra_write(since);
+                self.request_extra_check();
             } else {
-                found.changed_after |= self.busy_writes[1] > Some(since);
+                found.changed_after = true;
             }
         }
         if let Some(check) = &found.final_check
@@ -626,14 +635,17 @@ impl DiscoverySchedule {
                 }
             }
             Reconciliation::Scheduled { write: pending, .. } => *pending = write.max(*pending),
-            Reconciliation::Done { .. } => self.check_extra_write(write),
+            Reconciliation::Done { .. } => {
+                if self.busy_writes[1] > Some(write) {
+                    self.request_extra_check();
+                }
+            }
         }
     }
 
-    fn check_extra_write(&mut self, since: Instant) {
+    fn request_extra_check(&mut self) {
         if let Reconciliation::Done { checked_extra_write } = &mut self.reconciliation
             && !*checked_extra_write
-            && self.busy_writes[1] > Some(since)
             && let Some(write) = self.busy_writes[0]
         {
             *checked_extra_write = true;
@@ -1256,6 +1268,55 @@ mod tests {
                 assert_eq!(s.writes.background, Some(start));
             }
             assert_eq!(s.wait(now), None);
+        }
+    }
+
+    #[test]
+    fn a_quiet_session_gets_a_check_for_a_write_beyond_the_listings_own() {
+        for delayed in [false, true] {
+            for covered in [false, true] {
+                for repeated_startup in [false, true] {
+                    for count in [0, 1, 2] {
+                        let (mut s, start) = schedule();
+                        s.request(start);
+                        assert!(s.take_due(start));
+                        s.pass_finished(start, listed(1));
+                        if delayed {
+                            s.reconcile_write(start, start);
+                        } else {
+                            s.request_followup(start);
+                        }
+                        let since = start + RECONCILE_AFTER;
+                        assert!(s.take_due(since));
+                        let write = since + Duration::from_millis(1);
+                        s.store_events(write, true, count);
+                        let at = write + Duration::from_millis(1);
+                        let mut found = Classified {
+                            quiet_since: Some(since),
+                            repeated_startup,
+                            final_check: Some(StoreCheck { at, covered }),
+                            ..Classified::default()
+                        };
+                        s.observe_handoff(&mut found);
+                        s.pass_finished(
+                            at,
+                            PassEnd::Listed {
+                                fingerprint: 1,
+                                changed_after: found.changed_after,
+                                progressed: false,
+                            },
+                        );
+                        let retry = count == 2 || count == 1 && covered && !repeated_startup;
+                        assert_eq!(s.take_due(at + s.debounce), retry);
+                        assert_eq!(s.writes.foreground_only, (delayed && retry).then_some(write));
+                        if delayed {
+                            assert_eq!(s.writes.background, Some(start));
+                        } else {
+                            assert_eq!(s.writes.foreground, retry.then_some(write));
+                        }
+                    }
+                }
+            }
         }
     }
 

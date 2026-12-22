@@ -1559,29 +1559,62 @@ fn an_unstamped_empty_session_can_gain_its_first_message_while_another_export_st
 
 #[test]
 fn first_write_as_a_listing_starts_during_an_older_export() {
-    check_first_write_at_startup(false, true);
+    check_first_write_at_startup(ListingStartup::Writes, true);
 }
 
 #[test]
 fn first_write_as_a_listing_starts_after_a_foreground_recheck() {
-    check_first_write_at_startup(true, true);
+    check_first_write_at_startup(ListingStartup::WritesAfterRecheck, true);
+}
+
+#[test]
+fn a_single_write_as_a_normally_quiet_listing_starts_reveals_the_first_message() {
+    check_first_write_at_startup(ListingStartup::Quiet, true);
 }
 
 #[test]
 fn listing_startup_without_a_message_stops_while_an_older_export_stalls() {
-    for recheck in [false, true] {
-        check_first_write_at_startup(recheck, false);
+    for startup in [
+        ListingStartup::Writes,
+        ListingStartup::WritesAfterRecheck,
+        ListingStartup::Quiet,
+    ] {
+        check_first_write_at_startup(startup, false);
     }
 }
 
-fn check_first_write_at_startup(recheck: bool, message: bool) {
+enum ListingStartup {
+    Writes,
+    WritesAfterRecheck,
+    Quiet,
+}
+
+fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
     let held = hold_export(&dir.0, "empty");
-    let stub = scripted_opencode(&dir.0, &db, Some(&wal));
-    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &db, stub);
-    write_sessions_file(&db, &json!([session("old", 1), unstamped("empty")]));
+    let rows = json!([session("old", 1), unstamped("empty")]);
+    let (lever, mut watcher, _older) = if matches!(startup, ListingStartup::Quiet) {
+        let data = dir.0.join("rows");
+        let stub = opencode_writing_on_list(&dir.0, &data, &db, &dir.0.join("listings"));
+        fs::write(&db, b"initial").unwrap();
+        let started = watch_stalled_with(&dir.0, &data, stub);
+        replace_with_fifo(&data);
+        fs::write(&db, b"new session").unwrap();
+        let mut first = wait_for_reader(&data);
+        fs::remove_file(&data).unwrap();
+        write_sessions_file(&data, &rows);
+        fs::write(&wal, b"write during list").unwrap();
+        serde_json::to_writer(&mut first, &rows).unwrap();
+        started
+    } else {
+        let stub = scripted_opencode(&dir.0, &db, Some(&wal));
+        let started = watch_stalled_with(&dir.0, &db, stub);
+        write_sessions_file(&db, &rows);
+        started
+    };
+    let recheck = matches!(startup, ListingStartup::WritesAfterRecheck);
     let mut current = wait_for_attempt(&held, 2);
     if recheck {
         append_wal(&wal, b"write during export");
