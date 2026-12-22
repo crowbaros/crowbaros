@@ -6,6 +6,9 @@ import time
 from scenarios import notifications
 
 CLOCK = (440, 0, 400, 28)
+LOOKUPS = '/run/zone-lookups'
+CARD_SHOWN = 'SHELL notification show'
+SWITCH = (1000, 130)
 THREAD_CGROUP = '/sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab'
 
 
@@ -94,6 +97,40 @@ def resume_hook(session):
     session.wait('chrony syncs again', lambda: clock(session)['synced'], timeout=90)
 
 
+def suggestion(session):
+    """A network in another time zone brings one card, and Switch changes the zone.
+
+    A stand-in answers in place of curl, so nothing leaves the guest."""
+    session.run(f"""set -eu
+printf '#!/bin/sh\\necho "$*" >>{LOOKUPS}\\nprintf "Europe/Paris\\\\n200"\\n' >/run/stand-in-curl
+chmod 755 /run/stand-in-curl
+: >{LOOKUPS}
+chmod 666 {LOOKUPS}
+mount --bind /run/stand-in-curl /usr/bin/curl""")
+    try:
+        answer = session.run('/usr/bin/curl probe').strip()
+        session.check('the stand-in answers in place of curl', answer == 'Europe/Paris\n200', repr(answer))
+        session.run(f': >{LOOKUPS}')
+        shown = session.shell_log().count(CARD_SHOWN)
+        session.run(crowbar(session, 'zone-suggestions', 'set', 'on'))
+        session.wait('the suggestion shows', lambda: session.shell_log().count(CARD_SHOWN) > shown)
+        time.sleep(1)
+        session.capture('date-time-suggestion-1-card')
+        session.check('nothing changes until the person answers', zone(session) == 'Asia/Kolkata')
+        session.click(*SWITCH)
+        session.wait('Switch changes the zone', lambda: zone(session) == 'Europe/Paris')
+        time.sleep(1.5)
+        session.capture('date-time-suggestion-2-switched')
+        lookups = session.run(f'cat {LOOKUPS}').splitlines()
+        session.check('the network was looked up once', len(lookups) == 1, str(lookups))
+        session.check('the request names neither the person nor CrowbarOS',
+                      lookups[0].endswith('-- https://ipapi.co/timezone/') and '--user-agent curl ' in lookups[0]
+                      and 'crowbar' not in lookups[0].lower(), lookups[0])
+        session.run(crowbar(session, 'zone-suggestions', 'set', 'off'))
+    finally:
+        session.run('umount /usr/bin/curl')
+
+
 def date_time(session):
     session.check('the image starts at UTC', zone(session) == 'UTC')
     session.wait('chrony syncs the clock', lambda: clock(session)['synced'], timeout=90)
@@ -108,5 +145,6 @@ def date_time(session):
     session.check('a zone that is not there is refused',
                   session.guest.ssh(crowbar(session, 'time-zone', 'set', 'Mars/Olympus'), check=False).returncode != 0
                   and zone(session) == 'Asia/Kolkata')
+    suggestion(session)
     resume_hook(session)
     session.capture('date-time-desktop')
