@@ -206,6 +206,7 @@ fn snapshot(paths: &FolderApps, catalog: &apps::Catalog, personal: &str, default
                     .collect();
                 listed
                     .iter()
+                    .filter(|_| category != AppCategory::Terminal)
                     .find_map(|id| {
                         let name = names.entry(*id).or_insert_with(|| installed_name(paths, catalog, id));
                         name.clone().map(|name| ((*id).to_owned(), Some(name)))

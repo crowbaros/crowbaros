@@ -950,9 +950,10 @@ move to the next or previous control.
 **Not set** means the category has no default. **Varies by type**
 means its file types or links have different defaults, or only some
 have a default. When apps share a name, the desktop file names tell
-them apart. A default missing from the app list is marked
-**unavailable**. **No apps available** means there is no installed
-choice for the category.
+them apart. A default hidden from the launcher still opens files and
+links, so its name shows although it is not in the list. If none of the
+defaults is installed, the first is marked **unavailable**. **No apps
+available** means there is no installed choice for the category.
 
 The page follows changes from [`crowbar default-apps`](../../libs/crowbar-actions/README.md#default-apps),
 the Agent or an edit to the defaults file. When the choices change,

@@ -230,9 +230,8 @@ pub(crate) fn entry_texts(
     owner_uid: u32,
     id: &str,
 ) -> impl Iterator<Item = (PathBuf, String)> {
-    let personal = (!id.contains('/'))
-        .then(|| Path::new(PERSONAL_APPLICATIONS).join(id))
-        .and_then(|file| read_personal_entry_text(home, &file, owner_uid).map(|text| (home.join(file), text)));
+    let file = Path::new(PERSONAL_APPLICATIONS).join(id);
+    let personal = read_personal_entry_text(home, &file, owner_uid).map(|text| (home.join(file), text));
     personal.into_iter().chain(system_dirs.iter().flat_map(move |root| {
         let mut entries = Vec::new();
         collect_desktop_files(root, root, 0, &mut entries);

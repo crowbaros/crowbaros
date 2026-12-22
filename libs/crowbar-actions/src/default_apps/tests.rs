@@ -343,6 +343,22 @@ fn a_default_the_launcher_hides_is_shown_and_can_be_changed() {
 }
 
 #[test]
+fn a_hidden_terminal_that_nothing_can_start_is_unavailable() {
+    let desktop = Desktop::new();
+    desktop.install(
+        "term.desktop",
+        "Name=Term\nCategories=TerminalEmulator;\nNoDisplay=true",
+    );
+    desktop.personal(format!(
+        "[Default Applications]\n{}=term.desktop\n",
+        apps::TERMINAL_HANDLER
+    ));
+    let state = get(&desktop.paths).unwrap();
+    assert_eq!(state.row(AppCategory::Terminal).current_label(), "term (unavailable)");
+    assert!(desktop.paths.terminal("".as_ref(), "en").is_err());
+}
+
+#[test]
 fn a_bad_or_oversized_list_is_never_replaced_and_a_success_keeps_permissions() {
     let desktop = Desktop::new();
     desktop.install("browser.desktop", "Categories=WebBrowser;");
