@@ -449,6 +449,7 @@ impl DiscoverySchedule {
     fn observe_listing(&mut self, fingerprint: u64, progressed: bool) -> bool {
         let changed = self.last_listing.replace(fingerprint) != Some(fingerprint);
         if !self.followup_now || changed || progressed {
+            self.rechecking = false;
             self.unchanged_followups = 0;
             if !matches!(self.reconciliation, Reconciliation::Scheduled { .. }) {
                 self.reconciliation = Reconciliation::Available;
@@ -942,6 +943,34 @@ mod tests {
             assert_eq!(s.writes.background, expected);
             assert_eq!(s.writes.foreground_only, (rechecking && reconciled).then_some(write));
             assert_eq!(s.writes.foreground, Some(write));
+        }
+    }
+
+    #[test]
+    fn a_recheck_on_a_fresh_pass_sees_writes_before_and_after_handoff() {
+        for (fingerprint, progressed) in [(1, true), (2, false)] {
+            let (mut s, start) = schedule();
+            s.request(start);
+            assert!(s.take_due(start));
+            s.pass_finished(start, listed(1));
+            s.request_followup(start);
+            assert!(s.take_due(start));
+            let early = start + Duration::from_millis(100);
+            s.store_changed(early, true);
+            s.classification_pending = true;
+            s.rechecking = true;
+            s.pass_finished(
+                start + Duration::from_millis(500),
+                PassEnd::Listed {
+                    fingerprint,
+                    changed_after: true,
+                    progressed,
+                },
+            );
+            assert_eq!(s.writes.background, Some(early));
+            let late = start + Duration::from_millis(700);
+            s.store_changed(late, false);
+            assert_eq!(s.writes.background, Some(late));
         }
     }
 

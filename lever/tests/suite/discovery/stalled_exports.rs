@@ -694,6 +694,31 @@ fn first_message_across_passes(stall: Stall) {
 }
 
 #[test]
+fn a_first_message_is_seen_when_a_recheck_takes_the_background_slot() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "growing");
+    let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    let sessions = json!([session("old", 1), unstamped("growing")]);
+    write_sessions_file(&db, &sessions);
+    let mut first = wait_for_reader(&held);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    write_sessions_file(&db, &sessions);
+    first.write_all(EMPTY).unwrap();
+    drop(first);
+    let mut stale = wait_for_attempt(&held, 3);
+    expect_arrival(&mut watcher, "old", None);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    fs::write(dir.0.join("opencode.db-wal"), b"first message").unwrap();
+    stale.write_all(EMPTY).unwrap();
+    drop(stale);
+    expect_arrival(&mut watcher, "growing", None);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 4);
+}
+
+#[test]
 fn a_first_message_after_a_background_recheck_is_seen_while_the_next_export_stalls() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
