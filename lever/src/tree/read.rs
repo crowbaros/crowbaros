@@ -37,6 +37,7 @@ pub struct ReadNode {
 pub struct TreeSnapshot {
     pub nodes: BTreeMap<u32, ReadNode>,
     pub focus: u32,
+    pub commands: Vec<String>,
 }
 
 impl TreeSnapshot {
@@ -157,6 +158,9 @@ impl TreeRead {
                 crowbar_agent_tree_v1::Event::Removed { id } => {
                     self.tree.nodes.remove(&id);
                 }
+                crowbar_agent_tree_v1::Event::Commands { names } => {
+                    self.tree.commands = names.lines().map(str::to_owned).collect();
+                }
                 crowbar_agent_tree_v1::Event::Done { focus } => {
                     self.tree.focus = focus;
                     return Ok(Some(self.tree.clone()));
@@ -194,7 +198,7 @@ mod tests {
                 .into_iter()
                 .map(|n| (n.id, n))
                 .collect(),
-            focus: 0,
+            ..TreeSnapshot::default()
         };
         let order: Vec<(usize, u32)> = tree.in_order().into_iter().map(|(d, n)| (d, n.id)).collect();
         assert_eq!(order, vec![(0, 1), (1, 3), (2, 9), (1, 5)]);

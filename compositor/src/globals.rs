@@ -14,6 +14,7 @@ use fulcrum_wire::protocol::{
     crowbar_agent_v1::{
         crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1,
     },
+    crowbar_app_tree_v1::crowbar_app_tree_v1,
     crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
     crowbar_windows_v1::crowbar_windows_v1,
     cursor_shape_v1::wp_cursor_shape_manager_v1,
@@ -144,6 +145,11 @@ impl State {
             &crowbar_agent_ops_v1::INFO,
             crate::agent_ops::AGENT_OPS_VERSION,
             GlobalKind::AgentOps,
+        );
+        self.add_global(
+            &crowbar_app_tree_v1::INFO,
+            crowbar_app_tree_v1::VERSION,
+            GlobalKind::AppTree,
         );
         self.add_global(
             &crowbar_agent_tree_bridge_v1::INFO,

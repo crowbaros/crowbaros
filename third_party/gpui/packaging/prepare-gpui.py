@@ -45,6 +45,7 @@ PATCHES = [
     "gpui-pre-0.3.15-display-size.patch",
     "gpui-pre-0.3.15-layer-pixels.patch",
     "gpui-pre-0.3.15-wayland-parent.patch",
+    "gpui-pre-0.3.15-app-tree.patch",
     "gpui-component-0.12.0-named-inputs.patch",
 ]
 MARKER = ".crowbaros-generated"

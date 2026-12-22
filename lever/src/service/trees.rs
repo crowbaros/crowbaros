@@ -338,6 +338,11 @@ pub(super) fn format_tree(
     let mut bytes = 0usize;
     let mut shown = 0usize;
     let mut left_out = 0usize;
+    if !tree.commands.is_empty() {
+        let commands = format!("Window commands {:?}", tree.commands);
+        bytes += commands.len() + 1;
+        lines.push(commands);
+    }
     let mut hidden_depth: Vec<usize> = Vec::new();
     for (depth, node) in tree.in_order() {
         while hidden_depth.last().is_some_and(|d| *d >= depth) {
@@ -450,6 +455,7 @@ mod tests {
         TreeSnapshot {
             nodes: nodes.into_iter().map(|n| (n.id, n)).collect(),
             focus: 4,
+            commands: Vec::new(),
         }
     }
 
@@ -527,7 +533,7 @@ mod tests {
     fn a_tree_with_no_controls_says_to_use_a_capture() {
         let t = TreeSnapshot {
             nodes: [(1, node(1, 0, 0, "window", "page - Chromium", (0, 0, 1030, 920)))].into(),
-            focus: 0,
+            ..TreeSnapshot::default()
         };
         let (text, _, _) = format_tree(&t, "0x5", "chromium", "page - Chromium", None);
         assert!(text.contains("gives no controls"), "{text}");

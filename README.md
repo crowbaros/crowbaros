@@ -42,6 +42,7 @@ the Agent do its work. The first investigation is code review.
 | [`compositor/`](compositor/) | Fulcrum, the Wayland compositor: its own Cargo project, with its own CI workflow |
 | [`lever/`](lever/) | [Lever](lever/README.md) (`crowbar-lever`), the Rust service that runs from boot as the person, speaks ACP v1 to a harness, and keeps every thread's record; its scripted ACP stub harness (`crowbar-stub-harness`); and [`lever/client/`](lever/client/README.md) (`crowbar-agent`) |
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
+| [`hone/`](hone/README.md) | Offline experiments with code review and grading saved answers |
 | [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
 | [`docs/appearance/`](docs/appearance/README.md) | Appearance design, theme specification and implementation plan |

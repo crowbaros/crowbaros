@@ -25,6 +25,12 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
 - **[Window tree checks](#window-tree-checks)** (`src/tree_check/`, under `test-support`). Capture the tree GPUI publishes, check the controls a window should have and click where the tree places them.
 
+GPUI sends a toplevel's tree, its controls' acts and its available
+commands with the frame it draws on Fulcrum. Without `crowbar_app_tree_v1`
+it uses the accessibility bus. The [adapter tests](tests/gpui_copy/app_tree.rs)
+exercise both paths with synthetic windows. See the
+[GPUI patch](../../third_party/gpui/patches/README.md#app-tree).
+
 [FontBook](src/typography.rs) checks the optional families on a background
 thread at startup. For Regular, Semibold and Bold it checks the family
 match, line metrics, printable ASCII and `é·…`. A monospace face also

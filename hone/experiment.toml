@@ -1,0 +1,27 @@
+version = 1
+brief = "Review tabs.py. Report an incorrect count with the file and line, or say there is no finding."
+
+[[trial]]
+id = "a"
+case = "subtract"
+reply = "located"
+
+[[trial]]
+id = "b"
+case = "subtract"
+reply = "none"
+
+[[trial]]
+id = "c"
+case = "count"
+reply = "none"
+
+[[trial]]
+id = "d"
+case = "count"
+reply = "deletion"
+
+[[trial]]
+id = "e"
+case = "subtract"
+reply = "unlocated"
