@@ -30,8 +30,8 @@ pub(crate) enum Control {
     Jump { ms: u64, serial: u64 },
     /// Shows one frame, by when it begins and how long it lasts in microseconds.
     Show(u64, u64),
-    /// Ends playback at a time in microseconds, or with the file.
-    EndAt(Option<u64>),
+    /// Ends playback before the frame at a time in microseconds, or with the file.
+    EndBefore(Option<u64>),
 }
 
 impl Control {
@@ -297,8 +297,8 @@ fn play(
                 Control::Seek(ms) => player.seek(ms)?,
                 Control::Relative(ms) => player.seek_relative(ms)?,
                 Control::Show(at, lasts) => player.show(at, lasts)?,
-                Control::EndAt(micros) => {
-                    player.end_at(micros)?;
+                Control::EndBefore(micros) => {
+                    player.end_before(micros)?;
                     end = micros;
                 }
                 Control::FrameStep(forward) => player.frame_step(forward)?,

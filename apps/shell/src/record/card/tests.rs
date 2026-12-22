@@ -151,7 +151,7 @@ fn a_saved_recording_shows_its_picture_length_size_and_actions(cx: &mut TestAppC
         win.run_until_parked();
         assert!(win.debug_bounds("Recording thumbnail").is_some());
         let tree = says(&mut win, DETAILS);
-        for action in ["Open", "Copy", "Ask", "Delete", "Close"] {
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete", "Close"] {
             assert!(
                 !tree.find(Role::Button, action).unwrap().disabled,
                 "{action} at {width}"
@@ -265,6 +265,50 @@ fn a_card_that_is_up_when_the_desktop_locks_comes_back_unless_its_file_went(cx: 
 }
 
 #[gpui::test]
+fn trim_names_the_recording_and_closes_the_card_once_viewer_starts(cx: &mut TestAppContext) {
+    let stuck = |request: &Value| match request["op"].as_str() {
+        Some("trim_recording") => fails(request),
+        _ => works(request),
+    };
+    for ((client, heard), works) in [(launcher(works), true), (launcher(stuck), false)] {
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        click(&mut card(&model, cx).unwrap(), "Trim");
+        assert_eq!(asked(&heard, "trim_recording"), [json!({"op": "trim_recording", "name": NAME})]);
+        assert_eq!(card(&model, cx).is_none(), works);
+        if !works {
+            says(&mut card(&model, cx).unwrap(), "Trim failed");
+        }
+    }
+}
+
+/// A display under 360 px has the text at its usual size, so the narrow card never has larger.
+#[gpui::test]
+fn every_action_has_room_for_its_whole_name_at_each_width_and_text_size(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let mut win = card(&model, cx).unwrap();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (pixels, narrow) in [(11, false), (13, false), (20, false), (13, true)] {
+        let p = text_sizes::set(&model, pixels, cx);
+        let width = if narrow { px(352.) } else { p.grow(384.) };
+        win.simulate_resize(size(width, p.grow(72.)));
+        win.run_until_parked();
+        let mut last = px(0.);
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
+            let button = win.debug_bounds(action).unwrap();
+            let name = text_sizes::shaped(&mut win, action, p.interface.font(), p.interface.px(13.));
+            let room = f64::from(f32::from(button.size.width)) * scale;
+            assert!(name <= room, "{action} is {name} in {room} at {pixels} px, {width:?} wide");
+            assert!(button.left() >= last && button.right() <= width, "{action} at {pixels} px");
+            last = button.right();
+        }
+    }
+}
+
+#[gpui::test]
 fn copy_offers_the_file_itself(cx: &mut TestAppContext) {
     let (client, _) = launcher(works);
     let model = desk(client, cx);
@@ -305,7 +349,7 @@ fn delete_moves_the_file_to_trash_and_says_so_or_leaves_everything(cx: &mut Test
                 "Could not move to Trash"
             },
         );
-        for action in ["Open", "Copy", "Ask", "Delete"] {
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
             assert_eq!(tree.find(Role::Button, action).is_some(), !works, "{action}");
         }
         assert!(tree.find(Role::Button, "Close").is_some());
@@ -425,7 +469,7 @@ fn a_reading_that_comes_after_delete_changes_nothing(cx: &mut TestAppContext) {
 fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
     let mut win = card(model, cx).unwrap();
     let tree = says(&mut win, GONE);
-    for action in ["Open", "Copy", "Ask", "Delete"] {
+    for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
         assert!(tree.find(Role::Button, action).is_none(), "{action}");
     }
     cx.executor().advance_clock(IDLE);
@@ -435,7 +479,7 @@ fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_that_went_is_said_to_be_gone_by_whatever_finds_out(cx: &mut TestAppContext) {
-    for action in [None, Some("Open"), Some("Copy"), Some("Ask"), Some("Delete")] {
+    for action in [None, Some("Open"), Some("Copy"), Some("Trim"), Some("Ask"), Some("Delete")] {
         let gone = Arc::new(Mutex::new(action.is_none()));
         let now = gone.clone();
         let (client, _) = launcher(move |request| {

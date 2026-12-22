@@ -264,13 +264,18 @@ fn playing_keeps_to_what_is_kept(cx: &mut TestAppContext) {
         }
         assert!(seen.len() > 10);
         assert!(seen.iter().all(|at| (from - 17..=to + 1).contains(at)), "{round}: {from} to {to}: {seen:?}");
-        until(&view, win, "its last frame", |view| shown(view).is_some_and(|frame| (179..=180).contains(&frame)));
-    }
-    for keys in ["home", "end", "shift-tab shift-tab left left left", "right right right"] {
-        win.simulate_keystrokes("shift-tab shift-tab shift-tab");
-        win.simulate_keystrokes(keys);
         std::thread::sleep(Duration::from_millis(150));
         win.run_until_parked();
+        assert_eq!(win.update(|_, cx| shown(view.read(cx))), Some(180), "it ends on the last frame that is kept");
+    }
+    let slider = tree(win).find(Role::Slider, "Playback position").unwrap().id;
+    for keys in ["home", "end", "left left left", "right right right", ". . .", "home , ,"] {
+        act(win, slider, Action::Focus, None);
+        win.simulate_keystrokes(keys);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(10));
+            win.run_until_parked();
+        }
         let at = win.update(|_, cx| match &view.read(cx).document {
             Some(Document::Media(media)) => media.position(),
             _ => panic!(),

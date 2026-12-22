@@ -282,9 +282,12 @@ impl Player {
         self.command(&["seek", &seconds(aim), "absolute+exact"])
     }
 
-    /// Ends playback `micros` after the start instead of with the file.
-    pub(crate) fn end_at(&self, micros: Option<u64>) -> Result<(), String> {
-        self.command(&["set", "end", &micros.map_or_else(|| "none".into(), seconds)])
+    /// Ends playback before the frame that begins `micros` after the start, instead
+    /// of with the file.
+    pub(crate) fn end_before(&self, micros: Option<u64>) -> Result<(), String> {
+        const HAIR: u64 = 500;
+        let end = micros.map_or_else(|| "none".into(), |micros| seconds(micros.saturating_sub(HAIR)));
+        self.command(&["set", "end", &end])
     }
 
     pub(crate) fn seek_relative(&self, ms: i64) -> Result<(), String> {

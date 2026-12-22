@@ -185,6 +185,24 @@ mod tests {
     }
 
     #[test]
+    fn viewer_is_given_the_recording_to_trim_and_no_other_file() {
+        let (_home, person) = person();
+        let path = footage(&person);
+        let viewer = trim(&person, NAME).unwrap();
+        assert!(viewer.get_program().to_str().unwrap().ends_with(VIEWER_PROGRAM));
+        let args: Vec<_> = viewer.get_args().collect();
+        assert_eq!(args[args.len() - 2..], [TRIM.as_ref(), path.canonicalize().unwrap().as_os_str()]);
+        fs::write(person.dir.join("notes.mp4"), b"notes").unwrap();
+        for name in ["../../notes.mp4", "notes.mp4", "", "screenshot-20261221-120000.png"] {
+            assert!(trim(&person, name).is_err(), "{name}");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(trim(&person, NAME).is_err());
+        symlink(person.dir.join("notes.mp4"), &path).unwrap();
+        assert!(trim(&person, NAME).is_err());
+    }
+
+    #[test]
     fn a_recording_goes_to_the_persons_trash_and_can_come_back() {
         let (_home, person) = person();
         let path = footage(&person);

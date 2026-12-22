@@ -226,7 +226,17 @@ impl Media {
             let _ = self.control(Control::SetLoop(false));
         }
         self.kept = kept;
-        let _ = self.playback.send(Control::EndAt(kept.map(|(_, last)| last.end)));
+        let _ = self.playback.send(Control::EndBefore(kept.map(|(_, last)| last.end)));
+    }
+
+    /// Goes back to the first kept frame when steps taken in haste went before it.
+    fn return_to_kept(&mut self) {
+        if let Some((first, _)) = self.kept
+            && self.latest.state.paused
+            && self.position() + 1 < first.start / 1000
+        {
+            let _ = self.playback.send(Control::Show(first.start, first.end.saturating_sub(first.start)));
+        }
     }
 
     /// The command that does what `command` asks without leaving what is kept, or
@@ -568,6 +578,7 @@ pub(crate) fn open(
                             let before = media.latest.state;
                             let state = latest.state;
                             media.latest = latest;
+                            media.return_to_kept();
                             if media.pending_resume.is_some_and(|target| media.position() >= target) {
                                 media.pending_resume = None;
                             }
