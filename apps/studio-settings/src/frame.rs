@@ -201,7 +201,13 @@ impl Settings {
             .flex_none()
             .bg(rgb(p.surface));
         let history = self.page == PageId::Appearance && self.pages.appearance.browsing_history();
-        let label = if history { "History" } else { self.page.label() };
+        let label = if history {
+            "History"
+        } else if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
+            "Profiles"
+        } else {
+            self.page.label()
+        };
         if single {
             return row
                 .flex_1()

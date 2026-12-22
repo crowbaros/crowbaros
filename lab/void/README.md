@@ -15,7 +15,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
@@ -145,7 +145,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the eleven PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -161,6 +161,9 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
 | Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
 | Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
+| Ctrl+P, type Day, Enter, Esc. Ctrl+F, Enter, Right, Ctrl+S. Save Paper the same way. Press Ctrl+P, Enter, Enter, Down, Enter. | 09 | Compare Paper with Day. Check the theme, variant and wallpaper differences. Settings and the bar stay on Warm Paper. |
+| Esc, reopen the same comparison, Ctrl+Enter | 10 | Day is applied. Settings and the bar use Light. Undo has focus. |
+| Ctrl+Z, then Esc after the capture | 11 | The desktop and wallpaper return to Warm Paper in one change. The Editor preference stays Always dark. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant
@@ -1181,11 +1184,12 @@ and bottom in pixels, excluding the right and bottom edges. The PNGs and
 `results.json` record the checks. A cached run labels both JSON files
 `-not-evidence`.
 
-### Triage a notification stack covering the dock
+### Investigate a notification stack covering the dock
 
-For a `needs-triage` report, confirm the reporter means three persistent
-cards covering the dock. Export the issue to a private directory and
-select the reported theme and scale. The example uses Dark at 300%.
+For a notification report, confirm the reporter means three persistent cards
+covering the dock. Keep the issue in the project's `Backlog` while the
+reproduction is being established. Export the issue to a private directory
+and select the reported theme and scale. The example uses Dark at 300%.
 
 ```sh
 gh issue view "$number" --repo crowbaros/crowbaros --json number,title,body > "$private/issue.json"
@@ -1196,9 +1200,10 @@ python3 lab/void/notification_report.py "$private/issue.json" --case dark-300 --
 Use the failing run directory as `failed`. The report checks the display
 and percentage, matches the failure to the stack, and measures its
 overlap from the PNGs. A timeout, an unrelated failure or a diagnostic
-run is inconclusive. Keep the issue in triage or request missing details.
+run is inconclusive. Leave the issue in `Backlog` and request the missing
+details in an issue comment.
 
-For a bounded reproduction, confirm the triage label and
+For a bounded reproduction, confirm the project status and
 [ownership](../../docs/agents/issue-tracker.md#claiming-an-issue). Keep
 a failing headless test for the specific defect. After the fix, run the
 same case at the committed revision. Add `--after "$passing"` to the

@@ -757,3 +757,35 @@ fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offe
         assert_eq!(encoded["generate"], settings);
     }
 }
+
+#[test]
+fn appearance_profiles_describe_shared_choices_and_keep_browsing_read_only() {
+    let list = descriptor_for(ActionId::ProfileList);
+    let compare = descriptor_for(ActionId::ProfileCompare);
+    let save = descriptor_for(ActionId::ProfileSave);
+    let apply = descriptor_for(ActionId::ProfileApply);
+    for (action, mutates) in [(&list, false), (&compare, false), (&save, true), (&apply, true)] {
+        assert_eq!(action.thing, "profile");
+        assert_eq!(action.mutates, mutates);
+        assert!(!action.needs_root);
+        assert_eq!(action.input_schema["additionalProperties"], false);
+        assert_eq!(action.output_schema["additionalProperties"], false);
+    }
+    assert_eq!(
+        list.output_schema["properties"]["profiles"]["items"],
+        save.output_schema
+    );
+    assert_eq!(compare.input_schema["required"], json!(["to"]));
+    assert_eq!(
+        compare.output_schema["properties"]["from"],
+        compare.output_schema["properties"]["to"]
+    );
+    assert_eq!(
+        compare.output_schema["properties"]["to"]["properties"]["summary"],
+        save.output_schema
+    );
+    assert_eq!(
+        apply.output_schema,
+        descriptor_for(ActionId::AppearanceSet).output_schema
+    );
+}

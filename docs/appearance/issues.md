@@ -8,8 +8,8 @@ observation that closes it. A dash means the work can start independently.
 Use the linked milestone for context and the detailed design for behavior.
 
 When authorized to publish, check for existing work first. Use the
-[issue tracker conventions](../agents/issue-tracker.md) for parent issues
-and blocking relationships and the [triage roles](../agents/triage-labels.md).
+[issue tracker conventions](../agents/issue-tracker.md) for parent issues,
+blocking relationships and the [issue workflow](../agents/issue-workflow.md).
 Split repeatable work by app, asset family or format as indicated. Keep
 each pull request focused on one outcome, including its tests and docs.
 Claim a free issue before implementation.
