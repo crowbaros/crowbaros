@@ -201,3 +201,28 @@ fn a_start_that_names_no_single_target_is_refused_before_the_recorder_hears_of_i
         assert!(text(&help).starts_with(&format!("Usage: crowbar record {act}")));
     }
 }
+
+#[test]
+fn a_refusal_that_comes_before_the_request_is_read_is_still_told() {
+    let home = TempHome::new("record-turned-away");
+    let path = home.root.join("recorder");
+    let listener = UnixListener::bind(&path).unwrap();
+    let reply = Reply::Refused {
+        refusal: Refusal::Thread,
+        message: "Only the person can record the screen.".into(),
+    };
+    let env = [(SOCKET_ENV, path.to_str().unwrap())];
+    let outputs: Vec<_> = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..20 {
+                write_json_line(&mut listener.accept().unwrap().0, &reply).unwrap();
+            }
+        });
+        (0..20)
+            .map(|_| home.run_with_env(&["record", "status"], None, &env))
+            .collect()
+    });
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+    }
+}

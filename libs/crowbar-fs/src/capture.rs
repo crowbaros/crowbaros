@@ -3,6 +3,7 @@
 //! never over a file that is already there.
 use rustix::fs::{FlockOperation, OFlags, flock};
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
@@ -199,6 +200,7 @@ impl Abandoned {
             stamp: self.stamp.clone(),
             temp: self.temp.clone(),
             file,
+            left: false,
         }))
     }
 }
@@ -214,8 +216,9 @@ fn valid_stamp(stamp: &str) -> bool {
 /// A capture being written to a private temporary file in its kind's folder.
 ///
 /// It appears under its own name only through [`Draft::publish`]. Dropping it,
-/// published or not, removes the temporary file. A capture that has its name is
-/// saved even when that removal fails.
+/// published or not, removes the temporary file, and [`Draft::leave`] is what
+/// keeps an unpublished one. A capture that has its name is saved even when
+/// that removal fails.
 ///
 /// The file stays locked while this or any descriptor made from
 /// [`Draft::file`] is open, in this process or a child, so
@@ -227,6 +230,29 @@ pub struct Draft {
     stamp: String,
     temp: PathBuf,
     file: File,
+    left: bool,
+}
+
+/// A draft that could not be given its name, and why. Dropping it removes the
+/// draft, as does turning it into the error alone.
+#[derive(Debug)]
+pub struct Unpublished {
+    pub draft: Draft,
+    pub error: io::Error,
+}
+
+impl fmt::Display for Unpublished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Unpublished {}
+
+impl From<Unpublished> for io::Error {
+    fn from(unpublished: Unpublished) -> Self {
+        unpublished.error
+    }
 }
 
 impl Draft {
@@ -238,6 +264,7 @@ impl Draft {
             stamp: stamp.to_owned(),
             temp,
             file,
+            left: false,
         };
         flock(&draft.file, FlockOperation::NonBlockingLockExclusive)?;
         Ok(draft)
@@ -267,10 +294,19 @@ impl Draft {
         &self.dir
     }
 
+    /// Leave the temporary file for a later [`Kind::abandoned`] to find.
+    pub fn leave(mut self) {
+        self.left = true;
+    }
+
     /// Sync what was written and give it the first free name for its time, which
     /// is returned. An entry that already has a name keeps it. On an error nothing
-    /// is published.
-    pub fn publish(self) -> io::Result<String> {
+    /// is published, and the draft is given back.
+    pub fn publish(self) -> Result<String, Unpublished> {
+        self.link().map_err(|error| Unpublished { draft: self, error })
+    }
+
+    fn link(&self) -> io::Result<String> {
         self.file.sync_all()?;
         for n in 0..NAMES_PER_STAMP {
             let name = self.kind.filename(&self.stamp, n);
@@ -303,7 +339,9 @@ impl Write for Draft {
 
 impl Drop for Draft {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temp);
+        if !self.left {
+            let _ = fs::remove_file(&self.temp);
+        }
     }
 }
 
@@ -327,7 +365,7 @@ pub fn save_screenshot(home: &Path, stamp: &str, len: u64, input: &mut impl Read
     if io::copy(&mut input.take(rest), &mut draft)? != rest {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Incomplete screenshot"));
     }
-    draft.publish()
+    Ok(draft.publish()?)
 }
 
 #[cfg(test)]
@@ -408,10 +446,7 @@ mod tests {
     /// Leaves a draft as a killed program does: on disk, and open nowhere.
     fn abandon(draft: Draft) -> PathBuf {
         let temp = draft.temp.clone();
-        let aside = draft.dir.join("aside");
-        fs::hard_link(&temp, &aside).unwrap();
-        drop(draft);
-        fs::rename(aside, &temp).unwrap();
+        draft.leave();
         temp
     }
 
@@ -722,8 +757,17 @@ mod tests {
             for n in 0..NAMES_PER_STAMP {
                 fs::write(dir.join(kind.filename(STAMP, n)), b"").unwrap();
             }
-            let error = kind.draft(home.path(), STAMP).unwrap().publish().unwrap_err();
-            assert_eq!(error.to_string(), message);
+            let mut draft = kind.draft(home.path(), STAMP).unwrap();
+            draft.write_all(b"whole").unwrap();
+            let unpublished = draft.publish().unwrap_err();
+            assert_eq!(unpublished.to_string(), message);
+            assert_eq!(entries(&dir), NAMES_PER_STAMP + 1);
+            unpublished.draft.leave();
+            let free = dir.join(kind.filename(STAMP, 7));
+            fs::remove_file(&free).unwrap();
+            let name = claimed(&kind.abandoned(home.path()).unwrap()[0]).publish().unwrap();
+            assert_eq!(dir.join(name), free);
+            assert_eq!(fs::read(free).unwrap(), b"whole");
             assert_eq!(entries(&dir), NAMES_PER_STAMP);
         }
     }

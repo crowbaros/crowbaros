@@ -16,7 +16,7 @@ pub(crate) struct Size {
     pub height: u32,
 }
 
-/// The largest video.
+/// The largest video. One taller than wide has it turned upright.
 pub(crate) const LARGEST: Size = Size {
     width: 3840,
     height: 2160,
@@ -37,7 +37,19 @@ fn even(length: u64) -> u32 {
 impl Size {
     /// The size of a video that starts with a picture of this size.
     pub(crate) fn of_video(self) -> Self {
-        self.within(LARGEST)
+        self.within(self.largest_video())
+    }
+
+    /// [`LARGEST`], turned upright for a picture that is taller than wide.
+    fn largest_video(self) -> Self {
+        if self.height > self.width {
+            Self {
+                width: LARGEST.height,
+                height: LARGEST.width,
+            }
+        } else {
+            LARGEST
+        }
     }
 
     /// The largest even size of this shape that is inside `limit` and no
@@ -291,15 +303,18 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_video_is_even_capped_and_keeps_the_pictures_shape(from in sizes(20_000)) {
+        fn a_video_is_even_capped_keeps_the_pictures_shape_and_turns_with_it(from in sizes(20_000)) {
             let video = from.of_video();
+            let turned = |size: Size| Size { width: size.height, height: size.width };
+            prop_assert_eq!(turned(from).of_video(), turned(video));
+            let (long, short) = (video.width.max(video.height), video.width.min(video.height));
             prop_assert!(video.width % 2 == 0 && video.height % 2 == 0);
-            prop_assert!(video.width <= LARGEST.width && video.height <= LARGEST.height);
-            prop_assert!(video.width >= 2 && video.height >= 2);
-            if from.width <= LARGEST.width && from.height <= LARGEST.height {
+            prop_assert!((2..=LARGEST.width).contains(&long) && (2..=LARGEST.height).contains(&short));
+            let (from_long, from_short) = (from.width.max(from.height), from.width.min(from.height));
+            if from_long <= LARGEST.width && from_short <= LARGEST.height {
                 prop_assert!(video.width.abs_diff(from.width) <= 1 && video.height.abs_diff(from.height) <= 1);
             } else {
-                prop_assert!(video.width == LARGEST.width || video.height == LARGEST.height);
+                prop_assert!(long == LARGEST.width || short == LARGEST.height);
             }
         }
 

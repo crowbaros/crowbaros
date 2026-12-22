@@ -801,24 +801,39 @@ refuses a caller in a thread's control group.
 
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
 serves the recorder alone. The video is H.264 High in BT.709 at a constant
-60 frames a second, at most 3840x2160. On an NVIDIA GPU a picture stays in the
-GPU's memory from Fulcrum to NVENC, and FFmpeg only writes the file. On any
-other, the service gives FFmpeg each picture as NV12, to encode with VA-API or
-with x264 on the CPU. The first way that starts is used. When
-nothing on the screen changes, the last picture is repeated. An encoder that
-falls behind loses pictures, never time. A window that changes size is fitted
-inside the size it started at, with black around it. The log gives the
-pictures captured, repeated and dropped for each recording.
+60 frames a second, at most 3840x2160, or 2160x3840 when it is taller than
+wide. On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to
+NVENC, and FFmpeg only writes the file. On any other, the service gives FFmpeg
+each picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
+fails before any video is in the file gives way to the next, for at most
+30 seconds in all. When nothing on the screen changes, the last picture is
+repeated. A window that changes size is fitted inside the size it started at,
+with black around it.
+
+An encoder that falls behind loses pictures first. One that cannot write
+60 frames a second even so may be two seconds behind, and older frames are cut,
+which makes the video that much shorter. The log gives the pictures captured,
+repeated and dropped and the frames cut for each recording.
 
 A recording ends when it is stopped, the desktop locks, its window closes, its
-display goes away, the disk runs low or something fails. Each saves what there
-is, and a notification says where and why. Recording needs 1 GiB free to start
-and stops below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so
-the file plays up to its last half second or so if the recorder is killed. The
-service's next run gives that file its name. A recording that ends in the
-ordinary way is rewritten with its index first, without encoding it again. If
-that fails or the disk has no room for a second copy, the fragmented file is
-kept.
+display goes away, the disk runs low or something fails. The frames still owed
+get four seconds, and the rest are cut. Each ending saves what there is, and a
+notification says where and why. Recording needs 1 GiB free to start and stops
+below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so the file
+plays up to its last half second or so if the recorder is killed. A recording
+that ends in the ordinary way is rewritten with its index first, without
+encoding it again. If that fails or the disk has no room for a second copy, the
+fragmented file is kept.
+
+The service's next run gives a name to a file left by a recorder that was
+killed. It does the same for one that could not be given its name, which stays
+hidden in the folder until then. Only a file with nothing to play is removed.
+When runit stops the service, the recording is saved within 5.5 seconds, and
+one of more than 64 MiB is not rewritten.
+
+Each socket has 32 places of its own. A caller has two seconds to send its
+request. A thread is refused before it sends one and takes no place, so nothing
+on the person's socket keeps the shell from stopping a recording.
 
 ## Vendor-app updates
 

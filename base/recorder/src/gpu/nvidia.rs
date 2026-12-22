@@ -98,6 +98,14 @@ impl NvidiaEncoder {
         Ok(self.give())
     }
 
+    /// Encodes one frame as [`Self::tick`] does, and waits for its video.
+    pub(crate) fn tick_at_once(&mut self) -> Result<&[u8], Error> {
+        let ready = self.tick()?.to_vec();
+        while self.collect()? {}
+        self.finished.splice(..0, ready);
+        Ok(self.give())
+    }
+
     /// Ends the video, and gives what was left of it.
     pub(crate) fn finish(&mut self) -> Result<&[u8], Error> {
         self.session.end()?;

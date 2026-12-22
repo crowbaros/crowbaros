@@ -22,6 +22,7 @@ mod shm;
 #[cfg(test)]
 mod tests;
 
+use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
 use crowbar_protocol::recorder::{SURFACE_SOCKET, socket_for_caller};
 use nix::sys::signal::{SigSet, Signal};
 use recording::Options;
@@ -115,8 +116,9 @@ fn run(arguments: Arguments) -> io::Result<()> {
         fulcrum,
         home,
         disk: footage::Disk::PERSONS,
+        routes: |from, output| Box::new(graphics::Fitting::new(from, output)),
     };
-    let service = Service::new(options, notifier.sender());
+    let service = Service::new(options, notifier.sender(), DEFAULT_LEVER_CGROUP_PATH.to_owned());
     if let Err(error) = service.recover() {
         eprintln!("Could not look for interrupted recordings: {error}");
     }

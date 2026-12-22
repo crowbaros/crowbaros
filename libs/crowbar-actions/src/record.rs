@@ -5,9 +5,11 @@
 use crate::displays;
 use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
-use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line};
 use crowbar_protocol::recorder::{MAX_LINE, Refusal, Reply, Request, Saved, State, Target, socket_for_caller};
 use serde::{Deserialize, Serialize};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,19 +105,30 @@ fn only_display(fulcrum: &dyn FulcrumBridge) -> Result<Target, ActionError> {
     }
 }
 
+/// Sends a request and reads the reply. A refusal can come before the request
+/// is read, so it is looked for even when the request could not be sent.
+fn exchange(socket: &Path, request: &Request, timeout: Duration) -> Result<Reply, LineError> {
+    let mut stream = UnixStream::connect(socket).map_err(LineError::Connect)?;
+    stream.set_read_timeout(Some(timeout)).map_err(LineError::Io)?;
+    stream.set_write_timeout(Some(REQUEST_TIMEOUT)).map_err(LineError::Io)?;
+    let sent = write_json_line(&mut stream, request);
+    let line = read_bounded_line(&stream, MAX_LINE);
+    if line.is_err() {
+        sent?;
+    }
+    serde_json::from_str(&line?).map_err(LineError::Json)
+}
+
 fn ask(request: &Request, timeout: Duration) -> Result<Reply, ActionError> {
     let socket = socket_for_caller(crowbar_ipc::current_euid());
-    let reply =
-        line_exchange_with_timeouts(&socket, request, MAX_LINE, timeout, REQUEST_TIMEOUT).map_err(
-            |error| match error {
-                LineError::Connect(_) | LineError::Io(_) | LineError::Incomplete => {
-                    ActionError::unavailable(format!("The screen recorder is unavailable: {error}."))
-                }
-                LineError::Oversized { .. } | LineError::Json(_) => {
-                    ActionError::io(format!("The screen recorder's reply could not be read: {error}."))
-                }
-            },
-        )?;
+    let reply = exchange(&socket, request, timeout).map_err(|error| match error {
+        LineError::Connect(_) | LineError::Io(_) | LineError::Incomplete => {
+            ActionError::unavailable(format!("The screen recorder is unavailable: {error}."))
+        }
+        LineError::Oversized { .. } | LineError::Json(_) => {
+            ActionError::io(format!("The screen recorder's reply could not be read: {error}."))
+        }
+    })?;
     match reply {
         Reply::Refused { refusal, message } => Err(match refusal {
             Refusal::AlreadyRecording | Refusal::NotRecording => ActionError::conflict(message),

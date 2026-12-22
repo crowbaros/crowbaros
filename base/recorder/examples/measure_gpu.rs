@@ -44,6 +44,13 @@ impl Route {
         }
     }
 
+    fn first_tick(&mut self) -> Result<&[u8], gpu::Error> {
+        match self {
+            Self::Nvidia(encoder) => encoder.tick_at_once(),
+            Self::Readback(reader) => reader.tick(),
+        }
+    }
+
     fn tick(&mut self) -> Result<&[u8], gpu::Error> {
         match self {
             Self::Nvidia(encoder) => encoder.tick(),
@@ -111,8 +118,8 @@ fn measure(name: &str, mut route: Route, buffers: &[Buffer], frames: u32) -> Res
     let first = buffers.first().ok_or("there are no pictures")?;
     let mut reading = Some(route.draw(first)?);
     let mut bytes = 0;
-    for _ in 0..WARMING {
-        let video = route.tick()?;
+    for frame in 0..WARMING {
+        let video = if frame == 0 { route.first_tick()? } else { route.tick()? };
         bytes += video.len();
         input.write_all(video)?;
     }

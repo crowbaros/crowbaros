@@ -28,18 +28,30 @@ pub(crate) struct Tally {
     pub shown: u64,
     /// Frames of the recording.
     pub frames: u64,
+    /// Frames left out, for an encoder too slow to write every one.
+    pub cut: u64,
 }
 
 impl Tally {
-    /// Frames to write for a recording to be `elapsed` long, once `picture`
-    /// says whether a new one is shown from the first of them.
-    pub(crate) fn advance(&mut self, elapsed: Duration, picture: bool) -> u64 {
-        let due = frames_by(elapsed).saturating_sub(self.frames);
-        if due > 0 {
-            self.frames += due;
-            self.shown += u64::from(picture);
-        }
-        due
+    /// The first frame neither written nor cut.
+    pub(crate) fn next_frame(&self) -> u64 {
+        self.frames + self.cut
+    }
+
+    /// Frames still to write for a recording to be `elapsed` long.
+    pub(crate) fn owed(&self, elapsed: Duration) -> u64 {
+        frames_by(elapsed).saturating_sub(self.next_frame())
+    }
+
+    /// Leave out all but `kept` of the frames owed.
+    pub(crate) fn cut_to(&mut self, elapsed: Duration, kept: u64) {
+        self.cut += self.owed(elapsed).saturating_sub(kept);
+    }
+
+    /// One frame is written, which shows a new picture or the last again.
+    pub(crate) fn wrote(&mut self, new_picture: bool) {
+        self.frames += 1;
+        self.shown += u64::from(new_picture);
     }
 
     /// Frames that show the picture before them again.
@@ -60,24 +72,28 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_recording_has_sixty_frames_a_second_whatever_arrives(
-            steps in vec((0..200_000_u64, any::<bool>()), 1..200),
+        fn a_recording_has_sixty_frames_a_second_less_those_cut(
+            steps in vec((0..200_000_u64, any::<bool>(), 0..20_u64, 0..20_u64), 1..200),
         ) {
             let mut tally = Tally::default();
             let mut elapsed = Duration::ZERO;
-            let mut written = 0;
-            for (micros, picture) in steps {
+            for (micros, picture, kept, most) in steps {
                 elapsed += Duration::from_micros(micros);
                 tally.captured += u64::from(picture);
-                written += tally.advance(elapsed, picture);
-                prop_assert_eq!(written, tally.frames);
-                prop_assert_eq!(written, frames_by(elapsed));
-                let length = u128::from(written) * NANOS;
-                let wanted = elapsed.as_nanos() * u128::from(RATE);
-                prop_assert!(length >= wanted && length < wanted.max(1) + NANOS);
+                let mut fresh = picture;
+                tally.cut_to(elapsed, kept);
+                prop_assert!(tally.owed(elapsed) <= kept);
+                for _ in 0..tally.owed(elapsed).min(most) {
+                    tally.wrote(std::mem::take(&mut fresh));
+                }
+                prop_assert_eq!(tally.next_frame() + tally.owed(elapsed), frames_by(elapsed));
                 prop_assert_eq!(tally.repeated() + tally.shown, tally.frames);
                 prop_assert_eq!(tally.dropped() + tally.shown, tally.captured);
             }
+            tally.cut_to(elapsed, 0);
+            let length = u128::from(tally.next_frame()) * NANOS;
+            let wanted = elapsed.as_nanos() * u128::from(RATE);
+            prop_assert!(length >= wanted && length < wanted.max(1) + NANOS);
         }
 
         #[test]

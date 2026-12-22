@@ -273,6 +273,12 @@ jobs:
           # What ships: the libraries and programs alone, with no feature a test turns on.
           cargo clippy --locked "${args[@]}" -- -D warnings
 
+      - name: Install FFmpeg
+        if: contains(steps.selection.outputs.packages, 'crowbar-recorder')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
       - name: Test
         env:
           AFFECTED: ${{ steps.selection.outputs.packages }}

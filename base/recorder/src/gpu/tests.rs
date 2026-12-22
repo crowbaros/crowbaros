@@ -191,16 +191,16 @@ fn cases() -> Vec<(Size, Size, Part)> {
 
 /// The raw frames in an H.264 stream, as FFmpeg decodes them.
 fn decoded(video: Vec<u8>) -> Option<Vec<u8>> {
-    let child = Command::new("ffmpeg")
+    if !crate::tests::tools::installed(&["ffmpeg"]) {
+        return None;
+    }
+    let mut child = Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-f", "h264", "-i", "pipe:0"])
         .args(["-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else {
-        skipped("no ffmpeg to decode with");
-        return None;
-    };
+        .spawn()
+        .unwrap();
     let mut input = child.stdin.take().unwrap();
     let writer = std::thread::spawn(move || input.write_all(&video));
     let output = child.wait_with_output().unwrap();

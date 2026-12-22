@@ -54,6 +54,16 @@ pub(crate) enum Do {
     HangUp,
 }
 
+/// What it does with buffers in the GPU's memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refuses {
+    Nothing,
+    /// To take them, which ends the connection.
+    Import,
+    /// To draw into them.
+    Drawing,
+}
+
 /// What the recorder asked for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Seen {
@@ -62,6 +72,8 @@ pub(crate) struct Seen {
     pub(crate) window: bool,
     pub(crate) pictures: u64,
     pub(crate) in_gpu: bool,
+    pub(crate) listed: bool,
+    pub(crate) sessions: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -74,6 +86,7 @@ pub(crate) struct Scene {
     pub(crate) turned_away: usize,
     /// The device, format and modifier of the GPU's memory that is offered.
     pub(crate) gpu: Option<(u64, u32, u64)>,
+    pub(crate) refuses: Refuses,
 }
 
 pub(crate) struct Fulcrum {
@@ -133,6 +146,7 @@ struct Client {
     waiting: Option<u32>,
     changed: Instant,
     painted: Option<Instant>,
+    over: bool,
 }
 
 impl Client {
@@ -152,6 +166,7 @@ impl Client {
             waiting: None,
             changed: Instant::now(),
             painted: None,
+            over: false,
         }
     }
 
@@ -175,7 +190,7 @@ impl Client {
                 self.request(&incoming);
             }
             self.paint();
-            if self.wire.flush().is_err() {
+            if self.wire.flush().is_err() || self.over {
                 return Some(());
             }
             match self.wire.fill() {
@@ -242,6 +257,9 @@ impl Client {
             return;
         };
         let buffer = &self.buffers[&buffer];
+        if buffer.file.is_none() && self.scene.refuses == Refuses::Drawing {
+            return self.fail(frame::failure_reason::UNKNOWN);
+        }
         if buffer.size != self.scene.size {
             return self.fail(frame::failure_reason::BUFFER_CONSTRAINTS);
         }
@@ -275,6 +293,7 @@ impl Client {
             }
             list::NAME => {
                 self.list = id;
+                self.seen.lock().unwrap().listed = true;
                 let toplevel = NewId(WINDOW_HANDLE);
                 self.objects.insert(WINDOW_HANDLE, handle::NAME);
                 self.send(id, list::Event::Toplevel { toplevel });
@@ -376,6 +395,15 @@ impl Client {
                     let size = (width as u32, height as u32);
                     self.buffers.insert(buffer_id.0, Buffer { file: None, size });
                     self.seen.lock().unwrap().in_gpu = true;
+                    if self.scene.refuses == Refuses::Import {
+                        let event = wl_display::Event::Error {
+                            object_id: ObjectId(object),
+                            code: params::error::INVALID_WL_BUFFER,
+                            message: "the buffer cannot be imported".to_owned(),
+                        };
+                        self.send(1, event);
+                        self.over = true;
+                    }
                 }
                 _ => {}
             },
@@ -420,7 +448,10 @@ impl Client {
                 {
                     self.session = session.0;
                     self.objects.insert(session.0, session::NAME);
-                    self.seen.lock().unwrap().pointer = options == manager::options::PAINT_CURSORS;
+                    let mut seen = self.seen.lock().unwrap();
+                    seen.pointer = options == manager::options::PAINT_CURSORS;
+                    seen.sessions += 1;
+                    drop(seen);
                     self.constraints();
                 }
             }

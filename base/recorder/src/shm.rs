@@ -2,7 +2,7 @@
 //! The route through ordinary memory: Fulcrum writes a picture into a shared
 //! file, it is drawn once as NV12, and FFmpeg reads that for each frame.
 
-use crate::encode::{BUFFERS, Memory, Offer, Route};
+use crate::encode::{Attempt, BUFFERS, By, Memory, Offer, Route};
 use crate::ffmpeg::{self, Encoding};
 use crate::picture::{Size, draw};
 use fulcrum_wire::protocol::wayland::wl_shm::format;
@@ -10,7 +10,6 @@ use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
-use std::time::Instant;
 
 pub(crate) struct Shm {
     output: File,
@@ -74,24 +73,22 @@ impl Route for Shm {
         draw(&read, self.picture, video, &mut self.frame)
     }
 
-    fn emit(&mut self, frames: u64) -> io::Result<()> {
-        let mut left = frames;
-        if self.encoding.is_none()
-            && left > 0
-            && let Some(video) = self.video
-        {
-            self.encoding = Some(ffmpeg::start(video, &self.output, &self.frame)?);
-            left -= 1;
-        }
-        if let Some(encoding) = &mut self.encoding {
-            for _ in 0..left {
-                encoding.write(&self.frame)?;
-            }
-        }
-        Ok(())
+    fn attempt(&self) -> Option<Attempt> {
+        Some(Attempt::Memory)
     }
 
-    fn finish(mut self: Box<Self>, by: Instant) -> io::Result<()> {
+    fn emit(&mut self) -> io::Result<()> {
+        match (&mut self.encoding, self.video) {
+            (Some(encoding), _) => encoding.write(&self.frame),
+            (None, Some(video)) => {
+                self.encoding = Some(ffmpeg::start(video, &self.output, &self.frame)?);
+                Ok(())
+            }
+            (None, None) => Err(io::Error::other("There is no picture.")),
+        }
+    }
+
+    fn finish(mut self: Box<Self>, by: By<'_>) -> io::Result<()> {
         self.encoding.take().map_or(Ok(()), |encoding| encoding.finish(by))
     }
 }

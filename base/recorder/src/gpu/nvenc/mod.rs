@@ -5,7 +5,7 @@ mod ffi;
 
 use super::{
     cuda::{Cuda, Frame},
-    dl::{Library, functions},
+    dl::{Library, functions, listed},
     error::Error,
 };
 use crate::picture::Size;
@@ -166,9 +166,13 @@ impl Session {
     fn check_abilities(&self) -> Result<(), Error> {
         let mut count = 0;
         call!(self, codec_count(&raw mut count))?;
-        let mut codecs = vec![ffi::H264; usize::try_from(count).unwrap_or(0)];
-        call!(self, codecs(codecs.as_mut_ptr(), count, &raw mut count))?;
-        codecs.truncate(usize::try_from(count).unwrap_or(0));
+        let mut answer = Ok(());
+        let codecs = listed(usize::try_from(count).unwrap_or(0), &ffi::NOTHING, |codecs| {
+            let mut written = 0;
+            answer = call!(self, codecs(codecs.as_mut_ptr(), count, &raw mut written));
+            usize::try_from(written).ok()
+        });
+        answer?;
         if !codecs.contains(&ffi::H264) {
             return Err(Error::NoEncoder);
         }

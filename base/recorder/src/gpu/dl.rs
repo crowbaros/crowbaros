@@ -29,6 +29,16 @@ impl Library {
     }
 }
 
+/// The entries a driver writes into a list with this much room. `fill` gives
+/// the list to the driver, and says how many entries it wrote, or nothing when
+/// it failed. Entries it did not write are left out.
+pub(super) fn listed<T: Clone>(room: usize, empty: &T, fill: impl FnOnce(&mut [T]) -> Option<usize>) -> Vec<T> {
+    let mut list = vec![empty.clone(); room];
+    let written = fill(&mut list).unwrap_or(0);
+    list.truncate(written);
+    list
+}
+
 /// Declares a table of C functions. Each is looked up by the name beside it,
 /// and the table loads only if all of them are found.
 macro_rules! functions {
@@ -66,3 +76,25 @@ macro_rules! functions {
 }
 
 pub(super) use functions;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn only_what_the_driver_wrote_is_in_the_list(
+            room in 0..12_usize, wrote in 0..12_usize, claimed in 0..20_usize, failed in any::<bool>(),
+        ) {
+            let list = listed(room, &0, |list| {
+                for entry in list.iter_mut().take(wrote) {
+                    *entry = 7;
+                }
+                (!failed).then_some(claimed)
+            });
+            prop_assert_eq!(list.len(), if failed { 0 } else { claimed.min(room) });
+            prop_assert!(list.iter().skip(wrote).all(|entry| *entry == 0));
+        }
+    }
+}

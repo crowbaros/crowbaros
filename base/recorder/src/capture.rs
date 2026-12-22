@@ -183,7 +183,6 @@ impl Capture {
         this.settle(by)?;
         this.shm = this.bind(wl_shm::NAME, 1)?;
         this.lock = this.bind(recorder::NAME, 1)?;
-        this.list = this.bind(ext_foreign_toplevel_list_v1::NAME, 1)?;
         let displays: Vec<_> = this
             .wayland
             .globals()
@@ -208,6 +207,10 @@ impl Capture {
         let mut this = Self::connect(socket, by)?;
         if this.locked {
             return Err(NoSession::Locked);
+        }
+        if matches!(target, Target::Window { .. }) {
+            this.list = this.bind(ext_foreign_toplevel_list_v1::NAME, 1)?;
+            this.settle(by)?;
         }
         let source = this.source(target)?;
         let manager = this.bind(manager::NAME, 1)?;

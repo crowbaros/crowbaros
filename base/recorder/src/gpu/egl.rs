@@ -2,7 +2,7 @@
 //! An EGL display with one GLES 3 context, and the GL objects made on it.
 
 use super::{
-    dl::{Library, functions},
+    dl::{Library, functions, listed},
     error::Error,
     formats::UNSPECIFIED,
     gbm,
@@ -384,47 +384,72 @@ impl Context {
     /// Every format and modifier of a dma-buf that GL samples as an ordinary
     /// texture.
     pub(super) fn sampled(&self) -> Vec<(u32, u64)> {
-        let mut count = 0;
-        // SAFETY: a capacity of zero asks for the count alone.
-        unsafe { (self.extensions.formats)(self.display, 0, null_mut(), &raw mut count) };
-        let mut formats = vec![0; usize::try_from(count).unwrap_or(0)];
-        // SAFETY: the vector holds `count` formats.
-        unsafe { (self.extensions.formats)(self.display, count, formats.as_mut_ptr(), &raw mut count) };
-        formats.truncate(usize::try_from(count).unwrap_or(0));
         let mut all = Vec::new();
-        for format in formats {
-            let mut count = 0;
-            // SAFETY: a capacity of zero asks for the count alone.
-            unsafe {
-                (self.extensions.modifiers)(self.display, format, 0, null_mut(), null_mut(), &raw mut count);
-            }
-            let room = usize::try_from(count).unwrap_or(0);
-            let (mut modifiers, mut external) = (vec![0; room], vec![0; room]);
-            // SAFETY: both vectors hold `count` entries.
-            unsafe {
-                (self.extensions.modifiers)(
-                    self.display,
-                    format,
-                    count,
-                    modifiers.as_mut_ptr(),
-                    external.as_mut_ptr(),
-                    &raw mut count,
-                );
-            }
+        for format in self.formats() {
+            let Some(modifiers) = self.modifiers(format) else {
+                continue;
+            };
             let fourcc = format.cast_unsigned();
-            if room == 0 {
+            if modifiers.is_empty() {
                 all.push((fourcc, UNSPECIFIED));
             }
             all.extend(
                 modifiers
                     .into_iter()
-                    .zip(external)
-                    .take(usize::try_from(count).unwrap_or(0))
                     .filter(|(_, external)| *external == 0)
                     .map(|(modifier, _)| (fourcc, modifier)),
             );
         }
         all
+    }
+
+    fn formats(&self) -> Vec<i32> {
+        let mut count = 0;
+        // SAFETY: a capacity of zero asks for the count alone.
+        let answered = unsafe { (self.extensions.formats)(self.display, 0, null_mut(), &raw mut count) };
+        if answered == 0 {
+            return Vec::new();
+        }
+        listed(usize::try_from(count).unwrap_or(0), &0, |formats| {
+            let room = i32::try_from(formats.len()).ok()?;
+            let mut written = 0;
+            // SAFETY: the list has room for `room` formats.
+            let answered =
+                unsafe { (self.extensions.formats)(self.display, room, formats.as_mut_ptr(), &raw mut written) };
+            (answered != 0).then(|| usize::try_from(written).unwrap_or(0))
+        })
+    }
+
+    /// The modifiers of a format, each with whether it is only an external
+    /// texture, or nothing when EGL does not say.
+    fn modifiers(&self, format: i32) -> Option<Vec<(u64, u32)>> {
+        let mut count = 0;
+        // SAFETY: a capacity of zero asks for the count alone.
+        let answered =
+            unsafe { (self.extensions.modifiers)(self.display, format, 0, null_mut(), null_mut(), &raw mut count) };
+        let room = usize::try_from(count).unwrap_or(0);
+        if answered == 0 {
+            return None;
+        }
+        let mut external = vec![0; room];
+        let mut failed = false;
+        let modifiers = listed(room, &0, |modifiers| {
+            let mut written = 0;
+            // SAFETY: both lists have room for `count` entries.
+            let answered = unsafe {
+                (self.extensions.modifiers)(
+                    self.display,
+                    format,
+                    i32::try_from(room).unwrap_or(0),
+                    modifiers.as_mut_ptr(),
+                    external.as_mut_ptr(),
+                    &raw mut written,
+                )
+            };
+            failed = answered == 0;
+            (!failed).then(|| usize::try_from(written).unwrap_or(0))
+        });
+        (!failed).then(|| modifiers.into_iter().zip(external).collect())
     }
 }
 

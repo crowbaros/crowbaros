@@ -4,13 +4,13 @@
 use crate::desktop::{Notice, Word};
 use crate::recording::{self, Options, Outcome, Progress, Stop};
 use crowbar_fs::capture::{Abandoned, Claim, Kind};
-use crowbar_ipc::cgroup::{CgroupCaller, DEFAULT_LEVER_CGROUP_PATH, caller_for_peer_under};
+use crowbar_ipc::cgroup::{CgroupCaller, caller_for_peer_under};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_ipc::peer_cred;
 use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, State, Target};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 const MAX_CLIENTS: usize = 32;
 const MAX_SUBSCRIBERS: usize = 16;
 const WAITING_EVENTS: usize = 32;
-const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a caller has to send its whole request, and to take each reply.
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 const RECOVERY_INTERVAL: Duration = Duration::from_millis(250);
 /// How long an encoder left by a killed recorder has to finish its file.
 const RECOVERY_LIMIT: Duration = Duration::from_secs(60);
@@ -83,7 +84,8 @@ pub(crate) struct Service {
     options: Options,
     inner: Mutex<Inner>,
     idle: Condvar,
-    clients: Arc<()>,
+    /// The control group of every thread.
+    lever: String,
     words: SyncSender<Word>,
 }
 
@@ -113,12 +115,12 @@ fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Option<Repl
 }
 
 impl Service {
-    pub(crate) fn new(options: Options, words: SyncSender<Word>) -> Arc<Self> {
+    pub(crate) fn new(options: Options, words: SyncSender<Word>, lever: String) -> Arc<Self> {
         Arc::new(Self {
             options,
             inner: Mutex::default(),
             idle: Condvar::new(),
-            clients: Arc::new(()),
+            lever,
             words,
         })
     }
@@ -127,37 +129,47 @@ impl Service {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Answer everyone who connects to `listener`, on a thread of its own.
+    /// Answer everyone who connects to `listener`, on a thread of its own. Each
+    /// door has its own places, and who is refused takes none.
     pub(crate) fn listen(self: &Arc<Self>, listener: UnixListener, door: Door) -> io::Result<()> {
         let service = Arc::clone(self);
+        let places = Arc::new(());
         thread::Builder::new().name("recorder-listen".into()).spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else {
                     thread::sleep(Duration::from_millis(10));
                     continue;
                 };
-                if Arc::strong_count(&service.clients) > MAX_CLIENTS {
+                match admit(&stream, door, &service.lever) {
+                    Ok(None) => {}
+                    Ok(Some(refusal)) => {
+                        let _ = stream.set_nonblocking(true);
+                        let _ = write_json_line(&mut &stream, &refusal);
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+                if Arc::strong_count(&places) > MAX_CLIENTS {
                     continue;
                 }
-                let ticket = Arc::clone(&service.clients);
+                let ticket = Arc::clone(&places);
                 let service = Arc::clone(&service);
                 let _ = thread::Builder::new().name("recorder-client".into()).spawn(move || {
                     let _ticket = ticket;
-                    let _ = service.client(&stream, door);
+                    let _ = service.client(&stream);
                 });
             }
         })?;
         Ok(())
     }
 
-    fn client(self: &Arc<Self>, mut stream: &UnixStream, door: Door) -> io::Result<()> {
-        stream.set_read_timeout(Some(CLIENT_TIMEOUT))?;
+    fn client(self: &Arc<Self>, mut stream: &UnixStream) -> io::Result<()> {
         stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
-        let refusal = admit(stream, door, DEFAULT_LEVER_CGROUP_PATH)?;
-        let line = read_buffered_bounded_bytes(&mut BufReader::new(stream), MAX_LINE, false);
-        if let Some(refusal) = refusal {
-            return write_json_line(&mut stream, &refusal).map_err(io::Error::other);
-        }
+        let request = Before {
+            stream,
+            by: Instant::now() + CLIENT_TIMEOUT,
+        };
+        let line = read_buffered_bounded_bytes(&mut BufReader::new(request), MAX_LINE, false);
         let Some(request) = line.ok().and_then(|line| serde_json::from_slice(&line).ok()) else {
             let reply = refused(Refusal::BadRequest, "The recorder could not read that request.");
             return write_json_line(&mut stream, &reply).map_err(io::Error::other);
@@ -252,7 +264,7 @@ impl Service {
             if matches!(inner.phase, Phase::Idle) {
                 return refused(Refusal::NotRecording, "Nothing is being recorded.");
             }
-            inner.stop.ask(Ending::Stopped, false);
+            inner.stop.ask(Ending::Stopped);
             inner.waiting.push(finished);
         }
         match answer.recv() {
@@ -307,7 +319,7 @@ impl Service {
         loop {
             left.retain(|abandoned| match abandoned.claim() {
                 Ok(Claim::Draft(draft)) => {
-                    match recording::keep(draft, Ending::Interrupted, self.options.disk, false) {
+                    match recording::keep(draft, Ending::Interrupted, self.options.disk, &Stop::default()) {
                         Outcome::Lost(message) => eprintln!("An interrupted recording was not kept: {message}"),
                         outcome => self.announce(outcome),
                     }
@@ -336,11 +348,28 @@ impl Service {
     pub(crate) fn leave(&self, most: Duration) {
         let mut inner = self.lock();
         inner.leaving = true;
-        inner.stop.ask(Ending::Interrupted, true);
+        inner.stop.hurry();
         let _saved = self
             .idle
             .wait_timeout_while(inner, most, |inner| !matches!(inner.phase, Phase::Idle))
             .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Reads until one moment, however the bytes come.
+struct Before<'a> {
+    stream: &'a UnixStream,
+    by: Instant,
+}
+
+impl Read for Before<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let left = self.by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(bytes)
     }
 }
 
@@ -358,6 +387,11 @@ fn hung_up(stream: &UnixStream) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::footage::Disk;
+    use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
+    use crowbar_ipc::line::{line_exchange_stream, read_bounded_line};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
 
     fn own_group() -> String {
         std::fs::read_to_string("/proc/self/cgroup")
@@ -384,5 +418,85 @@ mod tests {
         assert_eq!(admit(&ours, Door::Person(uid), &group).unwrap(), Some(thread_refused()));
         assert_eq!(admit(&ours, Door::Shell(uid), &group).unwrap(), None);
         assert_eq!(admit(&ours, Door::Person(uid), "/another-group").unwrap(), None);
+    }
+    /// A service with both doors open, whose threads are in the control group
+    /// `lever`.
+    fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
+        let (words, _) = sync_channel(1);
+        let options = Options {
+            fulcrum: Arc::new(crate::capture::Fulcrum::new(folder.join("missing"))),
+            home: folder.to_owned(),
+            disk: Disk::PERSONS,
+            routes: |_, _| unreachable!("nothing is recorded"),
+        };
+        let service = Service::new(options, words, lever.to_owned());
+        let uid = crowbar_ipc::current_euid();
+        let [person, shell] = ["person", "shell"].map(|name| folder.join(name));
+        for (socket, door) in [(&person, Door::Person(uid)), (&shell, Door::Shell(uid))] {
+            service.listen(UnixListener::bind(socket).unwrap(), door).unwrap();
+        }
+        (person, shell)
+    }
+
+    #[test]
+    fn a_thread_is_refused_at_once_and_never_keeps_the_shell_out() {
+        if own_group() == "/" {
+            eprintln!("skipped: this process has no control group of its own to stand in for a thread's");
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (person, shell) = both_doors(folder.path(), &own_group());
+        let silent: Vec<_> = (0..2 * MAX_CLIENTS)
+            .map(|_| UnixStream::connect(&person).unwrap())
+            .collect();
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        let asked = Instant::now();
+        let reply: Reply =
+            line_exchange_stream(&mut stream, &Request::Stop, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        assert!(
+            matches!(
+                reply,
+                Reply::Refused {
+                    refusal: Refusal::NotRecording,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        for stream in &silent {
+            stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            let line = read_bounded_line(stream, MAX_LINE).unwrap();
+            assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), thread_refused());
+        }
+        assert!(asked.elapsed() < CLIENT_TIMEOUT, "{:?}", asked.elapsed());
+    }
+
+    #[test]
+    fn callers_who_fill_the_persons_door_leave_the_shells_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let (person, shell) = both_doors(folder.path(), "/another-group");
+        let _silent: Vec<_> = (0..2 * MAX_CLIENTS)
+            .map(|_| UnixStream::connect(&person).unwrap())
+            .collect();
+        thread::sleep(CLIENT_TIMEOUT / 4);
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        let reply: Reply =
+            line_exchange_stream(&mut stream, &Request::Status, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        assert_eq!(reply, Reply::Status { status: State::Idle });
+    }
+
+    #[test]
+    fn a_request_that_trickles_in_is_given_up_when_its_time_is_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_, shell) = both_doors(folder.path(), "/another-group");
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        stream.set_read_timeout(Some(CLIENT_TIMEOUT / 8)).unwrap();
+        let began = Instant::now();
+        let mut reply = [0; 1];
+        while stream.read(&mut reply).is_err() {
+            assert!(began.elapsed() < CLIENT_TIMEOUT * 2, "it still waits");
+            let _ = stream.write_all(b" ");
+        }
+        assert!(began.elapsed() >= CLIENT_TIMEOUT.mul_f32(0.9), "{:?}", began.elapsed());
     }
 }

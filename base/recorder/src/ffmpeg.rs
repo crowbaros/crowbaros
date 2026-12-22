@@ -2,6 +2,7 @@
 //! FFmpeg, which encodes raw frames and rewrites a finished recording. It is
 //! handed open files and never the name of one.
 
+use crate::encode::By;
 use crate::pace::RATE;
 use crate::picture::Size;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -20,6 +21,7 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// cannot open may stay, waiting for frames it will never encode.
 const COMPLAINT_TIMEOUT: Duration = Duration::from_millis(700);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+const WAIT_SLICE: Duration = Duration::from_millis(50);
 const PIPE_BYTES: usize = 1 << 20;
 const BT709: &str = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 /// A video that plays up to where it stops, whatever stops it.
@@ -34,6 +36,9 @@ const FRAGMENTS: [&str; 9] = [
     "mp4",
     "pipe:1",
 ];
+/// An access unit delimiter. It ends the picture before it, which FFmpeg would
+/// otherwise hold until the next one comes.
+const PICTURE_END: [u8; 6] = [0, 0, 0, 1, 9, 0xf0];
 const PLAIN_PIXELS: u64 = 1920 * 1080;
 const MANY_CORES: usize = 8;
 
@@ -136,35 +141,9 @@ impl Encoder {
     }
 
     /// Start encoding into `output`, which is emptied first, and hand over the
-    /// first frame. It has started once it has written the head of the file.
-    fn start(&self, video: Size, mut output: &File, first: &[u8]) -> io::Result<Encoding> {
-        output.set_len(0)?;
-        output.rewind()?;
-        let by = Instant::now() + START_TIMEOUT;
-        let mut child = self
-            .command(video)
-            .stdin(Stdio::piped())
-            .stdout(output.try_clone()?)
-            .stderr(Stdio::piped())
-            .spawn()?;
-        let input = child.stdin.take();
-        let complained = child.stderr.take().map(log).transpose()?.unwrap_or_default();
-        let mut encoding = Encoding { child, input };
-        encoding.prepare()?;
-        encoding.write_by(first, |_| by)?;
-        while output.metadata()?.len() == 0 {
-            if encoding.child.try_wait()?.is_some() {
-                return Err(io::Error::other("it ended at once"));
-            }
-            if complained.get().is_some_and(|at| at.elapsed() >= COMPLAINT_TIMEOUT) {
-                return Err(io::Error::other("it could not open"));
-            }
-            if Instant::now() >= by {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        Ok(encoding)
+    /// first frame.
+    fn start(&self, video: Size, output: &File, first: &[u8]) -> io::Result<Encoding> {
+        Encoding::begin(self.command(video), output, first)
     }
 }
 
@@ -190,21 +169,49 @@ pub(crate) struct Encoding {
 }
 
 impl Encoding {
-    /// Put H.264 that is already encoded into `output`, which is emptied first.
-    pub(crate) fn wrap(mut output: &File) -> io::Result<Self> {
-        output.set_len(0)?;
-        output.rewind()?;
-        let mut child = quiet()
+    /// Put H.264 that is already encoded into `output`, which is emptied first,
+    /// beginning with its first picture.
+    pub(crate) fn wrap(output: &File, first: &[u8]) -> io::Result<Self> {
+        let mut command = quiet();
+        command
             .args(["-probesize", "32", "-analyzeduration", "0"])
             .args(["-f", "h264", "-framerate", &RATE.to_string(), "-i", "pipe:0"])
             .args(["-c", "copy"])
-            .args(FRAGMENTS)
+            .args(FRAGMENTS);
+        Self::begin(command, output, &[first, &PICTURE_END].concat())
+    }
+
+    /// Run `command`, which reads `first` and writes to `output`. It has begun
+    /// once the head of the file is there.
+    fn begin(mut command: Command, mut output: &File, first: &[u8]) -> io::Result<Self> {
+        output.set_len(0)?;
+        output.rewind()?;
+        let by = Instant::now() + START_TIMEOUT;
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(output.try_clone()?)
+            .stderr(Stdio::piped())
             .spawn()?;
         let input = child.stdin.take();
-        let encoding = Self { child, input };
+        let complaints = child.stderr.take();
+        let mut encoding = Self { child, input };
+        let complained = complaints.map(log).transpose()?.unwrap_or_default();
         encoding.prepare()?;
+        let given_up = || {
+            complained
+                .get()
+                .map_or(by, |complained| by.min(*complained + COMPLAINT_TIMEOUT))
+        };
+        encoding.write_by(first, |_| given_up())?;
+        while output.metadata()?.len() == 0 {
+            if encoding.child.try_wait()?.is_some() {
+                return Err(io::Error::other("it ended at once"));
+            }
+            if Instant::now() >= given_up() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not begin"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
         Ok(encoding)
     }
 
@@ -218,25 +225,27 @@ impl Encoding {
 
     /// Write one frame, unless the encoder takes nothing for too long.
     pub(crate) fn write(&mut self, frame: &[u8]) -> io::Result<()> {
-        self.write_by(frame, |now| now + STALL_TIMEOUT)
+        self.write_by(frame, |progress| progress + STALL_TIMEOUT)
     }
 
+    /// Write `bytes`, giving up at the moment `by` says from when the encoder
+    /// last took some.
     fn write_by(&mut self, mut bytes: &[u8], by: impl Fn(Instant) -> Instant) -> io::Result<()> {
         let input = self
             .input
             .as_mut()
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        let mut limit = by(Instant::now());
+        let mut progress = Instant::now();
         while !bytes.is_empty() {
             match input.write(bytes) {
                 Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                 Ok(taken) => {
                     bytes = &bytes[taken..];
-                    limit = by(Instant::now());
+                    progress = Instant::now();
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    let left = limit.saturating_duration_since(Instant::now());
+                    let left = by(progress).saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         return Err(io::Error::new(
                             io::ErrorKind::TimedOut,
@@ -244,7 +253,7 @@ impl Encoding {
                         ));
                     }
                     let mut fds = [PollFd::from_borrowed_fd(input.as_fd(), PollFlags::OUT)];
-                    let left = Timespec::try_from(left).map_err(io::Error::other)?;
+                    let left = Timespec::try_from(left.min(WAIT_SLICE)).map_err(io::Error::other)?;
                     match poll(&mut fds, Some(&left)) {
                         Ok(_) | Err(Errno::INTR) => {}
                         Err(error) => return Err(error.into()),
@@ -257,7 +266,7 @@ impl Encoding {
     }
 
     /// Let the encoder write what it holds, and wait for its end until `by`.
-    pub(crate) fn finish(mut self, by: Instant) -> io::Result<()> {
+    pub(crate) fn finish(mut self, by: By<'_>) -> io::Result<()> {
         self.input = None;
         wait(&mut self.child, by)
     }
@@ -270,7 +279,7 @@ impl Drop for Encoding {
     }
 }
 
-fn wait(child: &mut Child, by: Instant) -> io::Result<()> {
+fn wait(child: &mut Child, by: By<'_>) -> io::Result<()> {
     loop {
         if let Some(status) = child.try_wait()? {
             return if status.success() {
@@ -279,7 +288,7 @@ fn wait(child: &mut Child, by: Instant) -> io::Result<()> {
                 Err(io::Error::other(format!("FFmpeg failed: {status}")))
             };
         }
-        if Instant::now() >= by {
+        if Instant::now() >= by() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::new(io::ErrorKind::TimedOut, "FFmpeg took too long."));
@@ -290,7 +299,7 @@ fn wait(child: &mut Child, by: Instant) -> io::Result<()> {
 
 /// Copy a fragmented recording into an ordinary MP4 with its index first,
 /// encoding nothing again.
-pub(crate) fn rewrite(from: File, to: &File, by: Instant) -> io::Result<()> {
+pub(crate) fn rewrite(from: File, to: &File, by: By<'_>) -> io::Result<()> {
     let mut child = quiet()
         .args(["-i", "file:/proc/self/fd/0", "-map", "0", "-c", "copy"])
         .args(["-movflags", "+faststart", "-f", "mp4", "file:/proc/self/fd/1"])

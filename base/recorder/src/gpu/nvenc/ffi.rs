@@ -55,6 +55,7 @@ pub(super) const CAPABILITY_HEIGHT_LEAST: u32 = 46;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Guid(u32, u16, u16, [u8; 8]);
 
+pub(super) const NOTHING: Guid = Guid(0, 0, 0, [0; 8]);
 pub(super) const H264: Guid = Guid(
     0x6bc8_2762,
     0x4e63,

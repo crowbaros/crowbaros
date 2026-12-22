@@ -46,7 +46,7 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
     ),
     (
         "base/recorder/src/gpu",
-        "the recorder loads GBM, EGL, GLES, CUDA and NVENC when it starts and calls them for a recording, and this module keeps each behind a safe interface",
+        "the recorder loads GBM, EGL, GLES, CUDA and NVENC when a recording first needs each, and this module keeps each behind a safe interface",
     ),
     (
         "compositor/sys/src",
