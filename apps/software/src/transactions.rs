@@ -83,12 +83,17 @@ fn search_with(xbps_query: &Path, query: &str) -> Result<Vec<SearchHit>, String>
         .map_err(|e| e.message)
 }
 
-pub fn details(hit: &SearchHit) -> Result<SoftwarePackage, String> {
-    details_with(&software::xbps_query_path(), hit)
+fn exact_version(hit: &SearchHit) -> String {
+    format!("{}-{}", hit.name, hit.version)
 }
 
+pub fn details(hit: &SearchHit) -> Result<SoftwarePackage, String> {
+    software::show(&exact_version(hit)).map_err(|e| e.message)
+}
+
+#[cfg(test)]
 fn details_with(xbps_query: &Path, hit: &SearchHit) -> Result<SoftwarePackage, String> {
-    software::show_with(xbps_query, &format!("{}-{}", hit.name, hit.version)).map_err(|e| e.message)
+    software::show_with(xbps_query, &exact_version(hit)).map_err(|e| e.message)
 }
 
 pub fn format_details(pkg: &SoftwarePackage) -> String {
