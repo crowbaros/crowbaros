@@ -1192,6 +1192,24 @@ class Desktop(BuildFixture):
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
+    def test_installed_guide_covers_visible_edits_with_and_without_viewer(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
+        entry = (guide / 'SKILL.md').read_text()
+        description = entry.split('---', 2)[1]
+        for phrase in ('UI, image, document or video', 'rendered result', 'opts out'):
+            self.assertIn(phrase, description)
+        self.assertIn('[System](system.md) — check visible work', entry)
+        system = (guide / 'system.md').read_text()
+        section = system.split('## Check visible work\n', 1)[1].split('\n## ', 1)[0]
+        text = ' '.join(section.split())
+        for phrase in ('UI, image, document or video', 'opts out', 'nonvisual', 'required tests',
+                       'before and after', 'Agent workspace', 'focus or pointer', 'use share', 'protected asks',
+                       '`capture_window`', '`fresh: true`', 'same detail', 'two corrections', 'Stop', 'Inspect in Viewer',
+                       'cannot see images', 'access is denied', 'dimensions', 'text bounds', 'visually unverified',
+                       'widen access', 'switch Models'):
+            self.assertIn(phrase, text)
+
     def test_installed_viewer_guide_pairs_every_tool_with_its_command_and_explains_offers(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
@@ -1199,7 +1217,7 @@ class Desktop(BuildFixture):
         actions = {'info', 'page', 'frame', 'text', 'open', 'compare', 'jump'}
         self.assertEqual(set(re.findall(r'^crowbar viewer (\w+)', section, re.M)), actions)
         self.assertEqual(set(re.findall(r'`viewer_(\w+)`', section)), actions)
-        for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone'):
+        for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone', 'Space', 'blink'):
             self.assertIn(phrase, ' '.join(section.split()))
 
     def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
