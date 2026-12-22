@@ -580,8 +580,11 @@ fn a_listener_that_hears_nothing_goes_with_a_killed_recorder() {
         assert!(Instant::now() < until, "nothing listens");
         std::thread::sleep(Duration::from_millis(5));
     };
-    let runs = || std::fs::read(&command).is_ok_and(|command| !command.is_empty());
-    assert!(runs());
+    let runs = || std::fs::read(&command).is_ok_and(|command| command.starts_with(b"sleep"));
+    while !runs() {
+        assert!(Instant::now() < until, "nothing listens");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     recorder.signal(Signal::SIGKILL);
     while runs() {
         assert!(Instant::now() < until, "it listens on");
