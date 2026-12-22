@@ -213,7 +213,7 @@ fn a_drain_counts_each_matching_event_once_across_shared_targets_and_read_batche
     file.write_all(b"one").unwrap();
     let (drained, count) = watcher.drain_counting(ENTRY_EVENTS, writes);
     assert!(drained.changed);
-    assert_eq!(count, 1);
+    assert_eq!(count, Some(1));
 
     file.write_all(b"two").unwrap();
     for _ in 0..=READ_BOUND / 256 {
@@ -224,16 +224,16 @@ fn a_drain_counts_each_matching_event_once_across_shared_targets_and_read_batche
     fs::rename(dir.join("temp"), dir.join("second.db")).unwrap();
     let (drained, count) = watcher.drain_counting(ENTRY_EVENTS, writes);
     assert!(drained.changed);
-    assert_eq!(count, 2);
+    assert_eq!(count, Some(2));
 
     first.write_all(b"x").unwrap();
     let (drained, count) = watcher.drain_counting(ENTRY_EVENTS, writes);
     assert!(!drained.changed);
-    assert_eq!(count, 0);
+    assert_eq!(count, Some(0));
     fs::create_dir(dir.join("missing")).unwrap();
     let (drained, count) = watcher.drain_counting(0, u32::MAX);
     assert!(drained.changed);
-    assert_eq!(count, 0);
+    assert_eq!(count, Some(0));
     assert!(watcher.at_target(3));
 }
 
@@ -246,15 +246,15 @@ fn filtering_entry_events_preserves_watch_loss_and_promotion() {
         fs::create_dir(&dir).unwrap();
         let (drained, count) = watcher.drain_counting(0, u32::MAX);
         assert!(drained.changed && watcher.at_target(0));
-        assert_eq!(count, 0);
+        assert_eq!(count, Some(0));
         fs::write(dir.join(WANTED), b"data").unwrap();
         let (drained, count) = watcher.drain_counting(libc::IN_DELETE, u32::MAX);
         assert!(!drained.changed);
-        assert_eq!(count, 0);
+        assert_eq!(count, Some(0));
         fs::rename(&dir, root.path().join("moved")).unwrap();
         let (drained, count) = watcher.drain_counting(0, u32::MAX);
         assert!(drained.changed && !watcher.at_target(0));
-        assert_eq!(count, 0);
+        assert_eq!(count, Some(0));
     }
 }
 
@@ -274,7 +274,7 @@ fn either_way_an_overflow_is_a_change_and_the_directory_is_still_followed() {
             File::create(root.path().join(format!("entry-{i}"))).unwrap();
         }
         let (drained, count) = watcher.drain_counting(0, u32::MAX);
-        assert_eq!(count, 0);
+        assert_eq!(count, None);
         assert!(drained.changed, "{way:?}: events were lost");
         assert!(drained.unplaced.is_empty(), "{way:?}");
         assert!(!watcher.drain().changed, "{way:?}");

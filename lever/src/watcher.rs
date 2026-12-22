@@ -58,12 +58,12 @@ impl StoreWatcher {
     /// store changed (or a watched directory was newly created). An open
     /// or close alone never counts as a change.
     pub fn drain_changed(&mut self) -> bool {
-        self.drain_write_count().is_some()
+        self.drain_write_bound().is_some()
     }
 
-    pub(crate) fn drain_write_count(&mut self) -> Option<usize> {
+    pub(crate) fn drain_write_bound(&mut self) -> Option<usize> {
         let (drained, writes) = self.watcher.drain_counting(TARGET_MASK, WRITE_EVENTS);
-        drained.changed.then_some(writes)
+        drained.changed.then_some(writes.unwrap_or(usize::MAX))
     }
 }
 
@@ -180,10 +180,7 @@ mod tests {
             std::fs::File::create(&noise).unwrap();
             std::fs::remove_file(&noise).unwrap();
         }
-        assert!(
-            watcher.drain_changed(),
-            "events were lost, and a store file may have been among them"
-        );
+        assert_eq!(watcher.drain_write_bound(), Some(usize::MAX));
         assert!(!watcher.drain_changed());
 
         std::fs::write(dir.join("store.db"), "v1").unwrap();
@@ -337,12 +334,12 @@ mod tests {
         persistent.write_all(b"new").unwrap();
         let mut other = OpenOptions::new().append(true).open(&store).unwrap();
         other.write_all(b"startup").unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(2));
+        assert_eq!(watcher.drain_write_bound(), Some(2));
         assert!(ordinary.drain_changed());
         drop(other);
         drop(File::open(&store).unwrap());
         drop(OpenOptions::new().write(true).open(&store).unwrap());
-        assert_eq!(watcher.drain_write_count(), None);
+        assert_eq!(watcher.drain_write_bound(), None);
         let mut poll = [libc::pollfd {
             fd: ordinary.fd(),
             events: libc::POLLIN,
@@ -356,7 +353,7 @@ mod tests {
         drop(first);
         persistent.lock().unwrap();
         persistent.write_all(b"message").unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(2));
+        assert_eq!(watcher.drain_write_bound(), Some(2));
         drop(persistent);
         assert!(!watcher.drain_changed());
         fs::remove_dir_all(dir).unwrap();
@@ -372,9 +369,9 @@ mod tests {
         };
         let mut watcher = watching_all(vec![spec.clone(), spec]);
         save(&store);
-        assert_eq!(watcher.drain_write_count(), Some(1));
+        assert_eq!(watcher.drain_write_bound(), Some(1));
         save(&dir.join("other"));
-        assert_eq!(watcher.drain_write_count(), None);
+        assert_eq!(watcher.drain_write_bound(), None);
         OpenOptions::new()
             .append(true)
             .open(&store)
@@ -382,14 +379,14 @@ mod tests {
             .write_all(b"two")
             .unwrap();
         fs::rename(dir.join("other"), &store).unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(2));
+        assert_eq!(watcher.drain_write_bound(), Some(2));
         fs::remove_file(&store).unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(0));
+        assert_eq!(watcher.drain_write_bound(), Some(0));
         let mut file = File::create(&store).unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(0));
+        assert_eq!(watcher.drain_write_bound(), Some(0));
         file.write_all(b"three").unwrap();
-        assert_eq!(watcher.drain_write_count(), Some(1));
-        assert_eq!(watcher.drain_write_count(), None);
+        assert_eq!(watcher.drain_write_bound(), Some(1));
+        assert_eq!(watcher.drain_write_bound(), None);
         fs::remove_dir_all(dir).unwrap();
     }
 

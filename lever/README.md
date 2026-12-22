@@ -1728,7 +1728,8 @@ ACP today:
     Without a stamp, Lever also checks for writes throughout the confirming
     export. A single early write on each export can be OpenCode starting up
     if the database file itself stays unchanged. When Lever reads several
-    write notifications at once, it counts each one. An extra write
+    write notifications at once, it counts each one. If Linux reports
+    that it lost notifications, Lever checks again. An extra write
     during the confirming listing also casts doubt on the result.
     Interrupted exports still get their next turn, even if the store
     has used up its follow-ups.

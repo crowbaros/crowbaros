@@ -582,7 +582,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         check.observe_writes();
         let listing = self.lister.list_sessions()?;
         if let Some(watcher) = &mut check.watcher {
-            let writes = watcher.drain_write_count().unwrap_or_default();
+            let writes = watcher.drain_write_bound().unwrap_or_default();
             check.writes_during_listing = writes.saturating_sub(usize::from(listing.startup_write));
         }
         Ok(listing)
@@ -1098,7 +1098,7 @@ impl UnstampedConfirmation {
                 if !matches!(sys::poll(std::slice::from_mut(&mut fd), wait), Ok(1)) {
                     break;
                 }
-                if let Some(writes) = watcher.drain_write_count() {
+                if let Some(writes) = watcher.drain_write_bound() {
                     self.changed |= writes > 1;
                     break;
                 }

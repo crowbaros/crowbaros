@@ -166,18 +166,20 @@ impl DirWatcher {
 
     /// Drains as in [`Self::drain`], reporting entry changes for events
     /// matching `changes`. Counts each such event matching `counted` once,
-    /// even when several targets match. Watch loss, promotion and queue
-    /// overflow remain visible regardless of either mask and never add to
-    /// the count. The kernel can combine identical events.
-    pub fn drain_counting(&mut self, changes: u32, counted: u32) -> (Drained, usize) {
+    /// even when several targets match. Watch loss and promotion remain
+    /// visible regardless of either mask and never add to the count. Queue
+    /// overflow signals a change and leaves the count unknown. The kernel
+    /// can combine identical events.
+    pub fn drain_counting(&mut self, changes: u32, counted: u32) -> (Drained, Option<usize>) {
         let mut changed = false;
         let mut place = false;
-        let mut count = 0usize;
+        let mut count = Some(0usize);
 
         loop {
             let batch = self.inotify.read(READ_BOUND);
             if batch.overflowed {
                 changed = true;
+                count = None;
                 place = true;
                 for followed in &mut self.followed {
                     followed.watched_path = None;
@@ -200,7 +202,7 @@ impl DirWatcher {
                     }
                 }
                 if matched && event.mask & counted != 0 {
-                    count = count.saturating_add(1);
+                    count = count.map(|n| n.saturating_add(1));
                 }
                 if event.mask & libc::IN_IGNORED != 0 {
                     self.by_wd.remove(&event.wd);

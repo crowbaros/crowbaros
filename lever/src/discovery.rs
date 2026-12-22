@@ -810,7 +810,7 @@ mod tests {
     fn idle_write_excludes_discovery_commands_and_structural_changes() {
         for busy in [false, true] {
             for pending in [false, true] {
-                for writes in 0..=2 {
+                for writes in [0, 1, 2, usize::MAX] {
                     let (mut schedule, before) = schedule();
                     schedule.store_changed(before, false);
                     schedule.classification_pending = pending;
@@ -826,20 +826,23 @@ mod tests {
 
     #[test]
     fn only_the_expected_listing_writes_can_overlap_a_new_classification() {
-        for pattern in 0usize..4096 {
+        let batches = [0, 1, 2, 3, usize::MAX];
+        for pattern in 0..batches.len().pow(6) {
             let (mut schedule, start) = schedule();
             let at = |tick| start + Duration::from_millis(tick);
             let since = at(1);
             let classified = at(4);
-            let mut during = 0;
+            let mut during = 0usize;
             let mut after = false;
+            let mut remaining = pattern;
             for tick in 0..6 {
-                let count = (pattern >> (2 * tick)) & 3;
+                let count = batches[remaining % batches.len()];
+                remaining /= batches.len();
                 if count > 0 {
                     let write = at(tick);
                     schedule.store_events(write, true, count);
                     if (since..classified).contains(&write) {
-                        during += count;
+                        during = during.saturating_add(count);
                     }
                     after |= write >= classified;
                 }
@@ -854,7 +857,7 @@ mod tests {
                 assert_eq!(
                     check.needs_listing(schedule.writes),
                     after || during > usize::from(expected),
-                    "writes {pattern:012b}, expected {expected}"
+                    "write pattern {pattern}, expected {expected}"
                 );
             }
         }

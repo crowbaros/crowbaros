@@ -501,7 +501,7 @@ impl Service {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
-        if let Some(writes) = disc.watcher.as_mut().and_then(StoreWatcher::drain_write_count)
+        if let Some(writes) = disc.watcher.as_mut().and_then(StoreWatcher::drain_write_bound)
             && let Some(runner) = disc.runner.as_ref()
         {
             let now = Instant::now();
