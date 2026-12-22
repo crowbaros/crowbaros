@@ -865,10 +865,24 @@ fn write_during_last_background_recheck(dir: &Path, next: Option<&[u8]>) -> (Run
     let wal = dir.join("opencode.db-wal");
     let lever = scripted_opencode(dir, &db, Some(&wal)).start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
+    let listings = dir.join("listings");
+    let wait_for_listing = |before| {
+        wait_until("both listing requests while the export is open", || {
+            count_lines(&listings) >= before + 2
+        });
+    };
+    let write_and_wait_for_listing = |contents: &[u8]| {
+        let before = count_lines(&listings);
+        fs::write(&wal, contents).unwrap();
+        wait_for_listing(before);
+    };
     for n in 1..=2 {
         let mut output = wait_for_attempt(&held, n);
+        let before = count_lines(&listings);
         std::thread::sleep(Duration::from_millis(700));
-        fs::write(&wal, b"write").unwrap();
+        wait_for_listing(before);
+        std::thread::sleep(Duration::from_millis(50));
+        write_and_wait_for_listing(b"write");
         output.write_all(EMPTY).unwrap();
     }
     std::thread::sleep(Duration::from_millis(1000));
@@ -877,16 +891,11 @@ fn write_during_last_background_recheck(dir: &Path, next: Option<&[u8]>) -> (Run
 
     let mut stale = wait_for_attempt(&held, 3);
     std::thread::sleep(Duration::from_millis(1000));
-    let listings = dir.join("listings");
-    let before = count_lines(&listings);
     if let Some(next) = next {
         fs::remove_file(&held).unwrap();
         fs::write(&held, next).unwrap();
     }
-    fs::write(&wal, b"first message").unwrap();
-    wait_until("the first message to bring a listing", || {
-        count_lines(&listings) >= before + 2
-    });
+    write_and_wait_for_listing(b"first message");
     stale.write_all(EMPTY).unwrap();
     drop(stale);
     (lever, watcher, held)
