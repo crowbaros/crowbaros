@@ -592,9 +592,12 @@ that takes no other program's word for who is asking.
   that itself, from the control group and login the kernel reports. The act
   can only point `/etc/localtime` at a zone the system ships, harms nothing
   and is undone the same way, so an ask would guard nothing. It also means any
-  program the person runs could change the zone. A thread's change raises
+  program the person runs could change the zone, and so could one a thread has
+  the launcher service start, which runs outside Lever's control groups
+  ([what is not separated](#what-is-not-separated)). A thread's own call raises
   Fulcrum's ask as every act as root does, and one from a console or over SSH
-  takes the password. No other act is exempt, and neither is a list of acts.
+  takes the password. So is the person asked when Lever runs with no control
+  groups to tell a thread by. No other act is exempt, and neither is a list of acts.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
   root owns, and answers no at once when it has none.
   A yes counts only from the person's own keyboard or pointer, after the ask

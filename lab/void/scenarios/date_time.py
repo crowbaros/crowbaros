@@ -5,7 +5,6 @@ import time
 
 from scenarios import notifications
 
-# The bar's middle, where the clock is drawn on the guest's display.
 CLOCK = (440, 0, 400, 28)
 THREAD_CGROUP = '/sys/fs/cgroup/crowbar-lever/threads/t-0123456789ab'
 
@@ -32,6 +31,11 @@ def clock_drawn(session, name):
     return session.region(name, *CLOCK)
 
 
+def early_in_a_minute(session):
+    """Wait until the bar's clock has 20 seconds before it next changes on its own."""
+    session.wait('the minute has room', lambda: int(session.run('date +%S').strip()) < 40, timeout=30)
+
+
 def choose(session, name, search, wanted):
     """Open the picker from the launcher, search, and take the first match."""
     opens = session.shell_log().count('SHELL launcher open=true')
@@ -48,12 +52,13 @@ def choose(session, name, search, wanted):
     session.type(search)
     time.sleep(0.8)
     session.capture(f'date-time-{name}-3-search')
+    early_in_a_minute(session)
     before = clock_drawn(session, f'date-time-{name}-4-before')
     session.key('ret')
     chosen = time.monotonic()
     session.wait(f'the zone becomes {wanted}', lambda: zone(session) == wanted)
     session.wait('the bar shows the new zone with no restart',
-                 lambda: before != clock_drawn(session, f'date-time-{name}-5-after'), timeout=75)
+                 lambda: before != clock_drawn(session, f'date-time-{name}-5-after'), timeout=10)
     session.log(f'the bar followed {wanted} in {time.monotonic() - chosen:.1f} s')
     session.capture(f'date-time-{name}-6-page')
 

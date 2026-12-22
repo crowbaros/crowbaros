@@ -73,7 +73,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         ),
         Action::ClockStatus => (
             "Read whether the clock is synced.",
-            "Read whether this machine's clock follows a time server and when one last set or confirmed it.",
+            "Read whether this machine's clock follows a time server that still answers, and when one last set or confirmed it.",
             false,
             empty_input_schema(),
             json!({

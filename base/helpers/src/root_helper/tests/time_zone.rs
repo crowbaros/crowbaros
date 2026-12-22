@@ -64,6 +64,15 @@ fn any_caller_inside_levers_control_groups_waits_for_fulcrums_ask() {
 }
 
 #[test]
+fn with_no_control_groups_to_tell_a_thread_by_the_person_is_asked() {
+    let mut backend = FakeBackend::new(PERSON);
+    backend.threads_dir_exists = false;
+    let _ = exchange_stream(person_cred(), PERSON_UID, &backend, set("Europe/Paris")).unwrap();
+    assert_eq!(backend.asked_as(), [CallerIdentity::Person]);
+    assert!(backend.executed().is_empty());
+}
+
+#[test]
 fn a_call_lever_makes_for_a_thread_waits_for_the_threads_ask() {
     let mut backend = FakeBackend::new("0::/crowbar-lever/lever\n");
     backend.ask_outcome = AskOutcome::Refused;

@@ -1,5 +1,4 @@
 #!/bin/sh
-# Post-resume hook: chrony steps a wrong clock only in its first updates, so start it again. `sv t` returns at once and runit brings it back.
 [ -d /var/service/chronyd ] || exit 0
 sv t chronyd
 exit 0

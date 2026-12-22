@@ -228,7 +228,8 @@ fn take_password_word(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink
 /// not there to ask. Where it would come from their password,
 /// it comes from YOLO mode instead while its record says it is on. An act
 /// that is `the_persons_to_make` takes no word from their program on the
-/// desktop, outside Lever's control groups.
+/// desktop, outside Lever's control groups, while threads have control groups
+/// to be told by.
 fn word_for(
     act: &AskAct,
     the_persons_to_make: bool,
@@ -243,7 +244,7 @@ fn word_for(
     if person && link.off_desktop {
         return password_or_yolo(act, backend, link);
     }
-    if person && the_persons_to_make {
+    if person && the_persons_to_make && backend.threads_dir_exists() {
         return Word::Own;
     }
     let ask_once = || backend.ask_fulcrum(caller_closed, act, caller);

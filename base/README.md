@@ -926,8 +926,8 @@ at its start, shows the old one until it is started again.
 The link is part of the system, so going back to a snapshot brings back the
 zone of that time.
 
-`crowbar clock status` says whether the clock follows a time server and when
-one last set or confirmed it. `crowbar time-zone get` and `crowbar time-zone
+`crowbar clock status` says whether the clock follows a time server that still
+answers, and when one last set or confirmed it. `crowbar time-zone get` and `crowbar time-zone
 list` read the zone and the ones to choose from.
 
 ## Vendor-app updates

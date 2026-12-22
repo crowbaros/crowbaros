@@ -22,8 +22,10 @@ const GAP: f32 = 4.;
 pub(super) struct Picker {
     trigger: FocusHandle,
     search: Entity<TextInput>,
+    list: FocusHandle,
     scroll: UniformListScrollHandle,
     open: bool,
+    place: bool,
     found: Vec<String>,
     highlight: usize,
     _search: Subscription,
@@ -60,8 +62,10 @@ impl Picker {
         Self {
             trigger: tab_focus(cx),
             search,
+            list: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             open: false,
+            place: false,
             found: Vec::new(),
             highlight: 0,
             _search: events,
@@ -86,8 +90,7 @@ impl Picker {
             .iter()
             .position(|zone| Some(zone.zone.as_str()) == current)
             .unwrap_or(0);
-        let below = (self.highlight + ROWS / 2).min(self.found.len().saturating_sub(1));
-        self.scroll.scroll_to_item(below, ScrollStrategy::Nearest);
+        self.place = true;
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -122,19 +125,29 @@ impl Picker {
     }
 
     pub(super) fn prepare(&mut self, p: Palette, window: &Window, cx: &mut Context<Settings>) {
-        if self.open && !self.search.focus_handle(cx).is_focused(window) {
+        if self.open && !self.search.focus_handle(cx).is_focused(window) && !self.list.is_focused(window) {
             self.hide(cx);
+        }
+        if std::mem::take(&mut self.place) {
+            let rows = Self::rows_that_fit(p, window);
+            let first = self.highlight.saturating_sub((rows - 1) / 2);
+            self.scroll.scroll_to_item_strict(first, ScrollStrategy::Top);
         }
         self.search.update(cx, |input, _| input.set_palette(p));
     }
 
-    fn step(&mut self, key: &str, rows: usize) -> bool {
+    fn step(&mut self, key: &str, rows: usize, in_list: bool) -> bool {
+        if self.found.is_empty() {
+            return false;
+        }
         let last = self.found.len().saturating_sub(1);
         self.highlight = match key {
             "up" => self.highlight.saturating_sub(1),
             "down" => (self.highlight + 1).min(last),
             "pageup" => self.highlight.saturating_sub(rows),
             "pagedown" => (self.highlight + rows).min(last),
+            "home" if in_list => 0,
+            "end" if in_list => last,
             _ => return false,
         };
         self.scroll.scroll_to_item(self.highlight, ScrollStrategy::Nearest);
@@ -181,6 +194,7 @@ impl Picker {
                 page.open_picker(window, cx);
             }
             this.navigation.reveal = true;
+            this.navigation.browsing = false;
             cx.notify();
         });
         let group = div().flex().flex_col().min_w_0().child(trigger);
@@ -207,17 +221,20 @@ impl Picker {
                 .map(|zone| Row::new(zone, now, current == Some(zone.zone.as_str())))
                 .collect();
             let highlight = self.highlight;
+            let in_list = self.list.is_focused(window);
             let settings = cx.weak_entity();
             div()
                 .id("time-zones")
                 .role(Role::ListBox)
                 .aria_label("Time zones")
+                .track_focus(&self.list)
+                .on_scroll(|_, _, cx| cx.stop_propagation())
                 .relative()
                 .h(p.grow(ROW) * rows.min(self.found.len()) as f32)
                 .child(
                     uniform_list("time-zone-rows", shown.len(), move |range, _, _| {
                         range
-                            .map(|at| shown[at].render(at, at == highlight, p, settings.clone()))
+                            .map(|at| shown[at].render(at, at == highlight, in_list, p, settings.clone()))
                             .collect()
                     })
                     .track_scroll(&self.scroll)
@@ -240,16 +257,55 @@ impl Picker {
         group
             .gap(px(GAP))
             .child(reveal_group(search_and_list, true, cx))
-            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let picker = &mut this.pages.date_time.picker;
-                if !event.keystroke.modifiers.modified()
-                    && !picker.search.read(cx).is_composing()
-                    && picker.step(&event.keystroke.key, rows)
-                {
+            .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if this.pages.date_time.press(event, rows, window, cx) {
                     cx.stop_propagation();
                     cx.notify();
                 }
             }))
+    }
+}
+
+impl super::DateTimePage {
+    /// Takes a key pressed in the open picker. The arrow keys move the focus
+    /// from the search into the list, where the highlight is, and typing moves
+    /// it back. Returns whether the key was one of these.
+    fn press(&mut self, event: &KeyDownEvent, rows: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        let key = &event.keystroke;
+        let picker = &mut self.picker;
+        if key.modifiers.control || key.modifiers.alt || key.modifiers.platform || picker.search.read(cx).is_composing()
+        {
+            return false;
+        }
+        let in_list = picker.list.is_focused(window);
+        if !key.modifiers.shift && picker.step(&key.key, rows, in_list) {
+            window.focus(&picker.list, cx);
+            return true;
+        }
+        if !in_list {
+            return false;
+        }
+        if matches!(key.key.as_str(), "enter" | "space") {
+            if let Some(zone) = picker.highlighted().map(str::to_owned) {
+                self.choose(&zone, window, cx);
+            }
+            return true;
+        }
+        let mut text = picker.search.read(cx).text().to_owned();
+        if key.key == "backspace" {
+            text.pop();
+        } else if let Some(typed) = key
+            .key_char
+            .as_deref()
+            .filter(|typed| !typed.chars().any(char::is_control))
+        {
+            text.push_str(typed);
+        } else {
+            return false;
+        }
+        window.focus(&picker.search.focus_handle(cx), cx);
+        picker.search.update(cx, |search, cx| search.set_text(text, cx));
+        true
     }
 }
 
@@ -290,6 +346,7 @@ impl Row {
         &self,
         at: usize,
         highlighted: bool,
+        in_list: bool,
         p: Palette,
         settings: gpui::WeakEntity<Settings>,
     ) -> gpui::AnyElement {
@@ -305,16 +362,21 @@ impl Row {
             .aria_label(name)
             .aria_description(format!("{} now", self.time))
             .aria_selected(self.current)
+            .border_2()
+            .border_color(gpui::transparent_black())
             .w_full()
             .h(p.grow(ROW))
-            .pl(px(9.))
-            .pr(px(20.))
+            .pl(px(7.))
+            .pr(px(18.))
             .flex()
             .items_center()
             .gap(px(8.))
             .rounded(px(6.))
             .cursor_pointer()
             .text_size(p.interface.px(TEXT_LABEL))
+            .when(highlighted && in_list, |row| {
+                row.border_dashed().border_color(rgb(p.focus))
+            })
             .when(highlighted, |row| {
                 row.aria_active_descendant().bg(rgba(p.selection_bg()))
             })

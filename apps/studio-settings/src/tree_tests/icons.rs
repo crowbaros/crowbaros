@@ -163,7 +163,7 @@ fn largest_text_that_fits(height: f32) -> u8 {
     if height >= 360. { 20 } else { 13 }
 }
 
-fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
+pub(super) fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
     appearance::set(
         paths,
         &appearance::AppearanceSetArgs {

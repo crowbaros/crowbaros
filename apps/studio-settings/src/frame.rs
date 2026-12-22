@@ -303,6 +303,24 @@ impl Settings {
         })
     }
 
+    pub(crate) fn sidebar_tabs(&self, roomy: bool, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let tabs = PageId::ALL.map(|page| {
+            let tab = self.page_tab(page, p, w, cx).h(p.grow(Layout::TAB)).rounded(px(7.));
+            crate::scroll::target(tab, self.sidebar_focus[page.index()].is_focused(w))
+        });
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(px(if roomy { 4. } else { 1. }))
+            .children(tabs);
+        crate::scroll::follow(list, &self.navigation.scroll, !self.navigation.browsing, None)
+            .id("settings-tabs")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.navigation.scroll)
+    }
+
     pub(crate) fn page_list(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
         let list = div()
             .id("settings-pages-list")

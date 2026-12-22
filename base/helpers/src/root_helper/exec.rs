@@ -415,10 +415,10 @@ pub(super) fn set_time_zone(zone: &str, localtime: &Path) -> Result<Value, (Root
         let _ = std::fs::remove_file(&next);
         return Err(failed(e));
     }
-    if let Some(folder) = localtime.parent() {
-        std::fs::File::open(folder)
-            .and_then(|folder| folder.sync_all())
-            .map_err(failed)?;
+    if let Some(folder) = localtime.parent()
+        && let Err(e) = std::fs::File::open(folder).and_then(|folder| folder.sync_all())
+    {
+        println!("ROOT_HELPER op=act:time-zone.set detail=not_synced_to_disk:{e}");
     }
     result_value(&TimeZoneChange { zone: zone.to_string() })
 }

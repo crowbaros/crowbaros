@@ -902,14 +902,9 @@ impl Render for Settings {
             .id("settings-sidebar")
             .role(Role::TabList)
             .aria_label("Settings pages")
-            .children(PageId::ALL.map(|page| {
-                self.page_tab(page, p, window, cx)
-                    .h(p.grow(Layout::TAB))
-                    .rounded(px(7.))
-            }));
+            .child(self.sidebar_tabs(roomy, p, window, cx));
         let wide_full = window.is_fullscreen();
         nav = nav
-            .child(div().flex_1())
             .when(wide_full, |d| d.child(self.screen_button(p, window, cx)))
             .when(!wide_full && roomy, |d| {
                 d.child(

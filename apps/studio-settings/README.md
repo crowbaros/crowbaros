@@ -880,8 +880,10 @@ gives each city's time now. Use the arrow keys, then Enter, or click a city.
 Escape closes the list and changes nothing. The new zone takes effect at once
 and needs no password. **Time Zone** in the launcher opens the same list.
 
-**Clock sync** says whether the clock follows a time server, and when it last
-synced. The page reads it again every 15 seconds while it is open.
+The arrow keys move into the list, and typing goes back to the search.
+
+**Clock sync** says whether the clock follows a time server that still
+answers, and when it last synced. The page reads it again every 15 seconds while it is open.
 
 A zone set by a name outside the list, as `crowbar time-zone set
 Asia/Calcutta` does, shows by its city.

@@ -7,7 +7,6 @@ mod picker;
 use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::date_time::{ClockBackend, ago, time_at};
-use crate::pages::PageId;
 use crate::pages::SettingsPage;
 use crate::pages::choices::{notice, stacked};
 use crate::pages::common::{message_card, page_header};
@@ -20,9 +19,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const WATCH_EVERY: Duration = Duration::from_secs(15);
+/// Zones are read again each half hour of the clock, when one may enter or
+/// leave its summer time.
+const ZONES_LAST: i64 = 1800;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Clock {
+pub(crate) struct Clock {
     zone: CurrentZone,
     sync: Result<ClockStatus, String>,
 }
@@ -72,7 +74,10 @@ pub(crate) struct DateTimePage {
     backend: Arc<dyn ClockBackend>,
     picker: Picker,
     open_when_ready: bool,
-    changes: u64,
+    /// How many refreshes and changes have begun, so a read that one overtook
+    /// is dropped.
+    begun: u64,
+    zones_read_at: i64,
     watch: Option<Task<()>>,
 }
 
@@ -84,7 +89,8 @@ impl DateTimePage {
             backend,
             picker: Picker::new(window, cx),
             open_when_ready: false,
-            changes: 0,
+            begun: 0,
+            zones_read_at: 0,
             watch: None,
         }
     }
@@ -109,14 +115,18 @@ impl DateTimePage {
         }
     }
 
-    fn choose(&mut self, zone: &str, window: &mut Window, cx: &mut Context<Settings>) {
-        self.picker.close(window, cx);
+    pub(crate) fn choose(&mut self, zone: &str, window: &mut Window, cx: &mut Context<Settings>) {
         let current = self.state.value().and_then(|clock| clock.zone.zone.as_deref());
-        let place = city(zone);
-        if current == Some(zone) || !self.state.begin_mutation(format!("Changing the time zone to {place}…")) {
+        if current == Some(zone) {
+            self.picker.close(window, cx);
             return;
         }
-        self.changes += 1;
+        let place = city(zone);
+        if !self.state.begin_mutation(format!("Changing the time zone to {place}…")) {
+            return;
+        }
+        self.picker.close(window, cx);
+        self.begun += 1;
         let backend = Arc::clone(&self.backend);
         let zone = zone.to_owned();
         let task = cx.background_executor().spawn(async move {
@@ -149,28 +159,62 @@ impl DateTimePage {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(WATCH_EVERY).await;
-                let Ok(Some((backend, changes))) = this.update(cx, |this, _| {
+                let Ok(idle) = this.update(cx, |this, _| {
                     let page = &this.pages.date_time;
-                    (this.page == PageId::DateTime).then(|| (Arc::clone(&page.backend), page.changes))
+                    page.state
+                        .can_refresh()
+                        .then(|| (Arc::clone(&page.backend), page.begun, page.zones_read_at))
                 }) else {
                     return;
                 };
-                let clock = cx
+                let Some((backend, begun, zones_read_at)) = idle else {
+                    continue;
+                };
+                let read = cx
                     .background_executor()
-                    .spawn(async move { Clock::read(backend.as_ref()) })
+                    .spawn(async move {
+                        let now = backend.now();
+                        let moved = now / ZONES_LAST != zones_read_at / ZONES_LAST;
+                        let zones = moved.then(|| (now, backend.zones()));
+                        (Clock::read(backend.as_ref()), zones)
+                    })
                     .await;
                 let updated = this.update(cx, |this, cx| {
-                    let page = &mut this.pages.date_time;
-                    if page.changes == changes && page.state.value().is_some() && page.state.can_refresh() {
-                        page.state.sync_value(clock);
-                        cx.notify();
-                    }
+                    this.pages.date_time.observe(begun, read.0, read.1);
+                    cx.notify();
                 });
                 if updated.is_err() {
                     return;
                 }
             }
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_now(&self) -> (u64, Clock) {
+        (self.begun, Clock::read(self.backend.as_ref()))
+    }
+
+    pub(crate) fn observe(&mut self, begun: u64, clock: Clock, zones: Option<(i64, Result<Vec<Zone>, String>)>) {
+        if begun != self.begun || self.state.value().is_none() {
+            return;
+        }
+        self.state.sync_value(clock);
+        if let Some((at, zones)) = zones {
+            self.take_zones(at, zones);
+        }
+    }
+
+    fn take_zones(&mut self, at: i64, zones: Result<Vec<Zone>, String>) {
+        match &zones {
+            Ok(zones) => log::info!("STUDIO event=date-time-loaded zones={}", zones.len()),
+            Err(error) => log::warn!("STUDIO event=time-zones-unavailable {error}"),
+        }
+        self.zones = zones.map(Arc::from);
+        self.zones_read_at = at;
+        if let Ok(zones) = &self.zones {
+            self.picker.follow(zones);
+        }
     }
 
     fn sync_row(clock: &Clock, now: i64, p: Palette, window: &Window) -> Div {
@@ -226,22 +270,16 @@ impl SettingsPage for DateTimePage {
             return false;
         }
         let backend = Arc::clone(&self.backend);
+        self.begun += 1;
         let task = cx
             .background_executor()
-            .spawn(async move { (Clock::read(backend.as_ref()), backend.zones()) });
+            .spawn(async move { (Clock::read(backend.as_ref()), backend.now(), backend.zones()) });
         cx.spawn(async move |this, cx| {
-            let (clock, zones) = task.await;
+            let (clock, at, zones) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.date_time;
-                match &zones {
-                    Ok(zones) => log::info!("STUDIO event=date-time-loaded zones={}", zones.len()),
-                    Err(error) => log::warn!("STUDIO event=time-zones-unavailable {error}"),
-                }
-                page.zones = zones.map(Arc::from);
                 page.state.finish_ready(clock);
-                if let Ok(zones) = &page.zones {
-                    page.picker.follow(zones);
-                }
+                page.take_zones(at, zones);
                 cx.notify();
             });
         })

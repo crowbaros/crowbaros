@@ -166,7 +166,8 @@ The decisions settled here:
      Fulcrum's ask with no password and no terminal: a thread's always, and
      the person's on the desktop. Off the desktop, the person's take their
      password. `time-zone set` alone runs with no ask and no password when it
-     comes from the person's own program on the desktop.
+     comes from the person's own program on the desktop and Lever's threads
+     have control groups to be told by.
    - **Time zone:** `{"thing":"time-zone","act":"set","args":{"zone":"Europe/Paris"}}`.
      The name is one or more parts joined by `/`, each of letters, digits,
      `_`, `+` and `-` and starting with a letter, and must be a zone file in

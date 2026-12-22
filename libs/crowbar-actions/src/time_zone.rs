@@ -82,7 +82,7 @@ pub struct ZoneList {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClockStatus {
-    /// Whether the clock follows a time server.
+    /// Whether the clock follows a time server that still answers.
     pub synced: bool,
     /// When a time server last set or confirmed the clock, in Unix seconds.
     pub last_sync: Option<i64>,
@@ -242,7 +242,7 @@ pub fn set_at(socket: &Path, zone: &str) -> Result<TimeZoneChange, ActionError> 
 pub fn clock_status() -> Result<ClockStatus, ActionError> {
     let unavailable = |why: String| ActionError::unavailable(format!("The clock's sync cannot be read: {why}"));
     let output = Command::new(chrony::PROGRAM_PATH)
-        .args(chrony::TRACKING_ARGS)
+        .args(chrony::STATE_ARGS)
         .stdin(Stdio::null())
         .output()
         .map_err(|e| unavailable(e.to_string()))?;
@@ -250,10 +250,10 @@ pub fn clock_status() -> Result<ClockStatus, ActionError> {
     if !output.status.success() {
         return Err(unavailable(text.trim().to_owned()));
     }
-    let tracking = chrony::read_tracking(&text).ok_or_else(|| unavailable("chrony's answer is not one.".into()))?;
+    let state = chrony::read_state(&text).ok_or_else(|| unavailable("chrony's answer is not one.".into()))?;
     Ok(ClockStatus {
-        synced: tracking.synced,
-        last_sync: tracking.last_sync,
+        synced: state.synced,
+        last_sync: state.last_sync,
     })
 }
 

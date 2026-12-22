@@ -5,23 +5,26 @@
 /// The program that reads chrony's state, by path.
 pub const PROGRAM_PATH: &str = "/usr/bin/chronyc";
 
-/// The arguments that print whether the clock is synced, for
-/// [`read_tracking`]: comma-separated, with addresses left as numbers.
-pub const TRACKING_ARGS: [&str; 3] = ["-n", "-c", "tracking"];
+/// The arguments that print the clock's state and then each time server's,
+/// for [`read_state`]: comma-separated, with addresses left as numbers.
+pub const STATE_ARGS: [&str; 5] = ["-n", "-c", "-m", "tracking", "sources"];
 
 /// What chrony says of the clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tracking {
-    /// Whether the clock follows a time server.
+pub struct State {
+    /// Whether the clock follows a time server that still answers.
     pub synced: bool,
     /// When a time server last set or confirmed the clock, in Unix seconds.
     pub last_sync: Option<i64>,
 }
 
-/// Reads one line of `chronyc -c tracking`, or `None` when it is not one.
-/// chrony gives a reference time of zero until its first sync.
-pub fn read_tracking(text: &str) -> Option<Tracking> {
-    let fields: Vec<&str> = text.trim_end().split(',').collect();
+/// Reads what [`STATE_ARGS`] print, or `None` when it is something else.
+/// chrony goes on calling a clock `Normal` after its servers are gone, so the
+/// clock is synced only while a server is also selected (`*`). The reference
+/// time is zero until the first sync.
+pub fn read_state(text: &str) -> Option<State> {
+    let mut lines = text.lines();
+    let fields: Vec<&str> = lines.next()?.split(',').collect();
     let [_, _, _, reference, .., leap] = fields.as_slice() else {
         return None;
     };
@@ -30,12 +33,16 @@ pub fn read_tracking(text: &str) -> Option<Tracking> {
     }
     let seconds: i64 = reference.split('.').next()?.parse().ok()?;
     let last_sync = (seconds > 0).then_some(seconds);
-    let synced = match *leap {
+    let follows = match *leap {
         "Normal" | "Insert second" | "Delete second" => last_sync.is_some(),
         "Not synchronised" => false,
         _ => return None,
     };
-    Some(Tracking { synced, last_sync })
+    let selected = lines.any(|line| line.split(',').nth(1) == Some("*"));
+    Some(State {
+        synced: follows && selected,
+        last_sync,
+    })
 }
 
 #[cfg(test)]
@@ -43,50 +50,36 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    const SYNCED: &str = "179F10C2,192.0.2.194,3,1797922702.142091512,0.003865656,-0.001383743,0.001383743,0.000,311.082,1000000.000,0.059620846,8.510388374,2.0,Normal\n";
     const WAITING: &str = "00000000,,0,0.000000000,0.000000000,0.000000000,0.000000000,0.000,0.000,0.000,1.000000000,1.000000000,0.0,Not synchronised\n";
+    const SYNCED: &str = "7F000001,127.0.0.1,9,1797925324.578103017,-0.000003467,-0.000000189,0.000000273,-0.161,-0.009,0.280,0.000008236,0.000002635,1.0,Normal\n^,*,127.0.0.1,8,0,377,1,-0.000000247,-0.000000436,0.000004135\n";
+    const LOST: &str = "7F000001,127.0.0.1,9,1797925324.578103017,0.000000072,-0.000000189,0.000000273,-0.161,-0.009,0.280,0.000008236,0.000031007,1.0,Normal\n^,?,127.0.0.1,8,0,0,23,-0.000000247,-0.000000436,0.000004135\n";
+    const AT: Option<i64> = Some(1_797_925_324);
 
     #[test]
-    fn chronys_own_lines_are_read() {
-        assert_eq!(
-            read_tracking(SYNCED),
-            Some(Tracking {
-                synced: true,
-                last_sync: Some(1_797_922_702)
-            })
-        );
-        assert_eq!(
-            read_tracking(WAITING),
-            Some(Tracking {
-                synced: false,
-                last_sync: None
-            })
-        );
-    }
-
-    #[test]
-    fn a_clock_that_lost_its_servers_keeps_the_time_it_last_synced() {
-        let lost = SYNCED.replace("Normal", "Not synchronised");
-        assert_eq!(
-            read_tracking(&lost),
-            Some(Tracking {
-                synced: false,
-                last_sync: Some(1_797_922_702)
-            })
-        );
+    fn what_chrony_prints_waiting_synced_and_after_its_server_is_gone_is_told_apart() {
+        for (text, synced, last_sync) in [(WAITING, false, None), (SYNCED, true, AT), (LOST, false, AT)] {
+            assert_eq!(read_state(text), Some(State { synced, last_sync }), "{text}");
+        }
     }
 
     proptest! {
         #[test]
-        fn a_clock_is_never_synced_without_a_time_it_synced(text in "([0-9A-Fa-z.-]{0,12},){13}(Normal|Not synchronised|Insert second)") {
-            if let Some(tracking) = read_tracking(&text) {
-                prop_assert!(!tracking.synced || tracking.last_sync.is_some());
+        fn a_clock_is_never_synced_without_a_selected_server_and_a_time_it_synced(
+            tracking in "([0-9A-Fa-z.-]{0,12},){13}(Normal|Not synchronised|Insert second)",
+            states in proptest::collection::vec("[*?+x~-]", 0..4),
+        ) {
+            let sources: String = states.iter().map(|state| format!("\n^,{state},192.0.2.1,2,6,17,1,0,0,0")).collect();
+            if let Some(state) = read_state(&format!("{tracking}{sources}"))
+                && state.synced
+            {
+                prop_assert!(state.last_sync.is_some());
+                prop_assert!(states.iter().any(|state| state == "*"));
             }
         }
 
         #[test]
-        fn any_other_text_is_no_reading(text in "[^,]{0,60}(,[^,]{0,6}){0,11}") {
-            prop_assert_eq!(read_tracking(&text), None);
+        fn any_other_text_is_no_reading(text in "[^,\n]{0,60}(,[^,\n]{0,6}){0,11}") {
+            prop_assert_eq!(read_state(&text), None);
         }
     }
 }
