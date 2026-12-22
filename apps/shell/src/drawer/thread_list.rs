@@ -6,6 +6,7 @@ use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
 pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
+pub(super) use requests::visit;
 use std::collections::{HashMap, HashSet};
 
 use super::{
