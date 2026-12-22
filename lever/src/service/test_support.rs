@@ -242,6 +242,7 @@ impl Service {
             last_pick,
             false,
             false,
+            Some(store.path().with_file_name("home")),
         );
         let discovery = DiscoveryCoordinator::new_single(single_id, discoverer, discovery_debounce);
         Self::build(

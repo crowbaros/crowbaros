@@ -133,8 +133,27 @@ impl Lab {
         self.directory.join("rpc.jsonl")
     }
 
-    fn start_lever(&mut self, person_uid: u32, script: Option<&Value>) {
+    fn lever_command(&self) -> Command {
         let mut cmd = Command::new(LEVER);
+        let home = self.directory.join("home");
+        cmd.env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_RUNTIME_DIR", self.directory.join("runtime"))
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        for key in [
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_CONFIG_CONTENT",
+            "OPENCODE_DB",
+        ] {
+            cmd.env_remove(key);
+        }
+        cmd
+    }
+
+    fn start_lever(&mut self, person_uid: u32, script: Option<&Value>) {
+        let mut cmd = self.lever_command();
         cmd.arg("--state")
             .arg(self.state())
             .arg("--surface-socket")
@@ -176,16 +195,6 @@ impl Lab {
         fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).expect("write settings");
         cmd.arg("--settings").arg(&settings_path);
 
-        // Isolate HOME/XDG/OpenCode/D-Bus env so tests never read host configs or touch the host session bus.
-        let home = self.directory.join("home");
-        cmd.env("HOME", &home)
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("XDG_DATA_HOME", home.join(".local/share"))
-            .env("XDG_RUNTIME_DIR", self.directory.join("runtime"))
-            .env_remove("DBUS_SESSION_BUS_ADDRESS");
-        for key in ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT"] {
-            cmd.env_remove(key);
-        }
         let child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -230,6 +239,16 @@ impl Lab {
     fn rpc_messages(&self) -> String {
         fs::read_to_string(self.rpc_log()).unwrap_or_default()
     }
+}
+
+#[test]
+fn lever_does_not_inherit_the_callers_opencode_database() {
+    let lab = Lab::empty();
+    assert!(
+        lab.lever_command()
+            .get_envs()
+            .any(|(key, value)| key == "OPENCODE_DB" && value.is_none())
+    );
 }
 
 fn run(mut command: Command, typed: &str) -> Output {
@@ -4136,8 +4155,7 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
     });
     fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
 
-    let mut cmd = Command::new(LEVER);
-    let home = lab.directory.join("home");
+    let mut cmd = lab.lever_command();
     cmd.arg("--state")
         .arg(lab.state())
         .arg("--surface-socket")
@@ -4148,11 +4166,6 @@ fn harnesses_command_lists_states_and_starts_thread_on_named_instance() {
         .args(["--person-uid", &uid().to_string()])
         .arg("--settings")
         .arg(&settings_path)
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", home.join(".config"))
-        .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -4323,7 +4336,7 @@ fn sign_in_to_work(choice: SignInChoice) {
     });
     fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
 
-    let mut lever = Command::new(LEVER);
+    let mut lever = lab.lever_command();
     lever
         .arg("--state")
         .arg(lab.state())
@@ -4335,8 +4348,6 @@ fn sign_in_to_work(choice: SignInChoice) {
         .args(["--person-uid", &uid().to_string()])
         .arg("--settings")
         .arg(&settings_path)
-        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     lab.children.push(lever.spawn().expect("start lever"));
@@ -4480,7 +4491,7 @@ fn resume_with_harness_and_model_moves_thread_and_shows_divider() {
     });
     fs::write(&settings_path, serde_json::to_vec_pretty(&settings).unwrap()).unwrap();
 
-    let mut lever = Command::new(LEVER);
+    let mut lever = lab.lever_command();
     lever
         .arg("--state")
         .arg(lab.state())
@@ -4492,8 +4503,6 @@ fn resume_with_harness_and_model_moves_thread_and_shows_divider() {
         .args(["--person-uid", &uid().to_string()])
         .arg("--settings")
         .arg(&settings_path)
-        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     lab.children.push(lever.spawn().expect("start lever"));
@@ -4631,10 +4640,8 @@ fn terminal_client_queries_capability_status_and_generates_image_without_startin
     });
     fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
 
-    let mut lever = Command::new(LEVER);
+    let mut lever = lab.lever_command();
     lever
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
         .arg("--state")
         .arg(lab.state())
         .arg("--surface-socket")
@@ -4790,10 +4797,8 @@ fn terminal_client_cancels_in_flight_image_generation_and_handles_async_locked_p
     });
     fs::write(&settings_path, serde_json::to_vec(&settings).unwrap()).unwrap();
 
-    let mut lever = Command::new(LEVER);
+    let mut lever = lab.lever_command();
     lever
-        .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .env("XDG_RUNTIME_DIR", lab.directory.join("runtime"))
         .arg("--state")
         .arg(lab.state())
         .arg("--surface-socket")
