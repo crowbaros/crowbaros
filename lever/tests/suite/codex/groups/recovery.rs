@@ -1,3 +1,4 @@
+mod claude;
 mod stores;
 
 use super::*;

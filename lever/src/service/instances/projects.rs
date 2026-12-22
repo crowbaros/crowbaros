@@ -610,16 +610,21 @@ fn resolve(
 
 pub(in super::super) type CheckedCopy = (Box<ProjectCopy>, bool);
 
-struct CheckedAccount {
+enum VerifiedBinding {
+    Account(Option<crate::harness::AccountIdentity>),
+    Store(String),
+}
+
+struct CheckedInstance {
     instance: String,
     revision: u64,
     probes: (u64, u64),
-    identity: Option<crate::harness::AccountIdentity>,
+    binding: VerifiedBinding,
 }
 
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
-    accounts: Vec<CheckedAccount>,
+    instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
@@ -635,16 +640,19 @@ pub(in super::super) struct ProjectResult {
 }
 
 impl ProjectResult {
-    fn checked_account(&self, service: &Service, instance: &str) -> Option<&CheckedAccount> {
-        self.accounts.iter().find(|account| {
-            account.instance == instance
-                && account.revision == service.project_revision()
-                && account.probes == service.instance_probe_generation()
-        })
+    fn binding(&self, service: &Service, instance: &str) -> Option<&VerifiedBinding> {
+        self.instances
+            .iter()
+            .find(|checked| {
+                checked.instance == instance
+                    && checked.revision == service.project_revision()
+                    && checked.probes == service.instance_probe_generation()
+            })
+            .map(|checked| &checked.binding)
     }
 
-    pub(in super::super) fn accounts_current(&self, service: &Service, instances: &BTreeSet<String>) -> bool {
-        instances.iter().all(|id| self.checked_account(service, id).is_some())
+    pub(in super::super) fn bindings_current(&self, service: &Service, instances: &BTreeSet<String>) -> bool {
+        instances.iter().all(|id| self.binding(service, id).is_some())
     }
 
     pub(in super::super) fn account_for(
@@ -652,13 +660,32 @@ impl ProjectResult {
         service: &Service,
         instance: &str,
     ) -> Option<&crate::harness::AccountIdentity> {
-        self.checked_account(service, instance)?.identity.as_ref()
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(identity) => identity.as_ref(),
+            VerifiedBinding::Store(_) => None,
+        }
+    }
+
+    pub(in super::super) fn verified_key(&self, service: &Service, instance: &str) -> Option<&str> {
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(identity) => Some(&identity.as_ref()?.continuation_key),
+            VerifiedBinding::Store(key) => Some(key),
+        }
     }
 
     pub(in super::super) fn first_assignment_key(&self, service: &Service, instance: &str) -> Option<String> {
-        self.account_for(service, instance)
-            .or_else(|| service.instances.probe_of(instance)?.account.as_ref())
-            .map(|identity| identity.continuation_key.clone())
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(None) => Some(
+                service
+                    .instances
+                    .probe_of(instance)?
+                    .account
+                    .as_ref()?
+                    .continuation_key
+                    .clone(),
+            ),
+            _ => self.verified_key(service, instance).map(str::to_owned),
+        }
     }
 
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
@@ -1089,10 +1116,10 @@ impl Service {
         }
     }
 
-    fn assignment_account_check(
+    fn assignment_binding_check(
         &self,
         check: &ProjectCheck,
-    ) -> Option<impl FnOnce() -> Vec<CheckedAccount> + Send + 'static> {
+    ) -> Option<impl FnOnce() -> Vec<CheckedInstance> + Send + 'static> {
         let mut ids = BTreeSet::new();
         match check {
             ProjectCheck::Assign(assignment) => ids.clone_from(&assignment.targets.as_ref()?.1),
@@ -1102,37 +1129,69 @@ impl Service {
             }
             ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => {
                 let child = check.destination_thread()?;
-                ids.insert(self.recovery_parent_instance(child, *turn)?.into());
-                ids.insert(self.review_slot(child)?.0.into());
+                let instance = self.review_slot(child)?.0;
+                if let Some(parent) = self.recovery_parent_instance(child, *turn) {
+                    ids.insert(parent.into());
+                } else if self.review_verification(instance) != Some(crate::factory::ReviewVerification::Store) {
+                    return None;
+                }
+                ids.insert(instance.into());
             }
             ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => {
                 ids.insert(start.instance.clone());
             }
             _ => return None,
         }
-        let runner = self.instances.probe_runner.as_ref()?;
-        let checks: Vec<_> = ids
-            .into_iter()
-            .filter_map(|id| {
-                let config = self.instance_config(&id)?;
-                (config.enabled && crate::factory::assignment_account_required(config.kind))
-                    .then(|| (id, runner.account_check(config.clone())))
-            })
-            .collect();
-        if checks.is_empty() {
+        let mut accounts = Vec::new();
+        let mut stores = Vec::new();
+        for id in ids {
+            let Some(instance) = self.instance_config(&id).filter(|inst| inst.enabled) else {
+                continue;
+            };
+            match crate::factory::review_verification(instance.kind) {
+                Some(crate::factory::ReviewVerification::Account) => {
+                    let runner = self.instances.probe_runner.as_ref()?;
+                    accounts.push((id, runner.account_check(instance.clone())));
+                }
+                Some(crate::factory::ReviewVerification::Store) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    let config = self.instances.discovery_instance_for_test(instance).into_owned();
+                    #[cfg(not(any(test, feature = "test-support")))]
+                    let config = instance.clone();
+                    stores.push(config);
+                }
+                None => {}
+            }
+        }
+        if accounts.is_empty() && stores.is_empty() {
             return None;
         }
+        let keyring = self.instances.keyring();
         let current = self.instances.settings.check_on_worker();
         let revision = self.project_revision();
         let probes = self.instance_probe_generation();
         Some(move || {
-            let answers = checks
+            let accounts = accounts
                 .into_iter()
-                .map(|(instance, check)| CheckedAccount {
+                .map(|(id, check)| (id, VerifiedBinding::Account(check())));
+            let stores = stores.into_iter().filter_map(|config| {
+                let key = crate::factory::review_store(&config, |variables| {
+                    let values = if variables.is_empty() {
+                        Vec::new()
+                    } else {
+                        keyring.read_env(&config.id, variables).ok()?
+                    };
+                    Some(crate::settings::to_harness_config_with_secrets(&config, &values))
+                })?;
+                Some((config.id, VerifiedBinding::Store(key)))
+            });
+            let answers = accounts
+                .chain(stores)
+                .map(|(instance, binding)| CheckedInstance {
                     instance,
                     revision,
                     probes,
-                    identity: check(),
+                    binding,
                 })
                 .collect();
             if current() { answers } else { Vec::new() }
@@ -1358,13 +1417,13 @@ impl Service {
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
-        let account_check = self.assignment_account_check(&check);
+        let binding_check = self.assignment_binding_check(&check);
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
-                let accounts = account_check.map_or_else(Vec::new, |check| check());
+                let instances = binding_check.map_or_else(Vec::new, |check| check());
                 let folders_result = job.map(|job| job.run(&home));
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
@@ -1413,7 +1472,7 @@ impl Service {
                     .unwrap_or_default();
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
-                    accounts,
+                    instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,

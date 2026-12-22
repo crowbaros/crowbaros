@@ -2406,6 +2406,15 @@ settings and sign-in. If an older assignment has no record of the
 original account, you can still return saved results or give a new
 assignment. Lever cannot send that brief through recovery.
 
+For Claude Code, Lever saves the reviewer’s session folder when the
+assignment begins. It checks the folder again when you choose to
+continue and before sending the brief. Changing the folder or pointing
+a link to a different one blocks the review. Restore the original folder
+to continue. If Lever never recorded it, return the saved results or
+start a new assignment. Claude Code does not provide a stable account
+ID for this check. If you change sign-ins within the same folder, verify
+the sign-in yourself before continuing.
+
 A harness can issue a session ID before its first message. If every
 turn in the child is known to be unsent, Lever opens a fresh verified
 session for that child. Otherwise it keeps the saved session. It never

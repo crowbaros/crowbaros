@@ -50,7 +50,7 @@ impl ReviewRequester {
 }
 
 pub(super) enum ReviewPlans {
-    CheckAccounts,
+    CheckBindings,
     Ready(Vec<ReviewPlan>, Option<FolderFingerprint>),
 }
 
@@ -668,6 +668,7 @@ impl Service {
         folder: &ReviewFolder,
         instance: &str,
         name: String,
+        checked: Option<&ProjectResult>,
     ) -> Result<ReviewPlan, RequestOutcome> {
         let record = self.recorded();
         let unavailable = || {
@@ -688,15 +689,24 @@ impl Service {
             }
             return Err(unavailable());
         }
-        let configured = self.continuation_key_for_instance(instance).ok_or_else(unavailable)?;
         let harness = self.instance_config(instance).ok_or_else(unavailable)?;
         let continuation_key = record
             .meta(child)
             .map_err(storage)?
             .filter(|meta| !meta.has_pending_move())
             .and_then(|meta| meta.session_continuation_key)
-            .filter(|key| factory::can_resume_review(harness.kind, &configured, key))
+            .filter(|key| !key.is_empty())
             .ok_or_else(unavailable)?;
+        if factory::review_verification(harness.kind) == Some(factory::ReviewVerification::Store) {
+            if let Some(result) = checked {
+                self.confirm_child_binding(child, instance, Some(&continuation_key), result)?;
+            }
+        } else {
+            let configured = self.continuation_key_for_instance(instance).ok_or_else(unavailable)?;
+            if !factory::can_resume_review(harness.kind, &configured, &continuation_key) {
+                return Err(unavailable());
+            }
+        }
         let session_id = record
             .research_session(request, folder, &continuation_key)
             .map_err(storage)?
@@ -734,7 +744,7 @@ impl Service {
         )?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let mut plans = Vec::new();
-        let mut accounts = std::collections::BTreeSet::new();
+        let mut targets = std::collections::BTreeSet::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
             let plan = match self
@@ -742,11 +752,21 @@ impl Service {
                 .map_err(|status| requester.unavailable(status.label()))?
             {
                 ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
-                    self.research_continuation(request, child, folder, &choice.instance, name)?
+                    if self.review_verification(&choice.instance) == Some(factory::ReviewVerification::Store) {
+                        targets.insert(choice.instance.clone());
+                    }
+                    self.research_continuation(
+                        request,
+                        child,
+                        folder,
+                        &choice.instance,
+                        name,
+                        check.targets.as_ref().map(|_| result),
+                    )?
                 }
                 ReviewChoice::Available(name) => {
-                    let continuation_key = if self.assignment_account_required(&choice.instance) {
-                        accounts.insert(choice.instance.clone());
+                    let continuation_key = if self.review_verification(&choice.instance).is_some() {
+                        targets.insert(choice.instance.clone());
                         result.first_assignment_key(self, &choice.instance)
                     } else {
                         self.continuation_key_for_instance(&choice.instance)
@@ -776,14 +796,14 @@ impl Service {
         }
         self.review_capacity(&request.thread)?.require(count)?;
         if let Some((original, expected)) = &check.targets {
-            if original != folder || expected != &accounts || !result.accounts_current(self, &accounts) {
+            if original != folder || expected != &targets || !result.bindings_current(self, &targets) {
                 return Err(
                     requester.unavailable("The folder or sign-in could not be verified. Check the assignment again.")
                 );
             }
-        } else if !accounts.is_empty() {
-            check.targets = Some((folder.clone(), accounts));
-            return Ok(ReviewPlans::CheckAccounts);
+        } else if !targets.is_empty() {
+            check.targets = Some((folder.clone(), targets));
+            return Ok(ReviewPlans::CheckBindings);
         }
         Ok(ReviewPlans::Ready(
             plans,
@@ -816,6 +836,13 @@ impl Service {
                 "The thread or its harness changed before the message was sent.",
             ));
         }
+        if source.task.is_some()
+            && active.recovery.is_none()
+            && self.review_verification(instance) == Some(factory::ReviewVerification::Store)
+        {
+            let key = self.session_store_key(&super::HarnessKey::Thread(child.into()));
+            self.confirm_child_binding(child, instance, key, result)?;
+        }
         if source.task.is_none() {
             let folder = result
                 .folder()
@@ -836,8 +863,8 @@ impl Service {
                         .as_ref()
                         .filter(|owner| owner.thread == source.thread)
                         .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
-                    if self.assignment_account_required(instance) {
-                        self.confirm_child_account(child, instance, owner.child_key.as_deref(), result)?;
+                    if self.review_verification(instance).is_some() {
+                        self.confirm_child_binding(child, instance, owner.child_key.as_deref(), result)?;
                     }
                     (
                         self.confirm_recovery_parent(&source.thread, &owner.saved, result)?,

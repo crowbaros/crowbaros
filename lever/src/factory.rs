@@ -129,8 +129,34 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
-pub(crate) fn assignment_account_required(kind: HarnessKind) -> bool {
-    kind == HarnessKind::Codex
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewVerification {
+    Account,
+    Store,
+}
+
+pub(crate) fn review_verification(kind: HarnessKind) -> Option<ReviewVerification> {
+    match kind {
+        HarnessKind::Codex => Some(ReviewVerification::Account),
+        HarnessKind::ClaudeCode => Some(ReviewVerification::Store),
+        _ => None,
+    }
+}
+
+pub(crate) fn review_store(
+    instance: &HarnessInstanceConfig,
+    resolve: impl FnOnce(&[String]) -> Option<HarnessConfig>,
+) -> Option<String> {
+    if instance.kind != HarnessKind::ClaudeCode {
+        return None;
+    }
+    let variables: Vec<_> = instance
+        .sensitive_env
+        .iter()
+        .filter(|name| claude::account_variable(name))
+        .cloned()
+        .collect();
+    Some(claude::review_store_key(&resolve(&variables)?, &variables))
 }
 
 pub(crate) fn can_resume_parent(
@@ -164,6 +190,10 @@ pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str
         HarnessKind::Codex => codex::plausible_account_key(configured, saved),
         _ => configured == saved,
     }
+}
+
+pub(crate) fn review_key_known(key: &str) -> bool {
+    !key.is_empty() && !key.starts_with("claude:private-instance:")
 }
 
 pub(crate) fn private_review_store(key: &str) -> bool {

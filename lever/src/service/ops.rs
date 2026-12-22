@@ -3901,7 +3901,7 @@ impl Service {
             );
         };
         let (plans, catalog_folder) = match self.plan_reviews(&mut check, requester, &parent, result, folder) {
-            Ok(ReviewPlans::CheckAccounts) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
+            Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
             Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };

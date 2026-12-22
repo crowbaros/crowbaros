@@ -1775,6 +1775,12 @@ from what [Lever supports today](../lever/README.md#review).
   before claiming the report. Bind each answer to its instance and
   pending operation. Discard it on Stop, a settings change or a newer
   sign-in check. A readiness snapshot alone cannot authorize delivery.
+  For Claude Code, bind each new assignment to the effective session
+  folder before opening the reviewer. Resolve links on the worker at
+  admission, recovery and dispatch. Compare that key with the saved
+  binding and the live adapter. Keep a fingerprint when the keyring
+  supplies the folder. An instance ID alone cannot identify the folder,
+  and a display name cannot identify a sign-in within it.
 - **Record the boundary before sending.** Each assigned turn records
   how the person or parent started it. Recovery requires a live, attached
   assignment at dispatch, even if the former parent has gone away.

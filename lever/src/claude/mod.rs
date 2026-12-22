@@ -112,14 +112,25 @@ fn configured_dir(config: &HarnessConfig) -> PathBuf {
         )
 }
 
+pub(crate) fn account_variable(name: &str) -> bool {
+    matches!(name, "HOME" | CLAUDE_CONFIG_DIR_ENV)
+}
+
 pub(crate) fn private_account(sensitive_env: &[String]) -> bool {
-    sensitive_env
-        .iter()
-        .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
+    sensitive_env.iter().any(|key| account_variable(key))
 }
 
 pub(crate) fn private_session_matches(config: &HarnessConfig, saved: &str) -> bool {
     saved == private_store_key(&configured_dir(config))
+}
+
+pub(crate) fn review_store_key(config: &HarnessConfig, sensitive_env: &[String]) -> String {
+    let dir = configured_dir(config);
+    if private_account(sensitive_env) {
+        private_store_key(&dir)
+    } else {
+        store_key(&dir)
+    }
 }
 
 fn private_store_key(dir: &Path) -> String {
@@ -258,7 +269,7 @@ struct PendingSubagentLaunch {
 pub(crate) struct ClaudeHarness {
     config: HarnessConfig,
     options: HarnessLaunchOptions,
-    private_store: Option<String>,
+    session_store: Option<String>,
     home: PathBuf,
     plans_dir: PathBuf,
     is_probe_slot: bool,
@@ -332,8 +343,21 @@ impl ClaudeHarness {
     ) -> Result<Self, HarnessSpawnError> {
         let home = config.home_dir();
         let dir = configured_dir(config);
-        let private_store =
-            (options.review.is_none() && private_account(&options.sensitive_env)).then(|| private_store_key(&dir));
+        let session_store = if options.review.is_some() {
+            let key = review_store_key(config, &options.sensitive_env);
+            if options
+                .session_continuation_key
+                .as_ref()
+                .is_some_and(|saved| saved != &key)
+            {
+                return Err(HarnessSpawnError::Harness(
+                    "Restore the original Claude Code account folder to continue this review.".into(),
+                ));
+            }
+            Some(key)
+        } else {
+            private_account(&options.sensitive_env).then(|| private_store_key(&dir))
+        };
         let plans_dir = dir.join("plans");
 
         let is_probe_slot = options.thread_id.is_none();
@@ -342,7 +366,7 @@ impl ClaudeHarness {
         let mut harness = Self {
             config: config.clone(),
             options: options.clone(),
-            private_store,
+            session_store,
             home,
             plans_dir,
             is_probe_slot,
@@ -679,7 +703,7 @@ impl Harness for ClaudeHarness {
     }
 
     fn session_continuation_key(&self) -> Option<&str> {
-        self.private_store.as_deref()
+        self.session_store.as_deref()
     }
 
     fn opening_session(&self) -> bool {
@@ -710,11 +734,13 @@ impl Harness for ClaudeHarness {
         let (session_id, resume, afresh) = match existing_session_id {
             Some(sid) if is_valid_uuid(sid) => {
                 let saved = self.options.session_continuation_key.as_deref();
-                let matches = match self.private_store.as_deref() {
-                    Some(current) => saved == Some(current) && private_session_matches(&self.config, current),
+                let matches = match self.session_store.as_deref() {
+                    Some(current) => {
+                        saved == Some(current) && current == review_store_key(&self.config, &self.options.sensitive_env)
+                    }
                     None => saved.is_none_or(|key| key == store_key(&configured_dir(&self.config))),
                 };
-                if self.options.review.is_none() && !matches {
+                if !matches {
                     self.pending_events.push_back(HarnessEvent::SessionFailed {
                         thread_id: thread_id.into(),
                         turn,
@@ -761,7 +787,7 @@ impl Harness for ClaudeHarness {
         if self.options.thread_id.as_deref() != Some(thread_id)
             || self.options.unsaved
             || self.options.review.is_some()
-            || self.private_store.is_some()
+            || self.session_store.is_some()
             || self.options.image_generation.is_some()
             || self.transport.is_some()
             || self.history.is_some()

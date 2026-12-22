@@ -77,6 +77,37 @@ fn a_changed_claude_store_blocks_a_report_and_a_cross_instance_resume_until_rest
 }
 
 #[test]
+fn a_repointed_claude_parent_cannot_receive_a_report_or_resume_a_child() {
+    let dir = TempDir::new();
+    let original = dir.0.join("original");
+    let source = parent_instance(&dir.0, &original, true);
+    let (lever, mut peer, parent, held) = interrupted(&dir.0, &source);
+    let saved = dir.0.join("saved");
+    let other = dir.0.join("other");
+    write_stub_account(&other, "other@example.org");
+    std::fs::rename(&original, &saved).unwrap();
+    std::os::unix::fs::symlink(other, &original).unwrap();
+    let release = decision(&parent, &held, json!({"kind":"return-results"}));
+    for request in [
+        release.clone(),
+        decision(&parent, &held, json!({"kind":"resume-remaining"})),
+    ] {
+        let reply = call(&mut peer, request);
+        assert_eq!(reply["code"], "refused", "{reply}");
+        assert_eq!(tasks(&mut peer, &parent)[0], held);
+        expect_held(&lever);
+        assert!(!dir.0.join("reviews").exists());
+    }
+    std::fs::remove_file(&original).unwrap();
+    std::fs::rename(&saved, &original).unwrap();
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    assert_eq!(call(&mut peer, release)["reply"], "ok");
+    assert_eq!(turn_events(&mut drawer, &parent, 2).last().unwrap()["event"], "done");
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
 fn a_changed_codex_store_blocks_a_report_and_a_cross_instance_resume_until_restored() {
     parent_store_changed(false);
 }

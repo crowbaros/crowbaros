@@ -99,6 +99,11 @@ impl Service {
         };
         let saved = parent.session_continuation_key.as_deref().filter(|key| !key.is_empty());
         let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
+        if factory::review_verification(instance.kind) == Some(factory::ReviewVerification::Store)
+            && (saved.is_none() || result.verified_key(self, id) != saved)
+        {
+            return false;
+        }
         live.is_none_or(|key| Some(key) == saved)
             && factory::can_resume_parent(instance, saved, configured, result.account_for(self, id), || {
                 self.resolve_harness_config(id).ok()
@@ -143,31 +148,30 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn assignment_account_required(&self, id: &str) -> bool {
-        self.instance_config(id)
-            .is_some_and(|instance| factory::assignment_account_required(instance.kind))
+    pub(in crate::service) fn review_verification(&self, id: &str) -> Option<factory::ReviewVerification> {
+        factory::review_verification(self.instance_config(id)?.kind)
     }
 
-    pub(super) fn confirm_child_account(
+    pub(super) fn confirm_child_binding(
         &self,
         child: &str,
         instance: &str,
         saved: Option<&str>,
         result: &ProjectResult,
     ) -> Result<(), RequestOutcome> {
-        let Some(key) = saved.filter(|key| !key.is_empty()) else {
+        let Some(key) = saved.filter(|key| factory::review_key_known(key)) else {
             return Err(refused(
-                "Lever could not identify the child’s original account. Return the saved results or start a new assignment.",
+                "Lever could not identify the child’s original account or session folder. Return the saved results or start a new assignment.",
             ));
         };
         let live = self.session_store_key(&super::super::HarnessKey::Thread(child.into()));
-        if live.is_some_and(|current| current != key)
-            || result
-                .account_for(self, instance)
-                .is_none_or(|verified| verified.continuation_key != key)
-        {
+        if live.is_some_and(|current| current != key) || result.verified_key(self, instance) != Some(key) {
             return Err(refused(
-                "Check the child’s original account, workspace and session folder before continuing.",
+                if self.review_verification(instance) == Some(factory::ReviewVerification::Store) {
+                    "Restore the child’s original session folder before continuing."
+                } else {
+                    "Check the child’s original account, workspace and session folder before continuing."
+                },
             ));
         }
         Ok(())
@@ -194,8 +198,8 @@ impl Service {
             refused("The child’s original session is no longer available. Check its work before assigning a new task.")
         };
         let instance = self.instance_config(&saved.instance).ok_or_else(unavailable)?;
-        if factory::assignment_account_required(instance.kind) {
-            self.confirm_child_account(child, &saved.instance, saved.continuation_key.as_deref(), result)?;
+        if factory::review_verification(instance.kind).is_some() {
+            self.confirm_child_binding(child, &saved.instance, saved.continuation_key.as_deref(), result)?;
         } else if let Some(key) = saved.continuation_key.as_deref() {
             let configured = self
                 .continuation_key_for_instance(&saved.instance)
