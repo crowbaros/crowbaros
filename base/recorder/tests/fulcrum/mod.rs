@@ -78,7 +78,7 @@ pub(crate) struct Seen {
     pub(crate) sessions: usize,
     /// The recorder ended the last session itself.
     pub(crate) session_ended: bool,
-    /// A source was still listened to as it did.
+    /// A source was still listened to, or the camera open, as it did.
     pub(crate) heard_to_the_end: bool,
     pub(crate) windows_destroyed: usize,
 }
@@ -211,10 +211,27 @@ impl Client {
             match self.wire.fill() {
                 Ok(0) => std::thread::sleep(Duration::from_millis(1)),
                 Ok(_) => {}
-                Err(ConnectionError::Closed | ConnectionError::Io(_)) => return Some(()),
+                Err(ConnectionError::Closed | ConnectionError::Io(_)) => {
+                    self.session_ends();
+                    return Some(());
+                }
                 Err(error) => panic!("{error}"),
             }
         }
+    }
+
+    /// The recorder ended its session, or hung up with one open.
+    fn session_ends(&mut self) {
+        if std::mem::take(&mut self.session) == 0 {
+            return;
+        }
+        let heard = super::tools::films(&self.folder)
+            || ["desktop", "microphone"]
+                .iter()
+                .any(|source| super::tools::listens(&self.folder, source));
+        let mut seen = self.seen.lock().unwrap();
+        seen.session_ended = true;
+        seen.heard_to_the_end |= heard;
     }
 
     fn obey(&mut self, order: Do) {
@@ -492,14 +509,7 @@ impl Client {
                     );
                     self.objects.insert(frame.0, frame::NAME);
                 }
-                session::Request::Destroy => {
-                    let heard = ["desktop", "microphone"]
-                        .iter()
-                        .any(|source| super::tools::listens(&self.folder, source));
-                    let mut seen = self.seen.lock().unwrap();
-                    seen.session_ended = true;
-                    seen.heard_to_the_end |= heard;
-                }
+                session::Request::Destroy => self.session_ends(),
             },
             frame::NAME => match frame::Request::decode(opcode, args).unwrap() {
                 frame::Request::Destroy => {

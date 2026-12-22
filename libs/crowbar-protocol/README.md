@@ -196,6 +196,10 @@ links none of what is here (`xtask` checks it,
   [recorder](../../base/recorder/README.md): `start` with a display, a region
   or a window, and whether desktop sound and the microphone are recorded,
   `stop`, `discard`, `pause`, `resume`, `microphone`, `status` and `subscribe`.
+  The shell alone may ask for `cameras` and `camera`. The second keeps its
+  connection: the recorder sends the camera's frames on it, each a line and
+  then its pixels, and the shell sends where the bubble is. The camera is open
+  only as long as the connection is.
   A request for a recording that runs may give its `id`, so that it never
   reaches the one after. Each message is one JSON
   line of at most 16 KiB. The shell connects at `/run/crowbar-recorder/surface`

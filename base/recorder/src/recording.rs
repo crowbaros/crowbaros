@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! One recording, from its first picture to its file.
 
-use crate::capture::{Capture, Fulcrum, Happening, NoSession};
+use crate::camera::{Lens, Places};
+use crate::capture::{Capture, Fulcrum, Happening, NoSession, Turn};
 use crate::clock::Clock;
 use crate::encode::{Attempt, Handover, Limits, Plan, Route};
 use crate::ffmpeg::{self, Finish, Rewrite};
@@ -9,7 +10,7 @@ use crate::footage::{self, Disk};
 use crate::pace::{Tally, due_at};
 use crate::sound::{self, Feed, Sound, Sources, Wanted};
 use crowbar_fs::capture::{Draft, Kind};
-use crowbar_protocol::recorder::{Ending, Refusal, Saved, Target};
+use crowbar_protocol::recorder::{Ending, Refusal, Saved, Source, Target};
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -66,6 +67,7 @@ pub(crate) struct Options {
     pub disk: Disk,
     /// Where this machine's GPUs are found, as `/dev`.
     pub devices: PathBuf,
+    pub cameras: Places,
     /// Makes the best route of a plan, which writes to a file.
     pub routes: fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
     /// The longest a start goes without an answer.
@@ -171,6 +173,8 @@ pub(crate) enum Progress {
     Done(u64),
     /// Its sources of sound fare otherwise.
     Sound(Sources),
+    /// Its camera fares otherwise.
+    Camera(Source),
     /// Capture is over.
     Saving,
 }
@@ -203,14 +207,18 @@ fn locked() -> Outcome {
     Outcome::Refused(Refusal::Locked, "Unlock the desktop to record it.".into())
 }
 
-/// Record `target` until `stop` or something else ends it.
+/// Record `target` until `stop` or something else ends it. `ready` is a
+/// session on it that is open already. The camera of `lens` is let go of once
+/// this returns.
 pub(crate) fn record(
     options: &Options,
     target: &Target,
     pointer: bool,
+    (lens, mut ready): (&Arc<Lens>, Option<Turn>),
     stop: &Controls,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Outcome {
+    let _rests = OnDrop(|| lens.rest());
     let sound = Sound::default();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let draft = match Kind::Recording.draft(&options.home, &stamp) {
@@ -233,7 +241,9 @@ pub(crate) fn record(
         stop,
         progress,
         sound: &sound,
+        lens,
         sources: Mutex::default(),
+        camera: Mutex::default(),
     };
     let begin_within = options.start_limit.mul_f32(BEGIN_SHARE);
     let begin_by = Instant::now() + begin_within;
@@ -262,7 +272,10 @@ pub(crate) fn record(
         }
         let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
-        let mut turn = match options.fulcrum.capture(target, pointer, open_by) {
+        let opened = ready
+            .take()
+            .map_or_else(|| options.fulcrum.capture(target, pointer, open_by), Ok);
+        let mut turn = match opened {
             Ok(turn) => turn,
             Err(error) if told => {
                 eprintln!("The recording could not go on: {error:?}");
@@ -376,8 +389,11 @@ struct Session<'a> {
     stop: &'a Controls,
     progress: &'a (dyn Fn(Progress) + Sync),
     sound: &'a Sound,
+    lens: &'a Arc<Lens>,
     /// How the sources fared when that was last told.
     sources: Mutex<Sources>,
+    /// How the camera fared when that was last told.
+    camera: Mutex<Source>,
 }
 
 /// Does something when it goes, a panic included.
@@ -409,9 +425,10 @@ impl Session<'_> {
             stop,
             progress,
             sound,
+            lens,
             ..
         } = *self;
-        let handover = Handover::default();
+        let handover = Handover::seen_by(Arc::clone(lens));
         let feed = Arc::new(Feed::default());
         let ended_at = Mutex::new(None);
         let limit = |step: fn(&Patience) -> Duration| {
@@ -436,6 +453,7 @@ impl Session<'_> {
                     .get_or_insert(now);
                 handover.end(now);
                 sound.rest();
+                lens.rest();
             });
             let writer = std::thread::Builder::new()
                 .name("recorder-writer".into())
@@ -475,6 +493,7 @@ impl Session<'_> {
                 stop.ask(ended.ending);
             }
             sound.rest();
+            lens.rest();
             let _ = capture.close();
             if (told || handover.started()) && ended.ending != Ending::Failed {
                 progress(Progress::Saving);
@@ -577,12 +596,26 @@ impl Session<'_> {
         }
     }
 
-    /// Pause or go on, as the person wishes. Nothing more is captured or heard
-    /// once a pause is told.
+    /// Let the camera be open unless the recording is paused, and tell when it
+    /// fares otherwise.
+    fn watch(&self, paused: bool) {
+        if !paused {
+            self.lens.wake();
+        }
+        let camera = self.lens.state();
+        let before = std::mem::replace(&mut *self.camera.lock().unwrap_or_else(PoisonError::into_inner), camera);
+        if before != camera {
+            (self.progress)(Progress::Camera(camera));
+        }
+    }
+
+    /// Pause or go on, as the person wishes. Nothing more is captured, heard
+    /// or seen once a pause is told.
     fn turn(&self, capture: &mut Capture, handover: &Handover, wishes: &Wishes) -> io::Result<()> {
         let clock = if wishes.paused {
             let clock = handover.pause(Instant::now());
             self.hear(&wishes.sound, false);
+            self.lens.rest();
             if let Some(buffer) = capture.recall(Instant::now() + RECALL_TIMEOUT)? {
                 handover.give_back(buffer);
             }
@@ -636,6 +669,7 @@ impl Session<'_> {
                 .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
             {
                 self.hear(&now_is.0.sound, now_is.1 && !now_is.0.paused);
+                self.watch(paused);
                 let pauses_later = now_is.0.paused && !now_is.1;
                 if done != Some(now_is.0.revision) && !pauses_later {
                     done = Some(now_is.0.revision);

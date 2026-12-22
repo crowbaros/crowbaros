@@ -5,7 +5,8 @@
 //! Each message is one JSON line of at most [`MAX_LINE`] bytes. A connection
 //! carries one request. Every request gets one [`Reply`], except
 //! [`Request::Subscribe`], which gets an [`Event`] on each change, beginning
-//! with the current [`State`], until either end closes.
+//! with the current [`State`], until either end closes, and
+//! [`Request::Camera`], whose connection holds the camera.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -52,6 +53,65 @@ pub enum Target {
     Window { id: String },
 }
 
+/// A camera the machine has.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Camera {
+    /// Names it as long as it stays plugged in where it is.
+    pub id: String,
+    pub name: String,
+}
+
+/// Where the camera's round picture is: the square around it, in whole logical
+/// pixels from the top left of what is recorded, and how large that is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bubble {
+    pub x: i32,
+    pub y: i32,
+    pub side: i32,
+    /// The width and height of what is recorded.
+    pub of: [i32; 2],
+}
+
+/// The most pixels a [`Seen::Frame`] has each way.
+pub const MAX_FRAME_SIDE: u32 = 720;
+
+/// The bubble as the shell shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shown {
+    pub bubble: Bubble,
+    /// How many pixels the frames for the shell have each way, which is
+    /// [`MAX_FRAME_SIDE`] at the most.
+    pub pixels: u32,
+}
+
+/// The recording a camera is for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "when", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Stage {
+    /// One that the same shell starts next, of this target.
+    Before { target: Target, pointer: bool },
+    /// The one with this ID, which runs.
+    During { id: u64 },
+}
+
+/// What the recorder says on the connection of a [`Request::Camera`], one
+/// line each.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "camera", rename_all = "snake_case")]
+pub enum Seen {
+    /// A frame follows the line: `side` rows of `side` pixels, each blue,
+    /// green, red and one byte unused. It is mirrored, as the person expects
+    /// of themselves. The recording is not.
+    Frame { side: u32 },
+    /// The camera is let go of until the recording goes on.
+    Resting,
+    /// The camera went away or never came. The connection stays, for the
+    /// recording to say so, and no frame follows.
+    Lost,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -94,11 +154,23 @@ pub enum Request {
         id: Option<u64>,
         on: bool,
     },
+    /// The cameras there are. For the shell alone, as is
+    /// [`Request::Camera`].
+    Cameras,
+    /// Put the person in the recording. The camera is open only as long as
+    /// this connection is, and the end of the connection is told once it is
+    /// let go of. After [`Reply::Changed`] the recorder sends [`Seen`], and
+    /// the shell sends [`Shown`] whenever the bubble moves.
+    Camera {
+        camera: String,
+        stage: Stage,
+        shown: Shown,
+    },
     Status,
     Subscribe,
 }
 
-/// How a source of sound fares in a recording.
+/// How a source of sound or the camera fares in a recording.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Source {
@@ -128,6 +200,8 @@ pub enum State {
         paused: bool,
         desktop_sound: Source,
         microphone: Source,
+        #[serde(default)]
+        camera: Source,
     },
     /// Capture is over and the file is being finished.
     Saving,
@@ -191,6 +265,9 @@ pub enum Reply {
     Discarded,
     /// The recording is as it was asked to be.
     Changed,
+    Cameras {
+        cameras: Vec<Camera>,
+    },
     Status {
         status: State,
     },
@@ -224,6 +301,41 @@ mod tests {
         line
     }
 
+    const SHOWN: Shown = Shown {
+        bubble: Bubble {
+            x: 1,
+            y: 2,
+            side: 3,
+            of: [4, 5],
+        },
+        pixels: 6,
+    };
+
+    #[test]
+    fn what_is_said_while_a_camera_is_held_has_these_words() {
+        assert_eq!(
+            there_and_back(&SHOWN),
+            r#"{"bubble":{"x":1,"y":2,"side":3,"of":[4,5]},"pixels":6}"#
+        );
+        assert_eq!(
+            there_and_back(&Seen::Frame { side: 240 }),
+            r#"{"camera":"frame","side":240}"#
+        );
+        assert_eq!(there_and_back(&Seen::Resting), r#"{"camera":"resting"}"#);
+        assert_eq!(there_and_back(&Seen::Lost), r#"{"camera":"lost"}"#);
+        let target = Target::Display { output: "DP-1".into() };
+        assert_eq!(
+            there_and_back(&Stage::Before { target, pointer: true }),
+            r#"{"when":"before","target":{"kind":"display","output":"DP-1"},"pointer":true}"#
+        );
+        there_and_back(&Reply::Cameras {
+            cameras: vec![Camera {
+                id: "a".into(),
+                name: "Lab Camera".into(),
+            }],
+        });
+    }
+
     #[test]
     fn requests_have_these_words() {
         let region = Target::Region {
@@ -251,6 +363,15 @@ mod tests {
             (
                 Request::Microphone { id: None, on: true },
                 r#"{"op":"microphone","on":true}"#,
+            ),
+            (Request::Cameras, r#"{"op":"cameras"}"#),
+            (
+                Request::Camera {
+                    camera: "usb-0:1:1.0-0".into(),
+                    stage: Stage::During { id: 7 },
+                    shown: SHOWN,
+                },
+                r#"{"op":"camera","camera":"usb-0:1:1.0-0","stage":{"when":"during","id":7},"shown":{"bubble":{"x":1,"y":2,"side":3,"of":[4,5]},"pixels":6}}"#,
             ),
         ] {
             assert_eq!(there_and_back(&request), line);
@@ -280,9 +401,10 @@ mod tests {
                     paused: false,
                     desktop_sound: Source::On,
                     microphone: Source::Lost,
+                    camera: Source::On,
                 }
             }),
-            r#"{"event":"state","status":{"state":"recording","id":7,"target":{"kind":"window","id":"0x2a"},"elapsed_ms":1500,"paused":false,"desktop_sound":"on","microphone":"lost"}}"#
+            r#"{"event":"state","status":{"state":"recording","id":7,"target":{"kind":"window","id":"0x2a"},"elapsed_ms":1500,"paused":false,"desktop_sound":"on","microphone":"lost","camera":"on"}}"#
         );
         assert_eq!(
             there_and_back(&Reply::Refused {
@@ -309,6 +431,7 @@ mod tests {
                 paused: false,
                 desktop_sound: Source::Off,
                 microphone: Source::Off,
+                camera: Source::Off,
             },
             State::Saving,
         ] {

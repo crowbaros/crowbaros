@@ -4,16 +4,24 @@
 //!
 //! `cargo run --release -p crowbar-recorder --features test-support --example measure_gpu -- [seconds] [width] [height]`
 //!
+//! Each route runs without the camera's bubble and with one 480 pixels wide,
+//! whose picture changes 30 times a second.
+//!
 //! NVENC's video goes to FFmpeg, as in a recording. Raw frames go to a program
 //! that drops them, so no other encoder's speed is in the numbers. The CPU
 //! time is this program's alone.
 
+#[path = "../src/bubble.rs"]
+#[expect(dead_code, reason = "a GPU route draws the bubble itself")]
+mod bubble;
 #[path = "../src/gpu/mod.rs"]
 mod gpu;
 #[path = "../src/picture.rs"]
-#[expect(dead_code, reason = "the picture's size is all of it that a GPU route takes")]
+#[expect(dead_code, reason = "a GPU route takes the picture's size and draws it itself")]
 mod picture;
 
+use bubble::{FACE_BYTES, Face, Worn};
+use crowbar_protocol::recorder::Bubble;
 use gpu::{Buffer, Format, Gpu, NvidiaEncoder, Part, PictureReader, Plane, Reading};
 use picture::Size;
 use std::{
@@ -21,6 +29,7 @@ use std::{
     io::Write,
     os::unix::fs::MetadataExt,
     process::{Child, Command, ExitCode, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -37,6 +46,13 @@ enum Route {
 }
 
 impl Route {
+    fn wear(&mut self, worn: Worn) {
+        match self {
+            Self::Nvidia(encoder) => encoder.wear(Some(worn)),
+            Self::Readback(reader) => reader.wear(Some(worn)),
+        }
+    }
+
     fn draw(&mut self, buffer: &Buffer) -> Result<Reading, gpu::Error> {
         match self {
             Self::Nvidia(encoder) => encoder.draw(buffer),
@@ -110,7 +126,32 @@ fn cpu_seconds() -> Result<f64, Box<dyn Error>> {
     Ok((ticks(11)? + ticks(12)?) / KERNEL_TICKS)
 }
 
-fn measure(name: &str, mut route: Route, buffers: &[Buffer], frames: u32) -> Result<(), Box<dyn Error>> {
+/// Frames of a camera, and where its bubble is.
+fn camera(size: Size, state: &mut u32) -> (Vec<Arc<Face>>, Bubble) {
+    let faces = (0..4)
+        .map(|serial| {
+            let pixels = (0..FACE_BYTES).map(|_| random(state, 256) as u8).collect();
+            Arc::new(Face { serial, pixels })
+        })
+        .collect();
+    let [width, height] = [size.width, size.height].map(u32::cast_signed);
+    let side = 480.min(width).min(height);
+    let bubble = Bubble {
+        x: width - side,
+        y: height - side,
+        side,
+        of: [width, height],
+    };
+    (faces, bubble)
+}
+
+fn measure(
+    name: &str,
+    mut route: Route,
+    buffers: &[Buffer],
+    frames: u32,
+    camera: Option<&(Vec<Arc<Face>>, Bubble)>,
+) -> Result<(), Box<dyn Error>> {
     let mut child = route.child()?;
     let mut input = child.stdin.take().ok_or("FFmpeg has no input")?;
     let _ = rustix::pipe::fcntl_setpipe_size(&input, 1 << 20);
@@ -130,6 +171,13 @@ fn measure(name: &str, mut route: Route, buffers: &[Buffer], frames: u32) -> Res
         let begun = Instant::now();
         if let Some(reading) = reading.take() {
             reading.wait()?;
+        }
+        if let Some((faces, bubble)) = camera.filter(|_| frame % 2 == 0) {
+            let mut face = faces.iter().cycle().skip(frame as usize / 2 % faces.len());
+            route.wear(Worn {
+                face: Arc::clone(face.next().ok_or("the camera has no frames")?),
+                bubble: *bubble,
+            });
         }
         reading = Some(route.draw(buffer)?);
         let drawn = Instant::now();
@@ -201,12 +249,28 @@ fn run() -> Result<(), Box<dyn Error>> {
         );
     }
     let frames = seconds * RATE;
-    match NvidiaEncoder::new(&gpu, size, RATE) {
-        Ok(encoder) => measure("NVIDIA", Route::Nvidia(encoder), &buffers, frames)?,
-        Err(error) => println!("NVIDIA: {error}"),
+    let camera = camera(size, &mut state);
+    for (what, camera) in [("", None), (" with a camera", Some(&camera))] {
+        match NvidiaEncoder::new(&gpu, size, RATE) {
+            Ok(encoder) => measure(
+                &format!("NVIDIA{what}"),
+                Route::Nvidia(encoder),
+                &buffers,
+                frames,
+                camera,
+            )?,
+            Err(error) => println!("NVIDIA: {error}"),
+        }
+        let reader = PictureReader::new(&gpu, size)?;
+        measure(
+            &format!("readback{what}"),
+            Route::Readback(reader),
+            &buffers,
+            frames,
+            camera,
+        )?;
     }
-    let reader = PictureReader::new(&gpu, size)?;
-    measure("readback", Route::Readback(reader), &buffers, frames)
+    Ok(())
 }
 
 fn main() -> ExitCode {

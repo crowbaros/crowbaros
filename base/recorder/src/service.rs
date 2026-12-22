@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The one recording, and everyone who asks about it.
 
+use crate::camera::{Found, Lens, Loss};
+use crate::capture::{NoSession, Turn};
 use crate::clock::Clock;
 use crate::desktop::{Notice, Word};
 use crate::ffmpeg::Finish;
@@ -10,7 +12,9 @@ use crowbar_fs::capture::{Abandoned, Claim, Kind};
 use crowbar_ipc::cgroup::{CgroupCaller, caller_for_peer_under};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_ipc::peer_cred;
-use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, Source, State, Target};
+use crowbar_protocol::recorder::{
+    Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, Shown, Source, Stage, State, Target,
+};
 use std::io::{self, BufReader, Read};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -30,6 +34,10 @@ const RECOVERY_LIMIT: Duration = Duration::from_secs(60);
 
 /// How long a recording has to do what is asked of it while it runs.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Fulcrum has to begin the session a camera waits with.
+const READY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a start waits at the most for whoever watches that session.
+const READY_SLICE: Duration = Duration::from_millis(20);
 
 /// Who a socket is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +75,9 @@ struct Inner {
     id: u64,
     controls: Arc<Controls>,
     sources: Sources,
+    camera: Source,
+    /// Whether the shell started the recording.
+    by_shell: bool,
     /// Counts the requests for the microphone, so that the last one stands.
     microphone_asks: u32,
     /// How much of what was asked of the recording is done.
@@ -92,6 +103,7 @@ impl Inner {
                 paused: clock.is_paused(),
                 desktop_sound: self.sources.desktop,
                 microphone: self.sources.microphone,
+                camera: self.camera,
             },
             Phase::Saving => State::Saving,
         }
@@ -113,6 +125,16 @@ impl Inner {
         self.tell_state();
     }
 
+    /// Whether a camera for the shell's next recording, of `target`, has it
+    /// still to come. False is one that the shell has started since.
+    fn comes(&self, target: &Target) -> Result<bool, Reply> {
+        match &self.phase {
+            Phase::Idle if !self.leaving => Ok(true),
+            Phase::Starting(started) | Phase::Recording(started, _) if self.by_shell && started == target => Ok(false),
+            _ => Err(refused(Refusal::AlreadyRecording, "A recording is already running.")),
+        }
+    }
+
     /// Whether `id` names the recording there is, as no ID does.
     fn is(&self, id: Option<u64>) -> bool {
         !matches!(self.phase, Phase::Idle) && id.is_none_or(|id| id == self.id)
@@ -132,6 +154,28 @@ pub(crate) struct Service {
     /// The control group of every thread.
     lever: String,
     words: SyncSender<Word>,
+    lens: Arc<Lens>,
+    ready: Mutex<Option<Ready>>,
+}
+
+/// A session for the recording that is about to start, open while the person
+/// sees themselves before it. Fulcrum holds the lock screen back until it ends,
+/// so a lock lets go of the camera first.
+struct Ready {
+    target: Target,
+    pointer: bool,
+    /// Which time the camera was asked for.
+    turn: u64,
+    session: Turn,
+}
+
+impl Ready {
+    /// End the session, for Fulcrum to know that nothing is held for it.
+    fn end(this: Option<Self>) {
+        if let Some(mut ready) = this {
+            let _ = ready.session.capture.close();
+        }
+    }
 }
 
 fn refused(refusal: Refusal, message: impl Into<String>) -> Reply {
@@ -163,6 +207,10 @@ fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Option<Repl
     Ok(None)
 }
 
+fn no_camera_for_others() -> Reply {
+    refused(Refusal::BadRequest, "Only the desktop can turn the camera on.")
+}
+
 fn since_boot_ms() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     now.tv_sec.unsigned_abs() * 1000 + now.tv_nsec.unsigned_abs() / 1_000_000
@@ -179,6 +227,8 @@ impl Service {
             changed: Condvar::new(),
             lever,
             words,
+            lens: Arc::default(),
+            ready: Mutex::default(),
         })
     }
 
@@ -242,13 +292,24 @@ impl Service {
                     desktop: desktop_sound,
                     microphone: microphone.then_some(Microphone { turn: 0, name: None }),
                 };
-                self.start(target, pointer, sound)
+                self.start(target, pointer, sound, door)
             }
             Request::Stop { id } => self.stop(id),
             Request::Discard { id } => self.discard(id),
             Request::Pause { id } => self.pause(id, true),
             Request::Resume { id } => self.pause(id, false),
             Request::Microphone { id, on } => self.turn_microphone(id, on),
+            Request::Cameras | Request::Camera { .. } if !matches!(door, Door::Shell(_)) => no_camera_for_others(),
+            Request::Cameras => Reply::Cameras {
+                cameras: self
+                    .options
+                    .cameras
+                    .cameras()
+                    .into_iter()
+                    .map(|found| found.camera)
+                    .collect(),
+            },
+            Request::Camera { camera, stage, shown } => return self.show_camera(stream, &camera, stage, shown),
             Request::Status => Reply::Status {
                 status: self.lock().state(),
             },
@@ -257,7 +318,99 @@ impl Service {
         write_json_line(&mut stream, &reply).map_err(io::Error::other)
     }
 
-    fn start(self: &Arc<Self>, target: Target, pointer: bool, sound: Wanted) -> Reply {
+    fn ready(&self) -> MutexGuard<'_, Option<Ready>> {
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Show the person themselves on `stream` and have their picture in the
+    /// recording, as long as the connection lasts.
+    fn show_camera(&self, mut stream: &UnixStream, camera: &str, stage: Stage, shown: Shown) -> io::Result<()> {
+        let answer = match self.options.cameras.camera(camera) {
+            Some(found) => self.hold_camera(found, stage, shown),
+            None => Err(refused(Refusal::NoTarget, "That camera is not there.")),
+        };
+        let turn = match answer {
+            Ok(turn) => turn,
+            Err(refusal) => return write_json_line(&mut stream, &refusal).map_err(io::Error::other),
+        };
+        let _ends = Unready { service: self, turn };
+        write_json_line(&mut stream, &Reply::Changed).map_err(io::Error::other)?;
+        let notify = |loss: Loss| {
+            let _ = self.words.try_send(Word::Notice(Notice::of_camera(loss)));
+        };
+        thread::scope(|scope| {
+            thread::Builder::new()
+                .name("recorder-ready".into())
+                .spawn_scoped(scope, || self.watch_until_started(turn))?;
+            self.lens.serve(turn, stream, notify)
+        })
+    }
+
+    /// Give the camera to a new connection. It may open once this returns, or
+    /// once the recording is not paused.
+    fn hold_camera(&self, found: Found, stage: Stage, shown: Shown) -> Result<u64, Reply> {
+        let (target, pointer) = match stage {
+            Stage::During { id } => {
+                let inner = self.lock();
+                if inner.is(Some(id)) && matches!(inner.phase, Phase::Recording(..)) {
+                    return Ok(self.lens.hold(found, shown));
+                }
+                return Err(not_recording());
+            }
+            Stage::Before { target, pointer } => (target, pointer),
+        };
+        if self.lock().comes(&target)? {
+            self.lens.close();
+            Ready::end(self.ready().take());
+        }
+        let session = self
+            .options
+            .fulcrum
+            .capture(&target, pointer, Instant::now() + READY_TIMEOUT)
+            .map_err(|error| match error {
+                NoSession::Locked => refused(Refusal::Locked, "Unlock the desktop to record it."),
+                NoSession::NoTarget => refused(Refusal::NoTarget, "That is not there to record."),
+                NoSession::Failed(error) => {
+                    refused(Refusal::Unavailable, format!("The camera could not be shown: {error}"))
+                }
+            });
+        let inner = self.lock();
+        let comes = inner.comes(&target)?;
+        if !comes {
+            return Ok(self.lens.hold(found, shown));
+        }
+        let session = session?;
+        let turn = self.lens.hold(found, shown);
+        *self.ready() = Some(Ready {
+            target,
+            pointer,
+            turn,
+            session,
+        });
+        self.lens.wake();
+        Ok(turn)
+    }
+
+    /// Hear Fulcrum for the session a camera waits with, until a recording
+    /// takes it over. Whatever ends it lets go of the camera first.
+    fn watch_until_started(&self, turn: u64) {
+        loop {
+            {
+                let mut ready = self.ready();
+                let Some(waiting) = ready.as_mut().filter(|ready| ready.turn == turn) else {
+                    return;
+                };
+                if !matches!(waiting.session.capture.watch(Instant::now() + READY_SLICE), Ok(None)) {
+                    self.lens.release(turn);
+                    Ready::end(ready.take());
+                    return;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn start(self: &Arc<Self>, target: Target, pointer: bool, sound: Wanted, door: Door) -> Reply {
         let (first, answer) = sync_channel(1);
         let started_by;
         {
@@ -270,6 +423,17 @@ impl Service {
             }
             inner.id += 1;
             inner.sources = Sources::default();
+            inner.camera = Source::Off;
+            inner.by_shell = matches!(door, Door::Shell(_));
+            let ready = self.ready().take();
+            let fits = |ready: &Ready| inner.by_shell && (&ready.target, ready.pointer) == (&target, pointer);
+            let session = if ready.as_ref().is_some_and(fits) {
+                ready.map(|ready| ready.session)
+            } else {
+                self.lens.close();
+                Ready::end(ready);
+                None
+            };
             inner.done = 0;
             inner.controls = Arc::default();
             inner.controls.wish(|wishes| wishes.sound = sound);
@@ -279,7 +443,7 @@ impl Service {
             let service = Arc::clone(self);
             let spawned = thread::Builder::new()
                 .name("recorder-recording".into())
-                .spawn(move || service.record(target, pointer, &controls, &first));
+                .spawn(move || service.record(target, pointer, session, &controls, &first));
             if let Err(error) = spawned {
                 inner.enter(Phase::Idle);
                 return refused(Refusal::Unavailable, format!("Recording could not start: {error}"));
@@ -292,7 +456,14 @@ impl Service {
     }
 
     /// Record, and leave no trace of it in the state, however that ends.
-    fn record(&self, target: Target, pointer: bool, controls: &Controls, first: &SyncSender<Reply>) {
+    fn record(
+        &self,
+        target: Target,
+        pointer: bool,
+        session: Option<Turn>,
+        controls: &Controls,
+        first: &SyncSender<Reply>,
+    ) {
         let unsettled = Unsettled(self);
         if controls.wishes().sound.microphone.is_some() {
             let name = default_microphone();
@@ -302,9 +473,11 @@ impl Service {
                 }
             });
         }
-        let outcome = recording::record(&self.options, &target, pointer, controls, &|progress| {
+        let seen = (&self.lens, session);
+        let outcome = recording::record(&self.options, &target, pointer, seen, controls, &|progress| {
             self.advance(progress, &target, first);
         });
+        self.lens.close();
         self.settle(outcome, first);
         std::mem::forget(unsettled);
     }
@@ -326,6 +499,12 @@ impl Service {
                 }
             }
             Progress::Done(revision) => inner.done = revision,
+            Progress::Camera(camera) => {
+                inner.camera = camera;
+                if matches!(inner.phase, Phase::Recording(..)) {
+                    inner.tell_state();
+                }
+            }
             Progress::Sound(sources) => {
                 let before = std::mem::replace(&mut inner.sources, sources);
                 if matches!(inner.phase, Phase::Recording(..)) {
@@ -587,10 +766,28 @@ impl Service {
         let mut inner = self.lock();
         inner.leaving = true;
         inner.controls.hurry();
+        if matches!(inner.phase, Phase::Idle) {
+            drop(inner);
+            self.lens.close();
+            inner = self.lock();
+        }
         let _saved = self
             .changed
             .wait_timeout_while(inner, most, |inner| !matches!(inner.phase, Phase::Idle))
             .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Ends the session a camera waits with, once the camera is let go of.
+struct Unready<'a> {
+    service: &'a Service,
+    turn: u64,
+}
+
+impl Drop for Unready<'_> {
+    fn drop(&mut self) {
+        self.service.lens.release(self.turn);
+        Ready::end(self.service.ready().take_if(|ready| ready.turn == self.turn));
     }
 }
 
@@ -599,6 +796,7 @@ struct Unsettled<'a>(&'a Service);
 
 impl Drop for Unsettled<'_> {
     fn drop(&mut self) {
+        self.0.lens.close();
         let message = "The recording failed. What was recorded is kept, and is saved when the recorder next starts.";
         self.0.announce(Outcome::Lost(message.into()));
         self.0.rest(&Err((Refusal::Unavailable, message.into())));
@@ -673,6 +871,7 @@ mod tests {
             home: folder.to_owned(),
             disk,
             devices: folder.join("dev"),
+            cameras: crate::camera::Places::nowhere(),
             routes: |_, _, _| Box::new(Deaf(None)),
             start_limit: Duration::from_millis(500),
         }
@@ -772,6 +971,8 @@ mod tests {
         fn next(&self) -> Option<Plan> {
             None
         }
+
+        fn wear(&mut self, _: Option<crate::bubble::Worn>) {}
 
         fn show(&mut self, _: usize) -> io::Result<()> {
             Ok(())
@@ -1050,7 +1251,14 @@ mod tests {
         let service = served(folder.path(), "/another-group", disk);
         let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
         thread::scope(|scope| {
-            let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true, Wanted::default()));
+            let start = scope.spawn(|| {
+                service.start(
+                    Target::Window { id: "0x2a".into() },
+                    true,
+                    Wanted::default(),
+                    Door::Person(0),
+                )
+            });
             while service.lock().state() == State::Idle {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -1080,7 +1288,12 @@ mod tests {
         };
         let service = served(folder.path(), "/another-group", disk);
         let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
-        service.start(Target::Display { output: DISPLAY.into() }, true, Wanted::default());
+        service.start(
+            Target::Display { output: DISPLAY.into() },
+            true,
+            Wanted::default(),
+            Door::Person(0),
+        );
         let lost = std::iter::from_fn(|| events.recv_timeout(CLIENT_TIMEOUT).ok())
             .any(|event| matches!(event, Event::Lost { .. }));
         assert!(lost);

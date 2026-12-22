@@ -1,0 +1,446 @@
+// SPDX-License-Identifier: MIT
+//! The person's camera. It is open only while the shell holds a connection
+//! that shows them its picture, and only while a recording runs or is about to.
+
+mod eye;
+mod find;
+
+pub(crate) use find::{Found, Places};
+
+use crate::bubble::{self, Face, SIDE, Worn};
+use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
+use crowbar_protocol::recorder::{MAX_LINE, Seen, Shown, Source};
+use eye::{Eye, Takes, Way};
+use std::io::{self, BufReader, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// How long a camera may take to give its first frame.
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long one that gave frames may give none.
+const SILENT_FOR: Duration = Duration::from_secs(3);
+/// How long the shell may leave a frame untaken. It shows the person nothing
+/// then.
+const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long letting go of a camera may take, a wait for another doing it
+/// included.
+const REST_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// Why a camera gives nothing more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Loss {
+    /// Another program has it.
+    Busy,
+    Gone,
+}
+
+/// What of the camera belongs in the frames being written.
+pub(crate) enum Look {
+    Nothing,
+    /// The recording is paused or over, and the frames still owed are from
+    /// before that.
+    AsItWas,
+    Bubble(Worn),
+}
+
+/// The camera a connection asked for.
+struct Held {
+    /// Which connection.
+    turn: u64,
+    found: Found,
+    shown: Shown,
+    way: Way,
+    lost: bool,
+    /// Whether it gave a frame since it was opened last.
+    gave: bool,
+    /// Whether it ever gave one this way.
+    works: bool,
+    newest: Option<Arc<Face>>,
+}
+
+#[derive(Default)]
+struct Inner {
+    turns: u64,
+    held: Option<Held>,
+    /// Whether the camera may be open now.
+    may: bool,
+    eye: Option<Eye>,
+    /// Which time a camera was opened. What an earlier one gives is dropped.
+    openings: u64,
+    /// Someone is opening or closing the camera and does not hold the lock.
+    moving: bool,
+    /// When the camera was opened or last gave a frame.
+    heard_at: Option<Instant>,
+    /// The camera ended by itself.
+    over: bool,
+}
+
+/// The one camera that can be open, and who decides that it is.
+#[derive(Default)]
+pub(crate) struct Lens {
+    inner: Mutex<Inner>,
+    changed: Condvar,
+}
+
+/// What the thread of a connection does next.
+enum Step {
+    Open(Found, Way),
+    Lose(Loss),
+    /// Open it another way.
+    Again,
+    Show(Arc<Face>, u32),
+    Rest,
+    End,
+}
+
+/// What one opening of a camera gives.
+struct Opening {
+    lens: Arc<Lens>,
+    number: u64,
+}
+
+impl Takes for Opening {
+    fn frame(&self, face: Arc<Face>) -> bool {
+        let mut inner = self.lens.lock();
+        if inner.openings != self.number {
+            return false;
+        }
+        inner.heard_at = Some(Instant::now());
+        if let Some(held) = &mut inner.held {
+            (held.gave, held.works) = (true, true);
+            held.newest = Some(face);
+        }
+        self.lens.changed.notify_all();
+        true
+    }
+
+    fn over(&self) {
+        let mut inner = self.lens.lock();
+        if inner.openings == self.number {
+            inner.over = true;
+            self.lens.changed.notify_all();
+        }
+    }
+}
+
+impl Inner {
+    fn holds(&self, turn: u64) -> Option<&Held> {
+        self.held.as_ref().filter(|held| held.turn == turn)
+    }
+
+    /// What the connection `turn` does now, or until when it waits. `sent` is
+    /// the frame the shell has.
+    fn step(&self, turn: u64, sent: Option<u64>, resting: bool, now: Instant) -> Result<Step, Option<Instant>> {
+        let Some(held) = self.holds(turn) else {
+            return Ok(Step::End);
+        };
+        if held.lost {
+            return Err(None);
+        }
+        if !self.may {
+            return if resting { Err(None) } else { Ok(Step::Rest) };
+        }
+        if self.moving {
+            return Err(None);
+        }
+        let Some(eye) = &self.eye else {
+            return Ok(Step::Open(held.found.clone(), held.way));
+        };
+        if self.over {
+            return Ok(match held.way.next() {
+                _ if eye.is_busy() => Step::Lose(Loss::Busy),
+                Some(_) if !held.works => Step::Again,
+                _ => Step::Lose(Loss::Gone),
+            });
+        }
+        let patience = if held.gave { SILENT_FOR } else { FIRST_FRAME_TIMEOUT };
+        let until = self.heard_at.map(|at| at + patience);
+        if until.is_some_and(|until| now >= until) {
+            return Ok(Step::Lose(Loss::Gone));
+        }
+        match &held.newest {
+            Some(face) if sent != Some(face.serial) => {
+                Ok(Step::Show(Arc::clone(face), held.shown.pixels.clamp(1, SIDE)))
+            }
+            _ => Err(until),
+        }
+    }
+}
+
+impl Lens {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait until nobody is opening or closing the camera, until `by`.
+    fn settled<'a>(&'a self, inner: MutexGuard<'a, Inner>, by: Instant) -> MutexGuard<'a, Inner> {
+        let left = by.saturating_duration_since(Instant::now());
+        self.changed
+            .wait_timeout_while(inner, left, |inner| inner.moving)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+    }
+
+    /// Make a change after which the camera may not be open as it is, and let
+    /// go of it. It is not open once this returns. A change that finds nothing
+    /// to do returns false, and waits for whoever did it.
+    fn let_go(&self, change: impl FnOnce(&mut Inner) -> bool) {
+        let by = Instant::now() + REST_TIMEOUT;
+        let mut inner = self.lock();
+        if !change(&mut inner) {
+            drop(self.settled(inner, by));
+            return;
+        }
+        inner.openings += 1;
+        self.changed.notify_all();
+        let mut inner = self.settled(inner, by);
+        let Some(eye) = inner.eye.take() else { return };
+        inner.moving = true;
+        inner.over = false;
+        drop(inner);
+        eye.shut();
+        self.lock().moving = false;
+        self.changed.notify_all();
+    }
+
+    /// Change what a connection holds and let go of the camera, if it still has
+    /// it.
+    fn let_go_for(&self, turn: u64, change: impl FnOnce(&mut Held)) {
+        self.let_go(|inner| {
+            let held = inner.held.as_mut().filter(|held| held.turn == turn);
+            held.map(change).is_some()
+        });
+    }
+
+    /// Let go of the camera until [`Lens::wake`].
+    pub(crate) fn rest(&self) {
+        self.let_go(|inner| {
+            inner.may = false;
+            if let Some(held) = &mut inner.held {
+                held.newest = None;
+            }
+            true
+        });
+    }
+
+    /// Let the camera be open from here on, if someone is shown it.
+    pub(crate) fn wake(&self) {
+        let mut inner = self.lock();
+        if !std::mem::replace(&mut inner.may, true) {
+            self.changed.notify_all();
+        }
+    }
+
+    /// Give a connection the camera, in place of any other. It opens once it
+    /// may.
+    pub(crate) fn hold(&self, found: Found, shown: Shown) -> u64 {
+        let mut turn = 0;
+        self.let_go(|inner| {
+            inner.turns += 1;
+            turn = inner.turns;
+            inner.held = Some(Held {
+                turn,
+                found,
+                shown,
+                way: Way::Compressed,
+                lost: false,
+                gave: false,
+                works: false,
+                newest: None,
+            });
+            true
+        });
+        turn
+    }
+
+    /// Take the camera from a connection.
+    pub(crate) fn release(&self, turn: u64) {
+        self.let_go(|inner| {
+            let holds = inner.holds(turn).is_some();
+            if holds {
+                inner.held = None;
+            }
+            holds
+        });
+    }
+
+    /// Take the camera from whoever has it, until the next recording.
+    pub(crate) fn close(&self) {
+        self.let_go(|inner| {
+            inner.held = None;
+            inner.may = false;
+            true
+        });
+    }
+
+    pub(crate) fn state(&self) -> Source {
+        match &self.lock().held {
+            None => Source::Off,
+            Some(held) if held.lost => Source::Lost,
+            Some(_) => Source::On,
+        }
+    }
+
+    pub(crate) fn look(&self) -> Look {
+        let inner = self.lock();
+        if !inner.may {
+            return Look::AsItWas;
+        }
+        let worn = inner.held.as_ref().and_then(|held| {
+            Some(Worn {
+                face: Arc::clone(held.newest.as_ref()?),
+                bubble: held.shown.bubble,
+            })
+        });
+        worn.map_or(Look::Nothing, Look::Bubble)
+    }
+
+    fn open(self: &Arc<Self>, turn: u64, found: &Found, way: Way) {
+        let number = {
+            let mut inner = self.lock();
+            if inner.holds(turn).is_none() || !inner.may || inner.moving {
+                return;
+            }
+            inner.moving = true;
+            if let Some(held) = &mut inner.held {
+                held.gave = false;
+            }
+            inner.openings
+        };
+        let opening = Opening {
+            lens: Arc::clone(self),
+            number,
+        };
+        let opened = Eye::open(&found.node, way, opening);
+        let mut inner = self.lock();
+        let wanted = inner.openings == number;
+        let mut unwanted = None;
+        match opened {
+            Ok(eye) if wanted => {
+                inner.eye = Some(eye);
+                inner.over = false;
+                inner.heard_at = Some(Instant::now());
+            }
+            Ok(eye) => unwanted = Some(eye),
+            Err(error) => {
+                eprintln!("The camera could not be opened: {error}");
+                if let Some(held) = inner.held.as_mut().filter(|_| wanted) {
+                    held.lost = true;
+                }
+            }
+        }
+        if let Some(eye) = unwanted {
+            drop(inner);
+            eye.shut();
+            inner = self.lock();
+        }
+        inner.moving = false;
+        drop(inner);
+        self.changed.notify_all();
+    }
+
+    fn next(&self, turn: u64, sent: Option<u64>, resting: bool) -> Step {
+        let mut inner = self.lock();
+        loop {
+            let now = Instant::now();
+            let until = match inner.step(turn, sent, resting, now) {
+                Ok(step) => return step,
+                Err(until) => until,
+            };
+            inner = match until {
+                None => self.changed.wait(inner).unwrap_or_else(PoisonError::into_inner),
+                Some(until) => {
+                    self.changed
+                        .wait_timeout(inner, until - now)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+    }
+
+    /// Take in where the shell shows the bubble, until it hangs up.
+    fn follow(&self, turn: u64, stream: &UnixStream) {
+        let mut lines = BufReader::new(stream);
+        while let Ok(line) = read_buffered_bounded_bytes(&mut lines, MAX_LINE, false) {
+            let Ok(shown) = serde_json::from_slice::<Shown>(&line) else {
+                break;
+            };
+            if let Some(held) = self.lock().held.as_mut().filter(|held| held.turn == turn) {
+                held.shown = shown;
+            }
+        }
+        self.release(turn);
+    }
+
+    /// Keep the camera open for a connection as long as both last, showing
+    /// what it gives. `lost` is told once when it gives nothing more. It is let
+    /// go of once this returns.
+    pub(crate) fn serve(self: &Arc<Self>, turn: u64, stream: &UnixStream, lost: impl Fn(Loss)) -> io::Result<()> {
+        stream.set_read_timeout(None)?;
+        stream.set_write_timeout(Some(SHOW_TIMEOUT))?;
+        std::thread::scope(|scope| {
+            let _over = Leaving {
+                lens: self,
+                turn,
+                stream,
+            };
+            std::thread::Builder::new()
+                .name("recorder-bubble".into())
+                .spawn_scoped(scope, || self.follow(turn, stream))?;
+            let (mut sent, mut resting, mut told) = (None, false, false);
+            loop {
+                match self.next(turn, sent, resting) {
+                    Step::End => return Ok(()),
+                    Step::Open(found, way) => {
+                        resting = false;
+                        self.open(turn, &found, way);
+                        let missing = matches!(self.lock().holds(turn), Some(held) if held.lost);
+                        if missing && !std::mem::replace(&mut told, true) {
+                            lost(Loss::Gone);
+                            say(stream, &Seen::Lost)?;
+                        }
+                    }
+                    Step::Again => self.let_go_for(turn, |held| held.way = held.way.next().unwrap_or(held.way)),
+                    Step::Lose(loss) => {
+                        self.let_go_for(turn, |held| (held.lost, held.newest) = (true, None));
+                        if !std::mem::replace(&mut told, true) {
+                            lost(loss);
+                        }
+                        say(stream, &Seen::Lost)?;
+                    }
+                    Step::Rest => {
+                        resting = true;
+                        say(stream, &Seen::Resting)?;
+                    }
+                    Step::Show(face, side) => {
+                        sent = Some(face.serial);
+                        let picture = bubble::scaled(&face.pixels, side, true);
+                        say(stream, &Seen::Frame { side })?;
+                        (&*stream).write_all(&picture)?;
+                    }
+                }
+            }
+        })
+    }
+}
+
+fn say(mut stream: &UnixStream, seen: &Seen) -> io::Result<()> {
+    write_json_line(&mut stream, seen).map_err(io::Error::other)
+}
+
+/// Lets go of the camera and then hangs up, however serving it ends.
+struct Leaving<'a> {
+    lens: &'a Lens,
+    turn: u64,
+    stream: &'a UnixStream,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.lens.release(self.turn);
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
