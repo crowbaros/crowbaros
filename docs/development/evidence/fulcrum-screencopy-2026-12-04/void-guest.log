@@ -91,7 +91,7 @@
 [18:19:47]     /proc/1054/fd/0 /proc/1054/fd/1 /proc/1054/fd/2 /proc/1054/fd/3 /proc/1054/fd/4
 [18:19:47] PASS: every descriptor the compositor opened on the TTY is close-on-exec
 [18:19:47]
-[18:19:47] == routes around the compositor that ADR 0014 names: input devices and tracing
+[18:19:47] == routes around the compositor: input devices and tracing
 [18:19:47] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
 [18:19:48]     crw------- 1 root root 10, 223 Dec  4 18:19 /dev/uinput
 [18:19:48]
@@ -789,7 +789,7 @@ EOF
 [18:20:01]        7.056 key 46 released
 [18:20:01] PASS: back on the desktop, the keyboard that stayed still types into the window
 [18:20:01]
-[18:20:01] == a still desktop draws no frames (ADR 0020)
+[18:20:01] == a still desktop draws no frames
 [18:20:14]     frames drawn: 8 then 8; times the compositor's process ran: 848 then 858
 [18:20:14] PASS: ten seconds with a window on screen and nothing changing draw no frame
 [18:20:14] PASS: the compositor's process barely ran in those ten seconds - it ran 10 times, of 858 since it started
@@ -828,7 +828,7 @@ EOF
 [18:20:30] PASS: foot runs as the person's account
 [18:20:30] guest$ pkill -x foot; true
 [18:20:30]
-[18:20:30] == Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)
+[18:20:30] == Agent input, human step-in hold, and Super+Escape global stop
 [18:20:30] guest$ pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out /tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock
 [18:20:30] guest$ cat >/tmp/agent-driver.py <<'EOF'
 

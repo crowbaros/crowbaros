@@ -810,12 +810,6 @@ Open `viewer-actions-*.png` in order.
 
 ## Lab tools
 
-Through the substrate vision this lab also ran
-[Milestone 1](../../docs/archive/substrate-vision/milestones/milestone-1.md)
-and the Warden's tests; those are at the
-[`substrate-final`](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/void)
-tag.
-
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
@@ -906,11 +900,7 @@ desktop draws no frames; and a monitor plugged in while it runs. On the
 root helper's socket it raises and cancels the person's ask and a thread's.
 It checks that the shell raises no ask for YOLO mode without the person's
 press on the shell, or for a thread's root allowance without their press
-on the Agent's surface, and turns either off with no ask. The
-[slice 1 record](../../docs/research/compositor-slice-1-2026-11-15.md) holds an
-earlier run. The run of the
-[spike](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/compositor-spike)
-is in the [spike record](../../docs/research/compositor-spike-2026-11-15.md).
+on the Agent's surface, and turns either off with no ask.
 
 It reads the trees of real windows through Lever's bridge (#530): with
 Base's launcher up, it checks that the person's accessibility bus runs beside

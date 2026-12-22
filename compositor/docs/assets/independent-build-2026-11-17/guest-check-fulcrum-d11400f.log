@@ -102,7 +102,7 @@
 [00:12:24]     /proc/732/fd/0 /proc/732/fd/1 /proc/732/fd/2 /proc/732/fd/3 /proc/732/fd/4
 [00:12:24] PASS: every descriptor the compositor opened on the TTY is close-on-exec
 [00:12:24] 
-[00:12:24] == routes around the compositor that ADR 0014 names: input devices and tracing
+[00:12:24] == routes around the compositor: input devices and tracing
 [00:12:24] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
 [00:12:24]     crw------- 1 root root 10, 223 Nov 18 00:12 /dev/uinput
 [00:12:24]     
@@ -148,7 +148,7 @@
 [00:12:25] guest$ cat /proc/sys/kernel/yama/ptrace_scope 2>&1 || echo 'no Yama ptrace_scope'
 [00:12:25]     1
 [00:12:25] 
-[00:12:25] == ADR 0016, attack 11: a compartment with no listener looks for any Wayland socket
+[00:12:25] == attack 11: a compartment with no listener looks for any Wayland socket
 [00:12:25] guest$ find / -xdev -type s 2>/dev/null; find /run /tmp /dev -type s 2>/dev/null
 [00:12:25]     /run/crowbar/compositor-warden/wayland
 [00:12:25]     /run/crowbar/compositor-shell/wayland
@@ -203,7 +203,7 @@
 [00:12:28]     interface: 'wl_output',                                  version:  4, name: 10
 [00:12:28] PASS: a client of the compartment's listener is offered exactly the table's list
 [00:12:28] 
-[00:12:28] == ADR 0020, attack 1, and ADR 0016, attack 12: a client on a listener asks for what it is not offered
+[00:12:28] == attack 1, and attack 12: a client on a listener asks for what it is not offered
 [00:12:28] PASS: none of them is offered to it
 [00:12:28] guest$ chpst -u crowbar-app:crowbar-app env HOME=/home/crowbar-app WAYLAND_DISPLAY=/run/crowbar/compartment-1/wayland crowbar-probe guess xdg_activation_v1 zwp_primary_selection_device_manager_v1 zwlr_data_control_manager_v1 ext_data_control_manager_v1 ext_image_copy_capture_manager_v1 ext_output_image_capture_source_manager_v1 ext_foreign_toplevel_image_capture_source_manager_v1 zwlr_screencopy_manager_v1 zwlr_export_dmabuf_manager_v1 zwp_virtual_keyboard_manager_v1 zwlr_virtual_pointer_manager_v1 zwp_input_method_manager_v2 zwp_input_method_v1 zwp_input_panel_v1 zwp_text_input_manager_v3 zwp_text_input_manager_v1 ext_session_lock_manager_v1 ext_foreign_toplevel_list_v1 zwlr_foreign_toplevel_manager_v1 zwp_keyboard_shortcuts_inhibit_manager_v1 zwp_pointer_constraints_v1 zwp_relative_pointer_manager_v1 zwp_tablet_manager_v2 wp_drm_lease_device_v1 xwayland_shell_v1 wp_security_context_manager_v1 zwlr_layer_shell_v1 zwp_linux_dmabuf_v1 2>&1; echo exit $?
 [00:12:28]     xdg_activation_v1: refused at every number it could guess
@@ -256,7 +256,7 @@
 [00:12:32]        2.306 key 48 released
 [00:12:32] PASS: a click gives the window the keyboard, and a plain key then reaches it
 [00:12:32] 
-[00:12:32] == a still desktop draws no frames (ADR 0020)
+[00:12:32] == a still desktop draws no frames
 [00:12:45]     frames drawn: 8 then 8; times the compositor's process ran: 1406 then 1406
 [00:12:45] PASS: ten seconds with a window on screen and nothing changing draw no frame
 [00:12:45] PASS: the compositor's process barely ran in those ten seconds - it ran 0 times, of 1406 since it started

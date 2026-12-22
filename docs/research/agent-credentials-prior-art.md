@@ -26,7 +26,7 @@ Markers:
    breaks. A service that echoes request headers returns the plaintext to
    the agent. Hostname rules trust DNS. WebSocket frames after the
    handshake are not rewritten. A token that the agent fetches with a
-   brokered secret comes back unredacted. Our ADR should name these.
+   brokered secret comes back unredacted. Our design should name these.
    Signing protocols need the broker to do the signing.
 4. **Browser logins use a separate mechanism.** 1Password for Agents
    (shipped with Grok Bot, Meta Muse, and Town) has the password manager

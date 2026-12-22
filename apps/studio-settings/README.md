@@ -3,8 +3,7 @@
 Studio Settings is a native Rust and GPUI app. The
 [Appearance page](#appearance) previews the installed catalog and personal
 designs. Preview, Undo and Save are separate steps. The window warns
-before closing with unsaved changes. The Fedora RPM and Hyprland startup
-hook are [archived](../../docs/archive/fedora-workflow/README.md).
+before closing with unsaved changes.
 
 ## Build and run on Void
 
@@ -30,9 +29,7 @@ launcher service starts it as the person's account. The
 [desktop check](../../lab/void/README.md#the-desktop-check) does the same on a
 copy of Base's image. For a same-user rendering experiment, run it in a
 development Wayland session. It has also rendered on
-[Void/NVIDIA](../../docs/research/compositor-nvidia-2026-11-15.md). The earlier
-[Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
-is retained as dated evidence.
+[real hardware](../../docs/research/fulcrum-rtx-5060-2026-11-20.md).
 
 Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing

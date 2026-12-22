@@ -35,7 +35,6 @@
   "native_artwork": {
     "logos": "source/build_identity.py: original simplified crow/slash geometry and outlined Manrope glyphs",
     "wallpapers": "source/build_identity.py: sparse vector slash geometry",
-    "mockups": "mockups/desktop.html, desktop.css, desktop.js: local Chromium screenshots",
     "social": "source/brand-layouts.html: typeset composition using supplied logo and mascot"
   },
   "current_brand": "CrowbarOS",

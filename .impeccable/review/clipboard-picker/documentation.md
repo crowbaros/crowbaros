@@ -45,7 +45,7 @@ Source sampled: `apps/shell/src/clipboard_picker.rs`, `picker_history.rs`,
 `input.rs`, `theme.rs`, the launcher and shared keycaps in `main.rs`, and
 `apps/shell/patches/gpui-0.2.2-emoji-families.patch`. The patch preserves known
 emoji fonts that lack a Latin `m`, including subsequent ordinary text fallback.
-ADR 0039 records bounded, volatile history and its lock/connection lifetime.
+The history is bounded and volatile, and lock or the owning connection's end clears it.
 No raster asset is added; wallpaper visible behind the overlay is unchanged.
 
 ## Evidence and limits
@@ -78,10 +78,8 @@ in the fix packet and `.lab/clipboard-fault-sequence.log`.
 
 ## Drift left outside this extension
 
-`PRODUCT.md` and the root design narrative still carry substrate-vision
-claims about Tools and trusted surfaces, with links to the archived vision.
 The current `docs/VISION.md` and `GLOSSARY.md` remain authoritative. The
-sidecar also retains an old reading-page path and motion wording that differ
+sidecar retains an old reading-page path and motion wording that differ
 from the current root document. These pre-existing records were inspected
 and left unchanged within the requested write boundary. No rendering defect,
 historical product claim, or request-state implementation detail is canonized

@@ -1,8 +1,7 @@
 # CrowbarOS glossary
 
 The words this project uses, and the ones it avoids. When a term is missing or
-wrong, change it here first. The substrate vision's glossary is
-[archived](docs/archive/substrate-vision/GLOSSARY.md).
+wrong, change it here first.
 
 ## The system
 
@@ -361,11 +360,3 @@ that inform the same decision.
 
 **Evaluator** means the procedure that checks the outcome against the case.
 A **baseline** is a reference against which we measure a candidate.
-
-## History
-
-**The Fedora blueprint**:
-The first plan: a curated desktop on Fedora with five default apps and no AI.
-
-**The substrate vision**:
-The second plan: a lean base each person shaped into their own OS with Tools their agent built, under a deterministic security model. It ended at the `substrate-final` tag.

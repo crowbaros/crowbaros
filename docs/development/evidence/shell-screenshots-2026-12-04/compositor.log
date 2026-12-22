@@ -91,7 +91,7 @@
 [20:35:39]     /proc/1053/fd/0 /proc/1053/fd/1 /proc/1053/fd/2 /proc/1053/fd/3 /proc/1053/fd/4
 [20:35:39] PASS: every descriptor the compositor opened on the TTY is close-on-exec
 [20:35:39]
-[20:35:39] == routes around the compositor that ADR 0014 names: input devices and tracing
+[20:35:39] == routes around the compositor: input devices and tracing
 [20:35:39] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
 [20:35:39]     crw------- 1 root root 10, 223 Dec  4 20:35 /dev/uinput
 [20:35:39]
@@ -677,7 +677,7 @@ EOF
 [20:35:52]        7.068 key 46 released
 [20:35:52] PASS: back on the desktop, the keyboard that stayed still types into the window
 [20:35:52]
-[20:35:52] == a still desktop draws no frames (ADR 0020)
+[20:35:52] == a still desktop draws no frames
 [20:36:05]     frames drawn: 8 then 8; times the compositor's process ran: 1080 then 1090
 [20:36:05] PASS: ten seconds with a window on screen and nothing changing draw no frame
 [20:36:05] PASS: the compositor's process barely ran in those ten seconds - it ran 10 times, of 1090 since it started
@@ -715,7 +715,7 @@ EOF
 [20:36:21] PASS: foot runs as the person's account
 [20:36:21] guest$ pkill -x foot; true
 [20:36:21]
-[20:36:21] == Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)
+[20:36:21] == Agent input, human step-in hold, and Super+Escape global stop
 [20:36:21] guest$ pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out /tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock
 [20:36:21] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar crowbar-probe agent-driver /run/crowbar/compositor-agent/wayland /tmp/agent-driver.sock >/tmp/agent-driver.out 2>&1 &); true
 [20:36:21] PASS: the persistent Wayland Agent driver connects
