@@ -283,7 +283,7 @@ impl SavedAppearance {
             if self.source == ChangeSource::Reset {
                 return None;
             }
-            let theme = self.selected_theme(store)?;
+            let theme = self.visible_theme(store)?;
             if store.release_id(&theme).is_some() {
                 return None;
             }
@@ -344,6 +344,12 @@ impl SavedAppearance {
     /// Match the recorded design before attaching catalog artwork, even under Studio Mode.
     pub fn matches_theme(&self, theme: &crate::Theme) -> bool {
         self.design.matches_theme(theme)
+    }
+
+    fn visible_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
+        store
+            .get_theme(self.theme_id())
+            .filter(|theme| self.matches_theme(theme))
     }
 
     /// Resolve the saved edition even when a personal theme has the same ID.
@@ -441,7 +447,7 @@ impl SavedAppearance {
         if self.source == ChangeSource::Reset {
             return vec![self.artwork.wallpaper.background_filename().to_owned()];
         }
-        self.selected_theme(store)
+        self.visible_theme(store)
             .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
     }
 
