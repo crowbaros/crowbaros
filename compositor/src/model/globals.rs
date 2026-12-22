@@ -39,6 +39,7 @@ pub(crate) enum GlobalKind {
     WlrToplevelManager,
     OutputCaptureSourceManager,
     ToplevelCaptureSourceManager,
+    RecorderSourceManager,
     XdgOutputManager,
     ScreencopyManager,
     CopyCaptureManager,

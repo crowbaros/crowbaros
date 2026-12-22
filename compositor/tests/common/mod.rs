@@ -1,9 +1,8 @@
 //! Runs the compositor inside the test process, on a thread of its own, and
 //! hands out real client connections to it.
 //!
-//! Clients connect the two ways the compositor allows: to the
-//! shell's socket, or to the apps' socket. There is no other way in to give
-//! a test.
+//! Clients connect the ways the compositor allows, each at the socket made
+//! for it. There is no other way in to give a test.
 #![allow(dead_code, reason = "not all integration binaries use every helper")]
 
 pub(crate) mod agent_ops;
@@ -125,6 +124,7 @@ impl Compositor {
         let control_socket = dir.join("control");
         let agent_wayland_socket = dir.join("agent-wl");
         let person_actions_socket = dir.join("actions");
+        let recorder_socket = dir.join("recorder");
         let thread = std::thread::spawn(move || {
             // The tests provoke refusals on purpose; their warnings are noise.
             crowbar_compositor::log::set_level(crowbar_compositor::log::Level::Error);
@@ -139,6 +139,7 @@ impl Compositor {
             state
                 .listen_for_person_actions(&person_actions_socket, listen_on.apps.uid)
                 .unwrap();
+            state.listen_for_recorder(&recorder_socket, listen_on.apps.uid).unwrap();
             ready_tx.send(state.remote()).unwrap();
             state.run().unwrap();
         });
@@ -188,6 +189,16 @@ impl Compositor {
     /// Path of the person's actions socket.
     pub(crate) fn person_actions_socket(&self) -> PathBuf {
         self.dir.join("actions")
+    }
+
+    /// Path of the recorder's socket.
+    pub(crate) fn recorder_socket(&self) -> PathBuf {
+        self.dir.join("recorder")
+    }
+
+    /// Connects the person's recorder to `--recorder-socket`.
+    pub(crate) fn recorder(&self) -> capture::RecorderWayland {
+        capture::RecorderWayland::connect(&self.recorder_socket()).expect("the compositor refused the recorder")
     }
 
     /// Connects Lever's Wayland manager client to `--agent-wayland-socket`.

@@ -1584,7 +1584,7 @@ fn capture_sync_contract_and_idle_session_standing_outline() {
 }
 
 /// Opens a render node GBM device + GLES context when available on this machine.
-fn render_node_gpu() -> Option<(fulcrum_sys::gbm::Device, fulcrum_sys::gles::Gles)> {
+pub(super) fn render_node_gpu() -> Option<(fulcrum_sys::gbm::Device, fulcrum_sys::gles::Gles)> {
     let path = std::fs::read_dir("/dev/dri")
         .ok()?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))

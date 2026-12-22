@@ -213,19 +213,25 @@ impl State {
         }
     }
 
+    /// The thread whose control group holds a process of the person's, or
+    /// whose control group could not be read. `None` where the process is the
+    /// person's own, or nothing says where threads' groups are.
+    pub(crate) fn thread_of_process(&self, pid: Option<u32>) -> Option<String> {
+        let threads = self.window_actions.thread_cgroups()?;
+        let file = pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
+        attribute(file.as_deref(), &threads)
+    }
+
     /// Reads the control group of a new client on the person's actions
     /// socket, and holds it to a thread's rules where it is a thread's.
     pub(crate) fn attribute_person_client(&mut self, client_id: ClientId) {
-        let Some(threads) = self.window_actions.thread_cgroups() else {
-            return;
-        };
+        let thread = self
+            .client(client_id)
+            .and_then(|client| self.thread_of_process(client.pid));
         let Some(client) = self.client_mut(client_id) else {
             return;
         };
-        let file = client
-            .pid
-            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
-        client.acting_thread = attribute(file.as_deref(), &threads);
+        client.acting_thread = thread;
         if let Some(thread) = &client.acting_thread {
             let pid = client.pid.map_or_else(|| "unknown".to_string(), |pid| pid.to_string());
             log::info!("person's actions socket: pid {pid} acts for thread {thread}");

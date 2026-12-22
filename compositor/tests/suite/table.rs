@@ -77,6 +77,26 @@ fn a_global_made_while_clients_are_connected_still_passes_the_table() {
 }
 
 #[test]
+fn the_recorders_socket_offers_only_what_a_capture_needs() {
+    let compositor = Compositor::start();
+    let recorder = common::connect(&compositor.recorder_socket()).expect("the recorder's socket accepts the person");
+    assert_eq!(
+        recorder.interfaces(),
+        [
+            "crowbar_recorder_source_manager_v1",
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_foreign_toplevel_list_v1",
+            "ext_image_copy_capture_manager_v1",
+            "ext_output_image_capture_source_manager_v1",
+            "wl_output",
+            "wl_shm",
+            "zwp_linux_dmabuf_v1",
+            "zxdg_output_manager_v1",
+        ]
+    );
+}
+
+#[test]
 fn lever_and_thread_sockets_offer_only_their_policy_globals() {
     let compositor = Compositor::start();
 

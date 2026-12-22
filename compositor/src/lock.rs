@@ -9,7 +9,8 @@
 //! namespace is [`LOCK_NAMESPACE`], is the only thing drawn, on the displays
 //! it is on; every other display is blank. Input goes to the lock screen
 //! alone: nothing else can be under the pointer or have the keyboard, and no
-//! chord of the compositor's acts.
+//! chord of the compositor's acts. The person's recorder is told, and each of
+//! its sessions stops, before `lock` returns.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock
@@ -131,6 +132,7 @@ impl State {
         self.forget_drag_press();
         self.end_idle_art();
         self.lock.engage();
+        self.recorder_lock_changed();
         self.ask_on_lock();
         self.clear_clipboard_history();
         self.screenshot_output = None;
@@ -155,6 +157,7 @@ impl State {
         }
         log::info!("session unlocked");
         self.lock.release();
+        self.recorder_lock_changed();
         self.agent_input_on_unlock();
         self.ask_on_unlock();
         let before = self

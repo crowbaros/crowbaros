@@ -21,9 +21,9 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `xdg-activation-v1.xml` | wayland-protocols 1.50, `staging/xdg-activation/`. Only a token Fulcrum gives the shell for a launch activates a window |
 | `xdg-foreign-unstable-v2.xml` | wayland-protocols 1.49, `unstable/xdg-foreign/` |
 | `cursor-shape-v1.xml` | wayland-protocols 1.49, `staging/cursor-shape/`. Its tablet request names `zwp_tablet_tool_v2`, which Fulcrum does not speak: no client is offered tablets, so none holds a tool to name |
-| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see |
-| `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket |
-| `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state |
+| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see, and on the recorder's, with every window |
+| `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket and the recorder's |
+| `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state, and on the recorder's, gated by lock state |
 | `wlr-layer-shell-unstable-v1.xml` | [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) `1106a4a1c57562ddd438c547da4c0d6dc150d624`, `unstable/` |
 | `xdg-output-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-output/`. Reports logical output geometry to desktop clients |
 | `wlr-screencopy-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Fulcrum serves version 1 on the shell and apps sockets |

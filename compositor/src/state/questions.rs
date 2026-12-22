@@ -14,12 +14,12 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     model::{
-        agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE},
+        agent::{AGENT_APP_ID, AGENT_NAMESPACE},
         capture::WindowVisMeta,
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface},
+        layer::{CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface, floats_over_fullscreen},
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -41,6 +41,7 @@ impl State {
             .iter()
             .any(|layer| layer.mapped && layer.namespace == CAPTURE_NAMESPACE)
             || self.captures.active_stream_sessions().next().is_some()
+            || self.captures.is_recording()
             || !self.capture_outline_targets().is_empty()
     }
 
@@ -154,6 +155,11 @@ impl State {
         self.captures.has_active_window_session(surface)
     }
 
+    /// Whether the person's recorder is recording this window.
+    pub(crate) fn is_window_recorded(&self, surface: SurfaceId) -> bool {
+        self.captures.records_window(surface)
+    }
+
     /// Where the person's pointer is on the desktop.
     pub(crate) fn pointer_at(&self) -> (f64, f64) {
         self.pointer
@@ -246,7 +252,7 @@ impl State {
                         && other.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
                 });
         }
-        if layer.namespace != MARK_NAMESPACE {
+        if !floats_over_fullscreen(&layer.namespace) {
             return true;
         }
         let workspace = self.workspace_on_output(layer.output);
@@ -613,7 +619,7 @@ impl State {
         if self.thread_owns_window(thread, meta.surface) {
             return true;
         }
-        if self.locked() {
+        if self.locked() || self.is_agent_window(meta.surface) {
             return false;
         }
         self.shares.is_capture_authorized_wayland(

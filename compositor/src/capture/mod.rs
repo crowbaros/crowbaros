@@ -1,20 +1,29 @@
-//! Share-filtered foreign toplevel listing and image copy capture on a
-//! thread's Wayland socket.
+//! Foreign toplevel listing and image copy capture, for a thread on its
+//! Wayland socket and for the person's screen recorder on the recorder's.
 //!
-//! Offered only on a thread's socket (`Identity::Thread`), never on the
-//! shell's socket or the person's apps' socket:
+//! Offered on those two sockets alone (`Identity::Thread` and
+//! `Identity::Recorder`), never on the shell's or the person's apps':
 //!
-//! - `ext_foreign_toplevel_list_v1`: advertises only mapped non-Agent windows
-//!   that the socket's thread may currently see (under a live share, allowance,
-//!   use share, or unlocked YOLO mode).
+//! - `ext_foreign_toplevel_list_v1`: advertises to a thread only the mapped
+//!   non-Agent windows it may currently see (under a live share, allowance,
+//!   use share, or unlocked YOLO mode), and to the recorder every mapped
+//!   window, the popped-out Agent window among them.
 //! - `ext_output_image_capture_source_manager_v1` and
 //!   `ext_foreign_toplevel_image_capture_source_manager_v1`: create opaque
-//!   capture sources for an output or a foreign toplevel handle.
+//!   capture sources for an output or a foreign toplevel handle. On the
+//!   recorder's socket alone, `crowbar_recorder_source_manager_v1` makes one
+//!   for a region of an output, and says whether the desktop is locked.
 //! - `ext_image_copy_capture_manager_v1`: creates capture sessions and frames
 //!   that draw rendered scenes straight into client-supplied GPU dma-bufs (with
-//!   `wl_shm` fallback), tracking per-session damage, standing watched outlines
-//!   and `active_streams` for streaming sessions, and brief capture outlines /
-//!   `share_take` reporting for single takes.
+//!   `wl_shm` fallback), tracking per-session damage. A frame's `ready` is
+//!   sent only once its pixels are complete.
+//!
+//! What a thread takes is gated and shown: standing watched outlines and
+//! `active_streams` for streaming sessions, and brief capture outlines and
+//! `share_take` for single takes. What the recorder takes is the person's own:
+//! it needs and spends no share, and draws and reports nothing. Its frames
+//! hold what the display shows, less the asks and the layers
+//! `kept_out_of_recordings` names. A lock stops each of its sessions at once.
 
 use std::time::Duration;
 
@@ -38,6 +47,7 @@ pub(crate) const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_CLIENT_BUFFER_DAMAGE_RECTS: usize = 64;
 
 pub(crate) use crate::model::capture::WindowVisMeta;
+pub(crate) use recorder::RECORDER_SOURCE_MANAGER_VERSION;
 
 pub(crate) fn monotonic_timestamp() -> (u32, u32, u32) {
     let ts = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
@@ -49,5 +59,6 @@ pub(crate) fn monotonic_timestamp() -> (u32, u32, u32) {
 mod frame;
 mod protocol;
 mod reconcile;
+mod recorder;
 mod render;
 mod source;

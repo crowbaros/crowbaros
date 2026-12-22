@@ -350,26 +350,32 @@ impl State {
             .find(|o| o.number == number)
             .ok_or("display disconnected")?;
         let bounds = output.rect();
-        let windows: Vec<_> = self
+        let (windows, window_ids): (Vec<_>, Vec<_>) = self
             .window_stack()
             .iter()
             .rev()
             .filter(|w| w.workspace == self.workspace_on_output(number) && !w.minimized)
-            .map(|w| self.window_rect(w).intersection(&bounds))
-            .filter(|r| !r.is_empty())
-            .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
-            .collect();
+            .map(|w| (w.surface, self.window_rect(w).intersection(&bounds)))
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(surface, r)| {
+                (
+                    format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height),
+                    quote(&window_id(surface)),
+                )
+            })
+            .unzip();
         let pointer = self.pointer_at();
         let x = pointer.0 - f64::from(bounds.x);
         let y = pointer.1 - f64::from(bounds.y);
         self.screenshot_output = Some(ScreenshotOutput::Capture(number, Instant::now()));
         Ok(format!(
-            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}]}}"#,
+            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}],"window_ids":[{}]}}"#,
             quote(&output.name),
             bounds.width,
             bounds.height,
             output.scale_120,
-            windows.join(",")
+            windows.join(","),
+            window_ids.join(",")
         ))
     }
 

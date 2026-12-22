@@ -9,11 +9,13 @@ use crate::{
     damage::simplify,
     event_loop::{TimerId, TimerKey},
     geometry::Rect,
+    identity::CaptureOwner,
     json::quote,
     log,
     model::{
         capture::CaptureSourceKind,
         ids::{BufferId, ClientId, window_id},
+        scene::Scene,
         shares::{CaptureOutlineTarget, ShareTarget},
         shm::CaptureBufferKind,
     },
@@ -22,7 +24,7 @@ use crate::{
 impl State {
     fn capture_pacing_interval(&self, source: CaptureSourceKind) -> Duration {
         let refresh_mhz = match source {
-            CaptureSourceKind::Output(number) => self
+            CaptureSourceKind::Output(number) | CaptureSourceKind::Region(number, _) => self
                 .outputs()
                 .iter()
                 .find(|o| o.number == number)
@@ -136,7 +138,7 @@ impl State {
         }
 
         let Some((
-            thread_socket,
+            owner,
             source,
             paint_cursors,
             last_size,
@@ -147,7 +149,7 @@ impl State {
             active_frame,
         )) = self.captures.session(session_id).map(|s| {
             (
-                s.thread_socket,
+                s.owner,
                 s.source,
                 s.paint_cursors,
                 s.last_size,
@@ -168,15 +170,7 @@ impl State {
             return;
         }
 
-        let Some(thread_id) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
-            self.stop_capture_session(session_id);
-            if !from_pending {
-                fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
-            }
-            return;
-        };
-
-        let Some(current_size) = self.capture_source_size(thread_socket, source) else {
+        let Some(current_size) = self.capture_source_size(owner, source) else {
             self.stop_capture_session(session_id);
             if !from_pending {
                 fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
@@ -203,14 +197,7 @@ impl State {
             return;
         };
 
-        let scene = match source {
-            CaptureSourceKind::Output(number) => self.display_capture_scene_native(number, paint_cursors),
-            CaptureSourceKind::Window(surface) => {
-                self.window_capture_scene_native(surface, paint_cursors).map(|(s, _)| s)
-            }
-            CaptureSourceKind::Closed => None,
-        };
-        let Some(scene) = scene else {
+        let Some(scene) = self.capture_scene(owner, source, paint_cursors) else {
             self.stop_capture_session(session_id);
             if !from_pending {
                 fail_frame(self, ext_image_copy_capture_frame_v1::failure_reason::STOPPED);
@@ -230,10 +217,7 @@ impl State {
 
         // Pace frames after the first until the source changes and one output refresh elapses.
         if has_captured_first {
-            let changed = self
-                .captures
-                .session(session_id)
-                .is_none_or(|s| s.damage.changes(self, &scene));
+            let changed = self.capture_changed(session_id, source, &scene);
             let now = Instant::now();
             let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
             if !changed || due.is_some_and(|d| now < d) {
@@ -355,6 +339,79 @@ impl State {
             }
         }
 
+        match owner {
+            CaptureOwner::Thread(socket) => self.thread_took_frame(socket, source, now_stream),
+            CaptureOwner::Recorder => {
+                if let Some(surface) = source.window() {
+                    self.nudge_offscreen_window_once(surface);
+                }
+            }
+        }
+
+        let (tv_sec_hi, tv_sec_lo, tv_nsec) = monotonic_timestamp();
+        if let Some(client) = self.client_mut(client_id) {
+            client.send(
+                frame_object,
+                ext_image_copy_capture_frame_v1::Event::Transform {
+                    transform: wl_output::transform::NORMAL,
+                },
+            );
+            for rect in damage_rects {
+                client.send(
+                    frame_object,
+                    ext_image_copy_capture_frame_v1::Event::Damage {
+                        x: rect.x,
+                        y: rect.y,
+                        width: rect.width,
+                        height: rect.height,
+                    },
+                );
+            }
+            client.send(
+                frame_object,
+                ext_image_copy_capture_frame_v1::Event::PresentationTime {
+                    tv_sec_hi,
+                    tv_sec_lo,
+                    tv_nsec,
+                },
+            );
+            client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Ready);
+        }
+
+        if let CaptureOwner::Thread(_) = owner {
+            // Defer topology reconciliation so consumed one-shot shares update without re-entering dispatch recursively.
+            self.captures.request_reconcile();
+            self.reconcile_capture_topology();
+        }
+    }
+
+    /// Whether a session's source shows something else than its last frame. A
+    /// surface that reaches out of a region may change outside it alone, and
+    /// that is no change: it is noted as seen, so that it is not looked at again.
+    fn capture_changed(&mut self, session_id: CaptureSessionId, source: CaptureSourceKind, scene: &Scene) -> bool {
+        let Some(session) = self.captures.session(session_id) else {
+            return true;
+        };
+        if !session.damage.changes(self, scene) {
+            return false;
+        }
+        if !matches!(source, CaptureSourceKind::Region(..)) {
+            return true;
+        }
+        let mut seen = session.damage.clone();
+        if !seen.damage(self, scene, 1).is_empty() {
+            return true;
+        }
+        self.captures.set_session_damage(session_id, seen);
+        false
+    }
+
+    /// Spends the one-time share a thread's frame used, and shows the person
+    /// what was taken.
+    fn thread_took_frame(&mut self, thread_socket: u64, source: CaptureSourceKind, now_stream: bool) {
+        let Some(thread_id) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
+            return;
+        };
         match source {
             CaptureSourceKind::Window(surface) if self.thread_owns_window(&thread_id, surface) => {
                 // Own windows spend no share and emit no take mark; outlines are suppressed while locked.
@@ -401,42 +458,8 @@ impl State {
                     }
                 }
             }
-            CaptureSourceKind::Closed => {}
+            CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => {}
         }
-
-        let (tv_sec_hi, tv_sec_lo, tv_nsec) = monotonic_timestamp();
-        if let Some(client) = self.client_mut(client_id) {
-            client.send(
-                frame_object,
-                ext_image_copy_capture_frame_v1::Event::Transform {
-                    transform: wl_output::transform::NORMAL,
-                },
-            );
-            for rect in damage_rects {
-                client.send(
-                    frame_object,
-                    ext_image_copy_capture_frame_v1::Event::Damage {
-                        x: rect.x,
-                        y: rect.y,
-                        width: rect.width,
-                        height: rect.height,
-                    },
-                );
-            }
-            client.send(
-                frame_object,
-                ext_image_copy_capture_frame_v1::Event::PresentationTime {
-                    tv_sec_hi,
-                    tv_sec_lo,
-                    tv_nsec,
-                },
-            );
-            client.send(frame_object, ext_image_copy_capture_frame_v1::Event::Ready);
-        }
-
-        // Defer topology reconciliation so consumed one-shot shares update without re-entering dispatch recursively.
-        self.captures.request_reconcile();
-        self.reconcile_capture_topology();
     }
 
     /// Deterministic JSON array of currently active capture streams for the
@@ -463,7 +486,7 @@ impl State {
                     };
                     (thread_id.to_string(), "display", name)
                 }
-                CaptureSourceKind::Closed => continue,
+                CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => continue,
             };
             entries.push(entry);
         }

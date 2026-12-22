@@ -23,7 +23,10 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement, ScreenshotOutput},
+        layer::{
+            CAPTURE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement, ScreenshotOutput,
+            floats_over_fullscreen,
+        },
         surface::{Role, ShownState},
     },
 };
@@ -99,7 +102,7 @@ impl State {
                 None => self.output_for_new_window().unwrap_or(0),
             },
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
-            None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
+            None if floats_over_fullscreen(&namespace) => self.output_for_mark_overlay().unwrap_or(0),
             None if namespace == crate::clipboard::QUOTE_NAMESPACE
                 || namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE =>
             {
@@ -552,7 +555,10 @@ mod tests {
         clipboard::{QUOTE_LANDING_NAMESPACE, QUOTE_NAMESPACE},
         json::{Value, parse_object},
         lock::LOCK_NAMESPACE,
-        model::layer::LAUNCHER_NAMESPACE,
+        model::layer::{
+            LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
+            RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE,
+        },
     };
 
     #[test]
@@ -571,6 +577,10 @@ mod tests {
             ("capture_notice", CAPTURE_NOTICE_NAMESPACE),
             ("capture_status", CAPTURE_STATUS_NAMESPACE),
             ("capture_pins", CAPTURE_PINS_NAMESPACE),
+            ("notifications", NOTIFICATIONS_NAMESPACE),
+            ("recording_countdown", RECORDING_COUNTDOWN_NAMESPACE),
+            ("recording_floating_mark", RECORDING_FLOATING_MARK_NAMESPACE),
+            ("recording_mark", RECORDING_MARK_NAMESPACE),
             ("quote", QUOTE_NAMESPACE),
             ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]

@@ -5,6 +5,9 @@
 //! - **The apps' socket.** Every app connects here, as the person's account.
 //!   Base links it into the person's runtime directory, where
 //!   `WAYLAND_DISPLAY` names it.
+//! - **The recorder's socket.** The person's screen recorder connects here, as
+//!   the person's account. It takes one connection at a time, and refuses a
+//!   process in a thread's control group.
 //!
 //! On each, the compositor checks the peer's user ID as the kernel reports
 //! it, and refuses any other.
@@ -27,6 +30,7 @@ use std::{
 };
 
 use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_thread_socket_v1;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::{
     State,
@@ -123,6 +127,40 @@ impl State {
         )
     }
 
+    /// Starts listening on the recorder's socket, checked against `uid`
+    /// (`--apps-uid`), where the person's screen recorder captures displays,
+    /// regions, and windows.
+    pub fn listen_for_recorder(&mut self, socket: &Path, uid: u32) -> io::Result<()> {
+        self.listen_for(
+            &TrustedPart {
+                socket: socket.to_path_buf(),
+                uid,
+            },
+            Identity::Recorder,
+        )
+    }
+
+    /// Whether the process `pid` may be the recorder: no thread's process
+    /// may, nor may a second one while the first is still connected.
+    fn admit_recorder(&mut self, pid: Option<u32>) -> Result<(), String> {
+        if let Some(thread) = self.thread_of_process(pid) {
+            return Err(format!("the process is in the control group of thread {thread}"));
+        }
+        let connected = self
+            .clients
+            .iter()
+            .find(|(_, client)| client.identity == Identity::Recorder)
+            .map(|(id, client)| (*id, client.doomed || hung_up(client.conn.stream())));
+        match connected {
+            Some((_, false)) => Err("a recorder is connected already".into()),
+            Some((gone, true)) => {
+                self.disconnect(gone);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     fn listen_for(&mut self, part: &TrustedPart, identity: Identity) -> io::Result<()> {
         match fs::remove_file(&part.socket) {
             Ok(()) => {}
@@ -155,6 +193,12 @@ impl State {
                         Ok((peer, pid)) if peer == uid => {
                             if let Err(over) = self.may_connect(identity) {
                                 log::warning!("refused a connection ({identity:?}): {over}");
+                                continue;
+                            }
+                            if identity == Identity::Recorder
+                                && let Err(why) = self.admit_recorder(pid)
+                            {
+                                log::warning!("refused a connection ({identity:?}): {why}");
                                 continue;
                             }
                             if identity == Identity::Lever {
@@ -338,6 +382,12 @@ impl State {
             self.close_thread_socket(sock_id, false);
         }
     }
+}
+
+/// Whether the process at the other end has closed the connection.
+fn hung_up(stream: &UnixStream) -> bool {
+    let mut peer = [PollFd::new(stream, PollFlags::RDHUP)];
+    poll(&mut peer, Some(&Timespec::default())).is_ok_and(|ready| ready > 0)
 }
 
 /// The user ID and process ID of the process at the other end, as the kernel reports them.

@@ -42,16 +42,17 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   Every queue is bounded, and nothing a peer sends can make it panic.
 - **The server core**: an event loop on `epoll`; path sockets for the shell,
   the person's apps, Lever's Wayland manager connection (`--agent-wayland-socket`),
-  each active thread's dedicated Wayland socket, and the
-  person's actions socket (`--person-actions-socket`), each
+  each active thread's dedicated Wayland socket, the
+  person's actions socket (`--person-actions-socket`), and the person's
+  [screen recorder's](#the-recorders-socket) (`--recorder-socket`), each
   taking one user ID as the kernel reports it; and the registry, which
   advertises and binds a global only if the policy offers it. Each client is
   offered every global the compositor has, less a short list (except Lever's
   manager connection, which is offered `crowbar_agent_manager_v1` and
   `crowbar_agent_context_v1` alone): an app is refused layer shell, session
-  lock, security contexts, thread capture, foreign toplevel lists, virtual
+  lock, security contexts, `ext-image-copy-capture`, foreign toplevel lists, virtual
   input, and every `crowbar_agent_v1` global; the shell is refused security
-  contexts, thread capture, foreign toplevel lists, virtual input, and every
+  contexts, `ext-image-copy-capture`, foreign toplevel lists, virtual input, and every
   `crowbar_agent_v1` global; and a thread's socket is offered
   `ext_foreign_toplevel_list_v1`, `zwlr_foreign_toplevel_manager_v1`,
   `ext_image_capture_source_v1` (output and foreign toplevel),
@@ -273,7 +274,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   pictures and their controls. Pins stay above windows across workspaces
   and appear in captures. The layer takes the keyboard only on a click
   and returns it to the previous visible window when the shell clears
-  the input region or closes the layer.
+  the input region or closes the layer. The Agent's mark (`crowbaros-mark`)
+  and the recording's (`crowbaros-recording-floating-mark`) float over a
+  fullscreen window: Fulcrum draws them, and gives them the pointer, only
+  while their display shows one.
 - **The pointer's image** comes from a client's cursor surface, a shape
   it names, or the compositor itself. A null surface hides the pointer.
   The [cursor family and size](#cursors) apply to named shapes and the
@@ -397,7 +401,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   A key dismisses the picture. The launcher can request keyboard-only
   wake for one visit. Fulcrum then consumes mouse and touchpad activity
   without dismissing the picture, forwarding input or postponing lock.
-  A protected ask, capture, a visible idle inhibitor, switching away,
+  A protected ask, capture, an open recording, a visible idle inhibitor, switching away,
   losing all outputs, lock and the suspend deadline take precedence.
   Fulcrum stops showing the pictures immediately and disconnects a client
   still present two seconds later. The lock never waits for that timeout.
@@ -416,7 +420,7 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   supply colors, fonts, artwork or layout for the card.
   While an ask is shown, Fulcrum draws a dimming scrim and the ask
   card above every app, shell layer, client cursor, and capture outline, and
-  leaves both out of a thread's captures and of `wlr-screencopy`. No client
+  leaves both out of a thread's captures, of recordings, and of `wlr-screencopy`. No client
   has the keyboard or the pointer under an ask: the client that had the
   keyboard hears `leave`, so a key held when the ask appeared neither repeats
   nor sticks, a move, resize, or drag in progress ends, and Super tapped alone
@@ -781,8 +785,9 @@ Clipboard history adds shell-only messages on the existing control channel:
 | Request or event | Meaning |
 | --- | --- |
 | `{"event":"screenshot"}` | The person pressed Print, Super+Ctrl+Alt+C, or Super+Shift+S on the unlocked desktop |
+| `{"event":"record_screen"}` | The person pressed Super+Print, with no other modifier, on the unlocked desktop. The shell starts, cancels, or stops a recording |
 | `{"event":"edit_last_screenshot"}` | The person pressed Shift+Print or Super+Shift+E to edit the latest screenshot held by the unlocked shell |
-| `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, the output-local logical pointer position `[x,y]` for the first frame and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. Pins the next `crowbaros-capture` layer and its `crowbaros-capture-notice` preview to this output. A standalone `crowbaros-capture-status` follows the current pointer independently. Refused while locked |
+| `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, the output-local logical pointer position `[x,y]` for the first frame and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. `window_ids` names the window of each rectangle, in the same order. Pins the next `crowbaros-capture` layer and its `crowbaros-capture-notice` preview to this output. A standalone `crowbaros-capture-status` follows the current pointer independently. Refused while locked |
 | `{"op":"clipboard_start"}` | Opt this shell connection into capture. Replies `ok`. Disconnect clears history and stops capture |
 | `{"op":"clipboard_history"}` | Replies `{"reply":"clipboard_history","items":["newest text"]}`; empty while locked |
 | `{"op":"clipboard_clear"}` | Clears history and cancels the pending read; replies `ok` |
@@ -805,6 +810,46 @@ seconds or a new selection. Lock and Clear cancel the read before clearing
 history. No capture is retried on unlock. History is memory-only; the Agent
 and unlock authority cannot start, read, or clear it. No new Wayland global
 or library is needed. The existing `rustix` dependency enables its pipe API.
+
+### The recorder's socket
+
+Where `--recorder-socket` is given (`/run/crowbar-trusted/recorder/wayland` in
+Base), the person's screen recorder captures there. The socket takes
+`--apps-uid` alone, one connection at a time: a second is refused while the
+first is open. Where `--thread-cgroups` is given, a peer in a thread's control
+group, or one whose group cannot be read, is refused. It is offered buffers
+(`wl_shm`, `zwp_linux_dmabuf_v1`), the displays (`wl_output`,
+`zxdg_output_manager_v1`), `ext_foreign_toplevel_list_v1`, the
+`ext_image_copy_capture_v1` family, and
+[`crowbar_recorder_source_manager_v1`](protocols/crowbar-recorder-v1.xml),
+which no other client is offered. It has no surfaces, input, or window actions.
+
+- **A display, or a region of it,** is what the display shows, wallpaper and
+  the Agent's surface included, less Fulcrum's asks and their scrim, the lock
+  screen, and the layers `kept_out_of_recordings` in `src/model/layer.rs`
+  names, each with its popups: `crowbaros-recording-mark`,
+  `crowbaros-recording-floating-mark`, `crowbaros-recording-countdown`,
+  `crowbaros-notifications`, and the shell's ask layers. A region is given in
+  the display's logical units and captured at its native pixels. Fulcrum cuts
+  it to the display. A change of mode or scale is a new source size. A change
+  outside the region draws no frame.
+- **A window** is its own surfaces and popups alone, whatever covers it, and
+  also while it is minimized or on another workspace, where its frames go on.
+  Every mapped window is listed, the popped-out Agent window among them, by
+  the ID the shell knows it by.
+- **The pointer** is in a frame only where the session asked for
+  `PAINT_CURSORS`, and in a window's only while it is in that window.
+- **A lock** sends `lock_state`, then fails each waiting frame and stops every
+  session before `lock` returns, so no frame is drawn after it. A new session
+  stops at once until the unlock. Windows stay listed.
+- **A closed window** closes its handle and stops its sessions. A display that
+  goes stops its own and its regions'.
+
+A recording needs and spends no share, draws no outline, and is in neither
+`share_take` nor `active_streams`. An open session holds off the idle art, not
+the lock. Fulcrum waits for the GPU before it sends `ready`, so a dma-buf's
+pixels are complete for a reader in another process on a driver without
+implicit sync too.
 
 ### The unlock authority's socket
 
@@ -939,8 +984,9 @@ thread's (see the Agent's workspaces, above): the thread lists, captures,
 watches, and drives it with no share, and goes on doing so while the desktop
 is locked, while no other thread reaches it without a share. Its capture
 spends no share and is no take the shell is told of. The Stop holds the
-Agent's input there as everywhere. On a thread's Wayland socket alone (never
-on the shell's or the person's apps' socket), Fulcrum offers:
+Agent's input there as everywhere. On a thread's Wayland socket (never on the
+shell's or the person's apps' socket; [the recorder's](#the-recorders-socket)
+is offered the first three, without the shares), Fulcrum offers:
 
 - **`ext_foreign_toplevel_list_v1`**: lists only windows the thread is
   currently allowed to see (via a live window/display Share, Allowance, use
@@ -1280,8 +1326,8 @@ alike.
 | `src/state/` | The compositor as one struct, `State`: `mod.rs` (everything it keeps, the backend it draws through, its timers, and its queue of redraws), `questions.rs` (the plain questions every module asks of it: whose a surface is, where a window is, whether the session is locked), `placement.rs` (where a window may go), `events.rs` (events to the shell), and `seat.rs`, `ask.rs`, and `agent_input.rs` (what the modules outside the seat, the asks, and the Agent's input ask of each) |
 | `src/model/` | What each part keeps: its types and constants, in a file named for the part (`surface.rs` for `src/surface/`, `shares.rs` for `src/shares/`), with `ids.rs` for the IDs the parts name each other's things by and `limits.rs` for the number each limit is |
 | `src/dispatch/` | How each request reaches the code that carries it out: `turn.rs` (one turn of the loop: what is ready is read, and what is queued is sent), `mod.rs` (a request checked, decoded, and handed to its protocol's code), `registry.rs` (`wl_registry.bind`), `agent_ops.rs` (requests on `crowbar_agent_ops_v1`), and `wlr_toplevels.rs` (requests on `zwlr_foreign_toplevel_handle_v1`) |
-| `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, the person's actions socket, and per-thread Wayland sockets |
-| `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, a client on a thread's socket, or a caller on the person's actions socket |
+| `src/connections.rs` | Every way a client can connect: the shell's socket, the apps' socket, Lever's Wayland manager socket, the person's actions socket, the recorder's socket, and per-thread Wayland sockets |
+| `src/identity.rs` | Who a client is: the shell, an app, Lever's manager connection, a client on a thread's socket, a caller on the person's actions socket, or the person's screen recorder |
 | `src/policy.rs` | The one place that says which client is offered which global |
 | `src/client.rs` | One connected client: its connection, who it is, and its objects |
 | `src/globals.rs` | Globals and the registry |
@@ -1294,7 +1340,7 @@ alike.
 | `src/agent_input/` | The Agent's pointer, keyboard, and clipboard, one of each for a thread: `ops.rs` (each input op), `pacing.rs` (the glide, the pace of typing, and the waits), `wire_delivery.rs` (the events an app hears, and the keys a chord names), `ownership.rs` (one thread to a window, and what its Agent holds), `lifecycle.rs` (the stop and the resume, the lock, YOLO mode, and a share, thread, window, or display that goes), and `drag_icons.rs` (the icon of an Agent's drag) |
 | `src/human_holds.rs` | The person's holds on the Agent's hands: the apps they stepped in to, the quiet period after, and the `hold` events |
 | `src/wire_focus.rs` | Who a client's keyboard, pointer, and selections are with on the wire: the person, or a thread's Agent |
-| `src/capture/` | Thread-scoped `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1`: `protocol.rs` (the requests), `source.rs` (what a thread may see, and a source's size), `frame.rs` (a frame captured, the pace, and when a session is a stream), `render.rs` (the scene a capture draws), and `reconcile.rs` (lists and sessions kept in step with the windows, the displays, and the shares) |
+| `src/capture/` | `ext_foreign_toplevel_list_v1`, `ext_image_capture_source_v1`, and `ext_image_copy_capture_v1` for a thread, held to its shares, and for the person's recorder: `protocol.rs` (the requests), `recorder.rs` (regions, and telling the recorder of the lock), `source.rs` (what each may see, and a source's size), `frame.rs` (a frame captured, the pace, and when a session is a stream), `render.rs` (the scene a capture draws), and `reconcile.rs` (lists and sessions kept in step with the windows, the displays, and the shares) |
 | `src/virtual_input/` | A thread's `zwp_virtual_keyboard_v1` and `zwlr_virtual_pointer_v1`, run through the Agent's pointer's ops: `mod.rs` (a keymap read), `protocol.rs` (the requests), and `queue.rs` (each thread's events, run in the order sent) |
 | `src/wlr_toplevels.rs` | A thread's `zwlr_foreign_toplevel_manager_v1`, whose `activate` gives the Agent's keyboard |
 | `src/surface/` | Surfaces, regions, and subsurfaces: `mod.rs` (pending state, and a surface's tree drawn), `commit.rs` (double-buffered state and held commits), `subsurface.rs` (a subsurface's place and stacking), and `destroy.rs` |

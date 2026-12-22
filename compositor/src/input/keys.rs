@@ -145,6 +145,7 @@ impl State {
             && held(&SHIFT)
             && !held(&CTRL)
             && !held(&ALT);
+        let record = key == KEY_PRINT && held(&SUPER) && !held(&SHIFT) && !held(&CTRL) && !held(&ALT);
         if pressed
             && (edit_last
                 || key == KEY_PRINT
@@ -154,6 +155,8 @@ impl State {
             if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
                 self.control_event(if edit_last {
                     "edit_last_screenshot"
+                } else if record {
+                    "record_screen"
                 } else {
                     "screenshot"
                 });
@@ -274,6 +277,7 @@ impl State {
     /// | Super+Down | Restores a maximized, snapped, or fullscreen window to floating, or minimizes a floating window |
     /// | Super+M | Minimizes the window with the keyboard |
     /// | Super+L | The summon gesture: tells the shell (see `agent.rs`) |
+    /// | Super+Print | Asks the shell to start or stop a screen recording (see `handle_key_from`) |
     /// | Super+Enter | Asks the shell to open the person's default terminal |
     /// | Super+Shift+Enter | Asks the shell for a new window of the person's default browser |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |

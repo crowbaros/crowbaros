@@ -44,10 +44,17 @@ required:
                          on windows and workspaces. Without it
                          there is none.
 
+  --recorder-socket PATH Where the person's screen recorder connects, from
+                         the person's user ID (--apps-uid), to capture
+                         displays, regions, and windows. It takes one
+                         connection at a time, and none from a thread's
+                         control group. Without it there is none.
+
   --thread-cgroups PATH  The control group of Lever's threads, as
                          /proc/PID/cgroup names it. A caller on the person's
                          actions socket in a thread's group under it acts for
-                         that thread. Without it, every caller there is the
+                         that thread, and one on the recorder's socket is
+                         refused. Without it, every caller there is the
                          person.
 
   --lock-after SECONDS   Locks the session after this long without input,
@@ -106,6 +113,7 @@ struct Args {
     shell_control: Option<PathBuf>,
     agent_wayland: Option<PathBuf>,
     person_actions: Option<PathBuf>,
+    recorder: Option<PathBuf>,
     thread_cgroups: Option<String>,
     layout: Option<PathBuf>,
     lock_after: Option<std::time::Duration>,
@@ -123,6 +131,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut shell_control = None;
     let mut agent_wayland = None;
     let mut person_actions = None;
+    let mut recorder = None;
     let mut thread_cgroups = None;
     let mut layout = None;
     let mut lock_after = None;
@@ -144,6 +153,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--shell-control-socket" => shell_control = Some(PathBuf::from(value()?)),
             "--agent-wayland-socket" => agent_wayland = Some(PathBuf::from(value()?)),
             "--person-actions-socket" => person_actions = Some(PathBuf::from(value()?)),
+            "--recorder-socket" => recorder = Some(PathBuf::from(value()?)),
             "--thread-cgroups" => {
                 let path = value()?;
                 if !path.starts_with('/') {
@@ -216,6 +226,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         shell_control,
         agent_wayland,
         person_actions,
+        recorder,
         thread_cgroups,
         layout,
         lock_after,
@@ -274,6 +285,9 @@ fn main() -> std::process::ExitCode {
         state.set_thread_cgroups(args.thread_cgroups.clone());
         if let Some(socket) = &args.person_actions {
             state.listen_for_person_actions(socket, args.parts.apps.uid)?;
+        }
+        if let Some(socket) = &args.recorder {
+            state.listen_for_recorder(socket, args.parts.apps.uid)?;
         }
         if let Some(authority) = &args.unlock {
             state.listen_for_unlock_authority(&authority.socket, authority.uid)?;
@@ -415,6 +429,18 @@ mod tests {
         let mut relative = PARTS.to_vec();
         relative.extend(["--thread-cgroups", "crowbar-lever/threads"]);
         assert!(parse(&relative).is_err());
+    }
+
+    #[test]
+    fn the_recorders_socket_is_read_from_the_command_line() {
+        assert_eq!(parse(&PARTS).unwrap().recorder, None);
+        let mut args = PARTS.to_vec();
+        args.extend(["--recorder-socket", "/run/crowbar-trusted/recorder/wayland"]);
+        assert_eq!(
+            parse(&args).unwrap().recorder,
+            Some(PathBuf::from("/run/crowbar-trusted/recorder/wayland"))
+        );
+        assert!(parse(&[&PARTS[..], &["--recorder-socket"]].concat()).is_err());
     }
 
     #[test]
