@@ -476,11 +476,15 @@ impl Studio {
             list = list.child(self.row(i, w, cx));
         }
         if self.library.section == Section::Drafts && self.library.drafts.is_empty() {
+            let notice = "Your saved drafts will appear here.";
             list = list.child(
                 div()
+                    .id("empty-drafts")
+                    .role(Role::Status)
+                    .aria_label(notice)
                     .p(px(8.))
                     .text_color(rgb(p.muted))
-                    .child("Your saved drafts will appear here."),
+                    .child(notice),
             );
         }
         div()
