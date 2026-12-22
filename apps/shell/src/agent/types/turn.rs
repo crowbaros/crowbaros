@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     CompactionState, TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT,
-    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_ZOOM, TaskSummary, names_tool,
+    TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_TREE, TOOL_START_RECORDING,
+    TOOL_STOP_RECORDING, TOOL_ZOOM, TaskSummary, names_tool,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -317,6 +318,15 @@ impl Act {
         }
     }
 
+    /// The recording the act stands for, once it is over and has a file.
+    pub(crate) fn recording(&self) -> Option<crowbar_protocol::lever::ThreadRecording> {
+        if self.kind != crowbar_protocol::lever::RECORDING_ACT || self.state != ActState::Done {
+            return None;
+        }
+        let recording: crowbar_protocol::lever::ThreadRecording = serde_json::from_str(self.detail.as_deref()?).ok()?;
+        recording.path.is_some().then_some(recording)
+    }
+
     /// Readable act title shown in the turn's work list.
     pub(crate) fn display_title(&self) -> String {
         if self.is_desktop_context() {
@@ -378,6 +388,18 @@ impl Act {
                 (ActState::Failed, Some(name)) => format!("Capture {name}"),
                 (ActState::Failed, None) => "Capture display".to_string(),
             }
+        } else if self.matches_crowbar_tool(TOOL_START_RECORDING) {
+            match self.state {
+                ActState::Pending | ActState::Working => "Asking to record".into(),
+                ActState::Done => "Began to record".into(),
+                ActState::Failed => "Did not record".into(),
+            }
+        } else if self.matches_crowbar_tool(TOOL_STOP_RECORDING) {
+            match self.state {
+                ActState::Pending | ActState::Working => "Saving the recording".into(),
+                ActState::Done => "Got the recording".into(),
+                ActState::Failed => "Found no recording".into(),
+            }
         } else {
             self.title.clone()
         }
@@ -392,6 +414,10 @@ impl Act {
             && let Ok(ctx) = serde_json::from_str::<DesktopContext>(raw)
         {
             return Some(format_context_summary(&ctx).join("\n"));
+        }
+        if self.kind == crowbar_protocol::lever::RECORDING_ACT {
+            let recording: crowbar_protocol::lever::ThreadRecording = serde_json::from_str(raw).ok()?;
+            return Some(recording.path.unwrap_or(recording.what));
         }
         if self.is_share_read() {
             return serde_json::from_str::<ShareAudit>(raw)
@@ -1227,12 +1253,17 @@ pub(crate) fn format_work_burst_summary(entries: &[WorkEntry<'_>], running: bool
 /// One chronological element in a turn's permanently interleaved timeline.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TimelineItem<'a> {
+    /// A recording made for the thread, with its file.
+    Recording(&'a str, crowbar_protocol::lever::ThreadRecording),
     InspectViewer(&'a str, crowbar_protocol::viewer::Presentation),
     GeneratedImage(&'a GeneratedImageCard),
     Compaction(&'a Compaction),
     LegacyCompaction(&'a Act),
     Thought(&'a Thought),
-    WorkBurst { key: String, entries: Vec<WorkEntry<'a>> },
+    WorkBurst {
+        key: String,
+        entries: Vec<WorkEntry<'a>>,
+    },
     Subagent(&'a Subagent),
     TaskGroup(&'a [TaskSummary]),
     Prose(&'a str),
@@ -1295,6 +1326,9 @@ fn place_act<'a>(act: &'a Act, pending: &mut Vec<WorkEntry<'a>>, items: &mut Vec
     {
         flush_work_entries(pending, items);
         items.push(TimelineItem::InspectViewer(&act.id, presentation));
+    } else if let Some(recording) = act.recording() {
+        flush_work_entries(pending, items);
+        items.push(TimelineItem::Recording(&act.id, recording));
     } else if let Some(card) = &act.generated_image {
         flush_work_entries(pending, items);
         items.push(TimelineItem::GeneratedImage(card));

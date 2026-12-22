@@ -76,8 +76,9 @@ pub(super) fn place(area: Area, card: Size<Pixels>, bar: Pixels) -> Point<Pixels
 
 pub(super) fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
     let m = model.read(cx);
-    let display = m.recording.place.as_ref().and_then(|place| place.display);
-    let area = m.recording.area.unwrap_or(Area {
+    let (chosen, area) = m.recording.chosen.clone().unzip();
+    let display = chosen.and_then(|chosen| chosen.display);
+    let area = area.unwrap_or(Area {
         display: size(px(1280.), px(800.)),
         recorded: None,
     });
@@ -174,7 +175,11 @@ impl Popover for Countdown {
 impl Render for Countdown {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let width = m.recording.area.map_or(WIDTH, |area| area.display.width.into());
+        let width = m
+            .recording
+            .chosen
+            .as_ref()
+            .map_or(WIDTH, |(_, area)| area.display.width.into());
         let p = display_palette(m.palette(), width);
         let narrow = self.narrow;
         let waits = m.recording.flow.waits_for_the_camera();

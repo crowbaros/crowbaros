@@ -42,9 +42,19 @@ const STRIDE: f32 = 60.;
 /// How much + and − change its size.
 const GROWTH: f32 = 16.;
 
-/// The rows there are. The camera has none where the machine has no camera.
+/// The rows there are. The camera has none where the machine has no camera. The Agent's recording
+/// cannot be paused or have the camera, and its microphone is only ever turned off.
 fn items(m: &Model) -> Vec<Item> {
-    let watching = m.recording.flow.camera();
+    let flow = &m.recording.flow;
+    if let Some(run) = flow.run().filter(|run| run.by_agent) {
+        let microphone = (run.microphone == Source::On).then_some(Item::Microphone);
+        return [Item::Stop]
+            .into_iter()
+            .chain(microphone)
+            .chain([Item::Discard])
+            .collect();
+    }
+    let watching = flow.camera();
     let camera = (watching.is_some() || !m.recording.camera.there.is_empty()).then_some(Item::Camera);
     let moves = (watching == Some(Watching::On)).then_some(Item::MoveCamera);
     [Item::Stop, Item::Pause, Item::Microphone]
@@ -149,6 +159,7 @@ fn words(item: Item, run: Run, watching: Option<Watching>) -> Words {
         Item::Stop => ("Stop and save", Icon::Check, Some(&["Super", "Print"][..])),
         Item::Pause if run.paused => ("Resume", Icon::Video, None),
         Item::Pause => ("Pause", Icon::Pause, None),
+        Item::Microphone if run.by_agent => ("Turn microphone off", Icon::MicrophoneOff, None),
         Item::Microphone => match run.microphone {
             Source::On => ("Microphone", Icon::Microphone, None),
             Source::Off => ("Microphone", Icon::MicrophoneOff, None),
@@ -356,7 +367,7 @@ impl Menu {
             Item::Camera => watching.is_some_and(|watching| watching != Watching::Lost),
             _ => run.microphone == Source::On,
         };
-        let switch = matches!(item, Item::Microphone | Item::Camera);
+        let switch = matches!(item, Item::Microphone | Item::Camera) && !run.by_agent;
         let row = div()
             .id(format!("recording-{item:?}"))
             .debug_selector(|| format!("{item:?} row"))
@@ -414,6 +425,7 @@ impl Render for Menu {
         let width = p.grow(WIDTH).min(display.width - px(2. * EDGE)).max(px(1.));
         let left = (under.center().x - width / 2.).clamp(px(EDGE), (display.width - width - px(EDGE)).max(px(EDGE)));
         let top = (under.bottom() + px(EDGE)).min(display.height);
+        let thread = m.recorded_thread();
         let placing = m.recording.camera.placing;
         let rows: Vec<_> = if placing {
             vec![self.placing(p, cx)]
@@ -454,6 +466,26 @@ impl Render for Menu {
                     .border_1()
                     .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
                     .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .children(thread.map(|title| {
+                        let told = format!("The Agent is recording for {title}");
+                        div()
+                            .id("recording-thread")
+                            .role(Role::Status)
+                            .aria_label(told)
+                            .flex_none()
+                            .px(px(9.))
+                            .py(px(5.))
+                            .text_size(p.interface.px(11.5))
+                            .text_color(rgb(p.muted))
+                            .child("The Agent is recording for")
+                            .child(
+                                div()
+                                    .debug_selector(|| "Thread recorded for".into())
+                                    .truncate()
+                                    .text_color(rgb(p.text))
+                                    .child(title),
+                            )
+                    }))
                     .children(rows)
                     .when(lost, |d| {
                         d.child(

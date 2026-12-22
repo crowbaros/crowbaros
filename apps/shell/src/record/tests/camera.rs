@@ -1013,3 +1013,58 @@ fn a_camera_with_no_display_to_go_on_is_let_go_of_once_that_was_looked_up(cx: &m
             .is_some()
     );
 }
+
+#[gpui::test]
+fn the_agents_recording_has_no_camera_and_the_persons_has_it_as_soon_as_theirs_runs(cx: &mut TestAppContext) {
+    let (model, sent) = seen(ONE, cx);
+    titled(&model, "Fix the login", cx);
+    let mut win = choosing(&model, on(&[]), cx);
+    hear(&model, for_a_thread(recording(5_000)), cx);
+    for key in ["b", "ctrl-a"] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+    }
+    assert!(waits_for(&model, Layer::Countdown, cx));
+    assert!(
+        !holds(&model, cx) && sent.try_recv().is_err(),
+        "it asks for a camera that is refused"
+    );
+    counting(&model, cx).unwrap().simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let mut rows = menu(&model, 1280., cx).unwrap();
+    let tree = assert_window_tree(&mut rows);
+    let names: Vec<_> = tree.controls.iter().map(|control| control.name.as_str()).collect();
+    assert!(names.contains(&"Stop and save"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name.to_lowercase().contains("camera")),
+        "{names:?}"
+    );
+    rows.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    let mut win = choosing_beside(&model, on(&[]), cx);
+    for key in ["b", "ctrl-a"] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+    }
+    counting(&model, cx).unwrap().simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let request = sent.try_recv().unwrap();
+    assert!(matches!(request, Request::Start { .. }), "{request:?}");
+    for state in [State::Saving, State::Idle, recording(0)] {
+        assert!(sent.try_recv().is_err());
+        hear(&model, state, cx);
+    }
+    cx.update(|cx| crate::record::heard(&model, Event::Answered(request, Ok(())), cx));
+    cx.run_until_parked();
+    let request = sent.try_recv().unwrap();
+    let Request::Camera { camera, stage, .. } = request else {
+        panic!("{request:?}");
+    };
+    assert_eq!((camera.as_str(), stage), ("a", Stage::During { id: 1 }));
+    gives_a_frame(&model, cx);
+    assert!(view(&model, cx).is_some(), "the person does not see themselves");
+}

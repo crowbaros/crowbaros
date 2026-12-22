@@ -22,7 +22,7 @@ use crowbar_protocol::{
 use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 
 use crate::{
-    chrome::recording_width,
+    chrome::{MarkRoom, recording_width},
     compositor::WindowBounds,
     model::{Model, close_active_popover},
     recorder::{self, Asked, Effect, Input, Layer, Mark, Place, Started},
@@ -59,7 +59,9 @@ pub(crate) fn displays_changed(model: &Entity<Model>, cx: &mut App) {
 pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App) {
     let input = match event {
         recorder::Event::State(state) => {
-            if let State::Starting { id, target } | State::Recording { id, target, .. } = &state {
+            if let State::Starting { id, target, thread } | State::Recording { id, target, thread, .. } = &state
+                && (thread.is_none() || !model.read(cx).recording.flow.is_asked_for())
+            {
                 record_of(model, target, cx);
                 find(model, *id, target, cx);
             }
@@ -121,7 +123,21 @@ fn asked(request: &Request) -> Asked {
         | Request::Status
         | Request::Subscribe
         | Request::Cameras
-        | Request::Camera { .. } => Asked::Stop,
+        | Request::Camera { .. }
+        | Request::Prepare { .. }
+        | Request::StartForThread { .. }
+        | Request::StopForThread { .. } => Asked::Stop,
+    }
+}
+
+/// Puts the mark back on the display the Agent's recording is of, once the person's is refused.
+fn return_to_the_agents(model: &Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    if m.recording.flow.thread().is_none() {
+        return;
+    }
+    if let Some(Started { id, target, .. }) = m.recording.started.clone() {
+        find(model, id, &target, cx);
     }
 }
 
@@ -130,14 +146,18 @@ pub(crate) fn tell(model: &Entity<Model>, input: Input, cx: &mut App) {
     let now = cx.background_executor().now();
     let marked = |model: &Entity<Model>, cx: &App| model.read(cx).recording.flow.mark().map(Mark::can_stop);
     let before = marked(model, cx);
+    let refused = matches!(input, Input::Refused(Asked::Start, _));
     let effects = model.update(cx, |m, _| {
-        if matches!(input, Input::Refused(Asked::Start, _)) {
+        if refused {
             m.recording.asking = None;
         }
         m.recording.flow.step(input, now)
     });
     for effect in effects {
         run(model, effect, cx);
+    }
+    if refused {
+        return_to_the_agents(model, cx);
     }
     sync(model, cx);
     if marked(model, cx) != before {
@@ -170,7 +190,12 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
             log::info!("SHELL recording asked={asked:?}");
             if let Request::Start { target, .. } = &request {
                 model.update(cx, |m, _| {
-                    m.recording.asking = m.recording.place.clone().map(|place| (target.clone(), place));
+                    let recording = &mut m.recording;
+                    let (place, area) = recording.chosen.take().unzip();
+                    (recording.place, recording.area) = (place, area);
+                    recording.target = Some(target.clone());
+                    recording.finding = None;
+                    recording.asking = recording.place.clone().map(|place| (target.clone(), place));
                 });
             }
             if !model.read(cx).recording.client.send(request) {
@@ -357,11 +382,11 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
 fn make_room(model: &Entity<Model>, cx: &mut App) {
     let changed = model.update(cx, |m, _| {
         let text = m.palette().text_size();
-        let both = m.recording.flow.has_both_signs();
-        let room = m
-            .recording
-            .in_bar()
-            .map(|mark| [false, true].map(|small| recording_width(mark, both, small, text)));
+        let (named, both) = (m.recording.flow.thread().is_some(), m.recording.flow.has_both_signs());
+        let room = m.recording.in_bar().map(|mark| {
+            let widths = [MarkRoom::Whole, MarkRoom::Small].map(|room| recording_width(mark, both, room, text));
+            (widths, named)
+        });
         std::mem::replace(&mut m.recording.room, room) != room
     });
     if changed {

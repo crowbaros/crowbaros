@@ -1038,23 +1038,49 @@ fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContex
     };
     let idle = "Record a region, window, or display";
     let saving = "The last recording is still being saved";
+    let agents = |state: State| match state {
+        State::Recording {
+            id,
+            target,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            ..
+        } => State::Recording {
+            id,
+            target,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            camera: crowbar_protocol::recorder::Source::Off,
+            thread: Some("t-1".into()),
+        },
+        other => other,
+    };
+    let runs = State::Recording {
+        id: 1,
+        target,
+        elapsed_ms: 0,
+        paused: false,
+        desktop_sound: crowbar_protocol::recorder::Source::On,
+        microphone: crowbar_protocol::recorder::Source::Off,
+        camera: crowbar_protocol::recorder::Source::Off,
+        thread: None,
+    };
     for (state, title, subtitle, on) in [
         (State::Idle, "Record Screen", idle, false),
+        (runs.clone(), "Stop Recording", "Save it to Videos/Recordings", true),
+        (State::Saving, "Record Screen", saving, false),
+        (State::Idle, "Record Screen", idle, false),
         (
-            State::Recording {
-                id: 1,
-                target,
-                elapsed_ms: 0,
-                paused: false,
-                desktop_sound: crowbar_protocol::recorder::Source::On,
-                microphone: crowbar_protocol::recorder::Source::Off,
-                camera: crowbar_protocol::recorder::Source::Off,
-            },
+            agents(runs),
             "Stop Recording",
-            "Save it to Videos/Recordings",
+            "The Agent's for New thread. It stays with that thread",
             true,
         ),
-        (State::Saving, "Record Screen", saving, false),
+        (State::Saving, "Record Screen", idle, false),
         (State::Idle, "Record Screen", idle, false),
     ] {
         cx.update(|cx| {
