@@ -12,6 +12,8 @@ It then stays.
 ## What it offers apps
 
 - `Notify` returns an ID, and takes `replaces_id` for an ID it gave.
+  While a card with buttons is open, only the app that sent it can replace it.
+  A replacement from any other app shows as a new card.
 - `CloseNotification` asks the shell to take the card down. A close for a
   card the service passed on and has not heard go always reaches the shell,
   once. Any other close may go 4 at once and then one a second, for all apps
