@@ -370,6 +370,40 @@ fn publishing_a_stamped_session_keeps_the_wal_check_for_an_unstamped_session() {
 }
 
 #[test]
+fn confirming_an_older_export_does_not_restart_an_unstamped_check_in_progress() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "growing");
+    let stub = opencode_writing_on_list(&dir.0, &db, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (lever, mut watcher, mut older) = watch_stalled_with(&dir.0, &db, stub);
+    write_sessions_file(&db, &json!([session("old", 1), unstamped("growing")]));
+    let mut first = wait_for_reader(&held);
+    replace_with_fifo(&held);
+    first.write_all(NONEMPTY).unwrap();
+    drop(first);
+    let mut second = wait_for_attempt(&held, 3);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    std::thread::sleep(Duration::from_millis(150));
+    let released = Instant::now();
+    second.write_all(NONEMPTY).unwrap();
+    drop(second);
+    expect_arrival(&mut watcher, "old", None);
+    expect_arrival(&mut watcher, "growing", None);
+    assert!(released.elapsed() < Duration::from_secs(3), "{:?}", released.elapsed());
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(
+        fs::read_to_string(dir.0.join("exports.log")).unwrap(),
+        "ses_old\nses_growing\nses_growing\nses_growing\n"
+    );
+}
+
+#[test]
 fn verifying_a_batch_of_unstamped_sessions_does_not_restart_the_rest_of_the_batch() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");

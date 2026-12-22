@@ -503,9 +503,7 @@ impl OpenCodeSessionDiscoverer {
             let startup = last.only_startup_write(known, &self.config);
             if !last.startup_expected || !startup {
                 if !last.last_attempt {
-                    if startup {
-                        last.startup_before_listing = known.writes.latest.map(|at| (at, known.listing_writes));
-                    }
+                    last.record_listing(known, startup);
                     return false;
                 }
                 work.verifications.remove(id);
@@ -602,11 +600,11 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut ready = Vec::new();
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found, &mut ready);
         let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found, &mut ready);
-        found.repeated_confirmation = repeated_write
-            && !ready.is_empty()
-            && confirm.is_none()
-            && found.sessions.len() == known_count
-            && found.quiet.is_empty();
+        if !ready.is_empty() && confirm.is_none() {
+            found.repeated_confirmation =
+                repeated_write && found.sessions.len() == known_count && found.quiet.is_empty();
+            work.defer_foreground_checks(known, &self.config, repeated_write);
+        }
         let first = known_count + ready.len();
         found.sessions.splice(known_count..known_count, ready);
         let relisted = found.sessions.len() > known_count;
@@ -821,6 +819,18 @@ enum ExportPlan {
 }
 
 impl ExportWork {
+    fn defer_foreground_checks(&mut self, known: &KnownSessions, config: &HarnessConfig, repeated_write: bool) {
+        for (id, check) in &mut self.verifications {
+            if let ForegroundCheck::Exported(last) = check
+                && last.startup_before_listing.is_some()
+                && !known.unverified.contains_key(id)
+            {
+                let startup = repeated_write && last.only_startup_write(known, config);
+                last.record_listing(known, startup);
+            }
+        }
+    }
+
     fn retain_listed(&mut self, unseen: &[ExternalSession], known: &KnownSessions) {
         self.stamped.retain(|id, last| {
             known
@@ -974,6 +984,14 @@ struct ForegroundExport {
 }
 
 impl ForegroundExport {
+    fn record_listing(&mut self, known: &KnownSessions, startup: bool) {
+        self.startup_before_listing = known
+            .writes
+            .latest
+            .filter(|_| startup)
+            .map(|at| (at, known.listing_writes));
+    }
+
     fn only_startup_write(&self, known: &KnownSessions, config: &HarnessConfig) -> bool {
         let single = known.writes.previous[0] < Some(self.started)
             && known

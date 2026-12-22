@@ -646,11 +646,12 @@ impl Service {
             && !applied.read_failed
             && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
         {
-            let next = if settled && found.verification.is_some_and(|check| check.relisted) {
-                Instant::now()
-            } else {
-                Instant::now() + d.debounce
-            };
+            let next =
+                if settled && (found.repeated_confirmation || found.verification.is_some_and(|check| check.relisted)) {
+                    Instant::now()
+                } else {
+                    Instant::now() + d.debounce
+                };
             d.schedule.continue_classification(next, fingerprint, settled);
             return applied.effects;
         }

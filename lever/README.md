@@ -1679,8 +1679,10 @@ ACP today:
     leave the database file unchanged, Lever allows one such write per
     request that wrote when checking an unstamped result. It can record
     that result while a stamped session in the same batch waits for
-    another listing. If the write-ahead log appears, disappears, is
-    replaced or shrinks between checks, Lever asks again. An extra
+    another listing. If an unstamped export still needs a check when
+    the stamped session is confirmed, that check can resume immediately.
+    If the write-ahead log appears, disappears, is replaced or shrinks
+    between checks, Lever asks again. An extra
     observed write or a write during an export still calls for a fresh
     listing. The watcher can report simultaneous writes together. For an
     unstamped session, a write that leaves the same log in place at the
