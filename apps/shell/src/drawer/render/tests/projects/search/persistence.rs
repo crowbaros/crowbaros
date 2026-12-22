@@ -604,6 +604,11 @@ fn a_title_visit_offers_to_load_missing_or_newer_messages_and_keeps_back(cx: &mu
         );
         assert!(has(win, Role::Button, "Back to results"));
         assert!(has(win, Role::Button, "Load history"));
+        assert!(view.read_with(win, |v, _| {
+            crate::drawer::controls_on_display(&v.frame.borrow(), 0.)
+                .iter()
+                .any(|control| control.id == "load-history")
+        }));
         assert!(!has(win, Role::Heading, "Start a thread"));
         let status = if saved {
             "Newer messages may be available in Original."

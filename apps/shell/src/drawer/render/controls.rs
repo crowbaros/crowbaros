@@ -835,7 +835,10 @@ impl AgentSurface {
                 })
             })
             .when(!label.is_empty(), |button| button.child(label))
-            .child(self.control(control, in_thread))
+            .map(|button| match &action {
+                ThreadAction::LoadHistory(_) => button.child(self.visible_control(control)),
+                _ => button.child(self.control(control, in_thread)),
+            })
             .when(enabled, |button| {
                 activate_button(button, move |this, w, cx| this.action(action.clone(), w, cx), cx)
             })
