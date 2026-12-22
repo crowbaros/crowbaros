@@ -230,7 +230,7 @@ pub(super) fn prepare(
     options
         .no_reinit(true)
         .external_template(false)
-        .initial_head(&reference)
+        .initial_head(&reference)?
         .mkdir(false)
         .mkpath(false);
     let repository = Repository::init_opts(pinned(dest), &options)?;

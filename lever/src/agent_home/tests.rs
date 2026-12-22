@@ -169,7 +169,7 @@ fn only_an_unborn_branch_can_start_without_an_index() {
     let home = Home::new();
     fs::DirBuilder::new().mode(0o700).create(home.root()).unwrap();
     let mut options = git2::RepositoryInitOptions::new();
-    options.initial_head("main").external_template(false);
+    options.initial_head("main").unwrap().external_template(false);
     Repository::init_opts(home.root(), &options).unwrap();
     let index = home.root().join(".git/index");
     assert!(!index.exists());
@@ -440,7 +440,9 @@ fn a_full_home_can_resolve_every_source_and_replace_but_not_add_a_definition() {
     let mut update = git2::build::TreeUpdateBuilder::new();
     let id = repo.blob(b"Check the examples.").unwrap();
     for n in 1..MAX_DEFINITIONS {
-        update.upsert(format!("global/instructions/item-{n}.md"), id, git2::FileMode::Blob);
+        update
+            .upsert(format!("global/instructions/item-{n}.md"), id, git2::FileMode::Blob)
+            .unwrap();
     }
     let tree = repo
         .find_tree(update.create_updated(&repo, &parent.tree().unwrap()).unwrap())
