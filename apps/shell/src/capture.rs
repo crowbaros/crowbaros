@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MIT
 //! Select pixels from the same frozen output the picker shows.
 
+use anyhow::{Context as _, Result};
 pub(crate) use crowbar_markup::PixelRect;
 use crowbar_markup::{Document, Region};
 use gpui::{Image, RenderImage};
 use image::{ExtendedColorType, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
 use std::sync::Arc;
+
+use crate::compositor::Target;
 
 /// Positions are in logical pixels relative to this output's top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,6 +18,8 @@ pub(crate) enum Selection {
         end: (f64, f64),
     },
     Window {
+        /// Its place in [`Target::windows`].
+        index: usize,
         top_left: (f64, f64),
         bottom_right: (f64, f64),
     },
@@ -162,6 +167,18 @@ pub(crate) struct FrozenOutput {
 }
 
 impl FrozenOutput {
+    /// Reads the display `target` names.
+    pub(crate) fn capture(target: &Target) -> Result<Self> {
+        let captured =
+            crowbar_actions::screencopy::capture_output(&target.output).context("Could not capture the display")?;
+        Self::from_target(target, captured.width, captured.height, captured.bgra)
+    }
+
+    pub(crate) fn from_target(target: &Target, width: u32, height: u32, bgra: Vec<u8>) -> Result<Self> {
+        let preview = crowbar_ui::render_image_from_bgra(width, height, bgra).context("Empty display")?;
+        Self::from_bgra(preview, (f64::from(target.width), f64::from(target.height))).context("Empty display")
+    }
+
     pub(crate) fn from_bgra(preview: Arc<RenderImage>, logical_size: (f64, f64)) -> Option<Self> {
         let (w, h) = logical_size;
         let size = preview.size(0);
@@ -245,7 +262,9 @@ impl FrozenOutput {
         let (w, h) = (self.width, self.height);
         let (start, end) = match selection {
             Selection::Region { start, end } => (start, end),
-            Selection::Window { top_left, bottom_right } => (top_left, bottom_right),
+            Selection::Window {
+                top_left, bottom_right, ..
+            } => (top_left, bottom_right),
             Selection::Display => {
                 return Some(PixelRect {
                     x: 0,
@@ -334,6 +353,7 @@ mod tests {
     #[test]
     fn window_at_display_edge_only_includes_visible_pixels() {
         let crop = decoded(Selection::Window {
+            index: 0,
             top_left: (6.0, -1.0),
             bottom_right: (12.0, 2.0),
         });

@@ -48,27 +48,27 @@ impl State {
         }
         if self
             .client(client_id)
-            .and_then(|c| c.identity.thread_socket())
+            .and_then(|c| c.identity.capture_owner())
             .is_none()
         {
             return Err(ProtocolError {
                 object,
                 code: wl_display::error::INVALID_OBJECT,
-                message: "foreign toplevel list requires a thread socket".into(),
+                message: "foreign toplevel list requires a thread's socket or the recorder's".into(),
             });
         }
         Ok(self.next_resource())
     }
 
     /// Registers a newly bound `ext_foreign_toplevel_list_v1` and emits initial
-    /// handles for every window the thread may see.
+    /// handles for every window its owner may see.
     pub(crate) fn finish_foreign_toplevel_list_bound(
         &mut self,
         client_id: ClientId,
         object: u32,
         list_id: ToplevelListId,
     ) {
-        let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
+        let Some(owner) = self.client(client_id).and_then(|c| c.identity.capture_owner()) else {
             return;
         };
         self.captures.insert_toplevel_list(
@@ -76,13 +76,13 @@ impl State {
             ForeignToplevelList {
                 client: client_id,
                 object,
-                thread_socket,
+                owner,
                 stopped: false,
                 handles: HashMap::new(),
             },
         );
         self.captures.request_reconcile();
-        let windows_meta = self.collect_visible_window_meta();
+        let windows_meta = self.collect_window_meta();
         self.reconcile_toplevel_list(list_id, &windows_meta);
     }
 
@@ -177,7 +177,7 @@ impl State {
         }
     }
 
-    fn create_capture_source(
+    pub(super) fn create_capture_source(
         &mut self,
         client_id: ClientId,
         object: u32,
@@ -263,11 +263,11 @@ impl State {
                     }
                 };
                 let source_kind = self.captures.source_kind(source_id);
-                let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
+                let Some(owner) = self.client(client_id).and_then(|c| c.identity.capture_owner()) else {
                     return Err(ProtocolError {
                         object,
                         code: wl_display::error::INVALID_OBJECT,
-                        message: "capture session requires a thread socket".into(),
+                        message: "capture session requires a thread's socket or the recorder's".into(),
                     });
                 };
                 let paint_cursors = (options & ext_image_copy_capture_manager_v1::options::PAINT_CURSORS) != 0;
@@ -280,14 +280,14 @@ impl State {
                     1,
                     ObjectKind::CaptureSession(session_id),
                 )?;
-                let initial_size = self.capture_source_size(thread_socket, source_kind);
+                let initial_size = self.capture_source_size(owner, source_kind);
                 let stopped = initial_size.is_none();
                 self.captures.insert_session(
                     session_id,
                     CaptureSession {
                         client: client_id,
                         object: session.0,
-                        thread_socket,
+                        owner,
                         source: source_kind,
                         paint_cursors,
                         last_size: initial_size,
@@ -399,7 +399,7 @@ impl State {
                     }
                     Some(true) => {}
                 }
-                let Some(thread_socket) = self.client(client_id).and_then(|c| c.identity.thread_socket()) else {
+                let Some(owner) = self.client(client_id).and_then(|c| c.identity.capture_owner()) else {
                     return Ok(());
                 };
                 let session_id = self.next_resource();
@@ -416,7 +416,7 @@ impl State {
                     CaptureSession {
                         client: client_id,
                         object: session.0,
-                        thread_socket,
+                        owner,
                         source: CaptureSourceKind::Closed,
                         paint_cursors: false,
                         last_size: None,

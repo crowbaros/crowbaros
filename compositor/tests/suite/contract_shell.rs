@@ -239,6 +239,7 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_LEFTMETA, 38][..], "summon"),
         (&[KEY_PRINT][..], "screenshot"),
         (&[42, KEY_PRINT][..], "edit_last_screenshot"),
+        (&[KEY_LEFTMETA, KEY_PRINT][..], "record_screen"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
         (&[KEY_LEFTMETA, KEY_ENTER][..], "terminal"),

@@ -77,6 +77,11 @@ pub const AGENT_NAMESPACE: &str = "crowbaros-agent";
 /// window.
 pub const MARK_NAMESPACE: &str = "crowbaros-mark";
 
+/// The namespace (and prefix) of any ask-card layer surface omitted from visual
+/// captures alongside the Agent's surface and mark overlay.
+pub const ASK_NAMESPACE: &str = "crowbaros-ask";
+pub const ASK_NAMESPACE_PREFIX: &str = "crowbaros-ask-";
+
 /// The app ID of the shell's window that is the Agent's surface, popped out
 /// of the drawer. An app's window with this app ID is an app's window.
 pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";

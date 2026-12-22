@@ -842,6 +842,14 @@ class Changes(unittest.TestCase):
                      'libheif-plugin-dav1d', 'libjxl-tools', 'libmpv2'):
             self.assertIn(name, packages)
 
+    def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
+        self.assertIn('ffmpeg', step_script('Install FFmpeg').split())
+        text = WORKFLOW.read_text()
+        rust = text[text.index('\n  rust:\n'):text.index('\n  shell:\n')]
+        self.assertIn("      - name: Install FFmpeg\n"
+                      "        if: contains(steps.selection.outputs.packages, 'crowbar-recorder')\n", rust)
+        self.assertLess(rust.index('- name: Install FFmpeg'), rust.index('- name: Test\n'))
+
     def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
         text = WORKFLOW.read_text()
         self.assertEqual(text.count('--component clippy'), 2)

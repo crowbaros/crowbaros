@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: MIT
+
+use super::printable;
+use crate::record::RecordStarted;
+use crowbar_protocol::recorder::{Ending, Saved, State, Target};
+use serde_json::Value;
+
+fn named(target: &Target) -> String {
+    match target {
+        Target::Display { output } => printable(output),
+        Target::Region {
+            output,
+            x,
+            y,
+            width,
+            height,
+        } => format!("{width}x{height} at {x},{y} on {}", printable(output)),
+        Target::Window { id } => format!("window {}", printable(id)),
+    }
+}
+
+fn raw(output: &Value) -> String {
+    serde_json::to_string_pretty(output).unwrap_or_default()
+}
+
+pub(super) fn started(output: &Value) -> String {
+    serde_json::from_value::<RecordStarted>(output.clone()).map_or_else(
+        |_| raw(output),
+        |started| {
+            format!(
+                "Recording {}.\nStop it with: crowbar record stop",
+                named(&started.target)
+            )
+        },
+    )
+}
+
+pub(super) fn saved(output: &Value) -> String {
+    let Ok(saved) = serde_json::from_value::<Saved>(output.clone()) else {
+        return raw(output);
+    };
+    let path = printable(&saved.path);
+    let reason = match saved.ending {
+        Ending::Stopped => return format!("Saved {path}"),
+        Ending::Locked => "the desktop locked",
+        Ending::WindowClosed => "its window closed",
+        Ending::DisplayRemoved => "its display went away",
+        Ending::LowDisk => "the disk is almost full",
+        Ending::Failed => "something failed",
+        Ending::Interrupted => "the recorder was interrupted",
+    };
+    format!("Saved {path}\nIt had already stopped because {reason}.")
+}
+
+pub(super) fn status(output: &Value) -> String {
+    match serde_json::from_value::<State>(output.clone()) {
+        Ok(State::Idle) => "Nothing is being recorded.".into(),
+        Ok(State::Starting { target }) => format!("Starting to record {}.", named(&target)),
+        Ok(State::Recording { target, elapsed_ms }) => {
+            let seconds = elapsed_ms / 1000;
+            format!("Recording {} for {}:{:02}.", named(&target), seconds / 60, seconds % 60)
+        }
+        Ok(State::Saving) => "Saving a recording.".into(),
+        Err(_) => raw(output),
+    }
+}

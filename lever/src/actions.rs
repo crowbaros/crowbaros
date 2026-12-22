@@ -118,6 +118,9 @@ pub(crate) fn parse_description(bytes: &[u8]) -> Result<Vec<ActionTool>, String>
             ));
         }
         let command = format!("{} {}", action.thing, action.act);
+        if raw.person_only.contains(&command) {
+            continue;
+        }
         let summary = [action.summary.trim(), action.description.trim()]
             .into_iter()
             .find(|s| !s.is_empty())
@@ -846,6 +849,21 @@ exit 1
         assert_eq!(msg, "plain failure line");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_action_for_the_person_alone_is_no_tool() {
+        let action = |act: &str| json!({"thing":"record","act":act,"mutates":true,"needs_root":false,"input_schema":{"type":"object"}});
+        let doc = json!({
+            "schema_version": 1,
+            "actions": [action("start"), action("stop")],
+            "person_only": ["record start"]
+        });
+        let tools = parse_description(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(
+            tools.iter().map(|t| t.tool_name.as_str()).collect::<Vec<_>>(),
+            ["record_stop"]
+        );
     }
 
     #[test]

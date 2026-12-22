@@ -37,7 +37,7 @@ impl Picker {
         let side = px(if small { 24. } else { 28. });
         let height = p.grow(if small { 24. } else { 28. });
         let compact = size.x < f32::from(p.grow(258.));
-        let mode = button("capture-mode", "Capture mode", p, false)
+        let mode = button("capture-mode", self.setup.mode_name, p, false)
             .aria_description(self.mode().name())
             .aria_keyshortcuts("M")
             .w(p.grow(88.))

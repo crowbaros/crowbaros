@@ -106,6 +106,20 @@ pub enum Element {
 }
 
 impl Element {
+    fn rect_mut(&mut self) -> &mut Rect {
+        match self {
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Frame { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
+            | Element::CloseGlyph { rect, .. }
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => rect,
+        }
+    }
+
     pub(crate) fn visible_rect(&self) -> Rect {
         match self {
             Element::Surface {
@@ -137,4 +151,20 @@ pub struct Scene {
     pub size: (i32, i32),
     pub background: u32,
     pub elements: Vec<Element>,
+}
+
+impl Scene {
+    /// The part of the scene inside `area`, with `area`'s corner at the scene's.
+    pub(crate) fn cropped(mut self, area: Rect) -> Scene {
+        self.elements.retain(|element| element.visible_rect().overlaps(&area));
+        for element in &mut self.elements {
+            if let Element::Surface { clip: Some(clip), .. } = element {
+                *clip = clip.translated(-area.x, -area.y);
+            }
+            let rect = element.rect_mut();
+            *rect = rect.translated(-area.x, -area.y);
+        }
+        self.size = (area.width, area.height);
+        self
+    }
 }

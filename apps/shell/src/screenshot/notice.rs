@@ -220,11 +220,12 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
     show(model, saved, None, cx);
 }
 
-pub(super) fn status(model: &Entity<Model>, message: &'static str, cx: &mut App) {
-    show(model, None, Some(message), cx);
+/// Shows a message with no capture on the display under the pointer.
+pub(crate) fn status(model: &Entity<Model>, message: impl Into<SharedString>, cx: &mut App) {
+    show(model, None, Some(message.into()), cx);
 }
 
-fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<&'static str>, cx: &mut App) {
+fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<SharedString>, cx: &mut App) {
     close_notice(model, cx);
     if model.read(cx).snapshot.locked {
         return;

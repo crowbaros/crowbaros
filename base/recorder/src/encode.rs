@@ -1,0 +1,742 @@
+// SPDX-License-Identifier: MIT
+//! Pictures handed from the capture to the encoder, and the clock that turns
+//! them into frames.
+//!
+//! The capture never waits for the encoder. One picture waits at most, and a
+//! newer one takes its place, so a slow encoder loses pictures and not time.
+
+use crate::ffmpeg::Encoder;
+use crate::gpu::{Format, Plane};
+use crate::pace::{By, RATE, Tally, due_at};
+use crate::picture::Size;
+use std::io;
+use std::os::fd::OwnedFd;
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Buffers enough for the picture shown, the one replacing it, the one
+/// waiting, and the one being captured.
+pub(crate) const BUFFERS: usize = 4;
+
+/// What Fulcrum asks of the buffers it captures into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Offer {
+    pub size: Size,
+    /// The `wl_shm` formats it writes.
+    pub shm_formats: Vec<u32>,
+    /// The GPU's memory it draws into, where it has a GPU.
+    pub dmabuf: Option<DmabufOffer>,
+}
+
+/// The device Fulcrum draws with, and the formats it draws in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DmabufOffer {
+    pub device: u64,
+    pub formats: Vec<Format>,
+}
+
+/// Memory for one picture, as the capture makes a `wl_buffer` of it.
+pub(crate) enum Memory {
+    Shm {
+        fd: OwnedFd,
+        format: u32,
+        stride: u32,
+    },
+    Dmabuf {
+        planes: Vec<Plane>,
+        format: u32,
+        modifier: u64,
+    },
+}
+
+/// The kinds of route, best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    /// The GPU's memory to NVENC.
+    Nvidia,
+    /// The GPU's memory, read back for FFmpeg.
+    Readback,
+    /// Ordinary memory.
+    Memory,
+}
+
+/// The ways to record that are left to try, best first: the kinds of route
+/// from one on, and FFmpeg's encoders on a GPU. Its encoder on the CPU comes
+/// after those with every kind of route.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub attempt: Attempt,
+    pub hardware: Vec<Encoder>,
+}
+
+impl Plan {
+    /// What is left once every encoder failed with this kind of route.
+    pub(crate) fn next(self) -> Option<Self> {
+        let attempt = match self.attempt {
+            Attempt::Nvidia => Attempt::Readback,
+            Attempt::Readback => Attempt::Memory,
+            Attempt::Memory => return None,
+        };
+        Some(Self { attempt, ..self })
+    }
+
+    /// What is left once an encoder of FFmpeg's failed that this one was
+    /// started with. `after` are those on a GPU that come after it, or nothing
+    /// when it ran on the CPU.
+    pub(crate) fn past(self, after: Option<Vec<Encoder>>) -> Option<Self> {
+        match after {
+            Some(hardware) => Some(Self { hardware, ..self }),
+            None => Self {
+                hardware: Vec::new(),
+                ..self
+            }
+            .next(),
+        }
+    }
+}
+
+/// How long a writer has for each step, and what it can know of its file.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits<'a> {
+    /// When a recording that has not started is given up.
+    pub start: Instant,
+    /// When, after the end, the frames still owed are given up.
+    pub emit: By<'a>,
+    /// When finishing the file is given up.
+    pub finish: By<'a>,
+    /// Whether anything in the file plays.
+    pub playable: &'a (dyn Fn() -> bool + Sync),
+}
+
+/// One way from Fulcrum's pictures to an encoded file. Every call comes from
+/// one thread. The first offer sets the size of the video, and pictures of
+/// another size are fitted inside it.
+pub(crate) trait Route {
+    /// Make [`BUFFERS`] buffers for an offer, in place of those before. The
+    /// picture shown last stays the one to repeat.
+    fn allocate(&mut self, offer: &Offer) -> io::Result<Vec<Memory>>;
+
+    /// What to try when this one fails, as far as it knows.
+    fn next(&self) -> Option<Plan>;
+
+    /// Take the picture in a buffer. The buffer is left alone until the next
+    /// call returns or new buffers are made.
+    fn show(&mut self, buffer: usize) -> io::Result<()>;
+
+    /// Write the picture shown last as one frame, giving up at `by`. The first
+    /// call returns once the head of the video is in the file.
+    fn emit(&mut self, by: By<'_>) -> io::Result<()>;
+
+    /// Finish the file.
+    fn finish(self: Box<Self>, by: By<'_>) -> io::Result<()>;
+}
+
+/// The most frames an encoder may be behind while recording: two seconds.
+/// Older ones are cut, so the end of a recording never has more to wait for.
+const MOST_BEHIND: u64 = 2 * RATE as u64;
+/// Frames written before looking for a newer picture.
+const BATCH: u64 = 8;
+/// How long an encoder that failed or stopped reading has to finish its file.
+const HASTY_FINISH: Duration = Duration::from_secs(4);
+/// The frames an encoder takes before something in its file has to play.
+const PROVING_FRAMES: u64 = 5 * RATE as u64;
+const UNLIMITED: Duration = Duration::from_secs(3600);
+
+#[derive(Default)]
+struct Inner {
+    free: Vec<usize>,
+    waiting: Option<usize>,
+    shown: Option<usize>,
+    offer: Option<Offer>,
+    memory: Option<io::Result<Vec<Memory>>>,
+    captured: u64,
+    end: Option<Instant>,
+    started: bool,
+    failed: bool,
+    /// The last frame was given up in the middle.
+    stuck: bool,
+    next: Option<Plan>,
+}
+
+enum Work {
+    Allocate(Offer, Option<usize>),
+    First(usize),
+    Frames(Option<usize>, Duration),
+    /// What is left owed is cut.
+    Finish(Option<Duration>),
+}
+
+/// What passes between the capture's thread and the encoder's.
+#[derive(Default)]
+pub(crate) struct Handover {
+    inner: Mutex<Inner>,
+    changed: Condvar,
+}
+
+impl Handover {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Have the encoder's side make buffers. [`Handover::memory`] gives them.
+    pub(crate) fn offer(&self, offer: Offer) {
+        let mut inner = self.lock();
+        inner.offer = Some(offer);
+        inner.memory = None;
+        self.changed.notify_all();
+    }
+
+    /// The buffers made for the last offer, once they are there.
+    pub(crate) fn memory(&self) -> Option<io::Result<Vec<Memory>>> {
+        self.lock().memory.take()
+    }
+
+    /// A buffer to capture into.
+    pub(crate) fn take(&self) -> Option<usize> {
+        self.lock().free.pop()
+    }
+
+    /// Return a buffer that got no picture.
+    pub(crate) fn give_back(&self, buffer: usize) {
+        self.lock().free.push(buffer);
+    }
+
+    /// Hand over a picture, in place of one still waiting.
+    pub(crate) fn filled(&self, buffer: usize) {
+        let mut inner = self.lock();
+        inner.captured += 1;
+        if let Some(passed) = inner.waiting.replace(buffer) {
+            inner.free.push(passed);
+        }
+        self.changed.notify_all();
+    }
+
+    /// End the recording at a moment. The first one given stands.
+    pub(crate) fn end(&self, at: Instant) {
+        self.lock().end.get_or_insert(at);
+        self.changed.notify_all();
+    }
+
+    /// Whether an encoder has taken the first picture.
+    pub(crate) fn started(&self) -> bool {
+        self.lock().started
+    }
+
+    /// Whether the encoder's side gave up.
+    pub(crate) fn failed(&self) -> bool {
+        self.lock().failed
+    }
+
+    /// What to try in place of the route that failed.
+    pub(crate) fn next_plan(&self) -> Option<Plan> {
+        self.lock().next.clone()
+    }
+
+    fn fail(&self) {
+        self.lock().failed = true;
+        self.changed.notify_all();
+    }
+
+    /// When to give up on the frame being written.
+    fn emit_by(&self, limits: Limits<'_>) -> Instant {
+        let (started, end) = {
+            let inner = self.lock();
+            (inner.started, inner.end)
+        };
+        match (started, end) {
+            (true, Some(_)) => (limits.emit)(),
+            (true, None) => Instant::now() + UNLIMITED,
+            (false, Some(end)) => end,
+            (false, None) => limits.start,
+        }
+    }
+
+    fn is_over(&self, limits: Limits<'_>) -> bool {
+        self.lock().end.is_some() && Instant::now() >= (limits.emit)()
+    }
+
+    fn next(&self, clock: Option<Instant>, tally: &Tally, limits: Limits<'_>) -> Work {
+        let mut inner = self.lock();
+        loop {
+            if clock.is_none()
+                && inner.end.is_none()
+                && let Some(buffer) = inner.waiting.take()
+            {
+                return Work::First(buffer);
+            }
+            if inner.end.is_none()
+                && let Some(offer) = inner.offer.take()
+            {
+                return Work::Allocate(offer, inner.waiting.take());
+            }
+            let wait = match (clock, inner.end) {
+                (None, Some(_)) => return Work::Finish(None),
+                (None, None) => None,
+                (Some(clock), end) => {
+                    let until = end.unwrap_or_else(Instant::now);
+                    let elapsed = until.saturating_duration_since(clock);
+                    if tally.owed(elapsed) > 0 && (end.is_none() || Instant::now() < (limits.emit)()) {
+                        return Work::Frames(inner.waiting.take(), elapsed);
+                    }
+                    if end.is_some() {
+                        return Work::Finish(Some(elapsed));
+                    }
+                    Some(due_at(tally.next_frame()).saturating_sub(elapsed))
+                }
+            };
+            inner = match wait {
+                None => self.changed.wait(inner).unwrap_or_else(PoisonError::into_inner),
+                Some(wait) => {
+                    self.changed
+                        .wait_timeout(inner, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+    }
+
+    fn show(&self, route: &mut dyn Route, buffer: usize) -> io::Result<()> {
+        route.show(buffer)?;
+        let mut inner = self.lock();
+        if let Some(before) = inner.shown.replace(buffer) {
+            inner.free.push(before);
+        }
+        Ok(())
+    }
+
+    /// Write the recording until it ends, on the caller's thread, where the
+    /// route is made and stays. `started` is told the moment the recording's
+    /// time counts from, once the head of the video is in the file.
+    pub(crate) fn write(
+        &self,
+        route: impl FnOnce() -> io::Result<Box<dyn Route>>,
+        started: impl FnOnce(Instant),
+        limits: Limits<'_>,
+    ) -> (Tally, io::Result<()>) {
+        let failing = Failing(self);
+        let mut tally = Tally::default();
+        let result = route().and_then(|mut route| {
+            let written = self.write_frames(route.as_mut(), started, limits, &mut tally);
+            self.lock().next = route.next();
+            if written.is_err() {
+                self.fail();
+            }
+            let keep = self.started() && (written.is_ok() || (limits.playable)());
+            let hasty_by = Instant::now() + HASTY_FINISH;
+            let hasty = || (limits.finish)().min(hasty_by);
+            let by: By<'_> = if written.is_err() || self.lock().stuck {
+                &hasty
+            } else {
+                limits.finish
+            };
+            let finished = if keep { route.finish(by) } else { Ok(()) };
+            written.and(finished)
+        });
+        tally.captured = self.lock().captured;
+        if result.is_ok() {
+            std::mem::forget(failing);
+        }
+        (tally, result)
+    }
+
+    fn write_owed(
+        &self,
+        route: &mut dyn Route,
+        elapsed: Duration,
+        fresh: &mut bool,
+        limits: Limits<'_>,
+        tally: &mut Tally,
+    ) -> io::Result<()> {
+        tally.cut_to(elapsed, MOST_BEHIND);
+        for _ in 0..tally.owed(elapsed).min(BATCH) {
+            match route.emit(&|| self.emit_by(limits)) {
+                Ok(()) => tally.wrote(std::mem::take(fresh)),
+                Err(_) if self.is_over(limits) => {
+                    self.lock().stuck = true;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+            if self.is_over(limits) {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Write every frame until the recording ends or is stopped before it
+    /// started.
+    fn write_frames(
+        &self,
+        route: &mut dyn Route,
+        started: impl FnOnce(Instant),
+        limits: Limits<'_>,
+        tally: &mut Tally,
+    ) -> io::Result<()> {
+        let mut started = Some(started);
+        let mut clock = None;
+        let mut fresh = false;
+        let mut proven = false;
+        loop {
+            match self.next(clock, tally, limits) {
+                Work::Allocate(offer, waiting) => {
+                    if let Some(buffer) = waiting {
+                        self.show(route, buffer)?;
+                        fresh = true;
+                    }
+                    let memory = route.allocate(&offer);
+                    let mut inner = self.lock();
+                    inner.free = (0..memory.as_ref().map_or(0, Vec::len)).collect();
+                    inner.shown = None;
+                    if inner.offer.is_none() {
+                        inner.memory = Some(memory);
+                    }
+                    self.changed.notify_all();
+                }
+                Work::First(buffer) => {
+                    self.show(route, buffer)?;
+                    route.emit(&|| self.emit_by(limits))?;
+                    let now = Instant::now();
+                    if now >= limits.start {
+                        return Err(io::Error::other("no encoder began in time"));
+                    }
+                    let mut inner = self.lock();
+                    if inner.end.is_some() {
+                        return Ok(());
+                    }
+                    inner.started = true;
+                    inner.next = route.next();
+                    drop(inner);
+                    tally.wrote(true);
+                    clock = Some(now);
+                    if let Some(started) = started.take() {
+                        started(now);
+                    }
+                }
+                Work::Frames(waiting, elapsed) => {
+                    if let Some(buffer) = waiting {
+                        self.show(route, buffer)?;
+                        fresh = true;
+                    }
+                    self.write_owed(route, elapsed, &mut fresh, limits, tally)?;
+                    if !proven && tally.frames >= PROVING_FRAMES {
+                        if self.next_plan().is_some() && !(limits.playable)() {
+                            return Err(io::Error::other("the encoder writes nothing that plays"));
+                        }
+                        proven = true;
+                    }
+                }
+                Work::Finish(owed) => {
+                    if let Some(elapsed) = owed {
+                        tally.cut_to(elapsed, 0);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// Tells the capture's side that the writer is gone, however it went.
+struct Failing<'a>(&'a Handover);
+
+impl Drop for Failing<'_> {
+    fn drop(&mut self) {
+        self.0.fail();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pace::frames_by;
+    use proptest::{collection::vec, prelude::*};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    const LONG: Duration = Duration::from_secs(20);
+    const OFFER: Offer = Offer {
+        size: Size { width: 2, height: 2 },
+        shm_formats: Vec::new(),
+        dmabuf: None,
+    };
+
+    struct Slow {
+        per_picture: Duration,
+        per_frame: Duration,
+        written: Arc<AtomicU64>,
+        fails_at: u64,
+        finished: Arc<AtomicBool>,
+    }
+
+    impl Route for Slow {
+        fn allocate(&mut self, _: &Offer) -> io::Result<Vec<Memory>> {
+            (0..BUFFERS)
+                .map(|_| {
+                    Ok(Memory::Shm {
+                        fd: std::fs::File::open("/dev/null")?.into(),
+                        format: 0,
+                        stride: 8,
+                    })
+                })
+                .collect()
+        }
+
+        fn show(&mut self, _: usize) -> io::Result<()> {
+            std::thread::sleep(self.per_picture);
+            Ok(())
+        }
+
+        fn next(&self) -> Option<Plan> {
+            None
+        }
+
+        fn emit(&mut self, _: By<'_>) -> io::Result<()> {
+            std::thread::sleep(self.per_frame);
+            if self.written.fetch_add(1, Ordering::Relaxed) + 1 >= self.fails_at {
+                return Err(io::Error::other("full"));
+            }
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>, _: By<'_>) -> io::Result<()> {
+            self.finished.store(true, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    fn later() -> Instant {
+        Instant::now() + LONG
+    }
+
+    fn patient() -> Limits<'static> {
+        Limits {
+            start: later(),
+            emit: &later,
+            finish: &later,
+            playable: &|| true,
+        }
+    }
+
+    fn allocate(handover: &Handover) -> io::Result<Vec<Memory>> {
+        handover.offer(OFFER);
+        loop {
+            if let Some(memory) = handover.memory() {
+                return memory;
+            }
+            if handover.failed() {
+                return Err(io::Error::other("the encoder stopped"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn slow(millis: u64, fails_at: u64) -> (Box<Slow>, Arc<AtomicU64>) {
+        let written = Arc::new(AtomicU64::new(0));
+        let route = Slow {
+            per_picture: Duration::from_millis(millis),
+            per_frame: Duration::ZERO,
+            written: Arc::clone(&written),
+            fails_at,
+            finished: Arc::default(),
+        };
+        (Box::new(route), written)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(12))]
+
+        #[test]
+        fn a_recording_keeps_time_however_slowly_pictures_come_or_are_taken(
+            gaps in vec(0..40_u64, 1..12), slowness in 0..50_u64, resize in any::<bool>(),
+        ) {
+            let (route, written) = slow(slowness, u64::MAX);
+            let handover = Handover::default();
+            let start = Mutex::new(None);
+            let (tally, end) = std::thread::scope(|scope| {
+                let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), patient()));
+                allocate(&handover).unwrap();
+                handover.filled(handover.take().unwrap());
+                while start.lock().unwrap().is_none() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                for (index, gap) in gaps.iter().enumerate() {
+                    std::thread::sleep(Duration::from_millis(*gap));
+                    if resize && index == gaps.len() / 2 {
+                        allocate(&handover).unwrap();
+                    }
+                    let buffer = handover.take().expect("a buffer is always free for the capture");
+                    handover.filled(buffer);
+                }
+                let at = Instant::now();
+                handover.end(at);
+                let (tally, result) = writer.join().unwrap();
+                result.unwrap();
+                (tally, at)
+            });
+            let length = end - start.lock().unwrap().unwrap();
+            prop_assert_eq!((tally.frames, tally.cut), (frames_by(length), 0));
+            prop_assert_eq!(written.load(Ordering::Relaxed), tally.frames);
+            prop_assert_eq!(tally.captured, gaps.len() as u64 + 1);
+            prop_assert!(tally.shown >= 1 && tally.shown <= tally.captured);
+        }
+    }
+
+    #[test]
+    fn an_encoder_that_fails_is_told_to_the_capture_and_never_blocks_it() {
+        let (route, _) = slow(0, 3);
+        let handover = Handover::default();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| handover.write(|| Ok(route), |_| {}, patient()));
+            allocate(&handover).unwrap();
+            handover.filled(handover.take().unwrap());
+            assert!(writer.join().unwrap().1.is_err());
+        });
+        assert!(handover.failed());
+        assert!(allocate(&handover).is_err());
+    }
+
+    #[test]
+    fn an_end_before_the_first_picture_writes_nothing() {
+        let (route, written) = slow(0, u64::MAX);
+        let handover = Handover::default();
+        let now = Instant::now();
+        handover.end(now);
+        let (tally, result) = handover.write(|| Ok(route), |_| panic!("nothing started"), patient());
+        result.unwrap();
+        assert_eq!((tally, written.load(Ordering::Relaxed)), (Tally::default(), 0));
+    }
+
+    #[test]
+    fn new_buffers_before_the_first_picture_is_written_still_start_the_recording() {
+        let (route, written) = slow(0, u64::MAX);
+        let handover = Handover::default();
+        let (told, start) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| handover.write(|| Ok(route), |at| told.send(at).unwrap(), patient()));
+            allocate(&handover).unwrap();
+            let memory = {
+                let mut inner = handover.lock();
+                let buffer = inner.free.pop().unwrap();
+                inner.waiting = Some(buffer);
+                inner.captured = 1;
+                drop(inner);
+                allocate(&handover)
+            };
+            assert_eq!(memory.unwrap().len(), BUFFERS);
+            let started = start.recv_timeout(LONG).map(|_| handover.started());
+            let at = Instant::now();
+            handover.end(at);
+            let (tally, result) = writer.join().unwrap();
+            result.unwrap();
+            assert_eq!(started, Ok(true));
+            assert_eq!((tally.captured, tally.shown), (1, 1));
+        });
+        assert!(written.load(Ordering::Relaxed) >= 1);
+    }
+
+    #[test]
+    fn an_encoder_slower_than_the_clock_is_cut_short_and_never_holds_up_the_end() {
+        let (mut route, written) = slow(0, u64::MAX);
+        route.per_frame = Duration::from_millis(50);
+        let handover = Handover::default();
+        let start = Mutex::new(None);
+        let recorded = Duration::from_millis(3500);
+        let emitting = Duration::from_millis(300);
+        let emit_by = Mutex::new(later());
+        let limits = Limits {
+            emit: &|| *emit_by.lock().unwrap(),
+            ..patient()
+        };
+        let (tally, end, ended) = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), limits));
+            allocate(&handover).unwrap();
+            handover.filled(handover.take().unwrap());
+            std::thread::sleep(recorded);
+            let at = Instant::now();
+            let before = written.load(Ordering::Relaxed);
+            *emit_by.lock().unwrap() = at + emitting;
+            handover.end(at);
+            let (tally, result) = writer.join().unwrap();
+            result.unwrap();
+            let since = written.load(Ordering::Relaxed) - before;
+            assert!(since >= 2, "{since} frames after the end");
+            (tally, at, at.elapsed())
+        });
+        assert!(ended < emitting * 3, "{ended:?}");
+        assert_eq!(tally.frames, written.load(Ordering::Relaxed));
+        assert_eq!(tally.next_frame(), frames_by(end - start.lock().unwrap().unwrap()));
+        assert!(tally.cut > MOST_BEHIND, "{tally:?}");
+    }
+
+    #[test]
+    fn while_recording_no_more_than_two_seconds_are_owed() {
+        let clock = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        let (route, written) = slow(0, u64::MAX);
+        let mut route: Box<dyn Route> = route;
+        let handover = Handover::default();
+        let mut tally = Tally::default();
+        let Work::Frames(_, elapsed) = handover.next(Some(clock), &tally, patient()) else {
+            panic!("frames are owed");
+        };
+        handover
+            .write_owed(route.as_mut(), elapsed, &mut false, patient(), &mut tally)
+            .unwrap();
+        assert_eq!(written.load(Ordering::Relaxed), BATCH);
+        assert_eq!(tally.owed(elapsed), MOST_BEHIND - BATCH);
+    }
+
+    #[test]
+    fn a_failure_finishes_a_file_that_plays_and_leaves_one_that_does_not() {
+        for plays in [true, false] {
+            let (route, _) = slow(0, 3);
+            let finished = Arc::clone(&route.finished);
+            let handover = Handover::default();
+            let limits = Limits {
+                playable: &|| plays,
+                ..patient()
+            };
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(|| handover.write(|| Ok(route), |_| {}, limits));
+                allocate(&handover).unwrap();
+                handover.filled(handover.take().unwrap());
+                assert!(writer.join().unwrap().1.is_err());
+            });
+            assert_eq!(finished.load(Ordering::Relaxed), plays);
+        }
+    }
+
+    #[test]
+    fn what_is_left_to_try_ends_and_tries_the_cpu_with_every_kind_of_route() {
+        let hardware = vec![Encoder::Nvenc, Encoder::Vaapi("/dev/dri/renderD128".into())];
+        let all = Plan {
+            attempt: Attempt::Nvidia,
+            hardware: hardware.clone(),
+        };
+        let mut plan = all.next();
+        let mut tried = Vec::new();
+        while let Some(now) = plan {
+            tried.push((now.attempt, now.hardware.len()));
+            let after = now.hardware.get(1..).map(<[Encoder]>::to_vec);
+            plan = now.past(after);
+        }
+        assert_eq!(
+            tried,
+            [
+                (Attempt::Readback, 2),
+                (Attempt::Readback, 1),
+                (Attempt::Readback, 0),
+                (Attempt::Memory, 0),
+            ]
+        );
+    }
+    #[test]
+    fn an_offer_after_the_end_gets_no_buffers() {
+        let handover = Handover::default();
+        handover.offer(OFFER);
+        handover.end(Instant::now());
+        let work = handover.next(None, &Tally::default(), patient());
+        assert!(matches!(work, Work::Finish(None)));
+    }
+}

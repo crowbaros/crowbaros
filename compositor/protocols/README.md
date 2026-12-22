@@ -21,9 +21,9 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `xdg-activation-v1.xml` | wayland-protocols 1.50, `staging/xdg-activation/`. Only a token Fulcrum gives the shell for a launch activates a window |
 | `xdg-foreign-unstable-v2.xml` | wayland-protocols 1.49, `unstable/xdg-foreign/` |
 | `cursor-shape-v1.xml` | wayland-protocols 1.49, `staging/cursor-shape/`. Its tablet request names `zwp_tablet_tool_v2`, which Fulcrum does not speak: no client is offered tablets, so none holds a tool to name |
-| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see |
-| `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket |
-| `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state |
+| `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see, and on the recorder's, with every window |
+| `ext-image-capture-source-v1.xml` | wayland-protocols 1.50, `staging/ext-image-capture-source/`. Offered only on a thread's Wayland socket and the recorder's |
+| `ext-image-copy-capture-v1.xml` | wayland-protocols 1.50, `staging/ext-image-copy-capture/`. Offered only on a thread's Wayland socket, gated by thread Shares and lock state, and on the recorder's, gated by lock state |
 | `wlr-layer-shell-unstable-v1.xml` | [wlr-protocols](https://gitlab.freedesktop.org/wlroots/wlr-protocols) `1106a4a1c57562ddd438c547da4c0d6dc150d624`, `unstable/` |
 | `xdg-output-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-output/`. Reports logical output geometry to desktop clients |
 | `wlr-screencopy-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Fulcrum serves version 1 on the shell and apps sockets |
@@ -31,6 +31,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `wlr-virtual-pointer-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Offered only on a thread's Wayland socket |
 | `wlr-foreign-toplevel-management-unstable-v1.xml` | wlr-protocols, `unstable/`, as distributed with wayland-protocols-wlr 0.3.12. Offered only on a thread's Wayland socket, filtered to windows that thread may see; `activate` gives the thread's Agent's keyboard |
 | `crowbar-windows-v1.xml` | CrowbarOS's own protocol: the actions on windows and workspaces (`crowbar_windows_v1`), offered on each thread's Wayland socket and on the person's actions socket, never to an app, the shell, or Lever's manager connection |
+| `crowbar-recorder-v1.xml` | CrowbarOS's own protocol: a capture source for a region of a display (`crowbar_recorder_source_manager_v1`), offered on the recorder's Wayland socket alone |
 | `crowbar-agent-v1.xml` | CrowbarOS's own protocol: Lever's manager interface (`crowbar_agent_manager_v1`) for per-thread Wayland sockets and thread lifecycle, live desktop context (`crowbar_agent_context_v1`), per-thread Agent input ops, giving a window the thread's Agent's keyboard (version 2), descriptor-streamed clipboard reads, and reads of a window's tree (`crowbar_agent_ops_v1`, `crowbar_agent_tree_v1`), and Lever's bridge that gives Fulcrum each window's tree from the accessibility bus (`crowbar_agent_tree_bridge_v1`, `crowbar_agent_tree_update_v1`) |
 
 Speaking a protocol is not offering it. [`src/policy.rs`](../src/policy.rs) decides which

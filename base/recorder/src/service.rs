@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: MIT
+//! The one recording, and everyone who asks about it.
+
+use crate::desktop::{Notice, Word};
+use crate::recording::{self, Options, Outcome, Progress, Stop};
+use crowbar_fs::capture::{Abandoned, Claim, Kind};
+use crowbar_ipc::cgroup::{CgroupCaller, caller_for_peer_under};
+use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
+use crowbar_ipc::peer_cred;
+use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, State, Target};
+use std::io::{self, BufReader, Read};
+use std::net::Shutdown;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const MAX_CLIENTS: usize = 32;
+const MAX_SUBSCRIBERS: usize = 16;
+const WAITING_EVENTS: usize = 32;
+/// How long a caller has to send its whole request, and to take each reply.
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
+const RECOVERY_INTERVAL: Duration = Duration::from_millis(250);
+/// How long an encoder left by a killed recorder has to finish its file.
+const RECOVERY_LIMIT: Duration = Duration::from_secs(60);
+
+/// Who a socket is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Door {
+    /// The shell's account.
+    Shell(u32),
+    /// The person's account, less the threads that run in it.
+    Person(u32),
+}
+
+type Finished = Result<Saved, (Refusal, String)>;
+
+#[derive(Default)]
+enum Phase {
+    #[default]
+    Idle,
+    Starting(Target),
+    Recording(Target, Instant),
+    Saving,
+}
+
+/// Someone who is told of every change.
+struct Subscriber {
+    id: u64,
+    door: Door,
+    events: SyncSender<Event>,
+}
+
+#[derive(Default)]
+struct Inner {
+    phase: Phase,
+    stop: Arc<Stop>,
+    waiting: Vec<SyncSender<Finished>>,
+    subscribers: Vec<Subscriber>,
+    last_subscriber: u64,
+    leaving: bool,
+}
+
+impl Inner {
+    fn state(&self) -> State {
+        match &self.phase {
+            Phase::Idle => State::Idle,
+            Phase::Starting(target) => State::Starting { target: target.clone() },
+            Phase::Recording(target, since) => State::Recording {
+                target: target.clone(),
+                elapsed_ms: u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            },
+            Phase::Saving => State::Saving,
+        }
+    }
+
+    fn tell(&mut self, event: &Event) {
+        self.subscribers
+            .retain(|subscriber| subscriber.events.try_send(event.clone()).is_ok());
+    }
+
+    fn enter(&mut self, phase: Phase) {
+        self.phase = phase;
+        let status = self.state();
+        self.tell(&Event::State { status });
+    }
+}
+
+pub(crate) struct Service {
+    options: Options,
+    inner: Mutex<Inner>,
+    idle: Condvar,
+    /// The control group of every thread.
+    lever: String,
+    words: SyncSender<Word>,
+}
+
+fn refused(refusal: Refusal, message: impl Into<String>) -> Reply {
+    Reply::Refused {
+        refusal,
+        message: message.into(),
+    }
+}
+
+fn thread_refused() -> Reply {
+    refused(Refusal::Thread, "Only the person can record the screen.")
+}
+
+/// Whether the caller at `door` may ask, or the refusal to give it. An error
+/// is a caller with nothing to say to.
+fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Option<Reply>> {
+    let peer = peer_cred(stream)?;
+    let (Door::Shell(uid) | Door::Person(uid)) = door;
+    if peer.uid != uid {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    if matches!(door, Door::Person(_)) && caller_for_peer_under(stream, peer.pid, lever)? != CgroupCaller::Other {
+        return Ok(Some(thread_refused()));
+    }
+    Ok(None)
+}
+
+impl Service {
+    pub(crate) fn new(options: Options, words: SyncSender<Word>, lever: String) -> Arc<Self> {
+        Arc::new(Self {
+            options,
+            inner: Mutex::default(),
+            idle: Condvar::new(),
+            lever,
+            words,
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Answer everyone who connects to `listener`, on a thread of its own. Each
+    /// door has its own places, and who is refused takes none.
+    pub(crate) fn listen(self: &Arc<Self>, listener: UnixListener, door: Door) -> io::Result<()> {
+        let service = Arc::clone(self);
+        let places = Arc::new(());
+        thread::Builder::new().name("recorder-listen".into()).spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                };
+                match admit(&stream, door, &service.lever) {
+                    Ok(None) => {}
+                    Ok(Some(refusal)) => {
+                        let _ = stream.set_nonblocking(true);
+                        let _ = write_json_line(&mut &stream, &refusal);
+                        continue;
+                    }
+                    Err(_) => continue,
+                }
+                if Arc::strong_count(&places) > MAX_CLIENTS {
+                    continue;
+                }
+                let ticket = Arc::clone(&places);
+                let service = Arc::clone(&service);
+                let _ = thread::Builder::new().name("recorder-client".into()).spawn(move || {
+                    let _ticket = ticket;
+                    let _ = service.client(&stream, door);
+                });
+            }
+        })?;
+        Ok(())
+    }
+
+    fn client(self: &Arc<Self>, mut stream: &UnixStream, door: Door) -> io::Result<()> {
+        stream.set_write_timeout(Some(CLIENT_TIMEOUT))?;
+        let request = Before {
+            stream,
+            by: Instant::now() + CLIENT_TIMEOUT,
+        };
+        let line = read_buffered_bounded_bytes(&mut BufReader::new(request), MAX_LINE, false);
+        let Some(request) = line.ok().and_then(|line| serde_json::from_slice(&line).ok()) else {
+            let reply = refused(Refusal::BadRequest, "The recorder could not read that request.");
+            return write_json_line(&mut stream, &reply).map_err(io::Error::other);
+        };
+        let reply = match request {
+            Request::Start { target, pointer } => self.start(target, pointer),
+            Request::Stop => self.stop(),
+            Request::Status => Reply::Status {
+                status: self.lock().state(),
+            },
+            Request::Subscribe => return self.publish(stream, door),
+        };
+        write_json_line(&mut stream, &reply).map_err(io::Error::other)
+    }
+
+    fn start(self: &Arc<Self>, target: Target, pointer: bool) -> Reply {
+        let (first, answer) = sync_channel(1);
+        let started_by;
+        {
+            let mut inner = self.lock();
+            if inner.leaving {
+                return refused(Refusal::Unavailable, "The recorder is shutting down.");
+            }
+            if !matches!(inner.phase, Phase::Idle) {
+                return refused(Refusal::AlreadyRecording, "A recording is already running.");
+            }
+            inner.stop = Arc::default();
+            let stop = Arc::clone(&inner.stop);
+            started_by = Arc::clone(&inner.stop);
+            inner.enter(Phase::Starting(target.clone()));
+            let service = Arc::clone(self);
+            let spawned = thread::Builder::new()
+                .name("recorder-recording".into())
+                .spawn(move || service.record(target, pointer, &stop, &first));
+            if let Err(error) = spawned {
+                inner.enter(Phase::Idle);
+                return refused(Refusal::Unavailable, format!("Recording could not start: {error}"));
+            }
+        }
+        answer.recv_timeout(self.options.start_limit).unwrap_or_else(|_| {
+            started_by.ask(Ending::Stopped);
+            refused(Refusal::Unavailable, "Recording could not start in time.")
+        })
+    }
+
+    /// Record, and leave no trace of it in the state, however that ends.
+    fn record(&self, target: Target, pointer: bool, stop: &Stop, first: &SyncSender<Reply>) {
+        let unsettled = Unsettled(self);
+        let outcome = recording::record(&self.options, &target, pointer, stop, &|progress| {
+            self.advance(&progress, &target, first);
+        });
+        self.settle(outcome, first);
+        std::mem::forget(unsettled);
+    }
+
+    fn advance(&self, progress: &Progress, target: &Target, first: &SyncSender<Reply>) {
+        let mut inner = self.lock();
+        match *progress {
+            Progress::Saving => inner.enter(Phase::Saving),
+            Progress::Started(at) => {
+                if !matches!(inner.phase, Phase::Saving) {
+                    inner.enter(Phase::Recording(target.clone(), at));
+                }
+                let _ = first.try_send(Reply::Started);
+            }
+        }
+    }
+
+    fn settle(&self, outcome: Outcome, first: &SyncSender<Reply>) {
+        let refusal = match &outcome {
+            Outcome::Refused(refusal, message) => Some(refused(*refusal, message)),
+            Outcome::Lost(message) => Some(refused(Refusal::Unavailable, message)),
+            Outcome::Saved(_) => None,
+        };
+        let finished = match &outcome {
+            Outcome::Refused(..) => Err((Refusal::NotRecording, "The recording had not begun.".to_owned())),
+            Outcome::Saved(saved) => Ok(saved.clone()),
+            Outcome::Lost(message) => Err((Refusal::Unavailable, message.clone())),
+        };
+        self.announce(outcome);
+        self.rest(&finished);
+        if let Some(refusal) = refusal {
+            let _ = first.try_send(refusal);
+        }
+    }
+
+    /// Take the next recording, and answer who waits for this one's end.
+    fn rest(&self, finished: &Finished) {
+        let mut inner = self.lock();
+        inner.enter(Phase::Idle);
+        for waiter in inner.waiting.drain(..) {
+            let _ = waiter.try_send(finished.clone());
+        }
+        self.idle.notify_all();
+    }
+
+    fn announce(&self, outcome: Outcome) {
+        let event = match outcome {
+            Outcome::Refused(..) => return,
+            Outcome::Saved(saved) => Event::Saved(saved),
+            Outcome::Lost(message) => Event::Lost { message },
+        };
+        if let Some(notice) = Notice::of(&event) {
+            let _ = self.words.try_send(Word::Notice(notice));
+        }
+        self.lock().tell(&event);
+    }
+
+    fn stop(&self) -> Reply {
+        let (finished, answer) = sync_channel(1);
+        {
+            let mut inner = self.lock();
+            if matches!(inner.phase, Phase::Idle) {
+                return refused(Refusal::NotRecording, "Nothing is being recorded.");
+            }
+            inner.stop.ask(Ending::Stopped);
+            inner.waiting.push(finished);
+        }
+        match answer.recv() {
+            Ok(Ok(saved)) => Reply::Saved(saved),
+            Ok(Err((refusal, message))) => refused(refusal, message),
+            Err(_) => refused(Refusal::Unavailable, "The recorder is shutting down."),
+        }
+    }
+
+    fn subscribe(&self, door: Door) -> Option<(u64, State, Receiver<Event>)> {
+        let mut inner = self.lock();
+        let here = inner.subscribers.iter().filter(|other| other.door == door).count();
+        if here >= MAX_SUBSCRIBERS {
+            return None;
+        }
+        let (events, told) = sync_channel(WAITING_EVENTS);
+        inner.last_subscriber += 1;
+        let id = inner.last_subscriber;
+        inner.subscribers.push(Subscriber { id, door, events });
+        Some((id, inner.state(), told))
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        self.lock().subscribers.retain(|subscriber| subscriber.id != id);
+    }
+
+    fn publish(&self, mut stream: &UnixStream, door: Door) -> io::Result<()> {
+        let Some((id, status, events)) = self.subscribe(door) else {
+            let reply = refused(Refusal::Unavailable, "Too many programs follow the recorder.");
+            return write_json_line(&mut stream, &reply).map_err(io::Error::other);
+        };
+        stream.set_read_timeout(None)?;
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let _hung_up = (&*stream).read(&mut [0]);
+                self.unsubscribe(id);
+            });
+            let mut told = write_json_line(&mut stream, &Event::State { status });
+            while told.is_ok()
+                && let Ok(event) = events.recv()
+            {
+                told = write_json_line(&mut stream, &event);
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+            told.map_err(io::Error::other)
+        })
+    }
+
+    /// Save what a killed recorder left, on a thread of its own. The drafts
+    /// are listed before this returns, so call it before anyone can start a
+    /// recording.
+    pub(crate) fn recover(self: &Arc<Self>) -> io::Result<()> {
+        let left = Kind::Recording.abandoned(&self.options.home)?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        let service = Arc::clone(self);
+        thread::Builder::new()
+            .name("recorder-recover".into())
+            .spawn(move || service.adopt(left, Instant::now() + RECOVERY_LIMIT))?;
+        Ok(())
+    }
+
+    fn adopt(&self, mut left: Vec<Abandoned>, by: Instant) {
+        loop {
+            left.retain(|abandoned| match abandoned.claim() {
+                Ok(Claim::Draft(draft)) => {
+                    match recording::keep(draft, Ending::Interrupted, self.options.disk, &Stop::default()) {
+                        Outcome::Lost(message) => eprintln!("An interrupted recording was not kept: {message}"),
+                        outcome => self.announce(outcome),
+                    }
+                    false
+                }
+                Ok(Claim::Busy) => true,
+                Ok(Claim::Gone) => false,
+                Err(error) => {
+                    eprintln!("Could not take over an interrupted recording: {error}");
+                    false
+                }
+            });
+            if left.is_empty() {
+                return;
+            }
+            if Instant::now() >= by {
+                eprintln!("{} interrupted recordings are still being written.", left.len());
+                return;
+            }
+            thread::sleep(RECOVERY_INTERVAL);
+        }
+    }
+
+    /// End any recording and take no more, waiting until it is saved and no
+    /// longer than `most`.
+    pub(crate) fn leave(&self, most: Duration) {
+        let mut inner = self.lock();
+        inner.leaving = true;
+        inner.stop.hurry();
+        let _saved = self
+            .idle
+            .wait_timeout_while(inner, most, |inner| !matches!(inner.phase, Phase::Idle))
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// A recording whose thread ends without settling it.
+struct Unsettled<'a>(&'a Service);
+
+impl Drop for Unsettled<'_> {
+    fn drop(&mut self) {
+        let message = "The recording failed. What was recorded is kept, and is saved when the recorder next starts.";
+        self.0.announce(Outcome::Lost(message.into()));
+        self.0.rest(&Err((Refusal::Unavailable, message.into())));
+    }
+}
+
+/// Reads until one moment, however the bytes come.
+struct Before<'a> {
+    stream: &'a UnixStream,
+    by: Instant,
+}
+
+impl Read for Before<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let left = self.by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::encode::{Attempt, Memory, Offer, Plan, Route};
+    use crate::footage::Disk;
+    use crate::pace::By;
+    use crate::tests::SCENE;
+    use crate::tests::fulcrum::{DISPLAY, Fulcrum};
+    use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
+    use crowbar_ipc::line::{line_exchange_stream, read_bounded_line};
+    use std::io::{BufRead, Write};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn own_group() -> String {
+        std::fs::read_to_string("/proc/self/cgroup")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("0::"))
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_door_opens_to_its_own_account_and_the_persons_never_to_the_agents_side() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let uid = crowbar_ipc::current_euid();
+        for door in [Door::Shell(uid + 1), Door::Person(uid + 1)] {
+            let error = admit(&ours, door, DEFAULT_LEVER_CGROUP_PATH).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
+        let group = own_group();
+        if group == "/" {
+            eprintln!("skipped: this process has no control group of its own to stand in for a thread's");
+            return;
+        }
+        assert_eq!(admit(&ours, Door::Person(uid), &group).unwrap(), Some(thread_refused()));
+        assert_eq!(admit(&ours, Door::Shell(uid), &group).unwrap(), None);
+        assert_eq!(admit(&ours, Door::Person(uid), "/another-group").unwrap(), None);
+    }
+    /// A service whose threads are in the control group `lever`.
+    fn served(folder: &Path, lever: &str, disk: Disk) -> Arc<Service> {
+        let (words, _) = sync_channel(1);
+        let options = Options {
+            fulcrum: Arc::new(crate::capture::Fulcrum::new(folder.join("fulcrum"))),
+            home: folder.to_owned(),
+            disk,
+            devices: folder.join("dev"),
+            routes: |_, _| Box::new(Deaf(None)),
+            start_limit: Duration::from_millis(500),
+        };
+        Service::new(options, words, lever.to_owned())
+    }
+
+    /// Such a service with both doors open.
+    fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
+        let service = served(folder, lever, Disk::PERSONS);
+        let uid = crowbar_ipc::current_euid();
+        let [person, shell] = ["person", "shell"].map(|name| folder.join(name));
+        for (socket, door) in [(&person, Door::Person(uid)), (&shell, Door::Shell(uid))] {
+            service.listen(UnixListener::bind(socket).unwrap(), door).unwrap();
+        }
+        (person, shell)
+    }
+
+    #[test]
+    fn a_thread_is_refused_at_once_and_never_keeps_the_shell_out() {
+        if own_group() == "/" {
+            eprintln!("skipped: this process has no control group of its own to stand in for a thread's");
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (person, shell) = both_doors(folder.path(), &own_group());
+        let silent: Vec<_> = (0..2 * MAX_CLIENTS)
+            .map(|_| UnixStream::connect(&person).unwrap())
+            .collect();
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        let asked = Instant::now();
+        let reply: Reply =
+            line_exchange_stream(&mut stream, &Request::Stop, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        assert!(
+            matches!(
+                reply,
+                Reply::Refused {
+                    refusal: Refusal::NotRecording,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        for stream in &silent {
+            stream.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            let line = read_bounded_line(stream, MAX_LINE).unwrap();
+            assert_eq!(serde_json::from_str::<Reply>(&line).unwrap(), thread_refused());
+        }
+        assert!(asked.elapsed() < CLIENT_TIMEOUT, "{:?}", asked.elapsed());
+    }
+
+    #[test]
+    fn callers_who_fill_the_persons_door_leave_the_shells_open() {
+        let folder = tempfile::tempdir().unwrap();
+        let (person, shell) = both_doors(folder.path(), "/another-group");
+        let _silent: Vec<_> = (0..2 * MAX_CLIENTS)
+            .map(|_| UnixStream::connect(&person).unwrap())
+            .collect();
+        thread::sleep(CLIENT_TIMEOUT / 4);
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        let reply: Reply =
+            line_exchange_stream(&mut stream, &Request::Status, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        assert_eq!(reply, Reply::Status { status: State::Idle });
+    }
+
+    #[test]
+    fn a_request_that_trickles_in_is_given_up_when_its_time_is_over() {
+        let folder = tempfile::tempdir().unwrap();
+        let (_, shell) = both_doors(folder.path(), "/another-group");
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        stream.set_read_timeout(Some(CLIENT_TIMEOUT / 8)).unwrap();
+        let began = Instant::now();
+        let mut reply = [0; 1];
+        while stream.read(&mut reply).is_err() {
+            assert!(began.elapsed() < CLIENT_TIMEOUT * 2, "it still waits");
+            let _ = stream.write_all(b" ");
+        }
+        assert!(began.elapsed() >= CLIENT_TIMEOUT.mul_f32(0.9), "{:?}", began.elapsed());
+    }
+    /// A route whose first frame is stuck for two seconds, whatever its limit.
+    struct Deaf(Option<crate::shm::Shm>);
+
+    impl Route for Deaf {
+        fn allocate(&mut self, offer: &Offer) -> io::Result<Vec<Memory>> {
+            let plan = Plan {
+                attempt: Attempt::Memory,
+                hardware: Vec::new(),
+            };
+            let shm = crate::shm::Shm::new(plan, tempfile::tempfile()?);
+            self.0.insert(shm).allocate(offer)
+        }
+
+        fn next(&self) -> Option<Plan> {
+            None
+        }
+
+        fn show(&mut self, _: usize) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn emit(&mut self, _: By<'_>) -> io::Result<()> {
+            thread::sleep(Duration::from_secs(2));
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>, _: By<'_>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn follow(socket: &Path) -> (UnixStream, String) {
+        let stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(CLIENT_TIMEOUT * 3)).unwrap();
+        write_json_line(&mut &stream, &Request::Subscribe).unwrap();
+        let mut line = Vec::new();
+        let mut byte = [0; 1];
+        while byte != *b"\n" {
+            (&stream).read_exact(&mut byte).unwrap();
+            line.push(byte[0]);
+        }
+        (stream, String::from_utf8(line).unwrap())
+    }
+
+    #[test]
+    fn a_start_stuck_beyond_its_limit_is_answered_and_never_begins() {
+        let folder = tempfile::tempdir().unwrap();
+        let _fulcrum = Fulcrum::start(folder.path(), SCENE);
+        let (_, shell) = both_doors(folder.path(), "/another-group");
+        let (follower, _) = follow(&shell);
+        let mut stream = UnixStream::connect(&shell).unwrap();
+        let target = Target::Display { output: DISPLAY.into() };
+        let start = Request::Start { target, pointer: true };
+        let asked = Instant::now();
+        let reply: Reply = line_exchange_stream(&mut stream, &start, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        assert!(
+            matches!(
+                reply,
+                Reply::Refused {
+                    refusal: Refusal::Unavailable,
+                    ..
+                }
+            ),
+            "{reply:?}"
+        );
+        assert!(asked.elapsed() < Duration::from_millis(1500), "{:?}", asked.elapsed());
+        let states: Vec<Event> = BufReader::new(&follower)
+            .lines()
+            .take(2)
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert!(
+            matches!(
+                states.as_slice(),
+                [
+                    Event::State {
+                        status: State::Starting { .. }
+                    },
+                    Event::State { status: State::Idle },
+                ]
+            ),
+            "{states:?}"
+        );
+    }
+
+    #[test]
+    fn a_start_told_after_saving_began_is_answered_and_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let target = Target::Window { id: "0x2a".into() };
+        let (first, answer) = sync_channel(1);
+        for (progress, saving) in [
+            (Progress::Started(Instant::now()), false),
+            (Progress::Saving, true),
+            (Progress::Started(Instant::now()), true),
+        ] {
+            service.advance(&progress, &target, &first);
+            assert_eq!(service.lock().state() == State::Saving, saving);
+        }
+        assert_eq!(answer.recv(), Ok(Reply::Started));
+    }
+
+    #[test]
+    fn who_follows_at_one_door_or_has_left_takes_no_place_from_another() {
+        let folder = tempfile::tempdir().unwrap();
+        let (person, shell) = both_doors(folder.path(), "/another-group");
+        let followers: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| follow(&person)).collect();
+        assert!(followers.iter().all(|(_, line)| line.contains("idle")));
+        assert!(follow(&person).1.contains("refused"));
+        assert!(follow(&shell).1.contains("idle"));
+        drop(followers);
+        for _ in 0..2 {
+            thread::sleep(Duration::from_millis(300));
+            let again: Vec<_> = (0..MAX_SUBSCRIBERS).map(|_| follow(&person).1).collect();
+            assert!(again.iter().all(|line| line.contains("idle")), "{again:?}");
+        }
+    }
+    #[test]
+    fn a_recording_lost_before_it_started_answers_the_start_with_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let (first, answer) = sync_channel(1);
+        service.settle(Outcome::Lost("Why.".into()), &first);
+        assert_eq!(answer.try_recv(), Ok(refused(Refusal::Unavailable, "Why.")));
+    }
+
+    #[test]
+    fn a_panic_in_the_recording_leaves_nothing_behind() {
+        let folder = tempfile::tempdir().unwrap();
+        let disk = Disk {
+            measure: |_| {
+                thread::sleep(Duration::from_millis(300));
+                panic!("a panic the test asked for")
+            },
+            ..Disk::PERSONS
+        };
+        let service = served(folder.path(), "/another-group", disk);
+        let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
+        thread::scope(|scope| {
+            let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true));
+            while service.lock().state() == State::Idle {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let (finished, answer) = sync_channel(1);
+            service.lock().waiting.push(finished);
+            assert!(answer.recv_timeout(CLIENT_TIMEOUT).unwrap().is_err());
+            assert!(matches!(start.join().unwrap(), Reply::Refused { .. }));
+        });
+        assert_eq!(service.lock().state(), State::Idle);
+        assert!(events.try_iter().any(|event| matches!(event, Event::Lost { .. })));
+    }
+
+    #[test]
+    fn a_panic_while_it_captures_ends_the_writer_too() {
+        static MEASURED: AtomicU64 = AtomicU64::new(0);
+        let folder = tempfile::tempdir().unwrap();
+        let _fulcrum = Fulcrum::start(folder.path(), SCENE);
+        let disk = Disk {
+            measure: |_| {
+                assert!(
+                    MEASURED.fetch_add(1, Ordering::Relaxed) == 0,
+                    "a panic the test asked for"
+                );
+                Ok(u64::MAX)
+            },
+            ..Disk::PERSONS
+        };
+        let service = served(folder.path(), "/another-group", disk);
+        let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
+        service.start(Target::Display { output: DISPLAY.into() }, true);
+        let lost = std::iter::from_fn(|| events.recv_timeout(CLIENT_TIMEOUT).ok())
+            .any(|event| matches!(event, Event::Lost { .. }));
+        assert!(lost);
+        assert_eq!(MEASURED.load(Ordering::Relaxed), 2);
+    }
+}

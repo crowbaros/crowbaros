@@ -10,6 +10,7 @@ use fulcrum_wire::{
             crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
             crowbar_thread_socket_v1,
         },
+        crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
         crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
@@ -345,6 +346,10 @@ impl State {
                     ext_foreign_toplevel_image_capture_source_manager_v1::Request::decode(opcode, &mut args)
                         .map(Request::ToplevelCaptureSourceManager)
                 }
+                ObjectKind::RecorderSourceManager => {
+                    crowbar_recorder_source_manager_v1::Request::decode(opcode, &mut args)
+                        .map(Request::RecorderSourceManager)
+                }
                 ObjectKind::CaptureSource(source_id) => ext_image_capture_source_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::CaptureSource(*source_id, request)),
                 ObjectKind::XdgOutputManager => {
@@ -503,6 +508,9 @@ impl State {
             Request::ToplevelCaptureSourceManager(request) => {
                 self.toplevel_capture_source_manager_request(client_id, id, request)?;
             }
+            Request::RecorderSourceManager(request) => {
+                self.recorder_source_manager_request(client_id, id, request)?;
+            }
             Request::CaptureSource(source_id, request) => self.capture_source_request(source_id, request),
             Request::XdgOutputManager(request) => self.xdg_output_manager_request(client_id, id, version, request)?,
             Request::XdgOutput(zxdg_output_v1::Request::Destroy) => {}
@@ -654,6 +662,7 @@ enum Request {
     WlrToplevelHandle(crate::model::ids::WlrHandleId, zwlr_foreign_toplevel_handle_v1::Request),
     OutputCaptureSourceManager(ext_output_image_capture_source_manager_v1::Request),
     ToplevelCaptureSourceManager(ext_foreign_toplevel_image_capture_source_manager_v1::Request),
+    RecorderSourceManager(crowbar_recorder_source_manager_v1::Request),
     CaptureSource(crate::model::ids::CaptureSourceId, ext_image_capture_source_v1::Request),
     XdgOutputManager(zxdg_output_manager_v1::Request),
     XdgOutput(zxdg_output_v1::Request),

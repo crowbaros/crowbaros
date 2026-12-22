@@ -91,6 +91,8 @@ conventions:
      `displays list` reads each connected display. `displays configure`
      sets one display's mode, place or scale. `displays keep` and
      `displays revert` end a mode's trial.
+   - [Screen recording](#screen-recording) needs no root. `record start`,
+     `record stop` and `record status` are the person's alone.
    - [Spelling](#spelling) needs no root. `spelling get` reads the
      preference. `spelling set`, `spelling add` and `spelling remove`
      save an explicit choice.
@@ -245,6 +247,7 @@ conventions:
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`,
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
+     `record_start`, `record_stop`, `record_status`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -588,6 +591,34 @@ overlap in the same words. It can move several displays at once, and
 `apply_outputs` judges where they all end up before it sends the first. Fulcrum
 accepts any place, so the overlap rule holds for callers of this library. The
 shell's own scale controls set no place.
+
+## Screen recording
+
+The [recorder service](../../base/README.md#screen-recording) captures, encodes
+and saves. These actions ([`src/record.rs`](src/record.rs)) ask it over
+`/run/user/<uid>/crowbar-recorder/socket` (`CROWBAR_RECORDER_SOCKET` for tests).
+
+```sh
+crowbar record start
+crowbar record start --display DP-1 --no-pointer
+crowbar record start --window 0x2a
+crowbar record start --region DP-1:0,0,1280x720
+crowbar record status
+crowbar record stop
+```
+
+`record start` takes one of a display, a window and a region, which is in the
+display's logical pixels. With none it records the display when there is exactly
+one, and otherwise names the displays to choose from. There is no countdown. It
+answers once the recording runs, and `record stop` once the file is saved, with
+its path and why the recording ended.
+
+A second start, or a stop with nothing recording, is `conflict`. A display or
+window that is not there is `invalid-input`. A locked desktop, a nearly full
+disk or a missing service is `unavailable`. The catalog has no mark for an
+action only the person may take, so Lever lists these three to the Agent. The
+recorder refuses every one from a thread as `permission-denied`, and their
+summaries say so.
 
 ## Services
 
