@@ -2,7 +2,7 @@
 //! The recorder run as a program, and what is asked of it.
 
 use super::fulcrum::{DISPLAY, Fulcrum, Refuses, Scene, WINDOW};
-use super::tools::installed;
+use super::tools::{installed, listens};
 use crowbar_ipc::line::{line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, Saved, State, Target};
 use nix::sys::signal::{Signal, kill};
@@ -177,12 +177,7 @@ impl Recorder {
 
     /// Whether a source is being listened to.
     pub(crate) fn listens_to(&self, source: &str) -> bool {
-        let title = self.folder.path().join("tools").join(source);
-        let title = format!("title={}", title.display());
-        std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
-            std::fs::read(entry.path().join("cmdline"))
-                .is_ok_and(|words| words.split(|byte| *byte == 0).any(|word| word == title.as_bytes()))
-        })
+        listens(self.folder.path(), source)
     }
 
     pub(crate) fn begin_with_sound(&self, target: Target, desktop_sound: bool, microphone: bool) -> Reply {

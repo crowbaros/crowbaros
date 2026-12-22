@@ -178,7 +178,9 @@ impl State {
             return;
         }
         log::info!("session unlocked");
-        self.show_lock_screen();
+        if let Some(timer) = self.lock.show_screen() {
+            self.cancel_timer(timer);
+        }
         self.lock.release();
         self.recorder_lock_changed();
         self.agent_input_on_unlock();

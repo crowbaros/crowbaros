@@ -5,7 +5,7 @@ use crate::clock::Clock;
 use crate::desktop::{Notice, Word};
 use crate::ffmpeg::Finish;
 use crate::recording::{self, Controls, Options, Outcome, Progress};
-use crate::sound::{Sources, Wanted};
+use crate::sound::{Microphone, Sources, Wanted, default_microphone};
 use crowbar_fs::capture::{Abandoned, Claim, Kind};
 use crowbar_ipc::cgroup::{CgroupCaller, caller_for_peer_under};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
@@ -225,7 +225,10 @@ impl Service {
             } => {
                 let sound = Wanted {
                     desktop: desktop_sound,
-                    microphone: microphone.then_some(0),
+                    microphone: microphone.then(|| Microphone {
+                        turn: 0,
+                        name: default_microphone(),
+                    }),
                 };
                 self.start(target, pointer, sound)
             }
@@ -362,11 +365,6 @@ impl Service {
     }
 
     fn discard(&self, id: Option<u64>) -> Reply {
-        let inner = self.lock();
-        if inner.is(id) && matches!(inner.phase, Phase::Saving) {
-            return saving();
-        }
-        drop(inner);
         self.end(id, Controls::discard)
     }
 
@@ -399,17 +397,28 @@ impl Service {
         )
     }
 
+    /// Turn the microphone on or off. Which one is settled here, before anything
+    /// waits on it, and also while the recording is paused.
     fn turn_microphone(&self, id: Option<u64>, on: bool) -> Reply {
+        let name = on.then(default_microphone).flatten();
         self.change(
             id,
             |inner| {
-                let next = inner.sources.turn.map_or(1, |turn| turn.wrapping_add(1));
-                let kept = inner.sources.turn.filter(|_| inner.sources.microphone == Source::On);
-                inner
-                    .controls
-                    .wish(|wishes| wishes.sound.microphone = on.then(|| kept.unwrap_or(next)));
+                let running = inner.sources.microphone == Source::On;
+                let turn = inner.sources.turn.map_or(1, |turn| turn.wrapping_add(1));
+                inner.controls.wish(|wishes| {
+                    let microphone = &mut wishes.sound.microphone;
+                    if !on {
+                        *microphone = None;
+                    } else if !running || microphone.is_none() {
+                        *microphone = Some(Microphone { turn, name });
+                    }
+                });
             },
-            |inner| inner.sources.turn == inner.controls.wishes().sound.microphone,
+            |inner| {
+                let wished = inner.controls.wishes().sound.microphone;
+                inner.sources.turn == wished.map(|microphone| microphone.turn)
+            },
         )
     }
 
@@ -505,6 +514,7 @@ impl Service {
                         Ending::Interrupted,
                         &self.options,
                         Finish::Even,
+                        None,
                         &Controls::default(),
                     ) {
                         Outcome::Lost(message) => eprintln!("An interrupted recording was not kept: {message}"),

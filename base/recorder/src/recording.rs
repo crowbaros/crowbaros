@@ -4,9 +4,9 @@
 use crate::capture::{Capture, Fulcrum, Happening, NoSession};
 use crate::clock::Clock;
 use crate::encode::{Attempt, Handover, Limits, Plan, Route};
-use crate::ffmpeg::{self, Finish};
+use crate::ffmpeg::{self, Finish, Rewrite};
 use crate::footage::{self, Disk};
-use crate::pace::{By, Tally};
+use crate::pace::{Tally, due_at};
 use crate::sound::{self, Feed, Sound, Sources, Wanted};
 use crowbar_fs::capture::{Draft, Kind};
 use crowbar_protocol::recorder::{Ending, Refusal, Saved, Target};
@@ -82,7 +82,7 @@ struct Asked {
 }
 
 /// What the person wants of a recording while it runs.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wishes {
     pub paused: bool,
     pub sound: Wanted,
@@ -125,7 +125,7 @@ impl Controls {
     }
 
     pub(crate) fn wishes(&self) -> Wishes {
-        *self.wishes.lock().unwrap_or_else(PoisonError::into_inner)
+        self.wishes.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn discarded(&self) -> bool {
@@ -236,8 +236,21 @@ pub(crate) fn record(
         hardware: ffmpeg::hardware(&options.devices),
     };
     let (taken, unread) = loop {
-        if told && let Some(ending) = wait_out_a_pause(&options.fulcrum, stop) {
-            return keep(draft, ending, options, finish(&sound), stop);
+        if told {
+            let mut standing = Clock::default();
+            standing.start(Instant::now());
+            standing.pause(Instant::now());
+            let mut told_so = false;
+            let ended = wait_out_a_pause(&options.fulcrum, stop, |wishes| {
+                if !std::mem::replace(&mut told_so, true) {
+                    progress(Progress::Turned(standing.clone()));
+                }
+                session.hear(&wishes.sound, false);
+            });
+            if let Some(ending) = ended {
+                stop.ask(ending);
+                return keep(draft, ending, options, finish(&sound), None, stop);
+            }
         }
         let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
@@ -245,7 +258,8 @@ pub(crate) fn record(
             Ok(turn) => turn,
             Err(error) if told => {
                 eprintln!("The recording could not go on: {error:?}");
-                return keep(draft, Ending::Failed, options, finish(&sound), stop);
+                stop.ask(Ending::Failed);
+                return keep(draft, Ending::Failed, options, finish(&sound), None, stop);
             }
             Err(NoSession::Locked) => return locked(),
             Err(NoSession::NoTarget) => return no_target(target),
@@ -292,6 +306,7 @@ pub(crate) fn record(
         };
     }
     if taken.ending == Ending::Failed {
+        stop.ask(Ending::Failed);
         progress(Progress::Saving);
     }
     let tally = taken.tally;
@@ -314,14 +329,24 @@ pub(crate) fn record(
             ending = if full { Ending::LowDisk } else { Ending::Failed };
         }
     }
-    stop.ask(ending);
-    keep(draft, ending, options, finish(&sound), stop)
+    let length = (tally.frames > 0).then(|| due_at(tally.frames));
+    keep(draft, ending, options, finish(&sound), length, stop)
 }
 
 /// Wait until a recording whose encoder failed is not paused, so that the next
-/// one begins with nothing of the pause. Gives what ended it meanwhile.
-pub(crate) fn wait_out_a_pause(fulcrum: &Fulcrum, stop: &Controls) -> Option<Ending> {
-    while stop.wishes().paused {
+/// one begins with nothing of the pause, doing `meanwhile` as long as it is.
+/// Gives what ended it.
+pub(crate) fn wait_out_a_pause(
+    fulcrum: &Fulcrum,
+    stop: &Controls,
+    mut meanwhile: impl FnMut(&Wishes),
+) -> Option<Ending> {
+    loop {
+        let wishes = stop.wishes();
+        if !wishes.paused {
+            return None;
+        }
+        meanwhile(&wishes);
         if let Some(asked) = stop.asked() {
             return Some(asked.ending);
         }
@@ -330,7 +355,6 @@ pub(crate) fn wait_out_a_pause(fulcrum: &Fulcrum, stop: &Controls) -> Option<End
         }
         std::thread::sleep(PAUSE_INTERVAL);
     }
-    None
 }
 
 fn finish(sound: &Sound) -> Finish {
@@ -467,10 +491,20 @@ impl Session<'_> {
 }
 
 /// Give a draft its name, or put it in the Trash, and say what became of it.
-pub(crate) fn keep(draft: Draft, ending: Ending, options: &Options, finish: Finish, stop: &Controls) -> Outcome {
+///
+/// `length` is how long its picture is, where that is known.
+pub(crate) fn keep(
+    draft: Draft,
+    ending: Ending,
+    options: &Options,
+    finish: Finish,
+    length: Option<Duration>,
+    stop: &Controls,
+) -> Outcome {
     if stop.discarded() {
         return match footage::discard(draft, &options.home) {
-            Ok(()) => Outcome::Discarded,
+            Ok(true) => Outcome::Discarded,
+            Ok(false) => Outcome::Lost("Nothing of the recording plays, so there is nothing in the Trash.".into()),
             Err(error) => Outcome::Lost(format!(
                 "The recording could not be moved to the Trash: {error}. It is kept."
             )),
@@ -479,8 +513,12 @@ pub(crate) fn keep(draft: Draft, ending: Ending, options: &Options, finish: Fini
     let from = Instant::now();
     let by = || stop.limit(from, |patience| patience.rewrite);
     let small = draft.file().metadata().is_ok_and(|file| file.len() <= HURRIED_REWRITE);
-    let rewrite: Option<(Finish, By<'_>)> = if small || stop.hurried().is_none() {
-        Some((finish, &by))
+    let rewrite: Option<Rewrite<'_>> = if small || stop.hurried().is_none() {
+        Some(Rewrite {
+            finish,
+            length,
+            by: &by,
+        })
     } else {
         None
     };
@@ -518,9 +556,10 @@ impl Session<'_> {
             })
     }
 
-    /// Hold the sources the person wants, and tell when one fares otherwise.
-    fn hear(&self, wanted: Wanted, paused: bool, started: bool) {
-        let sources = self.sound.tend(wanted, paused, started, Instant::now());
+    /// Hold the sources the person wants while the recording runs, and tell when
+    /// one fares otherwise.
+    fn hear(&self, wanted: &Wanted, runs: bool) {
+        let sources = self.sound.tend(wanted, runs, Instant::now());
         let before = std::mem::replace(
             &mut *self.sources.lock().unwrap_or_else(PoisonError::into_inner),
             sources,
@@ -532,16 +571,16 @@ impl Session<'_> {
 
     /// Pause or go on, as the person wishes. Nothing more is captured or heard
     /// once a pause is told.
-    fn turn(&self, capture: &mut Capture, handover: &Handover, wishes: Wishes) -> io::Result<()> {
+    fn turn(&self, capture: &mut Capture, handover: &Handover, wishes: &Wishes) -> io::Result<()> {
         let clock = if wishes.paused {
             let clock = handover.pause(Instant::now());
             if let Some(buffer) = capture.recall(Instant::now() + RECALL_TIMEOUT)? {
                 handover.give_back(buffer);
             }
-            self.hear(wishes.sound, true, true);
+            self.hear(&wishes.sound, false);
             clock
         } else {
-            self.hear(wishes.sound, false, true);
+            self.hear(&wishes.sound, true);
             handover.resume(Instant::now())
         };
         (self.progress)(Progress::Turned(clock));
@@ -578,13 +617,16 @@ impl Session<'_> {
             let wishes = stop.wishes();
             if handover.started() && wishes.paused != paused {
                 paused = wishes.paused;
-                self.turn(capture, handover, wishes)?;
+                self.turn(capture, handover, &wishes)?;
                 ask_from = now;
             }
-            let started = handover.started();
-            if heard.is_none_or(|(at, before)| now >= at + HEAR_INTERVAL || before != (wishes, started)) {
-                self.hear(wishes.sound, wishes.paused, started);
-                heard = Some((now, (wishes, started)));
+            let now_is = (wishes, handover.started());
+            if heard
+                .as_ref()
+                .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
+            {
+                self.hear(&now_is.0.sound, now_is.1 && !now_is.0.paused);
+                heard = Some((now, now_is));
             }
             if !filled && now >= first_by {
                 return Err(io::Error::other("no picture came"));

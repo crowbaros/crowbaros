@@ -2,8 +2,7 @@
 //! A recording's file once its encoder is done: what of it plays, and giving
 //! it a name.
 
-use crate::ffmpeg::{self, Finish};
-use crate::pace::By;
+use crate::ffmpeg::{self, Finish, Rewrite};
 use crowbar_fs::capture::{Draft, Unpublished};
 use crowbar_fs::trash::move_to_trash_in;
 use crowbar_protocol::recorder::{Ending, Saved};
@@ -95,13 +94,13 @@ fn trim(draft: &Draft) -> io::Result<bool> {
     Ok(playable > 0)
 }
 
-fn rewritten(draft: &Draft, finish: Finish, by: By<'_>, disk: Disk) -> io::Result<Draft> {
+fn rewritten(draft: &Draft, how: Rewrite<'_>, disk: Disk) -> io::Result<Draft> {
     let len = draft.file().metadata()?.len();
     if disk.free(draft.file())? < len.saturating_add(disk.stop) {
         return Err(io::Error::other("there is no room for a second copy"));
     }
     let copy = draft.copy()?;
-    ffmpeg::rewrite(draft.reader()?, copy.file(), finish, by)?;
+    ffmpeg::rewrite(draft.reader()?, copy.file(), how)?;
     if copy.file().metadata()?.len() == 0 {
         return Err(io::Error::other("FFmpeg wrote nothing"));
     }
@@ -109,11 +108,12 @@ fn rewritten(draft: &Draft, finish: Finish, by: By<'_>, disk: Disk) -> io::Resul
 }
 
 /// Move a recording to the person's Trash, or remove one that has nothing to
-/// play. After an error it is still on the disk.
-pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<()> {
+/// play. Returns whether it is in the Trash. After an error it is still on the
+/// disk.
+pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<bool> {
     match trim(&draft) {
         Ok(true) => {}
-        Ok(false) => return Ok(()),
+        Ok(false) => return Ok(false),
         Err(error) => {
             draft.leave();
             return Err(error);
@@ -126,7 +126,7 @@ pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<()> {
     })?;
     move_to_trash_in(&dir.join(&name), &home.join(".local/share/Trash"))
         .map_err(|error| io::Error::other(format!("{error} It is saved as {name}")))?;
-    Ok(())
+    Ok(true)
 }
 
 /// Give a recording its name. With `rewrite` it is first copied into a file
@@ -137,7 +137,7 @@ pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<()> {
 pub(crate) fn save(
     draft: Draft,
     ending: Ending,
-    rewrite: Option<(Finish, By<'_>)>,
+    rewrite: Option<Rewrite<'_>>,
     disk: Disk,
 ) -> io::Result<Option<Saved>> {
     match trim(&draft) {
@@ -149,14 +149,18 @@ pub(crate) fn save(
         }
     }
     let dir = draft.dir().to_owned();
-    let copied = rewrite.and_then(|(finish, by)| {
-        rewritten(&draft, finish, by, disk)
+    let copied = rewrite.and_then(|how| {
+        rewritten(&draft, how, disk)
             .or_else(|error| {
-                if finish != Finish::Even || std::time::Instant::now() >= by() {
+                if how.finish != Finish::Even || std::time::Instant::now() >= (how.by)() {
                     return Err(error);
                 }
                 eprintln!("Leaving the sound as loud as it was: {error}");
-                rewritten(&draft, Finish::Keep, by, disk)
+                let how = Rewrite {
+                    finish: Finish::Keep,
+                    ..how
+                };
+                rewritten(&draft, how, disk)
             })
             .and_then(|copy| Ok(copy.publish()?))
             .inspect_err(|error| eprintln!("Saving the recording as it was written: {error}"))
@@ -178,6 +182,7 @@ pub(crate) fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pace::By;
     use crate::tests::tools::installed;
     use crowbar_fs::capture::{Claim, Kind};
     use proptest::{collection::vec, prelude::*, sample::Index};
@@ -269,7 +274,12 @@ mod tests {
         )];
         let by: By<'_> = &|| Instant::now() + Duration::from_secs(20);
         if installed(&["ffmpeg"]) {
-            cases.push((Some((Finish::Keep, by)), fragmented()));
+            let how = Rewrite {
+                finish: Finish::Keep,
+                length: None,
+                by,
+            };
+            cases.push((Some(how), fragmented()));
         }
         for (rewrite_by, bytes) in cases {
             let home = tempfile::tempdir().unwrap();

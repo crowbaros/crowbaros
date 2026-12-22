@@ -876,7 +876,9 @@ repeated. A window that changes size is fitted inside the size it started at,
 with black around it.
 
 An encoder that falls behind loses pictures first. One that cannot write
-60 frames a second even so may be two seconds behind, and older frames are cut,
+60 frames a second even so may be two seconds behind. It then shows fewer
+pictures, each still where it was captured, so that it keeps step with the
+sound. Past two seconds the older second is cut from the picture and the sound,
 which makes the video that much shorter. The log gives the pictures captured,
 repeated and dropped and the frames cut for each recording.
 
@@ -889,7 +891,7 @@ sound. A source that ends, or gives nothing for five seconds, is lost: a
 notification says which, and the recording goes on. Desktop sound is looked
 for again every two seconds. The microphone is not, so that no other one takes
 its place unasked. It is the one that was the default when it was turned on,
-by its name, also after a pause. It is opened once the recording has started,
+by its name, also after a pause. Each is opened once the recording has started,
 since nothing shows it before. A recording that was never to have sound has no sound
 track, or a silent one if the recorder was interrupted.
 

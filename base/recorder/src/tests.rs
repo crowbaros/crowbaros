@@ -514,11 +514,20 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
         );
         let socket = crate::capture::Fulcrum::new(fulcrum.socket.clone());
         let controls = Controls::default();
-        assert_eq!(wait_out_a_pause(&socket, &controls), None);
+        assert_eq!(
+            wait_out_a_pause(&socket, &controls, |_| panic!("it is not paused")),
+            None
+        );
         controls.wish(|wishes| wishes.paused = true);
         let began = Instant::now();
+        let looked = AtomicU64::new(0);
         std::thread::scope(|scope| {
-            let waits = scope.spawn(|| wait_out_a_pause(&socket, &controls));
+            let waits = scope.spawn(|| {
+                wait_out_a_pause(&socket, &controls, |wishes| {
+                    assert!(wishes.paused);
+                    looked.fetch_add(1, Ordering::Relaxed);
+                })
+            });
             std::thread::sleep(Duration::from_millis(400));
             assert!(!waits.is_finished());
             match order {
@@ -528,7 +537,7 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
             }
             assert_eq!(waits.join().unwrap(), ending);
         });
-        assert!(began.elapsed() < Duration::from_secs(4));
+        assert!(looked.into_inner() > 1 && began.elapsed() < Duration::from_secs(4));
         assert_eq!(fulcrum.seen().sessions, 0);
     }
 }
@@ -566,4 +575,49 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
         "{outcome:?}"
     );
     assert_eq!(refused.into_inner(), 1);
+}
+
+#[test]
+fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it_ends() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo),
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (starts, pauses) = (AtomicU64::new(0), AtomicU64::new(0));
+    let outcome = std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    controls.wish(|wishes| wishes.paused = true);
+                    std::thread::sleep(Duration::from_millis(1500));
+                    assert_eq!(pauses.load(Ordering::Relaxed), 1);
+                    assert_eq!((starts.load(Ordering::Relaxed), fulcrum.seen().sessions), (1, 1));
+                    controls.wish(|wishes| wishes.paused = false);
+                });
+            }
+            Progress::Started(_) if fulcrum.seen().sessions == 3 => {
+                scope.spawn(|| a_while_later(&fulcrum));
+            }
+            Progress::Turned(clock) => {
+                assert!(clock.is_paused());
+                pauses.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        })
+    });
+    assert!(
+        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        "{outcome:?}"
+    );
 }

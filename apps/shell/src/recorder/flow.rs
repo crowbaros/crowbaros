@@ -65,7 +65,14 @@ enum Stop {
     No,
     /// Before the recorder said it had one to end.
     Wanted,
-    Sent,
+    /// For the recording with this ID, or for whichever there was.
+    Sent(Option<u64>),
+}
+
+impl Stop {
+    fn is_sent(self) -> bool {
+        matches!(self, Self::Sent(_))
+    }
 }
 
 /// One of the shell's own steps before a recording.
@@ -258,7 +265,7 @@ impl Flow {
             Input::Toggle if self.mark() == Some(Mark::Saving) => self.say(SAVING),
             Input::Toggle | Input::Stop => self.stop(),
             Input::Discard => self.run().map_or_else(Vec::new, |run| {
-                self.stop = Stop::Sent;
+                self.stop = Stop::Sent(Some(run.id));
                 vec![Effect::Send(Request::Discard { id: Some(run.id) })]
             }),
             Input::Pause(pause) => self.change(|run| {
@@ -341,7 +348,7 @@ impl Flow {
         if self.stop != Stop::Wanted || id.is_none() {
             return Vec::new();
         }
-        self.stop = Stop::Sent;
+        self.stop = Stop::Sent(id);
         vec![Effect::Send(Request::Stop { id })]
     }
 
@@ -351,7 +358,13 @@ impl Flow {
             effects = self.abandon();
         }
         let waits = self.asked && self.stop == Stop::Wanted;
-        if !waits && (self.stop == Stop::Sent || matches!(state, State::Idle | State::Saving)) {
+        let still_ending = match (self.stop, &state) {
+            (Stop::Sent(None), State::Starting { .. } | State::Recording { .. }) => true,
+            (Stop::Sent(Some(ending)), State::Starting { id, .. } | State::Recording { id, .. }) => ending == *id,
+            _ => false,
+        };
+        let over = self.stop.is_sent() && !still_ending || matches!(state, State::Idle | State::Saving);
+        if !waits && over {
             self.stop = Stop::No;
         }
         match state {
@@ -391,7 +404,7 @@ impl Flow {
 
     fn refused(&mut self, asked: Asked, why: Option<(Refusal, String)>) -> Vec<Effect> {
         if asked != Asked::Start {
-            if asked == Asked::Stop && self.stop == Stop::Sent {
+            if asked == Asked::Stop && self.stop.is_sent() {
                 self.stop = Stop::No;
             }
             return match why {
@@ -407,7 +420,7 @@ impl Flow {
         if self.stop == Stop::Wanted {
             self.stop = Stop::No;
             if why.is_none() {
-                self.stop = Stop::Sent;
+                self.stop = Stop::Sent(None);
                 return vec![Effect::Send(Request::Stop { id: None })];
             }
         }
@@ -551,6 +564,8 @@ mod tests {
         changes: usize,
         /// The recorder was last heard recording, and no stop was sent since.
         recording: bool,
+        /// A stop or a discard was sent, and the recording goes on.
+        ending: bool,
     }
 
     impl Desktop {
@@ -597,8 +612,12 @@ mod tests {
                 )));
             }
             match input {
-                Input::Heard(state) => self.recording = matches!(state, State::Recording { .. }),
-                Input::Lost => self.recording = false,
+                Input::Heard(state) => {
+                    self.ending &= matches!(state, State::Recording { .. } | State::Starting { .. });
+                    self.recording = matches!(state, State::Recording { .. }) && !self.ending;
+                }
+                Input::Lost => (self.recording, self.ending) = (false, false),
+                Input::Refused(Asked::Stop, _) => self.ending = false,
                 _ => {}
             }
             for request in requests(effects) {
@@ -625,7 +644,7 @@ mod tests {
                     }
                     Request::Stop { .. } | Request::Discard { id: Some(1) } => {
                         assert!(!flow.stops() && flow.run().is_none());
-                        self.recording = false;
+                        (self.recording, self.ending) = (false, true);
                         self.stops += 1;
                     }
                     other => panic!("{other:?}"),
@@ -803,6 +822,29 @@ mod tests {
             prop_assert_eq!(flow.mark(), Some(Mark::Saving));
             prop_assert_eq!(flow.step(Input::Stop, now), vec![]);
             prop_assert_eq!(flow.step(Input::Pause(false), now), vec![]);
+        }
+
+        #[test]
+        fn a_change_told_after_a_stop_does_not_bring_the_recording_back(
+            discards in any::<bool>(), paused in any::<bool>(), elapsed in 0u64..9000,
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            flow.step(recording(0), now);
+            flow.step(if discards { Input::Discard } else { Input::Stop }, now);
+            flow.step(told(elapsed, paused, Source::On), now);
+            prop_assert_eq!(flow.mark(), Some(Mark::Saving));
+            prop_assert_eq!(flow.step(Input::Stop, now), vec![]);
+            let other = State::Recording {
+                id: 2,
+                target: display(),
+                elapsed_ms: 0,
+                paused: false,
+                desktop_sound: Source::Off,
+                microphone: Source::Off,
+            };
+            flow.step(Input::Heard(other), now);
+            prop_assert_eq!(flow.mark(), Some(Mark::Recording(0)));
         }
 
         #[test]

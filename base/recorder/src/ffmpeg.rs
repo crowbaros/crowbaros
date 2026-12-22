@@ -347,9 +347,20 @@ pub(crate) enum Finish {
     Silent,
 }
 
+/// How a recording is rewritten.
+#[derive(Clone, Copy)]
+pub(crate) struct Rewrite<'a> {
+    pub finish: Finish,
+    /// How long its picture is, where that is known. Sound past it is left out:
+    /// it was written before the last frames were given up.
+    pub length: Option<Duration>,
+    pub by: By<'a>,
+}
+
 /// Copy a fragmented recording into an ordinary MP4 with its index first. The
 /// picture is not encoded again.
-pub(crate) fn rewrite(from: File, to: &File, finish: Finish, by: By<'_>) -> io::Result<()> {
+pub(crate) fn rewrite(from: File, to: &File, how: Rewrite<'_>) -> io::Result<()> {
+    let Rewrite { finish, length, by } = how;
     let mut command = quiet();
     command.args(["-i", "file:/proc/self/fd/0", "-map", "0:v", "-c:v", "copy"]);
     match finish {
@@ -361,6 +372,10 @@ pub(crate) fn rewrite(from: File, to: &File, finish: Finish, by: By<'_>) -> io::
             command.args(["-map", "0:a?", "-c:a", "copy"]);
         }
         Finish::Silent => {}
+    }
+    if let Some(length) = length {
+        let half_a_frame = Duration::from_secs(1) / (2 * RATE);
+        command.args(["-t", &format!("{:.6}", (length + half_a_frame).as_secs_f64())]);
     }
     let mut child = command
         .args(["-movflags", "+faststart", "-f", "mp4", "file:/proc/self/fd/1"])
@@ -472,7 +487,12 @@ mod tests {
                 .create_new(true)
                 .open(&file)
                 .unwrap();
-            rewrite(File::open(&draft).unwrap(), &to, finish, &|| far).unwrap();
+            let how = Rewrite {
+                finish,
+                length: None,
+                by: &|| far,
+            };
+            rewrite(File::open(&draft).unwrap(), &to, how).unwrap();
             (loudest(&file, "1", "4"), loudest(&file, "12", "15"))
         };
         let (quiet, loud) = finished(Finish::Even);
@@ -481,5 +501,68 @@ mod tests {
         assert!(quiet < 0.1 && loud < 0.7, "{quiet} {loud}");
         let (quiet, loud) = finished(Finish::Silent);
         assert!(quiet == 0.0 && loud == 0.0, "{quiet} {loud}");
+    }
+
+    #[test]
+    fn sound_past_the_end_of_the_picture_is_left_out_and_every_frame_kept() {
+        if !crate::tests::tools::installed(&["ffmpeg", "ffprobe"]) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let draft = folder.path().join("draft.mp4");
+        let made = Command::new(FFMPEG)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x64:rate=60:duration=1",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=440:r=48000:d=2",
+                "-af",
+                "asetpts=PTS+1024",
+                "-c:a",
+                "aac",
+                "-bf",
+                "0",
+            ])
+            .args(["-movflags", "+empty_moov+default_base_moof"])
+            .arg(&draft)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let far = Instant::now() + Duration::from_secs(30);
+        for finish in [Finish::Even, Finish::Keep] {
+            let file = folder.path().join(format!("{finish:?}.mp4"));
+            let to = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .unwrap();
+            let how = Rewrite {
+                finish,
+                length: Some(crate::pace::due_at(60)),
+                by: &|| far,
+            };
+            rewrite(File::open(&draft).unwrap(), &to, how).unwrap();
+            let said = |stream: &str, entry: &str| {
+                let output = Command::new("ffprobe")
+                    .args(["-v", "error", "-count_packets", "-select_streams", stream])
+                    .args(["-show_entries", &format!("stream={entry}"), "-of", "csv=p=0"])
+                    .arg(&file)
+                    .output()
+                    .unwrap();
+                String::from_utf8(output.stdout).unwrap().trim().parse::<f64>().unwrap()
+            };
+            let (frames, sound) = (said("v", "nb_read_packets"), said("a", "duration"));
+            assert!((frames - 60.0).abs() < 0.5, "{finish:?}: {frames} frames");
+            assert!((0.95..1.06).contains(&sound), "{finish:?}: {sound} s of sound");
+        }
     }
 }

@@ -40,7 +40,7 @@ fn named(said: &str) -> Option<String> {
 }
 
 /// The name of the microphone that is the default now, if there is one.
-pub(super) fn default_microphone() -> Option<String> {
+pub(crate) fn default_microphone() -> Option<String> {
     let mut child = Command::new(PW_METADATA)
         .args(["-n", "default", "0", "default.audio.source"])
         .stdin(Stdio::null())

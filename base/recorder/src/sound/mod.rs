@@ -12,7 +12,8 @@ pub(crate) use mix::{PRIMING, play};
 pub(crate) use track::{Frame, RATE};
 
 use crowbar_protocol::recorder::Source;
-use listen::{Listener, Place, Tail, default_microphone};
+pub(crate) use listen::default_microphone;
+use listen::{Listener, Place, Tail};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,12 +25,22 @@ const SILENT_FOR: Duration = Duration::from_secs(5);
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The sources the person wants in the recording.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wanted {
     pub desktop: bool,
-    /// Which time it was turned on, or nothing while it is off. A microphone
-    /// that is lost stays so until it is turned on again.
-    pub microphone: Option<u32>,
+    /// The microphone, or nothing while it is off.
+    pub microphone: Option<Microphone>,
+}
+
+/// A microphone someone turned on. One that is lost stays so until it is
+/// turned on again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Microphone {
+    /// Which time it was turned on.
+    pub turn: u32,
+    /// The one that was the default then, if there was one. The recording
+    /// stays with it.
+    pub name: Option<String>,
 }
 
 /// How each source fares.
@@ -91,8 +102,6 @@ struct Ears {
     microphone: Ear,
     /// The time the microphone was turned on that its state is of.
     turn: Option<u32>,
-    /// The microphone it was turned on with, which it stays with.
-    name: Option<String>,
 }
 
 /// The sources of one recording. Dropped, or told to rest, it lets go of each.
@@ -120,34 +129,33 @@ impl Sound {
         ears.microphone.release();
     }
 
-    /// Hold the sources that are wanted, none of them while `paused`, and say
-    /// how each fares. The microphone is not held before the recording has
-    /// `started`, as nothing shows it until then. Whatever is not to be held is
-    /// let go of before this returns.
-    pub(crate) fn tend(&self, wanted: Wanted, paused: bool, started: bool, now: Instant) -> Sources {
+    /// Hold the sources that are wanted while the recording `runs`, and say how
+    /// each fares. None is held before it has started, as nothing shows it until
+    /// then, or while it is paused. Whatever is not to be held is let go of
+    /// before this returns.
+    pub(crate) fn tend(&self, wanted: &Wanted, runs: bool, now: Instant) -> Sources {
         let mut ears = self.lock();
         let Ears {
             desktop,
             microphone,
             turn,
-            name,
         } = &mut *ears;
-        if wanted != Wanted::default() {
+        let wanted_turn = wanted.microphone.as_ref().map(|microphone| microphone.turn);
+        if *wanted != Wanted::default() {
             self.used.store(true, Ordering::Relaxed);
         }
-        if *turn != wanted.microphone {
-            *turn = wanted.microphone;
-            *name = None;
+        if *turn != wanted_turn {
+            *turn = wanted_turn;
             microphone.release();
             microphone.lost = false;
         }
-        if paused || !wanted.desktop {
+        if !runs || !wanted.desktop {
             desktop.release();
         }
-        if paused {
+        if !runs {
             microphone.release();
         }
-        if !paused && wanted.desktop {
+        if runs && wanted.desktop {
             if desktop.listener.is_none() && desktop.retry_at.is_none_or(|at| now >= at) {
                 desktop.listen(Place::Desktop, now);
             }
@@ -159,10 +167,10 @@ impl Sound {
                 }
             }
         }
-        if !paused && started && wanted.microphone.is_some() && !microphone.lost {
-            if name.is_none() {
-                *name = default_microphone();
-            }
+        if runs
+            && !microphone.lost
+            && let Some(Microphone { name, .. }) = &wanted.microphone
+        {
             match name {
                 Some(name) if microphone.listener.is_none() => microphone.listen(Place::Microphone(name), now),
                 Some(_) => {}
@@ -177,7 +185,7 @@ impl Sound {
         Sources {
             desktop: desktop.state(wanted.desktop),
             microphone: microphone.state(wanted.microphone.is_some()),
-            turn: wanted.microphone,
+            turn: wanted_turn,
         }
     }
 

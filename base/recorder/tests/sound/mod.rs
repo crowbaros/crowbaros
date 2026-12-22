@@ -68,8 +68,9 @@ fn sources(state: &State) -> (Source, Source) {
     }
 }
 
+/// How long the picture is, by itself.
 fn length(path: &str) -> f64 {
-    probe(path)["duration"].parse().unwrap()
+    probe(path)["nb_read_frames"].parse::<f64>().unwrap() / 60.0
 }
 
 #[test]
@@ -251,7 +252,7 @@ fn a_lock_lets_go_of_the_microphone_before_its_session_ends() {
         assert!(Instant::now() < until, "the session goes on");
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(!recorder.listens_to("microphone") && !recorder.listens_to("desktop"));
+    assert!(!recorder.fulcrum.seen().heard_to_the_end);
     follower.until_saved();
 }
 
@@ -351,7 +352,7 @@ fn what_was_heard_before_a_pause_and_a_stop_is_kept() {
 }
 
 #[test]
-fn the_microphone_is_not_heard_before_the_recording_has_started() {
+fn nothing_is_heard_before_the_recording_has_started() {
     let script = "case \"$*\" in *\"-c:v copy\"*) exit 1 ;; *h264_nvenc*|*h264_vaapi*) exit 1 ;; esac\n\
         ls \"$(dirname \"$0\")\" > \"$(dirname \"$0\")/seen\"; sleep 0.6; ls \"$(dirname \"$0\")\" >> \"$(dirname \"$0\")/seen\"\n\
         printf '\\000\\000\\000\\010ftyp\\000\\000\\000\\010moov\\000\\000\\000\\010moof\\000\\000\\000\\010mdat'\ncat > /dev/null\n";
@@ -366,8 +367,74 @@ fn the_microphone_is_not_heard_before_the_recording_has_started() {
     }
     saved(recorder.ask(&Request::Stop { id: None }));
     let seen = std::fs::read_to_string(tools.join("seen")).unwrap();
-    assert!(
-        seen.contains("heard-desktop") && !seen.contains("heard-microphone"),
-        "{seen}"
+    assert!(seen.contains("pw-record") && !seen.contains("heard-"), "{seen}");
+}
+
+#[test]
+fn a_microphone_turned_on_in_a_pause_is_the_one_that_was_the_default_then() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    let heard = || std::fs::read_to_string(recorder.folder.path().join("tools/heard-microphone")).unwrap_or_default();
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+    assert_eq!(
+        recorder.ask(&Request::Microphone { id: None, on: true }),
+        Reply::Changed
     );
+    assert!(heard().is_empty(), "it is heard in a pause");
+    recorder.defaults_to("second");
+    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+    recorder.until(|_| heard().lines().count() == 1);
+    assert!(heard().contains("--target first "), "{}", heard());
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
+fn a_slow_answer_about_the_microphone_holds_up_neither_a_lock_nor_a_stop() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    let tools = recorder.folder.path().join("tools");
+    let slow = "#!/bin/sh\ntouch \"$(dirname \"$0\")/asked\"; sleep 0.4\n\
+        echo \"key:'default.audio.source' value:'{\\\"name\\\":\\\"first\\\"}' type:'x'\"\n";
+    std::fs::write(tools.join("pw-metadata"), slow).unwrap();
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    std::thread::scope(|scope| {
+        let turned = scope.spawn(|| recorder.ask(&Request::Microphone { id: None, on: true }));
+        let until = Instant::now() + WAIT;
+        while !tools.join("asked").exists() {
+            assert!(Instant::now() < until, "nobody asks which microphone it is");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let locked = Instant::now();
+        recorder.fulcrum.tell(Do::Lock);
+        while !recorder.fulcrum.seen().session_ended {
+            assert!(locked.elapsed() < Duration::from_millis(300), "the lock waits for it");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(refusal(turned.join().unwrap()), Refusal::NotRecording);
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!tools.join("heard-microphone").exists());
+}
+
+#[test]
+fn an_encoder_that_dies_leaves_no_source_held_while_the_file_is_finished() {
+    if !super::tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let script = "case \"$*\" in *\"-c:v copy\"*) exec sleep 3 ;; *h264_nvenc*|*h264_vaapi*) exit 1 ;; esac\n\
+        printf '\\000\\000\\000\\010ftyp\\000\\000\\000\\010moov\\000\\000\\000\\010moof\\000\\000\\000\\010mdat'\n\
+        head -c 9000000 > /dev/null; exit 1\n";
+    let recorder = Recorder::start(SCENE, Some(script));
+    recorder.hears(&["desktop", "microphone"]);
+    assert_eq!(recorder.begin_with_sound(display(), true, true), Reply::Started);
+    recorder.until(|_| recorder.listens_to("microphone"));
+    recorder.until(|state| *state == State::Saving);
+    assert!(!recorder.listens_to("microphone") && !recorder.listens_to("desktop"));
+    assert!(!recorder.fulcrum.seen().heard_to_the_end);
+    recorder.until(|state| *state == State::Idle);
 }

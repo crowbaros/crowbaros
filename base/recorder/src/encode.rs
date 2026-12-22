@@ -2,8 +2,9 @@
 //! Pictures handed from the capture to the encoder, and the clock that turns
 //! them into frames.
 //!
-//! The capture never waits for the encoder. One picture waits at most, and a
-//! newer one takes its place, so a slow encoder loses pictures and not time.
+//! The capture never waits for the encoder. Two pictures wait at most, the next
+//! and the newest, so a slow encoder loses pictures and not time. A picture is
+//! in no frame from before it was captured, so it never runs ahead of the sound.
 
 use crate::clock::{Clock, Timing};
 use crate::ffmpeg::Encoder;
@@ -15,9 +16,9 @@ use std::os::fd::OwnedFd;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Buffers enough for the picture shown, the one replacing it, the one
-/// waiting, and the one being captured.
-pub(crate) const BUFFERS: usize = 4;
+/// Buffers enough for the picture shown, the one replacing it, the two waiting,
+/// and the one being captured.
+pub(crate) const BUFFERS: usize = 5;
 
 /// What Fulcrum asks of the buffers it captures into.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,9 +133,11 @@ pub(crate) trait Route {
     fn finish(self: Box<Self>, by: By<'_>) -> io::Result<()>;
 }
 
-/// The most frames an encoder may be behind while recording: two seconds.
-/// Older ones are cut, so the end of a recording never has more to wait for.
+/// The most frames an encoder may be behind while recording: two seconds. Past
+/// that the older half is cut, so the end of a recording never has more to wait
+/// for. They are cut together, since the sound is cut with them.
 const MOST_BEHIND: u64 = 2 * RATE as u64;
+const LEFT_BEHIND: u64 = MOST_BEHIND / 2;
 /// Frames written before looking for a newer picture.
 const BATCH: u64 = 8;
 /// How long an encoder that failed or stopped reading has to finish its file.
@@ -143,10 +146,68 @@ const HASTY_FINISH: Duration = Duration::from_secs(4);
 const PROVING_FRAMES: u64 = 5 * RATE as u64;
 const UNLIMITED: Duration = Duration::from_secs(3600);
 
+/// A picture in a buffer, and how long the recording was when it came.
+#[derive(Clone, Copy, Debug)]
+struct Picture {
+    buffer: usize,
+    at: Duration,
+}
+
+/// The pictures no frame shows yet, in order.
+#[derive(Default)]
+struct Waiting {
+    next: Option<Picture>,
+    newest: Option<Picture>,
+}
+
+impl Waiting {
+    /// Take in a picture. Gives the buffer of one it takes the place of: the
+    /// newest before it, or the next where `frame` shows either.
+    fn push(&mut self, picture: Picture, frame: u64) -> Option<usize> {
+        if self.newest.is_none() && self.next.is_none_or(|_| picture.is_due(frame)) {
+            return self.next.replace(picture).map(|passed| passed.buffer);
+        }
+        self.newest.replace(picture).map(|passed| passed.buffer)
+    }
+
+    /// The picture for `frame`, if one came since the last, and the buffer of
+    /// one that is passed over.
+    fn take(&mut self, frame: u64) -> (Option<usize>, Option<usize>) {
+        let Some(next) = self.next.take_if(|next| next.is_due(frame)) else {
+            return (None, None);
+        };
+        self.next = self.newest.take();
+        match self.next.take_if(|newer| newer.is_due(frame)) {
+            Some(newer) => (Some(newer.buffer), Some(next.buffer)),
+            None => (Some(next.buffer), None),
+        }
+    }
+
+    /// Whatever came last, for a recording that has no frame yet or whose
+    /// buffers go.
+    fn last(&mut self) -> (Option<usize>, Option<usize>) {
+        let (next, newest) = (self.next.take(), self.newest.take());
+        let buffer = |picture: Option<Picture>| picture.map(|picture| picture.buffer);
+        match newest {
+            Some(_) => (buffer(newest), buffer(next)),
+            None => (buffer(next), None),
+        }
+    }
+}
+
+impl Picture {
+    /// Whether it came before `frame` is over.
+    fn is_due(self, frame: u64) -> bool {
+        self.at < due_at(frame + 1)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     free: Vec<usize>,
-    waiting: Option<usize>,
+    waiting: Waiting,
+    /// The frame to be written next.
+    frame: u64,
     shown: Option<usize>,
     offer: Option<Offer>,
     memory: Option<io::Result<Vec<Memory>>>,
@@ -205,11 +266,13 @@ impl Handover {
         self.lock().free.push(buffer);
     }
 
-    /// Hand over a picture, in place of one still waiting.
+    /// Hand over a picture, in place of the newest still waiting.
     pub(crate) fn filled(&self, buffer: usize) {
         let mut inner = self.lock();
         inner.captured += 1;
-        if let Some(passed) = inner.waiting.replace(buffer) {
+        let at = inner.clock.elapsed(Instant::now());
+        let frame = inner.frame;
+        if let Some(passed) = inner.waiting.push(Picture { buffer, at }, frame) {
             inner.free.push(passed);
         }
         self.changed.notify_all();
@@ -294,6 +357,13 @@ impl Handover {
         }
     }
 
+    /// Whether a picture that waits belongs in `frame`.
+    fn is_time_for_another(&self, frame: u64) -> bool {
+        let mut inner = self.lock();
+        inner.frame = frame;
+        inner.waiting.next.is_some_and(|next| next.is_due(frame))
+    }
+
     fn is_over(&self, limits: Limits<'_>) -> bool {
         self.lock().end.is_some() && Instant::now() >= (limits.emit)()
     }
@@ -302,16 +372,18 @@ impl Handover {
         let mut inner = self.lock();
         loop {
             let started = inner.clock.started().is_some();
-            if !started
-                && inner.end.is_none()
-                && let Some(buffer) = inner.waiting.take()
-            {
-                return Work::First(buffer);
+            if !started && inner.end.is_none() {
+                let (last, passed) = inner.waiting.last();
+                inner.free.extend(passed);
+                if let Some(buffer) = last {
+                    return Work::First(buffer);
+                }
             }
             if inner.end.is_none()
                 && let Some(offer) = inner.offer.take()
             {
-                return Work::Allocate(offer, inner.waiting.take());
+                let (last, _) = inner.waiting.last();
+                return Work::Allocate(offer, last);
             }
             let wait = match (started, inner.end) {
                 (false, Some(_)) => return Work::Finish(None),
@@ -319,7 +391,10 @@ impl Handover {
                 (true, end) => {
                     let elapsed = inner.clock.elapsed(end.unwrap_or_else(Instant::now));
                     if tally.owed(elapsed) > 0 && (end.is_none() || Instant::now() < (limits.emit)()) {
-                        return Work::Frames(inner.waiting.take(), elapsed);
+                        inner.frame = tally.next_frame();
+                        let (picture, passed) = inner.waiting.take(tally.next_frame());
+                        inner.free.extend(passed);
+                        return Work::Frames(picture, elapsed);
                     }
                     if end.is_some() {
                         return Work::Finish(Some(elapsed));
@@ -391,9 +466,14 @@ impl Handover {
         limits: Limits<'_>,
         tally: &mut Tally,
     ) -> io::Result<()> {
-        tally.cut_to(elapsed, MOST_BEHIND);
+        if tally.owed(elapsed) > MOST_BEHIND {
+            tally.cut_to(elapsed, LEFT_BEHIND);
+        }
         self.lock().cut = tally.cut;
         for _ in 0..tally.owed(elapsed).min(BATCH) {
+            if !*fresh && self.is_time_for_another(tally.next_frame()) {
+                return Ok(());
+            }
             match route.emit(&|| self.emit_by(limits)) {
                 Ok(()) => tally.wrote(std::mem::take(fresh)),
                 Err(_) if self.is_over(limits) => {
@@ -664,7 +744,10 @@ mod tests {
             let memory = {
                 let mut inner = handover.lock();
                 let buffer = inner.free.pop().unwrap();
-                inner.waiting = Some(buffer);
+                inner.waiting.next = Some(Picture {
+                    buffer,
+                    at: Duration::ZERO,
+                });
                 inner.captured = 1;
                 drop(inner);
                 allocate(&handover)
@@ -730,7 +813,7 @@ mod tests {
             .write_owed(route.as_mut(), elapsed, &mut false, patient(), &mut tally)
             .unwrap();
         assert_eq!(written.load(Ordering::Relaxed), BATCH);
-        assert_eq!(tally.owed(elapsed), MOST_BEHIND - BATCH);
+        assert_eq!(tally.owed(elapsed), LEFT_BEHIND - BATCH);
         assert_eq!(handover.timing().cut, tally.cut);
         assert!(tally.cut > 0);
     }
@@ -786,5 +869,115 @@ mod tests {
         handover.end(Instant::now());
         let work = handover.next(&Tally::default(), patient());
         assert!(matches!(work, Work::Finish(None)));
+    }
+
+    /// Writes which picture each frame shows, taking as long for each as told.
+    struct Told {
+        shown: Option<usize>,
+        frames: Arc<Mutex<Vec<usize>>>,
+        per_frame: Duration,
+        /// A frame that takes this long.
+        stall: (usize, Duration),
+        holds: Arc<Mutex<[usize; BUFFERS]>>,
+    }
+
+    impl Route for Told {
+        fn allocate(&mut self, _: &Offer) -> io::Result<Vec<Memory>> {
+            slow(0, u64::MAX).0.allocate(&OFFER)
+        }
+
+        fn next(&self) -> Option<Plan> {
+            None
+        }
+
+        fn show(&mut self, buffer: usize) -> io::Result<()> {
+            self.shown = Some(self.holds.lock().unwrap()[buffer]);
+            Ok(())
+        }
+
+        fn emit(&mut self, _: By<'_>) -> io::Result<()> {
+            let mut frames = self.frames.lock().unwrap();
+            frames.push(self.shown.unwrap());
+            let stalls = frames.len() == self.stall.0;
+            drop(frames);
+            std::thread::sleep(if stalls { self.stall.1 } else { self.per_frame });
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>, _: By<'_>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// How far each picture is in the file from when it was captured, in
+    /// seconds, the last one captured included, and the frames cut.
+    fn displaced(per_frame: Duration, stall: (usize, Duration), length: Duration) -> (Vec<f64>, bool, u64) {
+        let (frames, holds) = (Arc::default(), Arc::default());
+        let route = Told {
+            shown: None,
+            frames: Arc::clone(&frames),
+            per_frame,
+            stall,
+            holds: Arc::clone(&holds),
+        };
+        let handover = Handover::default();
+        let start = Mutex::new(None);
+        let mut came = Vec::new();
+        let tally = std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                handover.write(
+                    || Ok(Box::new(route)),
+                    |at| *start.lock().unwrap() = Some(at),
+                    patient(),
+                )
+            });
+            allocate(&handover).unwrap();
+            let picture = |came: &mut Vec<Instant>| {
+                let buffer = handover.take().expect("a buffer is always free for the capture");
+                holds.lock().unwrap()[buffer] = came.len();
+                came.push(Instant::now());
+                handover.filled(buffer);
+            };
+            picture(&mut came);
+            while start.lock().unwrap().is_none() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let began = Instant::now();
+            while began.elapsed() < length {
+                std::thread::sleep(Duration::from_millis(9));
+                picture(&mut came);
+            }
+            std::thread::sleep(length);
+            handover.end(Instant::now());
+            writer.join().unwrap().0
+        });
+        let started = start.lock().unwrap().unwrap();
+        let frames = frames.lock().unwrap();
+        let mut places = Vec::new();
+        for (place, picture) in frames.iter().enumerate() {
+            if place > 0 && frames[place - 1] != *picture {
+                let at = came[*picture].saturating_duration_since(started).as_secs_f64();
+                places.push(place as f64 / f64::from(RATE) - at);
+            }
+        }
+        (places, frames.last() == Some(&(came.len() - 1)), tally.cut)
+    }
+
+    #[test]
+    fn a_picture_is_in_the_file_where_it_was_captured_however_slow_the_encoder() {
+        let quick = Duration::from_millis(1);
+        for (per_frame, stall) in [
+            (quick, (0, quick)),
+            (Duration::from_millis(12), (0, quick)),
+            (Duration::from_millis(20), (0, quick)),
+            (Duration::from_millis(5), (20, Duration::from_millis(900))),
+        ] {
+            let (places, ends_with_the_last, cut) = displaced(per_frame, stall, Duration::from_millis(1500));
+            let case = format!("{per_frame:?} {stall:?}: {places:?}");
+            assert_eq!(cut, 0, "{case}");
+            assert!(places.len() > 5, "{case}");
+            assert!(places.iter().all(|off| (-0.03..0.06).contains(off)), "{case}");
+            assert!(ends_with_the_last, "{case}");
+        }
     }
 }

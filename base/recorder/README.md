@@ -16,7 +16,7 @@ draws the picture and what is left out of it. The messages are
 | `clock.rs` | The recording's time, less its pauses, which the picture, the sound and the mark go by |
 | `sound/` | Listens through `pw-record`, keeps each source in step with the clock, and mixes them into FFmpeg's second input |
 | `recording.rs` | One recording, from its first picture to its file, and every way it ends |
-| `encode.rs`, `pace.rs` | Hand pictures to a writer thread that owes 60 frames for each second. A still picture is repeated. A picture the encoder has no time for is dropped, and frames owed for more than two seconds are cut. |
+| `encode.rs`, `pace.rs` | Hand pictures to a writer thread that owes 60 frames for each second. A still picture is repeated. A picture the encoder has no time for is dropped. No picture is in a frame from before it was captured. Once two seconds of frames are owed, the older second is cut. |
 | `graphics.rs`, `gpu/` | The routes through the GPU. All of the crate's `unsafe` code is in `gpu/`, which loads each library when it is first used. |
 | `shm.rs`, `picture.rs` | The route through ordinary memory, and fitting a picture into the video's frame |
 | `ffmpeg.rs` | Every command line of `ffmpeg` |

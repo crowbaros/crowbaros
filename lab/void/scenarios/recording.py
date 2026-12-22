@@ -423,8 +423,11 @@ def discard(session, recordings):
 
 def lock(session, recordings):
     before = recordings.files()
+    a_node(session, MICROPHONE, 'Audio/Source/Virtual')
     recordings.crowbar('start --microphone')
+    session.wait('the microphone is heard before the lock', lambda: listening(session, 'microphone'))
     time.sleep(1.5)
+    session.check('and still is as the desktop locks', listening(session, 'microphone'))
     session.lock()
     session.wait('the lock screen hides the desktop', session.lock_screen_shown)
     session.check('nothing listens behind the lock screen',
@@ -432,6 +435,7 @@ def lock(session, recordings):
     path = recordings.new_file(before, 'locking saves the recording')
     refused = recordings.crowbar('start', check=False)
     session.check('no recording starts while locked', refused.returncode != 0 and recordings.is_in('idle'))
+    session.run(f"pkill -f '[n]ode.name={MICROPHONE}' || true")
     session.capture('recording-locked')
     session.unlock()
     session.wait('unlock after a recording', lambda: not session.snapshot().get('locked'))

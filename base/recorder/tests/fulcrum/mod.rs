@@ -78,6 +78,8 @@ pub(crate) struct Seen {
     pub(crate) sessions: usize,
     /// The recorder ended the last session itself.
     pub(crate) session_ended: bool,
+    /// A source was still listened to as it did.
+    pub(crate) heard_to_the_end: bool,
     pub(crate) windows_destroyed: usize,
 }
 
@@ -107,12 +109,18 @@ impl Fulcrum {
         let (orders, told) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let shared = Arc::clone(&seen);
+        let folder = folder.to_owned();
         std::thread::spawn(move || {
             for _ in 0..scene.turned_away {
                 drop(listener.accept());
             }
             while let Ok((stream, _)) = listener.accept() {
-                let mut client = Client::new(Connection::new(stream).unwrap(), scene, Arc::clone(&shared));
+                let mut client = Client::new(
+                    Connection::new(stream).unwrap(),
+                    scene,
+                    Arc::clone(&shared),
+                    folder.clone(),
+                );
                 if client.serve(&told).is_none() {
                     return;
                 }
@@ -140,6 +148,7 @@ struct Client {
     wire: Connection,
     scene: Scene,
     seen: Arc<Mutex<Seen>>,
+    folder: PathBuf,
     objects: HashMap<u32, &'static str>,
     registry: u32,
     pools: HashMap<u32, Arc<File>>,
@@ -155,11 +164,12 @@ struct Client {
 }
 
 impl Client {
-    fn new(wire: Connection, scene: Scene, seen: Arc<Mutex<Seen>>) -> Self {
+    fn new(wire: Connection, scene: Scene, seen: Arc<Mutex<Seen>>, folder: PathBuf) -> Self {
         Self {
             wire,
             scene,
             seen,
+            folder,
             objects: HashMap::from([(1, wl_display::NAME)]),
             registry: 0,
             pools: HashMap::new(),
@@ -482,7 +492,14 @@ impl Client {
                     );
                     self.objects.insert(frame.0, frame::NAME);
                 }
-                session::Request::Destroy => self.seen.lock().unwrap().session_ended = true,
+                session::Request::Destroy => {
+                    let heard = ["desktop", "microphone"]
+                        .iter()
+                        .any(|source| super::tools::listens(&self.folder, source));
+                    let mut seen = self.seen.lock().unwrap();
+                    seen.session_ended = true;
+                    seen.heard_to_the_end |= heard;
+                }
             },
             frame::NAME => match frame::Request::decode(opcode, args).unwrap() {
                 frame::Request::Destroy => {
