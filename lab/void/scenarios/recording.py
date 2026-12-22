@@ -14,7 +14,8 @@ SCREEN = (1280, 960)
 FOLDER = 'Videos/Recordings'
 CARD = (888, 832, 384, 72)
 CARD_PICTURE = (900, 842, 72, 50)
-ACTIONS = {'Open': (1018, 886), 'Copy': (1084, 886), 'Ask': (1150, 886), 'Delete': (1216, 886)}
+ACTIONS = {'Open': (1014, 886), 'Copy': (1069, 886), 'Trim': (1125, 886), 'Ask': (1181, 886), 'Delete': (1236, 886)}
+VIEWER = 'com.crowbaros.Viewer'
 FILES = 'com.crowbaros.Files'
 COVERED, ABOVE, ANIMATED = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop', 'org.crowbaros.Probe'
 
@@ -652,6 +653,159 @@ def deleted(session, recordings):
     session.capture('recording-card-deleted')
 
 
+TRIMMED = r"""
+import json, subprocess, sys
+old, new, first, last = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+def frames(path, *words, size):
+    raw = subprocess.run(['ffmpeg', '-v', 'error', *words, '-i', path, '-map', '0:v', '-vf', 'scale=64:48:flags=area,format=gray',
+                          '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout
+    return [raw[at:at + size] for at in range(0, len(raw), size)]
+def apart(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+whole, kept = frames(old, size=3072), frames(new, size=3072)
+hidden = frames(new, '-ignore_editlist', '1', size=3072)
+near = {at: apart(kept[0], whole[at]) for at in range(max(0, first - 4), first + 5)}
+streams = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,duration', '-of', 'json', new],
+                                    capture_output=True, check=True).stdout)['streams']
+print(json.dumps({'whole': len(whole), 'kept': len(kept), 'hidden': len(hidden) - len(kept),
+                  'first': near[first] <= min(near.values()) + .5, 'last': kept[-1] == whole[last],
+                  'most': max(map(apart, kept, whole[first:last + 1])), 'streams': streams}))
+"""
+
+
+def trimming(session, act):
+    """Does what opens Trim, and waits for its window."""
+    before = session.count('VIEWER trim=opened', service='apps')
+    act()
+    session.wait('Trim opens', lambda: session.count('VIEWER trim=opened', service='apps') > before)
+    window = session.wait('Trim has its window', lambda: next(
+        (c for c in session.snapshot()['clients'] if c['class'] == VIEWER and c['title'].startswith('Trim ')), None))
+    session.wait('Trim has the keyboard', lambda: session.snapshot()['active'].get('address') == window['address'])
+    time.sleep(2)
+    return window
+
+
+def viewer_closes(session):
+    session.key('ctrl', 'q')
+    session.wait('Viewer closes', lambda: all(c['class'] != VIEWER for c in session.snapshot()['clients']))
+
+
+def presses(session, *strokes):
+    for stroke in strokes:
+        session.key(*stroke)
+        time.sleep(.6)
+
+
+def holds_the_rest(session, old, new, first, from_end, name):
+    session.run(f'cat > /tmp/trimmed.py <<\'END\'\n{TRIMMED}\nEND')
+    frames = int(recordings_frames(session, old))
+    last = frames - 1 - from_end
+    found = json.loads(session.run(f'python3 /tmp/trimmed.py {shlex.quote(old)} {shlex.quote(new)} {first} {last}', timeout=300))
+    session.log(json.dumps(found))
+    session.check(f'{name}: it has the chosen frames and no other', (found['kept'], found['hidden']) == (last - first + 1, 0), str(found))
+    session.check(f'{name}: it begins and ends with the frames at the handles', found['first'] and found['last'], str(found))
+    session.check(f'{name}: every frame is the recording\'s', found['most'] < 4, str(found['most']))
+    video, sound = (float(stream['duration']) for stream in found['streams'])
+    session.check(f'{name}: the sound is as long as the picture', abs(video - sound) < .04, f'{video} {sound}')
+
+
+def recordings_frames(session, path):
+    return session.run('ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets '
+                       f'-of csv=p=0 {shlex.quote(path)}').strip().strip(',')
+
+
+def trimmed(session, recordings, theme):
+    """Trim from the card cuts both ends by keyboard, saves beside the original, replaces it, and can be stopped."""
+    cards_leave(session)
+    session.probe_window('crowbar-probe animate "Recorded animation"', ANIMATED, '/tmp/animate.log')
+    path = record(session, recordings, 5)
+    session.run('pkill -f "crowbar-probe animate"')
+    stem = path.removesuffix('.mp4')
+    digest = session.run(f'sha256sum < {shlex.quote(path)}')
+    trimming(session, lambda: act(session, 'Trim'))
+    session.capture(f'recording-{theme}-trim-opened')
+    presses(session, ('shift', 'right'), ('right',), ('right',), ('right',))
+    session.capture(f'recording-{theme}-trim-start')
+    presses(session, ('tab',), ('shift', 'left'), ('left',), ('left',))
+    session.capture(f'recording-{theme}-trim-end')
+    before = recordings.files()
+    session.key('ctrl', 's')
+    session.wait('Save makes a new file', lambda: f'{stem.rsplit("/", 1)[1]}-trimmed.mp4' in recordings.files(), 60)
+    time.sleep(1)
+    session.capture(f'recording-{theme}-trim-saved')
+    session.check('Save adds one file and leaves nothing else', len(recordings.files() - before) == 1,
+                  str(recordings.files() - before))
+    session.check('the original is as it was', session.run(f'sha256sum < {shlex.quote(path)}') == digest)
+    session.check('a recording encoded on the CPU is joined and not encoded again',
+                  session.count('VIEWER trim=saved way=Joined', service='apps') > 0)
+    holds_the_rest(session, path, f'{stem}-trimmed.mp4', 63, 62, 'Save')
+
+    trimming(session, lambda: session.key('ctrl', 'shift', 't'))
+    presses(session, ('shift', 'right'), ('esc',))
+    session.capture(f'recording-{theme}-trim-asks')
+    presses(session, ('esc',), ('tab',), ('left',), ('tab',), ('tab',), ('tab',))
+    session.capture(f'recording-{theme}-trim-replace')
+    session.run(f'cp {shlex.quote(path)} /tmp/original.mp4; chmod 644 /tmp/original.mp4')
+    session.key('ret')
+    trash = f'{recordings.home}/.local/share/Trash/files/{path.rsplit("/", 1)[1]}'
+    session.wait('Replace moves the original to the Trash', lambda: session.guest.ssh(
+        f'test -e {shlex.quote(trash)}', check=False).returncode == 0, 60)
+    session.check('the original is whole in the Trash', session.run(f'sha256sum < {shlex.quote(trash)}') == digest)
+    session.wait('the new file takes its name', lambda: session.run(f'sha256sum < {shlex.quote(path)} || true') != digest)
+    time.sleep(2)
+    session.capture(f'recording-{theme}-trim-replaced')
+    holds_the_rest(session, '/tmp/original.mp4', path, 60, 1, 'Replace')
+    viewer_closes(session)
+    stopped_trim(session, recordings, theme)
+
+
+def stopped_trim(session, recordings, theme):
+    """A save that takes long shows how far it is and stops at a key, with nothing left behind."""
+    person, home = session.person()
+    folder = f'{home}/Long'
+    long = f'{folder}/long.mp4'
+    session.run(f'install -d -o {person} -g {person} {folder}; ffmpeg -v error -y -f lavfi -i testsrc2=s=1920x1080:r=60:d=4 '
+                f'-c:v libx264 -preset ultrafast -bf 2 -g 60 /tmp/part.mp4; ffmpeg -v error -y -stream_loop 29 -i /tmp/part.mp4 '
+                f'-c copy {long}; chown {person}:{person} {long}', timeout=300)
+    digest = session.run(f'sha256sum < {long}')
+    session.as_app(f'crowbaros-viewer --trim {long}', '/tmp/recording-long.log')
+    session.wait('Trim opens a long video', lambda: session.count('VIEWER trim=opened', '/tmp/recording-long.log') > 0)
+    time.sleep(3)
+    presses(session, ('shift', 'right'))
+    session.key('ctrl', 's')
+    time.sleep(9)
+    session.capture(f'recording-{theme}-trim-saving')
+    session.check('the video is being written', session.guest.ssh('pgrep -x ffmpeg', check=False).returncode == 0)
+    session.key('ret')
+    session.wait('Cancel ends the writer', lambda: session.guest.ssh('pgrep -x ffmpeg', check=False).returncode != 0, 5)
+    time.sleep(1)
+    session.capture(f'recording-{theme}-trim-stopped')
+    session.check('Cancel leaves only the original', session.run(f'ls -A {folder}').split() == ['long.mp4']
+                  and session.run(f'sha256sum < {long}') == digest)
+    session.key('esc')
+    time.sleep(.5)
+    session.key('tab')
+    session.key('ret')
+    time.sleep(1)
+    viewer_closes(session)
+
+
+def larger_card(session, recordings):
+    """The card's five actions keep their whole names at the largest text."""
+    session.run(session.appearance_command('set', '--text-size', '20'))
+    session.wait('20 px is saved', lambda: (session.preferences() or {}).get('text_size') == 20)
+    time.sleep(1.5)
+    before = recordings.files()
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    carded(session, lambda: session.key('meta_l', 'sysrq'), 'a card with large text', hold=False)
+    session.capture('recording-large-text-card')
+    recordings.new_file(before, 'a recording with large text')
+    session.run(session.appearance_command('set', '--text-size', '13'))
+    session.wait('13 px is saved', lambda: (session.preferences() or {}).get('text_size') == 13)
+    cards_leave(session)
+
+
 def asked(session, recordings, theme):
     """Ask shows the file, its length and stills, and sends them only once the person does."""
     with StubModelSession(session, seed_clipboard=False) as stub:
@@ -790,7 +944,7 @@ def played(session, path, *, started=False):
     if not started:
         session.as_app(f'crowbaros-viewer {shlex.quote(path)}', '/tmp/recording-viewer.log')
     window = session.wait('Viewer opens the recording', lambda: next(
-        (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
+        (c for c in session.snapshot()['clients'] if c['class'] == VIEWER), None))
     time.sleep(4)
     shown = pixels(session, 'recording-in-viewer')
     middle = [pixel(shown, x, y) for x in range(200, 900, 10) for y in range(200, 640, 10)]
@@ -838,6 +992,8 @@ def endings(session, mark):
     full_disk(session, recordings)
     copied(session, recordings)
     deleted(session, recordings)
+    trimmed(session, recordings, 'light')
+    larger_card(session, recordings)
     asked(session, recordings, 'light')
     opened(session, recordings)
     session.check('the shell runs on through every ending', shell_process(session) == shell)
