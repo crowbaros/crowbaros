@@ -3,8 +3,8 @@
 //! The person's session bus starts it the first time an app asks for
 //! `org.freedesktop.Notifications`, as the person, in the apps' environment.
 //! It takes each notification, makes it plain bounded text, holds a flood
-//! back, and passes it to the shell, which draws it. It offers no actions,
-//! no markup, no links, no icons, and keeps nothing.
+//! back, and passes it to the shell, which draws it with up to two buttons. It
+//! offers no markup, no links, no icons, and keeps nothing.
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +12,7 @@ mod limits;
 mod link;
 mod text;
 
-use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, timeout_for};
+use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, card_actions, timeout_for};
 use limits::Limits;
 use link::Link;
 use std::collections::HashMap;
@@ -26,10 +26,11 @@ use zvariant::{OwnedValue, Value};
 use crowbar_protocol::notifications::{BUS_NAME as NAME, OBJECT_PATH as PATH};
 /// Where the shell listens, unless `CROWBAR_NOTIFY_SOCKET` says otherwise.
 const SHELL_SOCKET: &str = "/run/crowbar-notify/socket";
-/// The most `NotificationClosed` signals waiting to be sent.
+/// The most `ActionInvoked` and `NotificationClosed` signals waiting to be sent.
 const SIGNALS: usize = 256;
 
-/// What the service tells an app it can do: show a body, and nothing more.
+/// What the service tells an app it can do: show a body. Buttons are left
+/// out, so a browser that would add its own to every notification does not.
 const CAPABILITIES: &[&str] = &["body"];
 
 /// How often the log says the service held a flood back.
@@ -84,9 +85,24 @@ struct Notifications {
 }
 
 /// What a notification becomes on its way to the shell: plain, bounded text,
-/// and how long it stays.
-fn card(id: u32, app_name: &str, summary: &str, body: &str, urgency: Urgency, expire_timeout: i32) -> ToShell {
+/// how long it stays, and its buttons. `actions` is as the notification spec
+/// has it: a key, then its label, for each.
+fn card(
+    id: u32,
+    app_name: &str,
+    summary: &str,
+    body: &str,
+    urgency: Urgency,
+    expire_timeout: i32,
+    actions: &[String],
+) -> ToShell {
     let app = text::app_name(app_name);
+    let labels: Vec<(&str, String)> = actions
+        .as_chunks()
+        .0
+        .iter()
+        .map(|[key, label]| (key.as_str(), text::summary(label)))
+        .collect();
     ToShell::Show {
         id,
         app: if app.is_empty() { "An app".into() } else { app },
@@ -94,6 +110,7 @@ fn card(id: u32, app_name: &str, summary: &str, body: &str, urgency: Urgency, ex
         body: text::body(body),
         urgency,
         timeout_ms: timeout_for(urgency, i64::from(expire_timeout)).map(|d| d.as_millis() as u64),
+        actions: card_actions(labels.iter().map(|(key, label)| (*key, label.as_str()))),
     }
 }
 
@@ -128,7 +145,7 @@ impl Notifications {
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
     ) -> u32 {
-        let _ = (app_icon, actions);
+        let _ = app_icon;
         let urgency = Urgency::from_hint(urgency_hint(&hints));
         // The flood limits count by the name the card would show.
         let app = text::app_name(&app_name);
@@ -150,7 +167,7 @@ impl Notifications {
             return id;
         }
         self.link
-            .send(card(id, &app_name, &summary, &body, urgency, expire_timeout));
+            .send(card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions));
         id
     }
 
@@ -173,26 +190,33 @@ impl Notifications {
     }
 }
 
-/// How long a `NotificationClosed` waits, so an app that is told at once
+/// How long a signal waits, so an app that is told at once
 /// that its notification was not drawn hears it after `Notify` answered.
 const SIGNAL_DELAY: Duration = Duration::from_millis(50);
 
-/// A notification that went away, and when it may be told.
-type Closed = (u32, CloseReason, Instant);
+/// What became of a notification.
+enum Told {
+    Pressed(String),
+    Closed(CloseReason),
+}
 
-/// Sends `NotificationClosed` for each notification that went away, on a
-/// thread of its own, each [`SIGNAL_DELAY`] after it went.
-fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<Closed>) {
+/// Tells the apps what became of each notification, in order, on a thread of
+/// its own, each [`SIGNAL_DELAY`] after it happened.
+fn send_told(connection: &'static OnceLock<Connection>, waiting: Receiver<(u32, Told, Instant)>) {
     std::thread::spawn(move || {
-        for (id, reason, at) in waiting {
+        for (id, told, at) in waiting {
             std::thread::sleep(at.saturating_duration_since(Instant::now()));
             let Some(connection) = connection.get() else {
                 continue;
             };
-            if let Err(error) =
-                connection.emit_signal(None::<&str>, PATH, NAME, "NotificationClosed", &(id, reason.code()))
-            {
-                log::warn!("NOTIFY could not send NotificationClosed id={id}: {error}");
+            let sent = match &told {
+                Told::Pressed(key) => connection.emit_signal(None::<&str>, PATH, NAME, "ActionInvoked", &(id, key)),
+                Told::Closed(reason) => {
+                    connection.emit_signal(None::<&str>, PATH, NAME, "NotificationClosed", &(id, reason.code()))
+                }
+            };
+            if let Err(error) = sent {
+                log::warn!("NOTIFY could not tell what became of id={id}: {error}");
             }
         }
     });
@@ -210,13 +234,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     static CONNECTION: OnceLock<Connection> = OnceLock::new();
-    let (closed, waiting) = sync_channel(SIGNALS);
-    send_closed(&CONNECTION, waiting);
+    let (told, waiting) = sync_channel(SIGNALS);
+    send_told(&CONNECTION, waiting);
     let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| PathBuf::from(SHELL_SOCKET), PathBuf::from);
-    let closed: link::OnClosed = Arc::new(move |id, reason| {
-        let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
+    let pressing = told.clone();
+    let pressed: link::OnPressed = Arc::new(move |id, key| {
+        let _ = pressing.try_send((id, Told::Pressed(key), Instant::now() + SIGNAL_DELAY));
     });
-    let link = Link::start(socket, closed.clone())?;
+    let closed: link::OnClosed = Arc::new(move |id, reason| {
+        let _ = told.try_send((id, Told::Closed(reason), Instant::now() + SIGNAL_DELAY));
+    });
+    let link = Link::start(socket, closed.clone(), pressed)?;
     // Wait briefly for the shell before owning the bus name so D-Bus activation holds the first Notify.
     if !link.wait_connected(FIRST_SHELL) {
         log::info!("NOTIFY the shell is not there yet: serving, and dropping until it is");
@@ -243,6 +271,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::notifications::CardAction;
 
     #[test]
     fn an_id_is_new_unless_it_replaces_one_this_service_gave() {
@@ -266,7 +295,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("crowbar-notify-absent-{}.sock", std::process::id()));
         let service = Notifications {
             state: Mutex::new(State::new(Instant::now())),
-            link: Link::start(path, closed.clone()).unwrap(),
+            link: Link::start(path, closed.clone(), Arc::new(|_, _| {})).unwrap(),
             closed,
         };
         (service, seen)
@@ -316,6 +345,7 @@ mod tests {
             "Hi &amp; bye\u{7}",
             Urgency::Low,
             -1,
+            &["default", "Open", "reply", "<b>Reply</b>", "odd"].map(String::from),
         );
         assert_eq!(
             shown,
@@ -326,9 +356,13 @@ mod tests {
                 body: "Hi & bye".into(),
                 urgency: Urgency::Low,
                 timeout_ms: Some(5000),
+                actions: vec![CardAction {
+                    key: "reply".into(),
+                    label: "Reply".into()
+                }],
             }
         );
-        let ToShell::Show { app, timeout_ms, .. } = card(5, "  ", "s", "", Urgency::Critical, 3000) else {
+        let ToShell::Show { app, timeout_ms, .. } = card(5, "  ", "s", "", Urgency::Critical, 3000, &[]) else {
             unreachable!();
         };
         assert_eq!(app, "An app");
@@ -346,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn the_service_offers_a_body_and_nothing_more() {
+    fn the_service_says_it_shows_a_body_and_nothing_more() {
         assert_eq!(CAPABILITIES, ["body"]);
     }
 }

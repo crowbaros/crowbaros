@@ -20,6 +20,14 @@ pub(super) const BODY_SIZE: f32 = 12.5;
 const SUMMARY_LINES: usize = 2;
 const BODY_LINES: usize = 4;
 const BORDER: f32 = 1.;
+const BUTTON_LINE: f32 = 16.;
+const BUTTON_PAD: f32 = 5.;
+const BUTTON_GAP: f32 = 4.;
+pub(super) const BUTTON_SIZE: f32 = 12.;
+
+pub(super) fn button_height(face: Typeface) -> f32 {
+    f32::from(face.line(BUTTON_LINE)) + 2. * BUTTON_PAD
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Spacing {
@@ -45,6 +53,7 @@ pub(super) struct Lines {
     pub body: usize,
     pub more_summary: bool,
     pub more_body: bool,
+    pub buttons: bool,
 }
 
 impl Lines {
@@ -55,6 +64,9 @@ impl Lines {
         }
         if self.body > 0 {
             height += spacing.row_gap + self.body as f32 * f32::from(face.line(BODY_LINE));
+        }
+        if self.buttons {
+            height += spacing.row_gap + BUTTON_GAP + button_height(face);
         }
         height
     }
@@ -141,6 +153,7 @@ impl Layout {
                     body: body.min(BODY_LINES),
                     more_summary: summary > SUMMARY_LINES,
                     more_body: body > BODY_LINES,
+                    buttons: !card.actions.is_empty(),
                 }
             })
             .collect();

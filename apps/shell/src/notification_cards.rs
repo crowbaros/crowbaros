@@ -2,7 +2,7 @@
 //! How the cards are drawn: one layer at the top right, under the bar, that
 //! takes no keyboard, sized to the cards it holds so it covers nothing else.
 //! Plain text on the canvas with a one-pixel line, as the volume pill is,
-//! with no shadow, blur, or motion. It moves left of the Agent's surface
+//! and up to two buttons, with no shadow, blur, or motion. It moves left of the Agent's surface
 //! while that is up, so it never covers it.
 
 use crowbar_ui::Icon;
@@ -13,13 +13,16 @@ use crate::{
     model::Model,
     ui::{NOTIFICATIONS_LAYER, layer, layer_display_size, with_margin},
 };
-use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
+use crowbar_protocol::notifications::{CardAction, CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
 mod layout;
 
 use crate::theme::Palette;
 use crowbar_ui::compact::signal;
-use layout::{APP_LINE, BODY_LINE, BODY_SIZE, EDGE, Layout, Lines, PAD_X, SUMMARY_LINE, SUMMARY_SIZE, WIDTH};
+use layout::{
+    APP_LINE, BODY_LINE, BODY_SIZE, BUTTON_SIZE, EDGE, Layout, Lines, PAD_X, SUMMARY_LINE, SUMMARY_SIZE, WIDTH,
+    button_height,
+};
 
 /// How wide the drawer is and how wide its display, while the drawer is up.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +114,37 @@ fn body_text(body: &str, lines: usize) -> String {
 }
 
 impl CardsView {
+    fn button(&self, card: &Card, at: usize, action: &CardAction, p: Palette) -> Stateful<Div> {
+        let (id, seq, key) = (card.id, card.seq, action.key.clone());
+        let model = self.model.clone();
+        div()
+            .id(("notification-button", at))
+            .debug_selector(|| format!("notification-button-{id}-{at}"))
+            .role(Role::Button)
+            .aria_label(action.label.clone())
+            .h(px(button_height(p.interface)))
+            .min_w_0()
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(p.line))
+            .bg(rgb(p.surface))
+            .hover(move |s| s.bg(rgb(p.surface_elevated)))
+            .text_size(p.interface.px(BUTTON_SIZE))
+            .font_weight(p.interface.emphasis())
+            .text_color(rgb(p.text))
+            .on_click(move |event, _, cx| {
+                cx.stop_propagation();
+                if !event.is_keyboard() && event.click_count() == 1 {
+                    let (model, key) = (model.clone(), key.clone());
+                    cx.defer(move |cx| press(&model, id, seq, key, cx));
+                }
+            })
+            .child(div().min_w_0().truncate().child(action.label.clone()))
+    }
+
     fn card(&self, card: &Card, lines: Lines, p: Palette, hovered: bool) -> Stateful<Div> {
         let (id, seq) = (card.id, card.seq);
         let model = self.model.clone();
@@ -164,6 +198,23 @@ impl CardsView {
                         .when(lines.more_body, Styled::text_ellipsis)
                         .line_clamp(lines.body)
                         .child(body_text(&card.body, lines.body)),
+                )
+            })
+            .when(lines.buttons, |d| {
+                d.child(
+                    div()
+                        .id(("notification-buttons", seq))
+                        .mt_auto()
+                        .h(px(button_height(p.interface)))
+                        .flex_none()
+                        .flex()
+                        .gap(px(6.))
+                        .children(
+                            card.actions
+                                .iter()
+                                .enumerate()
+                                .map(|(at, action)| self.button(card, at, action, p)),
+                        ),
                 )
             })
     }
@@ -234,6 +285,7 @@ pub(crate) fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: 
             body,
             urgency,
             timeout_ms,
+            actions,
         } => {
             // Notify Lever of the app name only (never summary/body), even when locked or suppressed.
             if let Some(word) = word_for_lever(&app)
@@ -246,7 +298,9 @@ pub(crate) fn receive(model: &Entity<Model>, number: u64, message: ToShell, cx: 
                 return;
             }
             let Some(shown) = model.update(cx, |m, _| {
-                m.notifications.show(id, &app, &summary, &body, urgency, timeout_ms)
+                let shown = m.notifications.show(id, &app, &summary, &body, urgency, timeout_ms)?;
+                m.notifications.add_buttons(shown.seq, &actions);
+                Some(shown)
             }) else {
                 dropped(model, id, "critical-cards-up", cx);
                 return;
@@ -293,6 +347,17 @@ fn word_for_lever(app: &str) -> Option<crate::agent::types::AgentCommand> {
     let app = clean_text(app, MAX_APP_NAME, false);
     let app = app.trim();
     (!app.is_empty()).then(|| crate::agent::types::AgentCommand::Notified { app: app.to_string() })
+}
+
+fn press(model: &Entity<Model>, id: u32, seq: u64, key: String, cx: &mut App) {
+    if model.update(cx, |m, _| m.notifications.remove_showing(id, seq)) {
+        let m = model.read(cx);
+        if let Some(link) = &m.notify_link {
+            link.pressed(m.notifications.from(), id, key);
+        }
+        hidden(model, id, Hide::Dismissed, cx);
+        sync(model, cx);
+    }
 }
 
 /// The person clicked a card.

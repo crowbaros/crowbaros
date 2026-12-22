@@ -1921,8 +1921,10 @@ shows the shell on Fulcrum on real hardware.
   replaces it before you release the button, the replacement stays up.
   A double-click leaves the next card in place. The app can also withdraw
   a card.
-- Cards take no keyboard focus, have no buttons or actions and keep no
-  history. They sit left of the drawer while it is up, or over it at the
+- A card may have up to two buttons, under its text. A press tells the app
+  which one and takes the card down. A click anywhere else on the card only
+  dismisses it. Cards squeezed to one line each show no buttons.
+- Cards take no keyboard focus and keep no history. They sit left of the drawer while it is up, or over it at the
   display's edge when it is too wide to leave a card room. Locking takes
   every card down and the shell drops any that arrive while locked. It
   bounds and cleans the text again, clamps every timeout and takes at most
