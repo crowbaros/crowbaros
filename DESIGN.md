@@ -149,11 +149,11 @@ components:
 
 CrowbarOS keeps the approved Nullkeel blue-black field, controlled Ice signal, Rookslash crow and proportional Manrope interface. Engraved artwork supplies the identity's organic detail; functional controls remain quiet, precise and readable. This is an extension of that established world, not a replacement identity.
 
-This root record combines shared brand commitments with the implemented Studio Settings surface: a native Linux desktop application built in Rust/GPUI on Wayland. The frontmatter's type, spacing and component values describe that native surface. The [brand-kit design system](docs/branding/crowbaros-brand-kit/DESIGN.md) remains authoritative for logo geometry, artwork, desktop concept compositions and the HTML review viewer. The archived [blueprint design system](docs/archive/fedora-blueprint/crowbaros-page/DESIGN.md) records the retired reading page. Their larger type scales, shadows and layout rules remain scoped to those surfaces. For general UI defaults not specified here, follow the [craft guide](docs/design-craft.md).
+This root record combines shared brand commitments with the implemented Studio Settings surface: a native Linux desktop application built in Rust/GPUI on Wayland. The frontmatter's type, spacing and component values describe that native surface. The [brand kit](docs/branding/crowbaros-brand-kit/README.txt) remains authoritative for logo geometry, clear space, minimum sizes and artwork. For general UI defaults not specified here, follow the [craft guide](docs/design-craft.md).
 
 Sources are [the canonical brand tokens](docs/branding/crowbaros-brand-kit/tokens/crowbaros.tokens.json), [native palette mapping](apps/studio-settings/src/theme.rs), [native controls](apps/studio-settings/src/main.rs), [product commitments](PRODUCT.md) and the [surface brief](.impeccable/surfaces/apps-studio-settings-src-main-rs.md). The first-build captures in [.impeccable/review/studio-settings](.impeccable/review/studio-settings/) establish the four appearance variants, compact layout, About, close protection and error placement. Current source includes the subsequent focus, native-title and error-copy corrections; those captures predate them. This document records implementation, not a final build or validation verdict. Follow the [finish review](.impeccable/review/studio-settings/finish-review.md) for that evidence.
 
-Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Base owns trusted system surfaces (asks, the confirm gesture, previews and the powerbox). A theme cannot style them and a Tool must never imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
+Under the [vision](docs/VISION.md), this system has a wider job than one settings app. The shell, the Agent's drawer and every default app are built from these tokens and components. Fulcrum owns the trusted surfaces, such as the ask card and the confirm gesture. A theme cannot style them and no app may imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces). [PRODUCT.md](PRODUCT.md) lists the constraints.
 
 **Key Characteristics:**
 
@@ -431,7 +431,7 @@ When closing with unsaved changes, replace the footer actions with **Keep editin
 
 ### Identity and artwork
 
-The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/DESIGN.md). The detailed crow remains brand artwork, never a functional assistant or notification icon.
+The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/README.txt). The detailed crow remains brand artwork, never a functional assistant or notification icon.
 
 ### Lock screen
 
@@ -459,7 +459,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Structure.**
 
-- The authority mark: an amber line (3px) across the card's top, and an 18px amber tile with a keyhole cut from it at the title's right. A Tool must never draw either.
+- The authority mark: an amber line (3px) across the card's top, and an 18px amber tile with a keyhole cut from it at the title's right. No app may draw either.
 - The head: the title names the act; the line beneath says who asked, naming a thread by its title in quotes and its ID in mono, the ID on a smaller line of its own where it would wrap; "2 more waiting" on a chip left of the mark.
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
@@ -472,7 +472,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Elevation.** The ask card is the one surface with an authored shadow, a soft drop 24px around it, so it stands above the Agent's own cards.
 
-**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. A Tool must never use the amber mark, its keyhole or the card’s layout.
+**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. No app may use the amber mark, its keyhole or the card’s layout.
 
 ## Do's and Don'ts
 
@@ -483,7 +483,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - Do accompany selected and enabled states with visible labels, border treatment and switch position.
 - Do keep the native footer reachable as content scrolls at the minimum window size.
 - Do describe appearance as an app preview and desktop motion as an apply-on-Save preference.
-- Do preserve the existing brand-viewer and blueprint design records within their own surfaces.
+- Do preserve the existing brand-viewer design record within its own surface.
 
 ### Don't:
 

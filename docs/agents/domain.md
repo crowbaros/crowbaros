@@ -13,7 +13,7 @@ If a glossary file doesn't exist, **proceed silently**. Don't flag its absence; 
 
 ## Decisions
 
-A resolved decision amends `docs/VISION.md` or `docs/architecture.md`, in the pull request that makes the change, with its reasoning in that pull request. This holds wherever a skill says to record an ADR: this repo keeps its decisions in those two files and has no `docs/adr/`.
+A resolved decision amends `docs/VISION.md` or `docs/architecture.md`, in the pull request that makes the change, with its reasoning in that pull request. This holds wherever a skill says to record a decision elsewhere: this repo keeps its decisions in those two files.
 
 ## File structure
 

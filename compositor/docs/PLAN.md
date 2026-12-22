@@ -114,7 +114,7 @@ These are Fulcrum's own milestones, not the vision's. Each ends in an exit check
 
 Milestones 1 and 2 were where this approach cost the most: they rebuilt what Smithay gave the baseline for free before any new behavior landed. Fulcrum keeps that cost bounded by building only what the desktop needs: no XWayland, one seat, and GLES as the only GPU renderer until a measurement asks for more.
 
-**How the plan changed.** Fulcrum was first planned against the substrate vision, whose broker, Warden, and compartments CrowbarOS archived when it started again on November 17, 2026 ([crowbaros#197](https://github.com/crowbaros/crowbaros/pull/197)). The Warden's socket, compartments, and their budgets are gone from the code. The parts of Milestones 4, 6, and 8 that the substrate vision gave to its broker, asks and their arming, the restart notice, the broker's GPU-need declaration, transfers it recorded, and its record of each unlock, are dropped: every app is offered the GPU, the person's act moves data between apps, and Base's password helper unlocks. They are at the `substrate-final` tag.
+**How the plan changed.** Fulcrum was first planned with a broker, a Warden, and compartments, which CrowbarOS dropped when it started again on November 17, 2026 ([crowbaros#197](https://github.com/crowbaros/crowbaros/pull/197)). The Warden's socket, compartments, and their budgets are gone from the code. The parts of Milestones 4, 6, and 8 that the broker held, asks and their arming, the restart notice, the GPU-need declaration, recorded transfers, and its record of each unlock, are dropped: every app is offered the GPU, the person's act moves data between apps, and Base's password helper unlocks.
 
 ## Decisions
 

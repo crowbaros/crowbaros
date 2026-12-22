@@ -27,8 +27,7 @@ CrowbarOS decides what the compositor must do, in the
 - It is written from the ground up.
 
 What Fulcrum does as a desktop, its frames, workspaces, chords, and
-placement, is what this README says, and changes by pull request. The substrate vision's records in
-[the archive](../docs/archive/substrate-vision/adr/) bind nothing.
+placement, is what this README says, and changes by pull request.
 
 ## Where it stands
 

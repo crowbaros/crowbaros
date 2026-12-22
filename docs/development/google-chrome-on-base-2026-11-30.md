@@ -3,8 +3,7 @@
 Google Chrome was installed from Google's own apt repository with
 `crowbar-install`, started, listed, and checked for updates, on Base on real
 hardware with an RTX 5060 driving the display
-([issue #500](https://github.com/crowbaros/crowbaros/issues/500),
-[ADR 0042](../adr/0042-crowbar-install-takes-a-deb-from-its-vendors-apt-repository.md)).
+([issue #500](https://github.com/crowbaros/crowbaros/issues/500)).
 
 ## What the run used
 

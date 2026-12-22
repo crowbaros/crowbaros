@@ -3,8 +3,7 @@
 **Status:** accepted on November 24, 2026, by Jim Martin and Jason Alexander.
 Proposed on November 23 by Jim Martin. It changes the vision they accepted on
 November 18, 2026: what the Agent is made of, the milestones after the second,
-and the open questions. That vision replaced the [substrate vision](archive/substrate-vision/README.md),
-which replaced the [Fedora blueprint](archive/fedora-blueprint/README.md).
+and the open questions.
 Jim Martin changed it on December 3, 2026: the Agent is a user of the OS in
 its own right,
 and what the rest is built on comes first. He changed it on December 5,
@@ -387,9 +386,9 @@ then on, a feature of the shell or an app uses an action where one exists.
 The rest of Milestone 6 follows, and beside it the root helper and the ask,
 since every act as root, and YOLO mode for the use share, wait on them.
 
-The substrate vision's security architecture, with its broker, gate, labels,
-and compartments, is not part of this plan. It stays in the archive. If the
-Agent's reach makes a real risk, a new record decides what to do about it.
+A security architecture of brokers, gates, labels and compartments is not
+part of this plan. If the Agent's reach makes a real risk, an amendment to
+this vision decides what to do about it.
 
 ## Open questions
 

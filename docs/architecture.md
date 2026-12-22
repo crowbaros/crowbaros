@@ -803,8 +803,8 @@ A thread is told from another by its control group and its socket, and by no
 account of its own. The apps' socket takes any program of the person's
 account, so the shares bound what a thread is given on its own socket and
 are no wall around a program that runs as the person. The vision keeps it
-so: the Agent acts with the person's permissions, and the substrate vision's
-compartments are not part of the plan. See [the trade-offs](#trade-offs).
+so: the Agent acts with the person's permissions, and compartments are not
+part of the plan. See [the trade-offs](#trade-offs).
 
 ## The action layer
 
