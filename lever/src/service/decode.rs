@@ -1864,6 +1864,25 @@ mod tests {
             ClientRequest::RemoveProject {
                 project: "p-book".into(),
             },
+            ClientRequest::FinishThread {
+                thread: thread(),
+                turns: 1,
+                finished: true,
+            },
+            ClientRequest::PreviewProjectArchive {
+                project: "p-book".into(),
+                request: some("preview-1"),
+            },
+            ClientRequest::ArchiveProject {
+                project: "p-book".into(),
+                revision: "one".into(),
+                request: some("archive-1"),
+            },
+            ClientRequest::RestoreProject {
+                project: "p-book".into(),
+                archive: "one".into(),
+                request: some("restore-1"),
+            },
             ClientRequest::ListProjects(Default::default()),
             ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
                 project: "p-book".into(),
