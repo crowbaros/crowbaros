@@ -42,6 +42,28 @@ pub(super) fn store_instance<'a>(
 }
 
 #[test]
+fn only_fixture_values_can_choose_an_opencode_database_in_tests() {
+    use crate::harness::HarnessFactory;
+
+    let root = Path::new("/fixture/home");
+    let mut instance = settings::builtin_opencode();
+    instance.config_dir = Some("~/.config/opencode".into());
+    assert!(!crate::factory::ProductionHarnessFactory.isolate_stores_for_test());
+    assert!(matches!(store_instance(&instance, None), Cow::Borrowed(_)));
+
+    for (key, value) in [
+        ("OPENCODE_DB", "/fixture/db/opencode.db"),
+        ("XDG_DATA_HOME", "/fixture/data"),
+    ] {
+        let isolated = store_instance(&instance, Some(root));
+        assert_eq!(isolated.env[key], "");
+        assert!(!instance.env.contains_key(key));
+        instance.env.insert(key.into(), value.into());
+        assert_eq!(store_instance(&instance, Some(root)).env[key], value);
+    }
+}
+
+#[test]
 fn fake_discovery_keeps_explicit_stores_and_avoids_programs_on_path() {
     let root = Path::new("/fixture/home");
     let mut instance = settings::builtin_opencode();

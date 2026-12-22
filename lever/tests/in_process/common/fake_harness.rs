@@ -380,10 +380,6 @@ pub(crate) struct FakeHarnessFactory {
 }
 
 impl HarnessFactory for FakeHarnessFactory {
-    fn isolate_stores_for_test(&self) -> bool {
-        true
-    }
-
     fn spawn(
         &mut self,
         config: &HarnessConfig,

@@ -47,7 +47,8 @@ fn opencode_discovery_uses_fixture_data_at_the_default_config_dir() {
     let data = dir.0.join("home/.local/share/opencode");
     std::fs::create_dir_all(&data).unwrap();
     let mut opencode = crowbar_lever::settings::builtin_opencode();
-    opencode.config_dir = crowbar_lever::settings::default_opencode_config_dir().map(|p| p.display().to_string());
+    let default = crowbar_lever::settings::default_opencode_config_dir().unwrap_or_else(|| "~/.config/opencode".into());
+    opencode.config_dir = Some(default.display().to_string());
     let (svc, _, _) = with_version(&dir, "2.4.1", vec![opencode]);
     assert_watches(&svc, data.join("opencode.db"));
 }

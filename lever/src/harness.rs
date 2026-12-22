@@ -1324,7 +1324,7 @@ impl HarnessKindSpec {
 pub trait HarnessFactory {
     #[cfg(any(test, feature = "test-support"))]
     fn isolate_stores_for_test(&self) -> bool {
-        false
+        true
     }
 
     fn spawn(
