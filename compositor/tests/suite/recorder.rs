@@ -1110,6 +1110,7 @@ fn the_lock_screen_waits_for_the_recorder_to_let_go_and_not_for_long() {
                 assert!(!held(shows(&compositor, LOCK_SCREEN)), "one session is still held");
                 recorder.wayland.close_session(&sessions[1]).unwrap();
                 recorder.wayland.roundtrip().unwrap();
+                assert!(!compositor.with(|state| state.lock_screen_held()), "no session is held");
             }
             Then::Leaves => kept = None,
             Then::Stays => {}

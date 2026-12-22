@@ -404,7 +404,7 @@ impl State {
 
     /// Whether the displays stay blank though there is a lock screen, for the
     /// recorder to let go of the microphone (see `lock.rs`).
-    pub(crate) fn lock_screen_held(&self) -> bool {
+    pub fn lock_screen_held(&self) -> bool {
         self.lock.screen_held()
     }
 
