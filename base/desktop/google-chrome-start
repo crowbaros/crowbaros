@@ -1,0 +1,151 @@
+#!/bin/sh
+# Starts Google Chrome, whose program is the first argument. The person's starts as it is. A thread's gets a
+# profile of its own, which begins with the sign-ins the person saved for the Agent.
+app=${1:?usage: google-chrome-start PROGRAM [ARGUMENT]...}
+shift
+browser=google-chrome
+. /usr/local/lib/crowbaros/thread-profile.sh
+agent="${HOME:-}/.local/state/crowbaros/agent-browser/google-chrome"
+max_kib=524288
+
+tell() {
+  echo "google-chrome: $1. $2" >&2
+  notify-send -a 'Google Chrome' "$1" "$2" 2>/dev/null || true
+}
+
+is_folder() {
+  [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+new_profile() {
+  rm -rf "${1:?}"
+  mkdir -p "$1/Default" &&
+    printf '%s\n' '{"browser":{"custom_chrome_frame":false}}' > "$1/Default/Preferences"
+}
+
+copy_sign_ins() {
+  for name in Cookies Cookies-journal 'Local Storage' IndexedDB; do
+    [ ! -e "$1/Default/$name" ] || cp -RP --reflink=auto "$1/Default/$name" "$2/Default/" || return 1
+  done
+  if [ -f "$1/Local State" ] && [ ! -L "$1/Local State" ]; then
+    jq -c '{os_crypt} | select(.os_crypt)' "$1/Local State" > "$2/Local State" || return 1
+    [ -s "$2/Local State" ] || rm -f "$2/Local State"
+  fi
+  find "$2/Default" \( -type l -o -name LOCK \) -delete
+}
+
+person_only() {
+  if [ -n "$thread" ] || grep -qs /crowbar-lever/threads/ /proc/self/cgroup; then
+    echo "google-chrome: only the person changes the Agent's sign-ins" >&2
+    exit 64
+  fi
+  if [ -z "${HOME:-}" ]; then
+    echo "google-chrome: no home folder for the Agent's sign-ins" >&2
+    exit 64
+  fi
+  umask 077
+  mkdir -p "$agent" && is_folder "$agent" || exit 1
+  exec 7> "$agent/open.lock"
+}
+
+is_open() {
+  holder=$(readlink "$agent/open/SingletonLock") && kill -0 "${holder##*-}" 2>/dev/null
+}
+
+publish() {
+  (
+    ! is_open || exit 1
+    new_profile "$agent/saved.new" && copy_sign_ins "$agent/open" "$agent/saved.new" || exit 1
+    [ "$(du -sk "$agent/saved.new" | cut -f1)" -le "$max_kib" ] || exit 1
+    sync -f "$agent/saved.new" && flock -w 60 8 || exit 1
+    if [ -e "$agent/saved" ]; then
+      rm -rf "${agent:?}/saved.old" && mv -T "$agent/saved" "$agent/saved.old" || exit 1
+    fi
+    mv -T "$agent/saved.new" "$agent/saved" && rm -rf "${agent:?}/saved.old"
+  ) 8> "$agent/lock"
+}
+
+sign_in() {
+  person_only
+  set -- --user-data-dir="$agent/open" --no-first-run --no-default-browser-check --disable-background-mode "$@"
+  if ! flock -n 7; then
+    exec 7>&-
+    exec "$app" "$@"
+  fi
+  [ ! -L "$agent/open" ] || exit 1
+  [ -d "$agent/open" ] || new_profile "$agent/open" || exit 1
+  if "$app" "$@" file:///usr/share/crowbaros/agent-browser/sign-in.html 7>&- && publish; then
+    tell 'Sign-ins saved for the Agent' 'New threads start with them in Google Chrome.'
+  else
+    rm -rf "${agent:?}/saved.new"
+    tell "Could not save the Agent's sign-ins" 'New threads start with the ones saved before. Open it and close it again to retry.'
+    exit 1
+  fi
+}
+
+clear_sign_ins() {
+  person_only
+  if ! flock -n 7 || is_open; then
+    tell "The Agent's Chrome is open" 'Close it, then clear its sign-ins.'
+    exit 1
+  fi
+  if (
+    flock -w 60 8 &&
+      rm -rf "${agent:?}/open" "${agent:?}/saved" "${agent:?}/saved.new" "${agent:?}/saved.old"
+  ) 8> "$agent/lock"; then
+    tell "The Agent's sign-ins are cleared" 'Threads that already used them keep a copy. Sign out on a site to end those.'
+  else
+    tell "Could not clear the Agent's sign-ins" 'Try again.'
+    exit 1
+  fi
+}
+
+add_saved_sign_ins() {
+  is_folder "$agent" || return 0
+  is_folder "$agent/saved" || is_folder "$agent/saved.old" || return 0
+  (
+    flock -s -w 60 8 || exit 1
+    for saved in "$agent/saved" "$agent/saved.old"; do
+      if is_folder "$saved"; then
+        copy_sign_ins "$saved" "$1"
+        exit
+      fi
+    done
+  ) 8< "$agent/lock"
+}
+
+thread_profile() {
+  profile="$thread_dir/google-chrome"
+  is_folder "$thread_dir" && [ ! -L "$profile" ] || return 1
+  (
+    umask 077
+    flock -w 90 9 || exit 1
+    [ ! -d "$profile" ] || exit 0
+    new_profile "$profile.new" || exit 1
+    add_saved_sign_ins "$profile.new" || exit 1
+    mv -T "$profile.new" "$profile"
+  ) 9> "$thread_dir/google-chrome.lock"
+}
+
+case "${1:-}" in
+  --crowbar-agent-sign-in) shift; sign_in "$@"; exit ;;
+  --crowbar-agent-clear) clear_sign_ins; exit ;;
+esac
+if [ -n "$thread" ]; then
+  own_profile=true
+  for arg do
+    case "$arg" in
+      --version|--product-version) exec "$app" "$@" ;;
+      --user-data-dir|--user-data-dir=*) own_profile=false ;;
+    esac
+  done
+  if "$own_profile"; then
+    if ! thread_profile; then
+      echo "google-chrome: could not make a profile for thread $thread" >&2
+      exit 1
+    fi
+    set -- --user-data-dir="$profile" --no-first-run --no-default-browser-check "$@"
+  fi
+  set -- --ozone-platform=wayland --force-renderer-accessibility "$@"
+fi
+exec "$app" "$@"

@@ -236,14 +236,50 @@ pub(super) fn check_home(cx: &Context, found: &Found) -> Result<(), String> {
         desktop_entry::exec_argument(&kept_appimage(cx, &found.name))?;
     }
     if found.recipe.format == Format::Deb && found.recipe.desktop.is_some() {
-        desktop_entry::exec_argument(&kept_program(cx, found)?)?;
+        desktop_entry::exec_argument(&vendor_program(cx, found)?)?;
     }
     Ok(())
 }
 
+/// The script a recipe's `[start]` puts in the app's folder.
+pub(super) const START_FILE: &str = "crowbar-start";
+
+/// Where Base keeps the programs a recipe's `[start]` names.
+const START_PROGRAMS: &str = "/usr/local/lib/crowbaros/start";
+
 /// The program a package's launcher entry starts, where the app keeps it:
-/// the one the recipe's `version` names, which it links.
+/// the `[start]` script where the recipe has one, or the vendor's own.
 pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
+    match &found.recipe.start {
+        Some(_) => Ok(cx.home.app(&found.name).join(START_FILE)),
+        None => vendor_program(cx, found),
+    }
+}
+
+/// Writes the `[start]` script into the staged app folder. It hands the
+/// vendor's program and every argument to Base's start program, or starts
+/// the vendor's program itself on a Base that does not ship one.
+pub(super) fn write_start(cx: &Context, found: &Found, with: &str, staged: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let program = vendor_program(cx, found)?;
+    desktop_entry::exec_argument(&program)?;
+    let program = program.display();
+    let start = format!("{START_PROGRAMS}/{with}");
+    let script = format!(
+        "#!/bin/sh\nif [ -x \"{start}\" ]; then\n  exec \"{start}\" \"{program}\" \"$@\"\nfi\nexec \"{program}\" \"$@\"\n"
+    );
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o755)
+        .open(staged.join(START_FILE))
+        .and_then(|mut file| file.write_all(script.as_bytes()))
+        .map_err(|e| format!("cannot write the app's {START_FILE}: {e}"))
+}
+
+/// The vendor's program the recipe's `version` names, where the app keeps it.
+fn vendor_program(cx: &Context, found: &Found) -> Result<PathBuf, String> {
     let program = &found.recipe.version[0];
     let links = found.recipe.links_for(cx.arch);
     let target = links

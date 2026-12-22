@@ -583,6 +583,32 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
   keeps it when the thread is archived. The person's own Chromium starts with
   neither. The compositor check and the desktop check hold both.
+- Google Chrome is a vendor app, and its recipe's `[start]` names
+  [`/usr/local/lib/crowbaros/start/google-chrome`](desktop/google-chrome-start).
+  The `google-chrome` command and the launcher entry both run it. The
+  person's Chrome starts with the arguments given and nothing more. A
+  thread's gets the flags a thread's Chromium does and a profile of its own,
+  `~/.local/state/crowbaros/threads/<thread>/google-chrome`, so it is a
+  separate process whichever starts first. The person can sign in there, and
+  that sign-in lasts as long as the thread.
+  An installed Chrome gets this when it next updates or is installed again.
+- **Sign in for the Agent**, an action on Google Chrome's launcher entry,
+  opens a Chrome kept for the Agent in
+  `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person
+  closes it, its cookies and site storage are saved, and every new thread's
+  profile starts with a copy. Every thread can then use those sign-ins.
+  Passwords, history, extensions and Chrome sync are not copied, and nothing
+  returns from a thread. Cookies that end with the browser session are not
+  kept, and a site may still ask a thread to sign in. The copy is limited to
+  512 MiB; past that, the one saved before stays.
+  **Clear the Agent's sign-ins** deletes the saved ones. A thread that already
+  copied them keeps its copy until it is deleted, so signing out on the site
+  is what ends those. Removing Google Chrome leaves the saved sign-ins, and
+  says where they are and how to delete them.
+  The person's own profile is never read, copied or changed.
+  A thread is refused both actions, by its `CROWBAR_THREAD_ID` and its control
+  group. That guards the normal route and is not a boundary: a thread runs as
+  the person's account, so its processes can read and write those files.
 - Base also installs a built-in Chromium/Chrome `Quote` extension
   ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
   [`host/pack-crx3.py`](host/pack-crx3.py) into

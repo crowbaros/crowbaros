@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crowbar_ipc::root_helper::{MAX_BATCH_ACTS, MAX_PACKAGES_PER_ACT, is_valid_xbps_package_name};
 
-use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, check_root_command};
+use super::model::{ARCHITECTURES, Checksum, Field, Format, MUSL, Recipe, RootSteps, Start, check_root_command};
 
 /// Folders of the home that hold more than one app's files, which no
 /// install step may claim as its own.
@@ -238,6 +238,12 @@ impl Recipe {
                 ));
             }
         }
+        if let Some(start) = &self.start {
+            if self.format != Format::Deb || self.desktop.is_none() {
+                return Err("`[start]` is for a `.deb` with a launcher entry (`[desktop]`)".into());
+            }
+            check_start(start)?;
+        }
         for (name, target) in &self.links {
             check_name(name).map_err(|e| format!("`links`: {e}"))?;
             check_relative(target).map_err(|e| format!("`links.{name}`: {e}"))?;
@@ -326,6 +332,39 @@ impl Recipe {
             _ => Ok(()),
         }
     }
+}
+
+/// Validates a `[start]` section: its words go into a script and a launcher
+/// entry, so they hold nothing either reads as more than a word.
+fn check_start(start: &Start) -> Result<(), String> {
+    check_name(&start.with).map_err(|e| format!("`start.with`: {e}"))?;
+    let word = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    for (i, action) in start.actions.iter().enumerate() {
+        if !word(&action.id) || start.actions[..i].iter().any(|other| other.id == action.id) {
+            return Err(format!(
+                "`start.actions` names {:?}: an action's ID is its own, made of lowercase letters, digits and `-`",
+                action.id
+            ));
+        }
+        if action.name.trim().is_empty() || action.name.chars().any(|c| c.is_control() || c == '\\') {
+            return Err(format!(
+                "`start.actions.{}`: `name` must be a single display name",
+                action.id
+            ));
+        }
+        if !action.argument.starts_with("--") || !word(&action.argument) {
+            return Err(format!(
+                "`start.actions.{}`: `argument` must be one option, such as `--sign-in`",
+                action.id
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validates a `[root]` section against the root helper's bounds and rules.

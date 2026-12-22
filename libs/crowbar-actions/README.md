@@ -725,8 +725,8 @@ app hands to a copy of itself the person already runs.
 **An app that hands its start elsewhere.** An app that the session bus starts
 (`DBusActivatable=true`), or that passes a second start to a copy already
 running, opens its window where that copy runs, whatever socket the thread's
-`gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
-own for this reason.
+`gio` had. Base's own apps do neither. A thread's Chromium and Google Chrome
+each have a profile of the thread's own for this reason.
 
 ## Viewer
 

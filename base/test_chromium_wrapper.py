@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 WRAPPER = Path(__file__).parent / 'desktop/chromium-wrapper'
+THREAD_PROFILE = Path(__file__).parent / 'desktop/thread-profile.sh'
 FLAG = '--force-renderer-accessibility'
 BASE_FLAGS = ['--ozone-platform=wayland', '--no-first-run', '--no-default-browser-check']
 
@@ -24,7 +25,8 @@ class ChromiumWrapper(unittest.TestCase):
         fake.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n')
         fake.chmod(0o755)
         self.wrapper = root / 'wrapper'
-        self.wrapper.write_text(WRAPPER.read_text().replace('/usr/bin/chromium', str(fake)))
+        self.wrapper.write_text(WRAPPER.read_text().replace('/usr/bin/chromium', str(fake))
+                                .replace('/usr/local/lib/crowbaros/thread-profile.sh', str(THREAD_PROFILE)))
         self.threads = self.home / '.local/state/crowbaros/threads'
 
     def start(self, *args, thread=None):
@@ -92,7 +94,8 @@ class ChromiumWrapper(unittest.TestCase):
     def test_lever_removes_the_directory_the_wrapper_keeps_a_threads_profile_in(self):
         lever_run = (Path(__file__).parent / 'desktop/lever-run').read_text()
         self.assertIn('--thread-files "$PERSON_HOME/.local/state/crowbaros/threads"', lever_run)
-        self.assertIn('profile="$HOME/.local/state/crowbaros/threads/$thread/chromium"', WRAPPER.read_text())
+        self.assertIn('thread_dir="$HOME/.local/state/crowbaros/threads/$thread"', THREAD_PROFILE.read_text())
+        self.assertIn('profile="$thread_dir/chromium"', WRAPPER.read_text())
 
     def test_caller_user_data_dir_overrides_thread_profile(self):
         result = self.start('--user-data-dir=/tmp/custom', thread='t-0123456789ab')

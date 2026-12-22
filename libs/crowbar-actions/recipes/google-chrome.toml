@@ -34,6 +34,25 @@ google-chrome = "opt/google/chrome/google-chrome"
 entry = "google-chrome.desktop"
 icons = "opt/google/chrome/product_logo_{size}.png"
 
+# Base's start program gives each of the Agent's threads a profile of its own,
+# and leaves the person's as it is.
+[start]
+with = "google-chrome"
+
+[[start.actions]]
+id = "agent-sign-in"
+name = "Sign in for the Agent"
+argument = "--crowbar-agent-sign-in"
+
+[[start.actions]]
+id = "agent-clear"
+name = "Clear the Agent's sign-ins"
+argument = "--crowbar-agent-clear"
+
+# The sign-ins the person saved for the Agent. Removing Chrome says so.
+[remove]
+keeps = [".local/state/crowbaros/agent-browser/google-chrome"]
+
 # Google signs the repository's InRelease with PGP. It is not checked yet.
 [signature]
 pgp = "dists/stable/InRelease"
