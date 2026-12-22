@@ -206,7 +206,7 @@ pub struct Classified {
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
-type JobResult = Result<(Classified, u64), String>;
+type JobResult = Result<(Classified, u64, Instant), String>;
 type PendingScan = Arc<Mutex<Option<JobResult>>>;
 /// A finished job: what it found and the fingerprint of its listing, or
 /// why it failed, and whether another pass was asked for while it ran.
@@ -301,8 +301,9 @@ impl DiscoveryRunner {
             }
             found.unreadable += listing.unreadable;
             // Fold changes observed during the job so only post-handoff changes re-trigger.
+            let checked_at = Instant::now();
             found.changed_after |= changed_before_exports || known.listing_writes > 0 || listing.changed_since();
-            Ok((found, known.listing_fingerprint))
+            Ok((found, known.listing_fingerprint, checked_at))
         });
     }
 
@@ -315,7 +316,7 @@ impl DiscoveryRunner {
             let mut found = discoverer.classify_sessions(sessions, &known);
             // Mark changed_after since a live harness cannot be store-watched apart from its own turn.
             found.changed_after = true;
-            Ok((found, known.listing_fingerprint))
+            Ok((found, known.listing_fingerprint, Instant::now()))
         });
     }
 
@@ -345,7 +346,7 @@ impl DiscoveryRunner {
             let deferred = outcome
                 .as_mut()
                 .ok()
-                .and_then(|(found, _)| found.rescan_when_done.take());
+                .and_then(|(found, _, _)| found.rescan_when_done.take());
             if let Ok(mut guard) = result_slot.lock() {
                 *guard = Some(outcome);
             }
@@ -367,16 +368,25 @@ impl DiscoveryRunner {
 
     /// Drains the wake pipe and returns any completed scan result, the
     /// fingerprint of what it listed, and whether another scan was requested
-    /// while it ran. Drain the store watcher first. A listing that saw
+    /// while it ran. Drain the store watcher first and pass the time of its
+    /// latest change to cover the interval since the job's last check. A listing that saw
     /// writes during startup or either request can wake the service here
     /// so both watchers have seen those writes before the first export.
-    pub fn take_result(&mut self) -> Option<FinishedJob> {
+    pub fn take_result(&mut self, last_write: Option<Instant>) -> Option<FinishedJob> {
         self.wake.drain();
         if let Some(resume) = self.resume_classification.lock().ok()?.take() {
             let _ = resume.send(());
             return None;
         }
-        let outcome = self.result.lock().ok().and_then(|mut g| g.take())?;
+        let outcome =
+            self.result
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())?
+                .map(|(mut found, fingerprint, checked_at)| {
+                    found.changed_after |= last_write >= Some(checked_at);
+                    (found, fingerprint)
+                });
         self.in_flight = false;
         let rescan = std::mem::take(&mut self.rescan_wanted);
         Some((outcome, rescan))

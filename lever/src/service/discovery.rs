@@ -585,7 +585,7 @@ impl Service {
         let Some(runner) = d.runner.as_mut() else {
             return Effects::default();
         };
-        let result = runner.take_result();
+        let result = runner.take_result(d.schedule.writes.latest);
         let deferred_ready = runner.take_deferred_rescan();
         if deferred_ready {
             d.schedule.request_followup(Instant::now());

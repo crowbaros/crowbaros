@@ -1159,7 +1159,7 @@ fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
 fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some((outcome, _)) = runner.take_result() {
+        if let Some((outcome, _)) = runner.take_result(None) {
             return outcome.unwrap().0;
         }
         assert!(Instant::now() < deadline, "waiting for classification");
@@ -1209,7 +1209,7 @@ done
         assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
         assert!(watcher.drain_changed());
         assert!(fake.calls().is_empty(), "write on request {request}");
-        assert!(runner.take_result().is_none());
+        assert!(runner.take_result(Some(Instant::now())).is_none());
         let found = finished_scan(&mut runner);
         assert!(watcher.drain_changed());
         assert_eq!(fake.calls(), ["export ses_ready"]);
@@ -1260,7 +1260,7 @@ done
             if watcher.drain_changed() {
                 writes.latest = Some(Instant::now());
             }
-            if let Some((outcome, _)) = runner.take_result() {
+            if let Some((outcome, _)) = runner.take_result(writes.latest) {
                 break outcome.unwrap().0;
             }
         };
@@ -1269,6 +1269,60 @@ done
         let check = found.verification.unwrap();
         assert!(check.relisted);
         assert_eq!(check.needs_listing(writes), later_write);
+    }
+}
+
+#[test]
+fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected() {
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    let mut runner = DiscoveryRunner::new(Box::new(fake.discoverer(Duration::from_secs(5)))).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    let debounce = Duration::from_millis(40);
+    for late in [false, true] {
+        let mut schedule = crate::discovery::DiscoverySchedule::new(debounce, Duration::from_secs(2));
+        let first = Instant::now();
+        schedule.request_followup(first);
+        assert!(schedule.take_due(first));
+        let quiet = crate::discovery::PassEnd::Listed {
+            fingerprint: crate::discovery::listing_fingerprint(&[]),
+            changed_after: false,
+            progressed: false,
+        };
+        schedule.pass_finished(first, quiet);
+        schedule.request_followup(first);
+        assert!(schedule.take_due(first));
+        if !late {
+            fake.write("data/opencode/opencode.db-wal", "already in the listing");
+            assert!(watcher.drain_changed());
+            schedule.store_changed(Instant::now(), true);
+        }
+        runner.request_scan(listing_now());
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        if late {
+            fake.write("data/opencode/opencode.db-wal", "new session");
+            assert!(watcher.drain_changed());
+            schedule.store_changed(Instant::now(), true);
+        }
+        let (outcome, _) = runner.take_result(schedule.writes.latest).unwrap();
+        let (found, fingerprint) = outcome.unwrap();
+        let now = Instant::now();
+        schedule.pass_finished(
+            now,
+            crate::discovery::PassEnd::Listed {
+                fingerprint,
+                changed_after: found.changed_after,
+                progressed: false,
+            },
+        );
+        assert_eq!(schedule.take_due(now + debounce), late);
     }
 }
 
