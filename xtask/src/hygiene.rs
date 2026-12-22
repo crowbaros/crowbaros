@@ -120,6 +120,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("time-format.lock", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("windows.json", "libs/crowbar-actions"),
+    ("zone-suggestions.json", "libs/crowbar-actions"),
     ("windows.lock", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
     ("lever.json", "libs/crowbar-protocol"),

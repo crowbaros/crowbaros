@@ -253,8 +253,8 @@ def run_date_time(session, built):
     """Unlock, and change the time zone as a person and as a thread (`--only date-time`)."""
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbaros-studio-settings', 'crowbar-launcher',
-                                    'crowbar-helpers', 'crowbar'),
-                   'The shell, Studio Settings, launcher service, helpers and crowbar match the build')
+                                    'crowbar-helpers', 'crowbar', 'crowbar-notify', 'crowbar-zone-suggestions'),
+                   'The shell, Studio Settings, launcher, helpers, crowbar, notify and zone suggestions match the build')
     date_time.date_time(session)
 
 

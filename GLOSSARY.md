@@ -74,6 +74,9 @@ _Avoid_: `crowbar-person`, app user
 **Account file**:
 The file, kept out of git, that gives an image the person's account name and password hash when Base builds it.
 
+**Zone suggestion**:
+A notification that offers to switch the machine's time zone to that of the network it joined. The person can switch, keep the one they have, or turn suggestions off.
+
 **Lab account**:
 The person's account an image gets with no account file, and the one the checks use. Its name and password are both `crowbar`, published in this repository, so an image with it is for the lab alone.
 

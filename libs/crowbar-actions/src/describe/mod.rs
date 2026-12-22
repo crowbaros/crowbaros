@@ -23,6 +23,7 @@ mod transfer;
 mod typography;
 mod vendor_apps;
 mod viewer;
+mod zone_suggestions;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
@@ -148,11 +149,13 @@ pub enum ActionId {
     ClockStatus,
     TimeFormatGet,
     TimeFormatSet,
+    ZoneSuggestionsGet,
+    ZoneSuggestionsSet,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 106;
+    pub const COUNT: usize = 108;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -262,6 +265,8 @@ impl ActionId {
         Self::ClockStatus,
         Self::TimeFormatGet,
         Self::TimeFormatSet,
+        Self::ZoneSuggestionsGet,
+        Self::ZoneSuggestionsSet,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -373,6 +378,8 @@ impl ActionId {
             Self::ClockStatus => 103,
             Self::TimeFormatGet => 104,
             Self::TimeFormatSet => 105,
+            Self::ZoneSuggestionsGet => 106,
+            Self::ZoneSuggestionsSet => 107,
         }
     }
 
@@ -418,6 +425,7 @@ impl ActionId {
             | Self::RecordDiscard => "record",
             Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
             Self::ClockStatus => "clock",
+            Self::ZoneSuggestionsGet | Self::ZoneSuggestionsSet => "zone-suggestions",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
@@ -539,8 +547,8 @@ impl ActionId {
             Self::RecordPause => "pause",
             Self::RecordResume => "resume",
             Self::RecordDiscard => "discard",
-            Self::TransferSet | Self::TimeZoneSet => "set",
-            Self::TimeZoneGet => "get",
+            Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet => "get",
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
@@ -644,6 +652,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
         ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),
         ActionId::ClockStatus => time_zone::describe(id, time_zone::Action::ClockStatus),
+        ActionId::ZoneSuggestionsGet => zone_suggestions::get(id),
+        ActionId::ZoneSuggestionsSet => zone_suggestions::set(id),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),

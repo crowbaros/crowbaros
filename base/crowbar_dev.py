@@ -88,6 +88,7 @@ SERVICE_RESTARTS = {
     "crowbar-transfer": ("crowbar-transfer",),
     "crowbar-recorder": ("crowbar-recorder",),
     "crowbar-vendor-updates": ("crowbar-vendor-updates",),
+    "crowbar-zone-suggestions": ("crowbar-zone-suggestions",),
     "crowbar-notify": ("pkill:crowbar-notify",),
     "crowbar-portal": ("pkill:crowbar-portal",),
 }
@@ -453,6 +454,7 @@ def collect_service_targets(programs, layers):
             "crowbar-transfer",
             "crowbar-recorder",
             "crowbar-vendor-updates",
+            "crowbar-zone-suggestions",
             "crowbar-unlock",
             "crowbar-ctrl-alt-del",
             "crowbar-root-helper",

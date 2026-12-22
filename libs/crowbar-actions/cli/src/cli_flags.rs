@@ -85,6 +85,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::RecordDiscard
         | ActionId::TimeZoneGet
         | ActionId::ClockStatus
+        | ActionId::ZoneSuggestionsGet
         | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -291,6 +292,13 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::TimeZoneSet => match flags {
             [zone] if !zone.starts_with('-') => Ok(json!({ "zone": zone })),
             _ => Err(ActionError::invalid_input("Usage: crowbar time-zone set <zone>")),
+        },
+        ActionId::ZoneSuggestionsSet => match flags {
+            [value] if value == "on" => Ok(json!({ "enabled": true })),
+            [value] if value == "off" => Ok(json!({ "enabled": false })),
+            _ => Err(ActionError::invalid_input(
+                "Usage: crowbar zone-suggestions set <on|off>",
+            )),
         },
         ActionId::DiagnosticsCore => match flags {
             [name] if !name.starts_with('-') => Ok(json!({ "name": name })),

@@ -15,6 +15,7 @@ mod theme;
 mod time_format;
 mod transfer;
 mod trials;
+mod zone_suggestions;
 
 use crowbar_actions::{
     ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind, appearance::AppearancePaths,

@@ -629,8 +629,8 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   When Chrome restarts itself, the save waits for the new one to close. A new
   one that takes more than two seconds to start can miss that save, and its
   changes are saved after the next Sign in for the Agent.
-- **Clear the Agent's sign-ins** asks in a terminal window first, as Base's
-  notifications have no buttons. It then deletes the Agent's Chrome, bookmarks
+- **Clear the Agent's sign-ins** asks in a terminal window
+  first. It then deletes the Agent's Chrome, bookmarks
   and history included, and the saved copy. A thread that already copied the
   sign-ins keeps them until it is deleted. A site's own list of signed-in
   devices, where it has one, can end those sooner. Removing Google Chrome
@@ -977,6 +977,59 @@ it went. Each further card in a row that goes unseen waits twice as long, up to
 service starts again counts as unseen. The schedule and what the person was told
 are kept in `$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`,
 default root `~/.local/state`).
+
+## Time zone suggestions
+
+runit starts [`crowbar-zone-suggestions`](zone-suggestions/) through
+[`desktop/zone-suggestions-run`](desktop/zone-suggestions-run), as the person
+in the apps' environment. When the machine joins a network whose clocks show
+another time, it sends one notification, such as "Switch to Paris time?",
+with both times in the person's
+[time format](../libs/crowbar-actions/README.md#time-format), **Switch** and
+**Keep**.
+
+- **Switch** changes the time zone through `time-zone set`, if the machine is
+  still on that network and its time zone has not changed since. Otherwise a
+  card says why nothing changed.
+- **Keep** is remembered for that network and that pair of time zones.
+- A card that times out or is clicked away changes nothing. It comes back
+  once the machine has been on another network, or the service starts again.
+  A card dropped unseen, as while the screen is locked or when the shell or
+  the notification service starts again, is sent again after 1 minute, then
+  twice as long each time, up to 15 minutes. Each network has a wait of its
+  own, which starts afresh once another network has been joined.
+
+**What leaves the machine.** One HTTPS request to `https://ipapi.co/timezone/`
+for each new network, with no key and a plain `curl` user agent. The service
+sees the machine's public address. Its answer is used only if it is a time
+zone in `/usr/share/zoneinfo`. A lookup that fails is tried again after 5
+minutes, then twice as long each time, up to a day.
+
+**Turning it off.** `crowbar zone-suggestions set off` stops a lookup under
+way and makes no more. The setting is
+`~/.config/crowbaros/zone-suggestions.json`, and one that cannot be read
+counts as off. An image with the lab account ships with suggestions off, so
+no check calls the service.
+
+**What counts as a new network.** The service follows the kernel's route
+and link changes and waits until they have been still for 5 seconds, or for a minute
+at most. It asks the kernel which link and gateway would carry traffic to the
+internet. A gateway on Ethernet or Wi-Fi, or a bridge, VLAN or bond over them,
+is a network. A VPN, a tunnel or a mobile modem is not, for IPv4 or IPv6
+traffic, and gets no lookup. An IPsec VPN with no link of its own is not
+recognised, so the network under it is looked up from the VPN's public
+address. A network with no IPv4 gateway gets no suggestion.
+
+**What is kept.** `$XDG_STATE_HOME/crowbaros/zone-networks.json` (mode `0600`,
+default root `~/.local/state`) holds up to 64 networks. Each is a hash of the
+gateway's address and link address, salted for this machine, with its time
+zone and the choices to keep. The file has no address or network name. While
+a network has no time zone yet, it has when the lookup may next be tried, from
+which the last try follows. The service's log, `/var/log/crowbar-zone-suggestions`,
+dates each lookup without naming the network. The network joined longest ago
+goes first when there are more than 64. A phone's hotspot that keeps its gateway while it travels counts as
+the network it was first, so it keeps the zone found there. Deleting the file
+and restarting the service forgets every network.
 
 ## Offline spelling
 

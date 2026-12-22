@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod buttons;
 mod compact;
 
 use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, cards_window, follow_agent, sync, word_for_lever};
@@ -23,6 +24,7 @@ fn card(summary: &str, body: &str) -> Card {
         body: body.into(),
         urgency: Urgency::Normal,
         timeout: None,
+        actions: Vec::new(),
         seq: 1,
     }
 }

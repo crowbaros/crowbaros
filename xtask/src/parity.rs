@@ -241,6 +241,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Time zone suggestions",
+        actions: &["ZoneSuggestionsGet", "ZoneSuggestionsSet"],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &[
+                "crowbar_actions::zone_suggestions::get",
+                "crowbar_actions::zone_suggestions::set",
+            ],
+        )],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["zone-suggestions.json", "ipapi.co"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
         required_calls: &[

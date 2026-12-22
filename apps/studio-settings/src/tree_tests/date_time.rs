@@ -21,6 +21,7 @@ pub(super) struct Clock {
     later: AtomicI64,
     no_zones: AtomicBool,
     saved_format: Mutex<Option<TimeFormat>>,
+    suggestions: Mutex<Result<bool, String>>,
 }
 
 impl Default for Clock {
@@ -37,6 +38,7 @@ impl Default for Clock {
             later: AtomicI64::new(0),
             no_zones: AtomicBool::new(false),
             saved_format: Mutex::default(),
+            suggestions: Mutex::new(Ok(true)),
         }
     }
 }
@@ -106,6 +108,18 @@ impl ClockBackend for Clock {
             return Err("The disk is full.".into());
         }
         *self.saved_format.lock().unwrap() = Some(format);
+        Ok(())
+    }
+
+    fn suggestions(&self) -> Result<bool, String> {
+        self.suggestions.lock().unwrap().clone()
+    }
+
+    fn set_suggestions(&self, enabled: bool) -> Result<(), String> {
+        if self.refuse {
+            return Err("The disk is full.".into());
+        }
+        *self.suggestions.lock().unwrap() = Ok(enabled);
         Ok(())
     }
 
@@ -625,6 +639,66 @@ fn a_time_format_that_cannot_be_saved_keeps_the_switch_and_says_why(cx: &mut Tes
     click_control(cx, Role::Tab, "Date & Time");
     click_control(cx, Role::Switch, TWENTY_FOUR);
     assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    let error = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).error());
+    assert_eq!(error.as_deref(), Some("The disk is full."));
+}
+
+const SUGGEST: &str = "Suggest a new time zone when I travel";
+
+fn suggests(cx: &mut VisualTestContext) -> Option<gpui::Toggled> {
+    assert_window_tree(cx).find(Role::Switch, SUGGEST).unwrap().toggled
+}
+
+#[gpui::test]
+fn the_suggestions_switch_saves_by_key_or_click_and_follows_a_change_elsewhere(cx: &mut TestAppContext) {
+    use gpui::Toggled::{False, True};
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    let footer =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
+    assert_eq!(suggests(cx), Some(True));
+    click_control(cx, Role::Switch, SUGGEST);
+    assert_eq!((clock.suggestions(), suggests(cx)), (Ok(false), Some(False)));
+    focused(cx, Role::Switch, SUGGEST);
+    keypress(cx, "space");
+    assert_eq!((clock.suggestions(), suggests(cx)), (Ok(true), Some(True)));
+    later(&clock, cx);
+    assert_eq!(footer(cx), "Time zone suggestions are on.");
+    *clock.suggestions.lock().unwrap() = Ok(false);
+    later(&clock, cx);
+    assert_eq!(suggests(cx), Some(False));
+    assert!(!footer(cx).contains("suggestions are"), "{}", footer(cx));
+    resize(cx, 213., 133.);
+    focused(cx, Role::Switch, SUGGEST);
+}
+
+#[gpui::test]
+fn a_suggestions_setting_that_cannot_be_read_shows_off_and_turning_it_on_saves_it(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock {
+        suggestions: Mutex::new(Err("damaged".into())),
+        ..Default::default()
+    });
+    let (_, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    assert_eq!(suggests(cx), Some(gpui::Toggled::False));
+    click_control(cx, Role::Switch, SUGGEST);
+    assert_eq!(clock.suggestions(), Ok(true));
+}
+
+#[gpui::test]
+fn a_suggestions_change_that_fails_keeps_the_setting_and_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock {
+        refuse: true,
+        ..Default::default()
+    });
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Switch, SUGGEST);
+    assert_eq!(suggests(cx), Some(gpui::Toggled::True));
     let error = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).error());
     assert_eq!(error.as_deref(), Some("The disk is full."));
 }
