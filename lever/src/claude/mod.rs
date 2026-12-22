@@ -160,9 +160,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     signin_env_vars: probe::CLAUDE_CODE_SIGNIN_VARS,
     detect_local_signin: probe::detect_claude_code_signin,
     account_probe_needs_keyring: false,
-    probe_account: Some(|program, instance, env, timeout| {
-        probe::probe_claude_account(program, &instance.args, env, timeout)
-    }),
+    probe_account: Some(probe::probe_claude_account),
     small_title_model: Some(SMALL_TITLE_MODEL),
     first_title_timing: FirstTitleTiming::OnFirstMessage,
     spawn: spawn_claude,

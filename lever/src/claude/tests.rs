@@ -1134,7 +1134,7 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
     perms.set_mode(0o700);
     std::fs::set_permissions(&script, perms).unwrap();
 
-    let got = probe_claude_account(&script, &[], &[], Duration::from_secs(3))
+    let got = probe_claude_account(&script, &super::builtin_instance(), &[], Duration::from_secs(3))
         .expect("should parse response even on immediate EOF");
     assert!(got.authenticated);
     assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
