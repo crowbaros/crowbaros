@@ -58,7 +58,8 @@ the shell answers when a button is pressed and when a card goes away
 ([`crowbar-protocol`](../../libs/crowbar-protocol/src/notifications.rs)). At most 16
 wait to be written. While the shell is not there, it tries again from 200 ms
 up to every 5 s, and what apps send meanwhile is dropped: there is no
-history.
+history. When the shell goes, every card it had is closed as anything else
+(4), so an app can send it again.
 
 ## Test
 

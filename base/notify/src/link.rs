@@ -5,7 +5,8 @@
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
 //! is no history. A close for a card the service passed on and has not heard
 //! go always reaches the shell, once; any other close goes only while a small
-//! bucket of its own has tokens.
+//! bucket of its own has tokens. When the shell goes, so did every card it
+//! had, and each app is told.
 
 use crate::limits::Bucket;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
@@ -71,8 +72,8 @@ impl Open {
         self.ids.contains(&id)
     }
 
-    fn clear(&mut self) {
-        self.ids.clear();
+    fn clear(&mut self) -> VecDeque<u32> {
+        std::mem::take(&mut self.ids)
     }
 
     /// Whether `id` was open. It is not any more.
@@ -220,12 +221,21 @@ fn run(
                 retry = FIRST_RETRY;
                 connected.store(true, Ordering::Release);
                 serve(stream, waiting, on_closed, on_pressed);
-                {
+                let mut lost = {
                     let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
                     connected.store(false, Ordering::Release);
-                    open.clear();
+                    open.clear()
+                };
+                while let Ok(message) = waiting.try_recv() {
+                    if let ToShell::Show { id, .. } = message
+                        && !lost.contains(&id)
+                    {
+                        lost.push_back(id);
+                    }
                 }
-                drop_waiting(waiting, on_closed);
+                for id in lost {
+                    on_closed(id, CloseReason::Undefined);
+                }
                 log::info!("NOTIFY shell connected=false");
             }
             Err(error) => {
@@ -425,6 +435,40 @@ mod tests {
         assert_eq!(
             *seen.lock().unwrap(),
             [(10, CloseReason::Dismissed), (11, CloseReason::Dismissed)]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_card_the_shell_had_is_closed_once_when_it_goes() {
+        let path = temp_sock("lost");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (on_closed, seen) = recorder();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        assert!(link.wait_connected(Duration::from_secs(5)));
+        for id in 1..=3 {
+            link.send(show(id));
+            assert_eq!(read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap(), show(id));
+        }
+        let reason = CloseReason::Dismissed;
+        write_frame(&mut peer, &ToService::Closed { id: 2, reason }).unwrap();
+        wait_for(|| seen.lock().unwrap().len() == 1);
+        drop(listener);
+        drop(peer);
+        wait_for(|| seen.lock().unwrap().len() == 3);
+        link.send(show(4));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (2, CloseReason::Dismissed),
+                (1, CloseReason::Undefined),
+                (3, CloseReason::Undefined),
+                (4, CloseReason::Undefined)
+            ]
         );
         let _ = std::fs::remove_file(&path);
     }
