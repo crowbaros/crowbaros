@@ -70,6 +70,12 @@ impl Link {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Says that no frame is left to be shown: they were, or what showed them is gone.
+    fn expect_none(&self) {
+        self.lock().waits = None;
+        self.changed.notify_all();
+    }
+
     /// Waits while the shell leaves a frame unshown for too long.
     fn wait_until_shown(&self) {
         let held_up =
@@ -112,10 +118,9 @@ impl Mirror {
         self.link.lock().frame.take()
     }
 
-    /// Says that the frames taken so far were shown.
+    /// Says that the frames taken so far were shown, or that nothing is to show them.
     pub(crate) fn seen(&self) {
-        self.link.lock().waits = None;
-        self.link.changed.notify_all();
+        self.link.expect_none();
     }
 
     #[cfg(any(test, feature = "gallery"))]
@@ -242,6 +247,9 @@ fn watch(
                 break;
             }
         };
+        if sight != Sight::Frame {
+            link.expect_none();
+        }
         if !tell(sight) {
             break;
         }
@@ -316,6 +324,32 @@ mod tests {
         drop(mirror);
         while heard.recv_blocking() != Ok(Sight::Closed(None)) {
             stream.shutdown(Shutdown::Write).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_picture_that_a_pause_hid_before_it_was_shown_holds_up_none_after_it() {
+        for ends in [Seen::Resting, Seen::Lost] {
+            let (mirror, mut stream, heard) = opened();
+            say(&mut stream, &Reply::Changed);
+            let give = |stream: &mut UnixStream| {
+                say(stream, &Seen::Frame { side: 2 });
+                stream.write_all(&[7; 16]).unwrap();
+            };
+            give(&mut stream);
+            assert_eq!(heard.recv_blocking(), Ok(Sight::Frame));
+            assert!(mirror.take_frame().is_some());
+            say(&mut stream, &ends);
+            assert_ne!(heard.recv_blocking(), Ok(Sight::Frame));
+            std::thread::sleep(UNSHOWN + Duration::from_millis(100));
+            say(&mut stream, &Seen::Opening { opening: 2 });
+            assert_eq!(heard.recv_blocking(), Ok(Sight::Opening(2)));
+            give(&mut stream);
+            let until = Instant::now() + Duration::from_secs(5);
+            while heard.try_recv() != Ok(Sight::Frame) {
+                assert!(Instant::now() < until, "nothing is read after {ends:?}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 

@@ -904,6 +904,20 @@ fn a_picture_of_the_camera_counts_as_seen_once_it_was_shown(cx: &mut TestAppCont
         win.simulate_presentation();
     }
     assert!(!unseen(cx));
+    gives_a_frame(&model, cx);
+    assert!(unseen(cx));
+    model.update(cx, |m, _| {
+        let camera = &mut m.recording.camera;
+        camera.window = camera.window.map(|(window, _)| (window, Some(DisplayId::new(99))));
+    });
+    cx.update(|cx| crate::record::camera::arrange(&model, |_, _| {}, cx));
+    cx.run_until_parked();
+    assert!(view(&model, cx).is_some());
+    assert!(!unseen(cx), "a bubble that went leaves its picture owed");
+    gives_a_frame(&model, cx);
+    says(&model, Sight::Lost, cx);
+    gives_a_frame(&model, cx);
+    assert!(!unseen(cx), "a picture nobody shows is owed");
 }
 
 #[gpui::test]

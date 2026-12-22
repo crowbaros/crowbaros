@@ -261,8 +261,13 @@ pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
 
 fn hide(model: &Entity<Model>, cx: &mut App) {
     let window = model.update(cx, |m, _| {
-        m.recording.camera.held_on = None;
-        m.recording.camera.window.take()
+        let camera = &mut m.recording.camera;
+        camera.held_on = None;
+        let window = camera.window.take();
+        if let Some(mirror) = camera.mirror.as_ref().filter(|_| window.is_some()) {
+            mirror.seen();
+        }
+        window
     });
     if let Some((window, _)) = window {
         let _ = window.update(cx, |_, w, _| w.remove_window());
@@ -296,6 +301,9 @@ pub(super) fn heard(model: &Entity<Model>, turn: u64, sight: Sight, cx: &mut App
         tell(model, Input::Seen(turn, Sight::Frame), cx);
     }
     if model.read(cx).recording.flow.camera() != Some(Watching::On) {
+        if let Some(mirror) = &model.read(cx).recording.camera.mirror {
+            mirror.seen();
+        }
         return;
     }
     let picture = crowbar_ui::render_image_from_bgra(frame.side, frame.side, frame.pixels);
