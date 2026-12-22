@@ -187,6 +187,10 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     (h.svc, h.handle, h.log, _) = build_service(&h.dir, full_capabilities(), None);
     h.svc.on_wake(&mut h.log);
     assert_eq!(h.listed(&thread)["archived"], true);
+    let transcript = h.person(json!({"op":"transcript","thread":thread}));
+    assert_eq!(transcript["reply"], "transcript", "{transcript}");
+    assert!(transcript["markdown"].as_str().unwrap().contains("Private draft"));
+    assert_eq!(h.listed(&thread)["archived"], true);
     assert_eq!(h.person(restore.clone())["reply"], "project-archived");
     h.svc.on_wake(&mut h.log);
     assert_eq!(h.person(waits), held);

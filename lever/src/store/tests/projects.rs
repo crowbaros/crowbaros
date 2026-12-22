@@ -24,6 +24,82 @@ fn folder(path: &Path) -> Folder {
 }
 
 #[test]
+fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
+    use crowbar_protocol::lever::{QueuedState, TurnOrigin};
+    let store = store_in_temp("finished-messages");
+    for delivery in ["queued", "steered", "fallback", "uncertain", "dropped"] {
+        begin_thread(&store, delivery, "Review");
+        store.finish_turn(delivery, 1, &TurnState::Done, None, 10).unwrap();
+        assert!(store.finish_thread(delivery, 1, true).unwrap());
+        let finished = || {
+            store
+                .list_threads()
+                .unwrap()
+                .iter()
+                .find(|t| t.id == delivery)
+                .unwrap()
+                .finished
+        };
+        let turn = store
+            .create_turn(delivery, "Clock", None, Some(TurnOrigin::Wait), 11)
+            .unwrap();
+        assert!(finished());
+        let queued = store
+            .insert_queued(NewQueuedTurn {
+                thread_id: delivery,
+                catalog_folder: None,
+                turn_number: turn,
+                text: "Read this too",
+                from_surface: true,
+                from_person: true,
+                requires_caller: false,
+                had_shares: false,
+                images: None,
+                documents: None,
+                delegate: None,
+                now: 12,
+                state: if delivery == "queued" {
+                    QueuedState::Queued
+                } else {
+                    QueuedState::Steering
+                },
+            })
+            .unwrap();
+        if delivery != "queued" {
+            assert!(finished());
+            if delivery == "steered" {
+                store
+                    .accept_queued_steer(
+                        &queued.id,
+                        NewSteer {
+                            thread_id: delivery,
+                            turn_number: turn,
+                            text: "Read this too",
+                            shares: None,
+                            images: None,
+                            documents: None,
+                            now: 13,
+                        },
+                    )
+                    .unwrap();
+            } else {
+                let to = match delivery {
+                    "fallback" => QueuedState::Queued,
+                    "uncertain" => QueuedState::Uncertain,
+                    _ => QueuedState::Dropped,
+                };
+                assert!(
+                    store
+                        .set_queued_state(delivery, &queued.id, &queued.state, &to)
+                        .unwrap()
+                );
+            }
+        }
+        assert_eq!(finished(), matches!(delivery, "uncertain" | "dropped"), "{delivery}");
+    }
+}
+
+#[test]
 fn a_v49_store_keeps_project_settings_copies_and_notes_across_archive_and_restore() {
     let store = store_in_temp("project-archive");
     let path = store.path().to_owned();
