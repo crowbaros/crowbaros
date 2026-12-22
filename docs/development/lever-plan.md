@@ -171,7 +171,7 @@ goal is complete.
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. The person or parent can [stop a group][L13]. The person can [recover interrupted work][L14]. Dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
-| [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
+| [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows and get a [completion rule for visible work][L50]. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
 | [7. Room to experiment](lever-issues.md#7-room-to-experiment) | Reviewers can read the same folder. Shared edits, competing copies, integration and selective undo remain. | Q6, Q8, Q17, Q50, Q53–61 |
 | [8. Working across machines](lever-issues.md#8-working-across-machines) | Delegation is local. A single assignment across paired machines comes before a distributed group. | Q20, Q32 |
 
@@ -403,3 +403,4 @@ Keep these numbers stable when updating status.
 [L47]: lever-issues.md#l47-keep-the-goal-through-a-handoff-or-restart
 [L48]: lever-issues.md#l48-keep-uncommon-os-actions-discoverable-as-the-catalog-grows
 [L49]: lever-issues.md#l49-name-the-reviewer-for-one-assignment-from-the-composer
+[L50]: lever-issues.md#l50-have-the-agent-check-its-visual-work-by-default

@@ -596,6 +596,26 @@ way, no window that comes of it takes the person's keyboard while they type
 code of its own for this: the tool and its description come from
 `crowbar describe`.
 
+### Checking visible work
+
+An ordinary request to create or change an interface, image, document
+or video includes checking the rendered result. The Agent should compare
+an edit with the original when available, correct defects within scope
+and check the same detail again. It should say what it checked, what
+changed and what it could not verify. The person can opt out. Required
+tests still apply.
+
+Lever supplies the same short rule in the Crowbar bridge's initialization
+instructions and the `capture_window` description for harnesses that
+expose tools directly. The [skill description](../base/desktop/skills/crowbaros/SKILL.md)
+also names the check for harnesses that defer tool lookup.
+The [System guide](../base/desktop/skills/crowbaros/system.md#check-visible-work)
+covers the thread's own windows, optional Viewer actions and checks when
+images are unavailable. The rule grants no access and starts no capture.
+The [scripted desktop check](../lab/void/README.md#check-visible-work)
+exercises the tools. Whether a Model notices a defect is a separate
+question for [Hone](../docs/development/hone-plan.md).
+
 ### Shipped OS skills
 
 Base ships a [CrowbarOS guide](../base/desktop/skills/crowbaros/SKILL.md)

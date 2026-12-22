@@ -46,7 +46,7 @@ capability each task needs. A whole milestone need not be complete.
 - [3. Coordinating work](#3-coordinating-work) · L13–L18, L47
 - [4. Teams and roles](#4-teams-and-roles) · L19–L22
 - [5. Managing activity](#5-managing-activity) · L23–L27, L42, L46
-- [6. Working alongside the Agent](#6-working-alongside-the-agent) · L28–L30, L48
+- [6. Working alongside the Agent](#6-working-alongside-the-agent) · L28–L30, L48, L50
 - [7. Room to experiment](#7-room-to-experiment) · L31–L39
 - [8. Working across machines](#8-working-across-machines) · L40–L41
 
@@ -736,6 +736,23 @@ without a graphical guest.
   regardless of discovery path. Measure what Lever offers separately from
   what the harness exposes. Compare selection and completion in Hone before
   claiming a saving.
+
+### L50. Have the Agent check its visual work by default
+
+[#1519](https://github.com/crowbaros/crowbaros/issues/1519) · **Needs** [L44](#l44-load-only-the-crowbaros-guide-the-work-needs), [Thread workspaces](#os-prerequisites)
+
+An ordinary request for visible work includes a check against the
+rendered result. Give each harness a [short completion rule](../../lever/README.md#checking-visible-work)
+and keep the details in the [System guide](../../base/desktop/skills/crowbaros/system.md#check-visible-work).
+
+- Compare edits with a reference when available. Correct concrete defects
+  within scope, bound retries and inspect the affected detail again.
+  Respect Stop, required tests, sharing rules and the person's choices.
+- [Script a visible edit](../../lab/void/README.md#check-visible-work) in
+  the thread's own window without Viewer actions. Check the fresh pixels
+  after correction and the person's focus and pointer throughout. Cover
+  unavailable images, an opt-out and nonvisual work. Leave judgments
+  about a Model's effectiveness to Hone.
 
 ## 7. Room to experiment
 
