@@ -706,7 +706,7 @@ impl Navigation {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
-                    if !visit.is_current(state) || !agent.visiting_history() {
+                    if !visit.is_current(state) || !agent.visiting_history() || !agent.can_open_from_launcher() {
                         return None;
                     }
                     let Some(current) = agent.history_return().filter(|target| target.thread == link.thread) else {
@@ -777,6 +777,12 @@ impl Navigation {
 
     pub(in crate::drawer) fn request_return(&mut self, link: HistoryLink) -> Option<AgentEffect> {
         Some(AgentEffect::SendLeverCommand(self.search.as_mut()?.open_source(link)))
+    }
+
+    pub(in crate::drawer) fn cancel_return(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.opening = None;
+        }
     }
 
     pub(in crate::drawer) fn return_to_search(

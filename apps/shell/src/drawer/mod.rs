@@ -1496,6 +1496,9 @@ impl AgentSurface {
         let agent = &self.model.read(cx).agent;
         let returning = back && self.navigation().visiting_search(agent.state());
         if returning && let Some(link) = agent.history_return() {
+            if !agent.can_open_from_launcher() {
+                return;
+            }
             if agent.state().connected() {
                 if let Some(effect) = self.navigation_mut().request_return(link) {
                     self.apply_effects(vec![effect], Some(window), cx);
@@ -1510,7 +1513,11 @@ impl AgentSurface {
             ThreadAction::FocusProject(id) => Some(id.clone()),
             _ => None,
         };
+        let loading_history = matches!(action, ThreadAction::LoadHistory(_));
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
+        if loading_history && self.model.read(cx).agent.state().loading() {
+            self.navigation_mut().cancel_return();
+        }
         if let Some(id) = scope
             && self.model.read(cx).agent.focused_project() == id.as_deref()
         {

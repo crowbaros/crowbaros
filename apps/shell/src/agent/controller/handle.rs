@@ -544,17 +544,23 @@ impl AgentController {
         {
             self.composer.restore_selection(&mut self.state, &draft);
         }
-        let missing_thread = matches!(
-            event,
-            AgentEvent::Connected {
-                resumed: None,
-                preserved_thread: None,
-                ..
-            }
-        ) && self.state.thread().is_some()
-            && (self.visiting_history()
-                || !self.current_draft().is_empty()
-                || self.composer.has_current_content(&self.state));
+        let missing_thread = self.state.thread().is_some()
+            && match &event {
+                AgentEvent::Connected {
+                    resumed: None,
+                    preserved_thread: None,
+                    ..
+                } => {
+                    self.visiting_history()
+                        || !self.current_draft().is_empty()
+                        || self.composer.has_current_content(&self.state)
+                }
+                AgentEvent::Error {
+                    code: ErrorCode::NoThread,
+                    ..
+                } => self.visiting_history(),
+                _ => false,
+            };
         let leaving_thread =
             (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });

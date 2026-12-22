@@ -495,29 +495,42 @@ fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, com
     assert!(has(win, Role::Button, "Back to results"));
 }
 
-#[gpui::test]
-fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(cx: &mut TestAppContext) {
-    let model = model(cx);
-    let (view, win, commands) = setup(cx, model, 360.);
+fn visit_title(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    commands: &Receiver<AgentCommand>,
+) -> (HistoryLink, Value) {
     win.simulate_keystrokes("ctrl-k");
     win.simulate_input("Manuscript");
-    deliver(&view, win, results(query(&commands).request, &[]));
+    deliver(view, win, results(query(commands).request, &[]));
     win.simulate_keystrokes("enter");
-    let (request, link) = open(&commands);
+    let (request, link) = open(commands);
     let mut source = json!({"thread":"old","cwd":"/studio/Books","turns":turns(1, 2),"needs_history":true});
     deliver(
-        &view,
+        view,
         win,
         json!({"reply":"history-source","request":request,"source":source}),
     );
     no_harness(&commands.try_iter().collect::<Vec<_>>());
-    click_drawer_control(&view, win, "load-history");
+    source["reply"] = json!("resumed");
+    (link, source)
+}
+
+fn load_title(view: &Entity<AgentSurface>, win: &mut VisualTestContext, commands: &Receiver<AgentCommand>) {
+    click_drawer_control(view, win, "load-history");
     assert!(
         commands
             .try_iter()
             .any(|cmd| cmd == AgentCommand::LoadHistory("old".into()))
     );
-    source["reply"] = json!("resumed");
+}
+
+#[gpui::test]
+fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    let (link, source) = visit_title(&view, win, &commands);
+    load_title(&view, win, &commands);
     deliver(&view, win, source);
     assert!(has(
         win,
@@ -538,6 +551,90 @@ fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(
     win.run_until_parked();
     assert_eq!(focused(win), "Find work or a command");
     assert!(has(win, Role::Status, "That result is no longer available."));
+}
+
+#[gpui::test]
+fn back_during_a_title_import_does_not_queue_a_late_return(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    let (_, mut source) = visit_title(&view, win, &commands);
+    load_title(&view, win, &commands);
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert!(has(win, Role::Status, "Loading history…"));
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    source["needs_history"] = json!(false);
+    deliver(&view, win, source);
+    old_visible(&view, win);
+    assert!(has(win, Role::Button, "Back to results"));
+    win.simulate_keystrokes("alt-left");
+    assert_eq!(open(&commands).1.thread, "parent");
+}
+
+#[gpui::test]
+fn a_title_import_supersedes_a_pending_return(cx: &mut TestAppContext) {
+    for early in [true, false] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let (_, mut source) = visit_title(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        let response = json!({"reply":"history-source","request":request,"source":{
+            "thread":"parent","cwd":"/studio/Books","turns":turns(1,1)
+        }});
+        load_title(&view, win, &commands);
+        if early {
+            deliver(&view, win, response.clone());
+            assert!(has(win, Role::Status, "Loading history…"));
+        }
+        source["needs_history"] = json!(false);
+        deliver(&view, win, source);
+        if !early {
+            deliver(&view, win, response);
+        }
+        assert!(has(win, Role::Button, "Back to results"));
+        old_visible(&view, win);
+        win.simulate_keystrokes("alt-left");
+        let (new, destination) = open(&commands);
+        assert_ne!(new, request);
+        assert_eq!(link, destination);
+    }
+}
+
+#[gpui::test]
+fn a_missing_title_during_import_keeps_the_way_back_to_search(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("end shift-left");
+    visit_title(&view, win, &commands);
+    load_title(&view, win, &commands);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"error","code":"no-thread","message":"This thread no longer exists."}),
+    );
+    assert!(has(win, Role::Button, "Back to results"));
+    let mut rows = threads();
+    rows["threads"].as_array_mut().unwrap().remove(1);
+    deliver(&view, win, rows);
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(has(win, Role::Status, "That result is no longer available."));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+    });
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
 }
 
 #[gpui::test]
