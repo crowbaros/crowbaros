@@ -964,7 +964,7 @@ fn the_camera_stays_on_a_display_that_changes_its_scale_and_where_it_is_in_the_v
         let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
         let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies)]);
         model.update(cx, |m, _| {
-            m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+            m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
         });
         settle(&mut mark, 1280.);
         cx.run_until_parked();
