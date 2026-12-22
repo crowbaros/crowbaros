@@ -110,6 +110,70 @@ fn check_reconnect(cx: &mut TestAppContext, same_frame: bool) {
 }
 
 #[gpui::test]
+fn a_failed_refresh_keeps_the_selected_passage_until_a_read_confirms_it(cx: &mut TestAppContext) {
+    for (reconnect, returned) in [(true, true), (true, false), (false, true), (false, false)] {
+        let model = model(cx);
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_keystrokes("end shift-left ctrl-k");
+        win.simulate_input("blue heron");
+        let first = query(&commands);
+        deliver(&view, win, results(first.request, &[other(), old()]));
+        win.simulate_keystrokes("down");
+        win.run_until_parked();
+        let saved = selected(win);
+        assert!(saved.starts_with(EXCERPT));
+        reconnect_before_render(&view, win);
+        deliver(&view, win, threads());
+        let failed = query(&commands);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-results","request":failed.request,"page":null}),
+        );
+        assert!(control_bounds(&view, win, OLD_ROW).is_none());
+        assert!(has(
+            win,
+            Role::Status,
+            "Saved messages are unavailable. Press Enter to try again."
+        ));
+        if reconnect {
+            reconnect_before_render(&view, win);
+            deliver(&view, win, threads());
+        } else {
+            win.simulate_keystrokes("enter enter");
+            win.run_until_parked();
+        }
+        let retry = query(&commands);
+        assert_eq!(retry.text, first.text);
+        assert_ne!(retry.request, failed.request);
+        assert!(has(win, Role::Status, "Searching saved messages…"));
+        assert!(control_bounds(&view, win, OLD_ROW).is_none());
+        let hits = if returned { vec![other(), old()] } else { vec![other()] };
+        deliver(&view, win, results(retry.request, &hits));
+        assert_eq!(focused(win), "Find work or a command");
+        assert_eq!(has(win, Role::Status, "That result is no longer available."), !returned);
+        if returned {
+            assert_eq!(selected(win), saved);
+            win.simulate_keystrokes("enter");
+            assert_eq!(serde_json::to_value(open(&commands).1).unwrap(), old()["link"]);
+        } else {
+            win.simulate_keystrokes("enter");
+            assert!(
+                !commands
+                    .try_iter()
+                    .any(|c| matches!(c, AgentCommand::OpenHistory { .. }))
+            );
+        }
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+            assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+        });
+    }
+}
+
+#[gpui::test]
 fn back_after_reconnect_follows_the_selected_passage_across_new_pages(cx: &mut TestAppContext) {
     for added in [1, 33] {
         let model = model(cx);
@@ -177,6 +241,41 @@ fn back_after_reconnect_follows_the_selected_passage_across_new_pages(cx: &mut T
             assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
         });
     }
+}
+
+#[gpui::test]
+fn a_failed_page_retries_the_same_scope_and_cursor_without_switching_to_previous_messages(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("ctrl-k tab");
+    win.simulate_input("blue heron");
+    let mut page = results(
+        query(&commands).request,
+        &[hit("old", "one", 9, "blue heron", "blue heron")],
+    );
+    page["page"]["next"] = json!({"record":8,"part":1});
+    deliver(&view, win, page);
+    win.simulate_keystrokes("down enter");
+    let failed = query(&commands);
+    assert!(failed.cursor.is_some());
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-results","request":failed.request,"page":null}),
+    );
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    let retry = query(&commands);
+    assert_eq!(retry.cursor, failed.cursor);
+    assert_eq!(retry.project, failed.project);
+    assert_eq!(retry.text, failed.text);
+    assert_ne!(retry.request, failed.request);
+    deliver(&view, win, results(failed.request, &[]));
+    assert!(has(win, Role::Status, "Searching saved messages…"));
+    deliver(&view, win, results(retry.request, &[old()]));
+    assert!(selected(win).starts_with(EXCERPT));
+    win.simulate_keystrokes("up enter");
+    assert!(query(&commands).cursor.is_none());
 }
 
 #[gpui::test]
@@ -514,6 +613,35 @@ fn a_draft_on_the_thread_restored_by_back_never_turns_into_a_new_conversation(cx
             }
         });
     }
+}
+
+#[gpui::test]
+fn back_while_offline_does_not_leave_an_unsent_open_over_a_refreshed_search(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    visit_old_reply(&view, win, &commands);
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let effects = v
+                .model
+                .update(cx, |m, _| m.agent.handle_event(AgentEvent::Disconnected));
+            v.apply_effects(effects, Some(w), cx);
+            v.action(ThreadAction::BackFromVisit, w, cx);
+            let effects = v
+                .model
+                .update(cx, |m, _| m.agent.handle_event(connected_before_first_model()));
+            v.apply_effects(effects, Some(w), cx);
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+    deliver(&view, win, threads());
+    assert!(has(win, Role::Status, "Searching saved messages…"));
+    let scan = query(&commands);
+    deliver(&view, win, results(scan.request, &[old()]));
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(selected(win).starts_with(EXCERPT));
+    assert!(!has(win, Role::Status, "Opening thread…"));
 }
 
 #[gpui::test]

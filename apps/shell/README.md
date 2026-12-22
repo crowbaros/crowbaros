@@ -1525,7 +1525,10 @@ historical behavior evidence, not a current Fedora workflow.
   your draft and text selection. If a result moves or disappears, choose
   another result or edit the search. When Lever reconnects, the drawer
   repeats the current search and follows a selected passage onto later
-  pages. Reopening a result reads the saved copy. If the matching thread
+  pages. If saved messages are unavailable and no row is selected, press
+  Enter to retry the same page once Lever is connected. A selected
+  passage reappears only when Lever can confirm it still matches.
+  Reopening a result reads the saved copy. If the matching thread
   has moved or disappeared, **Back to results** stays available above
   the list. Back follows your original thread if it moves to another
   project, even while the drawer is opening it. If that thread goes

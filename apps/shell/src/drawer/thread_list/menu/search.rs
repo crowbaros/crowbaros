@@ -28,6 +28,10 @@ impl Target {
     fn enabled(&self) -> bool {
         !matches!(self, Self::Command(entry) if !entry.enabled)
     }
+
+    fn is_passage(&self) -> bool {
+        matches!(self, Self::Work(HistoryLink { point: Some(_), .. }))
+    }
 }
 
 pub(in crate::drawer) struct SearchHit {
@@ -140,6 +144,10 @@ impl Search {
 
     fn missing_project(&self) -> bool {
         self.scoped && self.project.is_none()
+    }
+
+    fn retry_on_enter(&self) -> bool {
+        self.unavailable && !self.missing_project() && self.selected.as_ref().is_none_or(Target::is_passage)
     }
 
     fn accepts(&self, link: &HistoryLink, state: &agent::AgentState) -> bool {
@@ -395,11 +403,9 @@ impl AgentSurface {
         } else if cancel {
             self.cancel_scan(cx);
         }
-        let agent = &self.model.read(cx).agent;
         if reset {
+            let agent = &self.model.read(cx).agent;
             self.navigation_mut().select_first(agent);
-        } else {
-            self.navigation_mut().select_index(&[], None);
         }
         cx.notify();
     }
@@ -429,6 +435,9 @@ impl AgentSurface {
         }
         match key {
             "escape" => self.dismiss_search(w, cx),
+            "enter" if search.retry_on_enter() && self.model.read(cx).agent.state().connected() => {
+                self.start_search(false, cx);
+            }
             "enter" => {
                 if let Some(target) = search.selected.clone() {
                     self.take_search_target(target, w, cx);
@@ -512,6 +521,7 @@ impl AgentSurface {
                 } else {
                     search.cursors.pop();
                 }
+                self.navigation_mut().select_index(&[], None);
                 self.start_search(false, cx);
             }
         }
@@ -607,8 +617,11 @@ impl Navigation {
                 index = search.targets(menu, agent).iter().position(|t| t == key);
             }
         }
-        let waiting = matches!(key, Target::Work(HistoryLink { point: Some(_), .. }))
-            && (search.needs_scan || search.pending.is_some() || search.next_scan(state).is_some());
+        let waiting = key.is_passage()
+            && (search.unavailable
+                || search.needs_scan
+                || search.pending.is_some()
+                || search.next_scan(state).is_some());
         if index.is_none() && !waiting {
             search.selected = None;
             search.stale = true;
@@ -667,6 +680,7 @@ impl Navigation {
                     .retain(|hit| search.accepts(&hit.link, state) && hit.link.point.is_some());
                 search.page = page;
                 if open
+                    && !search.unavailable
                     && search.selected.is_none()
                     && !search.stale
                     && (!search.page.matches.is_empty() || search.page.next.is_none())
@@ -764,6 +778,7 @@ impl Navigation {
     ) -> Option<(String, (usize, usize))> {
         let search = self.search.as_mut()?;
         let visit = search.visit.take()?;
+        search.opening = None;
         w.focus(&search.field.focus_handle(cx), cx);
         self.thread_menu = Some(visit.menu);
         Some((visit.draft, visit.selection))

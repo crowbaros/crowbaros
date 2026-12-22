@@ -57,6 +57,7 @@ fn setup(
 fn query(commands: &Receiver<AgentCommand>) -> HistoryQuery {
     let sent: Vec<_> = commands.try_iter().collect();
     no_harness(&sent);
+    assert!(!sent.iter().any(|c| matches!(c, AgentCommand::OpenHistory { .. })));
     sent.into_iter()
         .rev()
         .find_map(|cmd| match cmd {
@@ -450,7 +451,7 @@ fn unavailable_search_is_distinct_from_an_empty_page_and_dismissal_ignores_a_lat
     assert!(has(
         win,
         Role::Status,
-        "Saved messages are unavailable on this machine."
+        "Saved messages are unavailable. Press Enter to try again."
     ));
     assert!(!has(win, Role::Status, "No matches on this machine"));
     win.simulate_keystrokes("tab");
