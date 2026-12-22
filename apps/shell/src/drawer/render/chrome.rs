@@ -610,13 +610,14 @@ impl AgentSurface {
             _ => ("Back", "back", "Back"),
         };
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
+        let enabled = action != "search-back" || !self.model.read(cx).agent.state().is_busy();
         div()
             .id("agent-thread-list")
-            .tab_index(0)
             .role(Role::Button)
             .aria_label(description)
-            .when(shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
-            .when(shortcut || !show_label, |b| {
+            .aria_disabled(!enabled)
+            .when(enabled && shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
+            .when(enabled && (shortcut || !show_label), |b| {
                 let tip = if action == "search-back" {
                     "Back to results (Alt+Left)"
                 } else if shortcut {
@@ -642,10 +643,14 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(2.))
-            .cursor_pointer()
             .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted))
-            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            })
+            .when(!enabled, |b| b.opacity(0.55))
             .child(icon("chevron-left", p.muted, 16.))
             .when(show_label, |b| b.child(label))
             .child(tracked(&self.frame, action.into(), false))
@@ -653,7 +658,9 @@ impl AgentSurface {
                 w.prevent_default();
                 cx.stop_propagation();
             })
-            .map(|button| activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx))
+            .when(enabled, |button| {
+                activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx)
+            })
     }
 
     fn hide_review(

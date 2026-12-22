@@ -1545,13 +1545,15 @@ historical behavior evidence, not a current Fedora workflow.
   If you go back to a saved thread while Lever is offline, the
   drawer shows the search over the thread list. Reopen the thread once
   Lever reconnects.
-  After searching from a waiting request, you can still go back from
-  that request to your original draft. If the folder for a new thread
+  If you search while answering a request, Back keeps your answer and
+  selection while the same request still waits. You can then go back
+  from that request to your original draft. If the folder for a new thread
   changes, Back keeps your unsent command and asks you to choose a
   destination before sending. Opening a result from a second search
   replaces the first set of results, including any unsaved slash command
-  you left with that search. Closing the drawer or popping it out clears
-  the results.
+  you left with that search. Opening a waiting request from a match
+  also ends the search and can discard an unsaved command or empty Side
+  question. Closing the drawer or popping it out clears the results.
 - You can search and read saved messages without starting a Model.
   If you open a thread by title and its harness has messages left to
   load, choose **Load history** to read them. This can start the

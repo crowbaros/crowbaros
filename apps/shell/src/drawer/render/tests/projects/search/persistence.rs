@@ -555,10 +555,21 @@ fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(
 
 #[gpui::test]
 fn back_during_a_title_import_does_not_queue_a_late_return(cx: &mut TestAppContext) {
+    let back_disabled = |win: &mut VisualTestContext| {
+        crowbar_ui::capture_window_tree(win)
+            .unwrap()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to results"))
+            .unwrap()
+            .1
+            .is_disabled()
+    };
     let model = from_thread(cx, "parent");
     let (view, win, commands) = setup(cx, model, 360.);
     let (_, mut source) = visit_title(&view, win, &commands);
     load_title(&view, win, &commands);
+    assert!(back_disabled(win));
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
     assert!(has(win, Role::Status, "Loading history…"));
@@ -570,7 +581,7 @@ fn back_during_a_title_import_does_not_queue_a_late_return(cx: &mut TestAppConte
     source["needs_history"] = json!(false);
     deliver(&view, win, source);
     old_visible(&view, win);
-    assert!(has(win, Role::Button, "Back to results"));
+    assert!(!back_disabled(win));
     win.simulate_keystrokes("alt-left");
     assert_eq!(open(&commands).1.thread, "parent");
 }
@@ -604,6 +615,25 @@ fn a_title_import_supersedes_a_pending_return(cx: &mut TestAppContext) {
         assert_ne!(new, request);
         assert_eq!(link, destination);
     }
+}
+
+#[gpui::test]
+fn a_request_error_on_a_visit_does_not_replace_the_open_passage_with_the_list(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    visit_old_reply(&view, win, &commands);
+    deliver(
+        &view,
+        win,
+        json!({"reply":"error","code":"no-thread","request":"gone","message":"This request is unavailable."}),
+    );
+    view.read_with(win, |v, cx| {
+        let state = v.model.read(cx).agent.state();
+        assert_eq!(state.thread(), Some("old"));
+        assert!(!state.list_view());
+    });
+    assert!(has(win, Role::Button, "Back to results"));
+    old_visible(&view, win);
 }
 
 #[gpui::test]
@@ -885,6 +915,111 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
                 assert_eq!(saved.project.as_ref().unwrap().primary, "/walks");
             });
             assert_eq!(has(win, Role::Alert, warning), change.is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn back_returns_to_the_chosen_request_only_while_it_still_waits(cx: &mut TestAppContext) {
+    for (listed, recorded) in [(true, true), (false, false), (true, false), (false, true)] {
+        let mut reply = request_source("parent");
+        let key = reply["link"].clone();
+        let mut rows = threads();
+        let row = &mut rows["threads"][0];
+        row["working"] = json!(true);
+        row["waiting"] = json!(true);
+        row["pending"] = json!([
+            {"link":{"thread":"parent","turn":1,"request":"first"},"title":"Run the check?"},
+            {"link":key,"title":"Which part?"}
+        ]);
+        reply["source"]["turns"][0]["requests"].as_array_mut().unwrap().insert(
+            0,
+            json!({"request":"first","kind":"command","title":"Run the check?",
+                "answers":[{"answer":"once","name":"Allow once"}]}),
+        );
+        let model = model(cx);
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&rows).unwrap());
+            let action = ThreadAction::OpenRequest(serde_json::from_value(key).unwrap());
+            m.agent.handle_intent(AgentIntent::Action(action));
+            m.agent.handle_event(parse_agent_event(&reply).unwrap());
+            assert_eq!(m.agent.pending_ask().unwrap().link.request, "same");
+        });
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_input("Second chapter");
+        win.simulate_keystrokes("end shift-left shift-left");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.pending_question().unwrap().custom_answer, "Second chapter");
+        });
+        commands.try_iter().for_each(drop);
+        visit_old_reply(&view, win, &commands);
+        if !listed {
+            rows["threads"][0]["pending"].as_array_mut().unwrap().pop();
+            deliver(&view, win, rows);
+        }
+        if !recorded {
+            reply["source"]["turns"][0]["requests"].as_array_mut().unwrap().pop();
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":reply["source"]}),
+        );
+        assert_eq!(focused(win), "Find work or a command");
+        assert!(selected(win).contains(EXCERPT));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("parent"));
+            let active = agent.pending_ask().unwrap().link;
+            if listed && recorded {
+                assert_eq!(active.request, "same");
+                assert_eq!(agent.pending_question().unwrap().custom_answer, "Second chapter");
+                assert_eq!(v.input.read(cx).text(), "Second chapter");
+                assert_eq!(v.input.read(cx).selection(), (14, 12));
+                assert!(v.input.focus_handle(cx).is_focused(w));
+            } else {
+                assert_eq!(active.request, "first");
+                assert!(agent.pending_question().is_none());
+                assert!(v.input.read(cx).text().is_empty());
+            }
+        });
+        let sent: Vec<_> = commands.try_iter().collect();
+        no_harness(&sent);
+        assert!(
+            !sent
+                .iter()
+                .any(|cmd| matches!(cmd, AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }))
+        );
+        if listed && recorded {
+            win.simulate_input("er only");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            let sent: Vec<_> = commands.try_iter().collect();
+            let answers: Vec<_> = sent
+                .iter()
+                .filter(|cmd| {
+                    matches!(
+                        cmd,
+                        AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
+                    )
+                })
+                .collect();
+            assert!(
+                matches!(answers.as_slice(),
+                    [AgentCommand::AnswerQuestion { thread, request, responses }]
+                    if thread == "parent" && request == "same" && responses["part"] == "Second chapter only"
+                ),
+                "{sent:?}"
+            );
         }
     }
 }

@@ -319,6 +319,7 @@ impl AgentController {
         let Some(Visit::Search {
             origin: (_, place),
             activity,
+            request,
             ..
         }) = self.in_hand.before_visit.as_mut()
         else {
@@ -330,13 +331,16 @@ impl AgentController {
             return;
         };
         let activity = activity.take();
+        let request = request
+            .take()
+            .filter(|key| self.state.request_waits(key) && super::asks::waiting_in_record(key, &source));
         if let Some(place) = *place {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
         self.show_thread(ThreadSource::Returned(link.thread), true, effects);
         self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
-        self.asks.choose(None);
+        self.asks.chosen = request;
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));
     }
@@ -557,6 +561,7 @@ impl AgentController {
                 }
                 AgentEvent::Error {
                     code: ErrorCode::NoThread,
+                    request: None,
                     ..
                 } => self.visiting_history(),
                 _ => false,
