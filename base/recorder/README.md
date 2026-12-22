@@ -37,8 +37,9 @@ was answered.
 On shutdown the recorder gives saving and the last writes to followers
 one shared deadline of 5.5 seconds. It waits for each connected follower's
 queued events to reach its socket, including the file name and the return
-to idle. It needs no reply. A follower that stops reading can miss the
-result when the deadline expires.
+to idle. It needs no reply. A follower can miss the result if its queue
+fills, a socket write stalls for two seconds, or the shared deadline
+expires.
 
 A sound card's clock drifts from the machine's. `sound/track.rs` learns when
 each sample was heard from when the samples arrive, and reads them by the

@@ -133,7 +133,6 @@ impl Inner {
 pub(crate) struct Service {
     options: Options,
     inner: Mutex<Inner>,
-    /// Told when a recording ends, and when one changes as it runs.
     changed: Condvar,
     /// The control group of every thread.
     lever: String,
@@ -608,8 +607,8 @@ impl Service {
         }
     }
 
-    /// End any recording and take no more, waiting until it is saved and no
-    /// longer than `most`.
+    /// End any recording and take no more. Wait up to `most` for saving
+    /// and the last writes to followers together.
     pub(crate) fn leave(&self, most: Duration) {
         let mut inner = self.lock();
         inner.leaving = true;
@@ -1077,6 +1076,37 @@ mod tests {
             drop(reader);
             task.join().unwrap().unwrap();
         });
+    }
+
+    #[test]
+    fn the_last_follower_wakes_shutdown_by_writing_or_leaving() {
+        let folder = tempfile::tempdir().unwrap();
+        for disconnect in [false, true] {
+            let service = served(folder.path(), "/another-group", Disk::PERSONS);
+            let (first, _, fast) = service.subscribe(Door::Shell(0)).unwrap();
+            let (last, _, slow) = service.subscribe(Door::Person(0)).unwrap();
+            service.rest(&Ok(None));
+            let idle = Event::State { status: State::Idle };
+            assert_eq!(fast.try_recv().unwrap(), idle);
+            service.written(first);
+            assert_eq!(slow.try_recv().unwrap(), idle);
+            thread::scope(|scope| {
+                let start = Instant::now();
+                let shutdown = scope.spawn(|| service.leave(CLIENT_TIMEOUT));
+                while !service.lock().leaving {
+                    assert!(start.elapsed() < CLIENT_TIMEOUT);
+                    thread::yield_now();
+                }
+                assert!(!shutdown.is_finished());
+                if disconnect {
+                    service.unsubscribe(last, Door::Person(0));
+                } else {
+                    service.written(last);
+                }
+                shutdown.join().unwrap();
+                assert!(start.elapsed() < CLIENT_TIMEOUT, "disconnect={disconnect}");
+            });
+        }
     }
 
     #[test]
