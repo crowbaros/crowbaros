@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Read,
     os::unix::net::UnixStream,
     rc::Rc,
@@ -527,8 +527,8 @@ proptest! {
 fn updates_fit_even_when_the_tree_is_full_and_replacements_shrink_after_their_neighbors_grow() {
     let wire = Wire::new();
     let mut adapter = wire.direct();
-    let update = |swap: bool| {
-        let nodes = (1..=400)
+    let update = |count, swap: bool| {
+        let nodes = (1..=count)
             .map(|id| {
                 let mut field = Node::new(Role::TextInput);
                 field.set_label(format!("Entry {id}"));
@@ -539,13 +539,25 @@ fn updates_fit_even_when_the_tree_is_full_and_replacements_shrink_after_their_ne
             .collect();
         tree(nodes)
     };
-    stage(&mut adapter, update(false), vec!["notes::Open"]);
-    let first = wire.present(&mut adapter);
-    let large = by_name(&first, "Entry 2");
-    let small = by_name(&first, "Entry 1");
+    let mut full = Vec::new();
+    let mut ids = HashSet::new();
+    for count in (16..=400).step_by(16) {
+        stage(&mut adapter, update(count, false), vec!["notes::Open"]);
+        let additions = wire.present(&mut adapter);
+        for change in &additions {
+            match change {
+                Change::Node(node) => assert!(ids.insert(node.id)),
+                Change::Commands(_) | Change::Focus(_) => assert_eq!(count, 16),
+                Change::Removed(_) => panic!("growing the tree removed a control"),
+            }
+        }
+        full.extend(additions);
+    }
+    let large = by_name(&full, "Entry 2");
+    let small = by_name(&full, "Entry 1");
     assert_eq!(large.value.len(), Limit::ValueBytes as usize);
     assert_eq!(small.value, "x\u{fffd}y");
-    let bytes = first
+    let bytes = full
         .iter()
         .map(|change| match change {
             Change::Node(n) => Limit::NodeOverhead as usize + n.role.len() + n.name.len() + n.value.len(),
@@ -554,7 +566,7 @@ fn updates_fit_even_when_the_tree_is_full_and_replacements_shrink_after_their_ne
         })
         .sum::<usize>();
     assert!(bytes <= Limit::Bytes as usize && bytes + large.value.len() + 100 > Limit::Bytes as usize);
-    stage(&mut adapter, update(true), vec!["notes::Open"]);
+    stage(&mut adapter, update(400, true), vec!["notes::Open"]);
     let next = wire.present(&mut adapter);
     assert_eq!(next.len(), 2);
     assert!(matches!(&next[0],Change::Node(n) if n.id == large.id && n.value == small.value));
