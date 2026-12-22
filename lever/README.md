@@ -4718,8 +4718,9 @@ A peer that closes only its sending side still gets the last search result.
 The `history-results` reply echoes `request`. Its `page.matches` holds
 up to 32 excerpts and links. For another page, send the same text and
 project with a new request number and copy `page.next` into `cursor`.
-A null page means search is unavailable. An empty list of matches with
-no next page means the search reached the end.
+A null page means search is unavailable. This includes a read error
+while Lever rechecks a match. An empty list of matches with no next
+page means the search reached the end.
 
 ```json
 {"reply":"history-results","request":7,"page":{"matches":[{"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"},"position":{"offset":0,"text":"Ask first"}},"excerpt":"Ask first"}],"next":null}}

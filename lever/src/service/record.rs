@@ -27,8 +27,9 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
-    CompactionState, Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink,
-    RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
+    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
+    PendingRequest, QueuedState, RequestLink, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -978,18 +979,29 @@ impl<'a> Recorded<'a> {
         self.store.path().to_owned()
     }
 
-    pub(super) fn history_link_visible(&self, link: &crowbar_protocol::lever::HistoryLink) -> bool {
-        !self.being_deleted(&link.thread) && self.store.history_link_visible(link) == Ok(true)
+    pub(super) fn history_link_visible(&self, link: &HistoryLink) -> Result<bool, String> {
+        if self.being_deleted(&link.thread) {
+            return Ok(false);
+        }
+        self.store.history_link_visible(link).map_err(|err| err.to_string())
     }
 
-    pub(super) fn history_passage(
-        &self,
-        link: &crowbar_protocol::lever::HistoryLink,
-    ) -> Option<crowbar_protocol::lever::HistoryPassage> {
-        if !self.history_link_visible(link) {
-            return None;
+    pub(super) fn history_passage(&self, link: &HistoryLink) -> Result<Option<HistoryPassage>, String> {
+        if !self.history_link_visible(link)? {
+            return Ok(None);
         }
-        self.store.history_passage(link).ok().flatten()
+        self.store.history_passage(link).map_err(|err| err.to_string())
+    }
+
+    pub(super) fn recheck_history_page(&self, mut page: HistoryPage) -> Option<HistoryPage> {
+        let mut visible = Vec::with_capacity(page.matches.len());
+        for hit in page.matches {
+            if self.history_passage(&hit.link).ok()?.is_some() {
+                visible.push(hit);
+            }
+        }
+        page.matches = visible;
+        Some(page)
     }
 
     pub(super) fn agent_history_access(&self, caller: &str, target: &str) -> Option<crate::store::HistoryAccess> {

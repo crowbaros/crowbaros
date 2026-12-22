@@ -343,6 +343,35 @@ fn wait_for_scan(svc: &Service, before: &[RawFd]) {
 }
 
 #[test]
+fn an_unreadable_recheck_returns_an_unavailable_page_and_a_fresh_search_can_retry() {
+    for (table, column) in [("threads", "archived"), ("turns", "answer")] {
+        for text in ["rests", "Page"] {
+            let dir = TempDir::new();
+            let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+            let db = Connection::open(path).unwrap();
+            fixture(&db);
+            let query = |request| json!({"op":"search-history","request":request,"text":text});
+            let before = search(&mut svc, &mut log, query(1));
+            assert!(!before["matches"].as_array().unwrap().is_empty());
+            assert_eq!(before["next"].is_null(), text == "rests");
+            finish_scan(&mut svc, &mut log, &query(2));
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN {column} TO unavailable"))
+                .unwrap();
+            let reply = project_reply(&mut svc, &mut log, 3);
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME COLUMN unavailable TO {column}"))
+                .unwrap();
+            assert_eq!(
+                reply,
+                json!({"reply":"history-results","request":2,"page":null}),
+                "{table}, {text}"
+            );
+            assert_eq!(search(&mut svc, &mut log, query(3)), before);
+            assert_eq!(handle.spawns(), 0);
+        }
+    }
+}
+
+#[test]
 fn stale_pages_never_leave_an_empty_page_with_only_a_cursor() {
     for (older, project) in [
         (false, None),

@@ -135,7 +135,7 @@ impl Service {
                 self.peers.searches.0.push(job);
                 continue;
             }
-            let mut page = match job.result.try_recv() {
+            let page = match job.result.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => {
                     self.peers.searches.0.push(job);
                     continue;
@@ -152,16 +152,16 @@ impl Service {
             if job.cancelled.load(Ordering::Relaxed) {
                 continue;
             }
-            if let Some(batch) = &mut page {
-                let record = self.recorded();
-                batch.matches.retain(|hit| record.history_passage(&hit.link).is_some());
-                if batch.matches.is_empty() && batch.next.is_some() {
-                    if job.advance() {
-                        self.peers.searches.0.push(job);
-                        continue;
-                    }
-                    page = None;
+            let mut page = page.and_then(|batch| self.recorded().recheck_history_page(batch));
+            if page
+                .as_ref()
+                .is_some_and(|batch| batch.matches.is_empty() && batch.next.is_some())
+            {
+                if job.advance() {
+                    self.peers.searches.0.push(job);
+                    continue;
                 }
+                page = None;
             }
             effects.push_outcome(Some(peer), results(job.request, page));
         }
