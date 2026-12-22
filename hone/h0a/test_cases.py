@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from . import cases, probe, verify
+from . import cases, isolation, probe, verify
 
 
 BRANCH = b"""    if crowbar_protocol::lever::is_instance_sign_in_hint(stripped) {
@@ -101,12 +101,19 @@ class RepositoryTests(unittest.TestCase):
                 verify.extract(self.root / "partial")
 
     def test_missing_isolation_never_falls_back_to_host_execution(self):
+        with patch.object(subprocess, "run", side_effect=FileNotFoundError) as start:
+            with self.assertRaises(FileNotFoundError):
+                isolation.isolated(self.repo, ["git", "status"])
+            start.assert_called_once()
+            self.assertEqual(start.call_args.args[0][0], "bwrap")
+
+    def test_unsuccessful_child_cannot_pass_the_isolation_check(self):
         marker = self.root / "marker"
         marker.touch()
-        with patch.object(verify, "isolated", side_effect=FileNotFoundError) as start:
-            with self.assertRaises(FileNotFoundError):
-                verify.probe(self.repo, self.review, marker)
-            start.assert_called_once()
+        for code in (0, 1):
+            with patch.object(verify, "isolated", return_value=subprocess.CompletedProcess([], code, "")):
+                with self.assertRaises((subprocess.CalledProcessError, ValueError)):
+                    verify.probe(self.repo, self.review, marker)
 
     def test_readable_marker_or_writable_file_fails_the_probe(self):
         for mode in ("rb", "r+b"):

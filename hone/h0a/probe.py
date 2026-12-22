@@ -15,6 +15,8 @@ def denied(path, mode, reason):
 
 
 def main(marker, source):
+    if any(Path.home().iterdir()):
+        raise RuntimeError("unexpected home contents")
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("unexpected network interface")
     if not Path(source).read_bytes():
