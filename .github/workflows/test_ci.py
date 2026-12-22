@@ -219,6 +219,7 @@ class Changes(unittest.TestCase):
     def test_hone_runs_its_own_checks_without_the_desktop_or_a_guest(self):
         before = self.first
         for path in ('hone/rescore.py', 'hone/test_rescore.py', 'hone/experiment.toml',
+                     'hone/h0a/test_cases.py', 'hone/h0a/verify.py',
                      'hone/pyproject.toml', 'hone/uv.lock'):
             with self.subTest(path=path):
                 head = self.commit({path: 'changed'})
@@ -240,6 +241,10 @@ class Changes(unittest.TestCase):
         self.assertIn('hone: ${{ steps.classify.outputs.hone }}', workflow)
         job = workflow.split('  hone:\n', 1)[1].split('  guardrails:\n', 1)[0]
         self.assertIn("if: needs.changes.outputs.hone == 'true'", job)
+        cases = 'python3 -m unittest hone.h0a.test_cases'
+        self.assertIn(cases, job)
+        self.assertLess(job.index(cases), job.index('pip --isolated'))
+        self.assertNotIn('hone.h0a.verify', workflow)
         self.assertIn('sync --project hone --locked --no-build --no-python-downloads', job)
         self.assertIn('hone/.venv/bin/python -EsB hone/offline.py --test', job)
         self.assertNotIn('sync --project hone', workflow.replace(job, ''))
