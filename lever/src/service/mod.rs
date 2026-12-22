@@ -1012,19 +1012,15 @@ impl Service {
         }
     }
 
-    fn threads_with_idle_windows(&self) -> BTreeSet<String> {
-        self.fulcrum.threads_with_idle_windows()
+    fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
+        self.fulcrum.threads_with_unseen_windows()
     }
 
     /// The threads whose windows are due to be asked to close, given which
-    /// threads work now.
+    /// threads keep theirs.
     fn idle_windows_due(&mut self, busy: &BTreeSet<String>) -> Vec<String> {
-        self.fulcrum.note_idle_windows(busy);
-        self.fulcrum.idle_windows_due()
-    }
-
-    fn restart_idle_windows(&mut self, thread: &str) {
-        self.fulcrum.restart_idle_windows(thread);
+        let in_turn = self.turns.threads_in_a_turn();
+        self.fulcrum.idle_windows_due(busy, &in_turn)
     }
 
     fn ask_idle_windows_to_close(&mut self, thread: &str, log: &mut Log) {
@@ -1041,20 +1037,15 @@ impl Service {
         self.fulcrum.next_idle_windows_wait()
     }
 
-    /// The windows Lever had closed since the thread last worked, as
-    /// `desktop_context` tells the thread.
-    pub(super) fn windows_closed_while_idle(
-        &self,
-        thread: &str,
-        open: &fulcrum::DesktopContext,
-    ) -> Vec<fulcrum::DesktopWindow> {
-        self.fulcrum.windows_closed_while_idle(thread, open)
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_idle_windows_timeout_for_test(&mut self, timeout: Duration) {
+        self.fulcrum.set_idle_windows_timeout(timeout);
     }
 
-    /// How long a thread sits idle before its unseen windows are asked to
-    /// close.
-    pub fn set_idle_windows_timeout(&mut self, timeout: Duration) {
-        self.fulcrum.set_idle_windows_timeout(timeout);
+    /// The windows that closed while the thread was idle because Lever had
+    /// them asked, as `desktop_context` tells the thread's next turn.
+    pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[fulcrum::DesktopWindow] {
+        self.fulcrum.windows_closed_while_idle(thread)
     }
 
     /// The harness processes Lever has running, a title's run among them:

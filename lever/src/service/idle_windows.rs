@@ -1,7 +1,8 @@
 //! When the windows an idle thread left in its Agent's workspace are asked
-//! to close. A thread's time runs while it has a window there that the person
-//! is not looking at and nothing of the thread works or waits. Fulcrum asks
-//! the windows ([`super::fulcrum_link`]). This only keeps the time.
+//! to close, and which of them closed. A thread's time runs while it has a
+//! window there that the person is not looking at and nothing of the thread
+//! works or waits. Fulcrum asks the windows ([`super::fulcrum_link`]). This
+//! only keeps the time and the account of it.
 
 use super::{HarnessKey, Service};
 use crate::fulcrum::DesktopWindow;
@@ -17,54 +18,90 @@ struct Quiet {
     asked: bool,
 }
 
-/// The windows a thread was asked to close, kept through its next turn.
-struct Asked {
-    windows: Vec<DesktopWindow>,
-    turn_began: bool,
+/// What became of the windows a thread was asked to close.
+#[derive(Default)]
+struct Report {
+    /// Asked, and still open where the person does not see them.
+    asked: Vec<DesktopWindow>,
+    closed: Vec<DesktopWindow>,
+    /// A turn works that can read `closed`, which is settled from its start.
+    read: bool,
+}
+
+/// The windows Fulcrum has now.
+#[derive(Clone, Copy)]
+pub(super) struct Windows<'a> {
+    /// Which connection they came over. Another connection's windows are
+    /// others, whatever their IDs.
+    pub(super) connection: u64,
+    pub(super) unseen: &'a [DesktopWindow],
+    pub(super) open: &'a BTreeSet<String>,
 }
 
 pub(super) struct IdleWindows {
     timeout: Duration,
+    connection: u64,
     quiet: BTreeMap<String, Quiet>,
-    asked: BTreeMap<String, Asked>,
+    reports: BTreeMap<String, Report>,
 }
 
 impl Default for IdleWindows {
     fn default() -> Self {
         Self {
             timeout: IDLE_WINDOWS_TIMEOUT,
+            connection: 0,
             quiet: BTreeMap::new(),
-            asked: BTreeMap::new(),
+            reports: BTreeMap::new(),
         }
     }
 }
 
 impl IdleWindows {
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_timeout(&mut self, timeout: Duration) {
         self.timeout = timeout;
     }
 
-    /// The threads whose windows were asked to close and that have not worked
-    /// since.
-    pub(super) fn asked_threads(&self) -> impl Iterator<Item = &String> {
-        self.asked.keys()
-    }
-
-    /// Takes which threads have unseen windows and which are busy now. A
-    /// thread that is busy, or has no unseen window, starts its time again.
-    pub(super) fn note(&mut self, unseen: &BTreeSet<String>, busy: &BTreeSet<String>, now: Instant) {
-        self.quiet
-            .retain(|thread, _| unseen.contains(thread) && !busy.contains(thread));
-        for thread in unseen.difference(busy) {
+    /// Takes the windows there are, or none without Fulcrum, the threads that
+    /// keep their windows for now, and the threads a turn works in. A thread
+    /// that keeps its windows, or has no unseen one, starts its time again.
+    pub(super) fn note(
+        &mut self,
+        windows: Option<Windows>,
+        busy: &BTreeSet<String>,
+        in_turn: &BTreeSet<String>,
+        now: Instant,
+    ) {
+        if windows.is_none_or(|windows| windows.connection != self.connection) {
+            self.quiet.clear();
+            for report in self.reports.values_mut() {
+                report.asked.clear();
+            }
+        }
+        let unseen = windows.map_or(&[][..], |windows| windows.unseen);
+        self.connection = windows.map_or(self.connection, |windows| windows.connection);
+        let idle: BTreeSet<&String> = unseen
+            .iter()
+            .filter_map(|window| window.thread.as_ref())
+            .filter(|thread| !busy.contains(*thread))
+            .collect();
+        self.quiet.retain(|thread, _| idle.contains(thread));
+        for thread in idle {
             self.quiet.entry(thread.clone()).or_insert(Quiet {
                 since: now,
                 asked: false,
             });
         }
-        self.asked.retain(|thread, asked| {
-            let works = busy.contains(thread);
-            asked.turn_began |= works;
-            works || !asked.turn_began
+        self.reports.retain(|thread, report| {
+            if !report.read {
+                report.settle(windows);
+            }
+            if in_turn.contains(thread) {
+                report.asked.clear();
+                report.read = true;
+                return true;
+            }
+            !report.read && !(report.asked.is_empty() && report.closed.is_empty())
         });
     }
 
@@ -90,69 +127,67 @@ impl IdleWindows {
         self.timeout.saturating_sub(now.saturating_duration_since(quiet.since))
     }
 
-    /// Something of the thread still waits on its windows: its time starts
-    /// again.
-    pub(super) fn restart(&mut self, thread: &str, now: Instant) {
-        if let Some(quiet) = self.quiet.get_mut(thread) {
-            quiet.since = now;
-        }
-    }
-
     /// The thread's windows were asked. They are not asked again until it has
     /// worked, or the person has looked at them.
     pub(super) fn asked(&mut self, thread: &str, windows: Vec<DesktopWindow>) {
         if let Some(quiet) = self.quiet.get_mut(thread) {
             quiet.asked = true;
         }
-        self.asked.insert(
-            thread.to_owned(),
-            Asked {
-                windows,
-                turn_began: false,
-            },
-        );
+        self.reports.entry(thread.to_owned()).or_default().asked = windows;
     }
 
-    /// The thread's windows that were asked to close and are no longer among
-    /// `open`.
-    pub(super) fn closed(&self, thread: &str, open: &[DesktopWindow]) -> Vec<DesktopWindow> {
-        self.asked.get(thread).map_or_default(|asked| {
-            asked
-                .windows
-                .iter()
-                .filter(|window| open.iter().all(|other| other.id != window.id))
-                .cloned()
-                .collect()
-        })
+    /// The thread's windows that closed after they were asked, before its
+    /// next turn.
+    pub(super) fn closed(&self, thread: &str) -> &[DesktopWindow] {
+        self.reports.get(thread).map_or(&[], |report| &report.closed)
     }
 
     pub(super) fn forget(&mut self, thread: &str) {
         self.quiet.remove(thread);
-        self.asked.remove(thread);
+        self.reports.remove(thread);
+    }
+}
+
+impl Report {
+    /// Moves what closed since it was asked to `closed`. A window the person
+    /// has seen since is theirs to close.
+    fn settle(&mut self, windows: Option<Windows>) {
+        let Some(windows) = windows else { return };
+        for window in std::mem::take(&mut self.asked) {
+            if windows.unseen.iter().any(|unseen| unseen.id == window.id) {
+                self.asked.push(window);
+            } else if !windows.open.contains(&window.id) {
+                self.closed.push(window);
+            }
+        }
     }
 }
 
 impl Service {
     /// Asks the windows that long-idle threads left in their Agents'
-    /// workspaces to close. A thread that waits on something its windows may
-    /// bring about keeps them.
+    /// workspaces to close.
     pub(super) fn close_idle_windows(&mut self, log: &mut Log) {
         let busy = self
-            .threads_with_idle_windows()
+            .threads_with_unseen_windows()
             .into_iter()
-            .filter(|thread| {
-                self.thread_busy(thread)
-                    || self.recorded().holds_work(thread)
-                    || self.slot_has_active_work(&HarnessKey::Thread(thread.clone()))
-            })
+            .filter(|thread| self.keeps_its_windows(thread))
             .collect();
         for thread in self.idle_windows_due(&busy) {
-            if self.waits_on_its_windows(&thread) {
-                self.restart_idle_windows(&thread);
-            } else {
-                self.ask_idle_windows_to_close(&thread, log);
-            }
+            self.ask_idle_windows_to_close(&thread, log);
         }
+    }
+
+    /// Whether something of the thread works, waits or is on its way that its
+    /// windows may be needed for. What cannot be read counts as such.
+    fn keeps_its_windows(&self, thread: &str) -> bool {
+        self.thread_busy(thread)
+            || self.has_work_to_stop(thread)
+            || self.waiting_on_person(thread)
+            || self.slot_has_active_work(&HarnessKey::Thread(thread.to_owned()))
+            || self.recorded().holds_work(thread)
+            || self.recorded().has_assigned_work(thread)
+            || self.recorded().queued(thread).map_or(true, |queued| !queued.is_empty())
+            || self.waits_on_its_windows(thread)
     }
 }
 
@@ -164,7 +199,7 @@ mod tests {
         names.iter().map(|name| (*name).to_owned()).collect()
     }
 
-    fn window(id: &str) -> DesktopWindow {
+    fn window(thread: &str, id: &str) -> DesktopWindow {
         DesktopWindow {
             id: id.into(),
             app_id: "foot".into(),
@@ -175,80 +210,140 @@ mod tests {
             rect: None,
             attention: false,
             minimized: false,
-            thread: Some("a".into()),
+            thread: Some(thread.into()),
         }
+    }
+
+    /// The IDs of the windows nobody sees, each thread `a`'s but one named
+    /// for another, and of those the person sees.
+    struct Desk<'a> {
+        connection: u64,
+        unseen: &'a [&'a str],
+        seen: &'a [&'a str],
+    }
+
+    fn unseen<'a>(unseen: &'a [&'a str]) -> Desk<'a> {
+        Desk {
+            connection: 1,
+            unseen,
+            seen: &[],
+        }
+    }
+
+    fn note(idle: &mut IdleWindows, desk: &Desk, busy: &[&str], in_turn: &[&str], now: Instant) {
+        let windows: Vec<_> = desk
+            .unseen
+            .iter()
+            .map(|id| window(if *id == "b" { "b" } else { "a" }, id))
+            .collect();
+        let open = threads(&[desk.unseen, desk.seen].concat());
+        let windows = Windows {
+            connection: desk.connection,
+            unseen: &windows,
+            open: &open,
+        };
+        idle.note(Some(windows), &threads(busy), &threads(in_turn), now);
+    }
+
+    fn told(idle: &IdleWindows) -> Vec<&str> {
+        idle.closed("a").iter().map(|window| window.id.as_str()).collect()
     }
 
     #[test]
     fn a_threads_windows_are_due_once_it_has_been_idle_for_the_whole_time() {
         let start = Instant::now();
         let mut idle = IdleWindows::default();
-        idle.note(&threads(&["a"]), &threads(&[]), start);
         for minute in 0..=60 {
             let now = start + Duration::from_secs(60 * minute);
-            idle.note(&threads(&["a"]), &threads(&[]), now);
+            note(&mut idle, &unseen(&["1"]), &[], &[], now);
             assert_eq!(idle.due(now).is_empty(), minute < 30, "{minute}");
             assert_eq!(idle.next_wait(now).unwrap().is_zero(), minute >= 30, "{minute}");
         }
-        idle.asked("a", vec![window("0x1")]);
+        idle.asked("a", vec![window("a", "1")]);
         let later = start + Duration::from_secs(100 * 60);
-        idle.note(&threads(&["a"]), &threads(&[]), later);
+        note(&mut idle, &unseen(&["1"]), &[], &[], later);
         assert!(idle.due(later).is_empty());
         assert_eq!(idle.next_wait(later), None);
     }
 
     #[test]
-    fn work_and_a_visit_start_the_time_again_and_let_the_windows_be_asked_again() {
-        for interrupted_by_work in [true, false] {
+    fn work_a_visit_and_a_new_connection_start_only_that_threads_time_again() {
+        let away = unseen(&["b"]);
+        let elsewhere = Desk {
+            connection: 2,
+            ..unseen(&["1", "b"])
+        };
+        for (interruption, busy, both) in [
+            (unseen(&["1", "b"]), &["a"][..], false),
+            (away, &[], false),
+            (elsewhere, &[], true),
+        ] {
             let start = Instant::now();
             let mut idle = IdleWindows::default();
-            let unseen = threads(&["a"]);
-            for round in 0_u32..3 {
-                let from = start + round * Duration::from_secs(40 * 60);
-                idle.note(&unseen, &threads(&[]), from);
-                let almost = from + IDLE_WINDOWS_TIMEOUT.saturating_sub(Duration::from_secs(1));
-                assert!(idle.due(almost).is_empty());
-                let due = from + IDLE_WINDOWS_TIMEOUT;
-                assert_eq!(idle.due(due), ["a"]);
-                idle.asked("a", Vec::new());
-                assert!(idle.due(due).is_empty());
-                if interrupted_by_work {
-                    idle.note(&unseen, &unseen, due);
-                } else {
-                    idle.note(&threads(&[]), &threads(&[]), due);
-                }
-            }
+            let desk = |interrupted: bool| Desk {
+                connection: if interrupted { interruption.connection } else { 1 },
+                ..unseen(&["1", "b"])
+            };
+            note(&mut idle, &desk(false), &[], &[], start);
+            let almost = start + IDLE_WINDOWS_TIMEOUT.saturating_sub(Duration::from_secs(1));
+            assert!(idle.due(almost).is_empty());
+            note(&mut idle, &interruption, busy, &[], almost);
+            note(&mut idle, &desk(true), &[], &[], almost);
+            let due = start + IDLE_WINDOWS_TIMEOUT;
+            assert_eq!(idle.due(due), if both { vec![] } else { vec!["b"] });
+            assert_eq!(idle.due(almost + IDLE_WINDOWS_TIMEOUT), ["a", "b"]);
         }
     }
 
     #[test]
-    fn a_wait_starts_only_its_own_threads_time_again() {
-        let start = Instant::now();
+    fn the_next_turn_is_told_what_closed_while_idle_and_the_one_after_is_not() {
+        let now = Instant::now();
         let mut idle = IdleWindows::default();
-        idle.note(&threads(&["a", "b"]), &threads(&[]), start);
-        let due = start + IDLE_WINDOWS_TIMEOUT;
-        idle.restart("a", due);
-        assert_eq!(idle.due(due), ["b"]);
-        assert_eq!(idle.due(due + IDLE_WINDOWS_TIMEOUT), ["a", "b"]);
+        note(&mut idle, &unseen(&["1", "2", "3", "4"]), &[], &[], now);
+        idle.asked("a", ["1", "2", "3", "4"].map(|id| window("a", id)).into());
+        note(&mut idle, &unseen(&["2", "3", "4"]), &[], &[], now);
+        assert_eq!(told(&idle), ["1"]);
+
+        note(&mut idle, &unseen(&["2", "3", "4"]), &["a"], &[], now);
+        note(&mut idle, &unseen(&["2", "3", "4"]), &[], &[], now);
+        assert_eq!(told(&idle), ["1"], "work that is no turn reads nothing");
+
+        let visit = Desk {
+            seen: &["2"],
+            ..unseen(&["3", "4"])
+        };
+        note(&mut idle, &visit, &[], &[], now);
+        note(&mut idle, &unseen(&["3", "4"]), &[], &[], now);
+        assert_eq!(told(&idle), ["1"], "the person closed the one they saw");
+
+        idle.asked("a", vec![window("a", "3"), window("a", "4")]);
+        note(&mut idle, &unseen(&["4"]), &[], &[], now);
+        assert_eq!(told(&idle), ["1", "3"], "a second ask keeps the first's");
+
+        note(&mut idle, &unseen(&["4"]), &["a"], &["a"], now);
+        note(&mut idle, &unseen(&[]), &["a"], &["a"], now);
+        assert_eq!(told(&idle), ["1", "3"], "its own turn closed the last");
+        note(&mut idle, &unseen(&[]), &[], &[], now);
+        assert!(told(&idle).is_empty());
     }
 
     #[test]
-    fn the_next_turn_is_told_which_windows_closed_and_the_one_after_is_not() {
+    fn windows_that_go_with_fulcrum_are_not_said_to_have_closed() {
         let now = Instant::now();
-        let mut idle = IdleWindows::default();
-        idle.note(&threads(&["a"]), &threads(&[]), now);
-        idle.asked("a", vec![window("0x1"), window("0x2")]);
-        let told = |idle: &IdleWindows| -> Vec<String> {
-            idle.closed("a", &[window("0x2")]).into_iter().map(|w| w.id).collect()
-        };
-        assert_eq!(told(&idle), ["0x1"]);
-        idle.note(&threads(&[]), &threads(&[]), now);
-        assert_eq!(told(&idle), ["0x1"]);
-        idle.note(&threads(&[]), &threads(&["a"]), now);
-        assert_eq!(told(&idle), ["0x1"]);
-        assert!(idle.closed("b", &[]).is_empty());
-        idle.note(&threads(&[]), &threads(&[]), now);
-        assert!(told(&idle).is_empty());
-        assert_eq!(idle.asked_threads().count(), 0);
+        for lost in [true, false] {
+            let mut idle = IdleWindows::default();
+            note(&mut idle, &unseen(&["1", "2"]), &[], &[], now);
+            idle.asked("a", vec![window("a", "1"), window("a", "2")]);
+            note(&mut idle, &unseen(&["2"]), &[], &[], now);
+            if lost {
+                idle.note(None, &threads(&[]), &threads(&[]), now);
+            }
+            let restarted = Desk {
+                connection: 2,
+                ..unseen(&[])
+            };
+            note(&mut idle, &restarted, &[], &[], now);
+            assert_eq!(told(&idle), ["1"], "{lost}");
+        }
     }
 }

@@ -464,7 +464,6 @@ impl Service {
         self.collect_abandoned_fork_archives(log);
         self.drain_pending_orphan_archives();
         self.refresh_idle_timers();
-        self.close_idle_windows(log);
         for tid in self.threads_overdue_to_stop_a_subagent() {
             effects.extend(self.kill_harness_slot(
                 &HarnessKey::Thread(tid),
@@ -504,6 +503,7 @@ impl Service {
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
+        self.close_idle_windows(log);
         self.gather_departing();
         effects
     }

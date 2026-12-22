@@ -51,7 +51,8 @@ Open an app again when you need it.
 A terminal closes without asking, and the command in it stops. To keep a
 long command running after your turn, set a wait for it to exit with
 `set_wait`. Your windows stay open while you wait for a window, a process,
-a notification or a file.
+a notification or a file, and while work you assigned is under way. A wait
+on the clock or a service does not keep them.
 
 ## Inspect files in Viewer
 

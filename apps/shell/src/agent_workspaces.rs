@@ -249,6 +249,8 @@ pub(crate) struct WindowMenu {
     controls: crowbar_ui::FocusPool<Control>,
     scroll: ScrollHandle,
     thread: String,
+    /// The windows the menu asks whether to close.
+    closing: Option<Vec<String>>,
     /// Where the chip's left edge is, from the bar's left.
     left: f32,
 }
@@ -273,6 +275,8 @@ enum WindowCommand {
 enum Control {
     Window(String, WindowCommand),
     CloseAll,
+    KeepAll,
+    ConfirmCloseAll,
 }
 
 impl WindowCommand {
@@ -291,9 +295,17 @@ impl WindowMenu {
         let entries = menu_entries(&m.snapshot, &self.thread);
         log::info!("SHELL agent window {control:?}");
         match control {
-            Control::CloseAll => m
-                .compositor
-                .close_windows(entries.into_iter().map(|entry| entry.window).collect()),
+            Control::CloseAll => {
+                self.closing = Some(entries.into_iter().map(|entry| entry.window).collect());
+                return self.focus_control(Control::KeepAll, w, cx);
+            }
+            Control::KeepAll => return self.keep_all(w, cx),
+            Control::ConfirmCloseAll => match self.closing.take() {
+                Some(windows) if windows.iter().eq(entries.iter().map(|entry| &entry.window)) => {
+                    m.compositor.close_windows(windows);
+                }
+                _ => return cx.notify(),
+            },
             Control::Window(id, command) => {
                 let Some(entry) = entries.iter().find(|entry| entry.window == *id) else {
                     return;
@@ -313,12 +325,76 @@ impl WindowMenu {
         self.close(w, cx);
     }
 
+    fn focus_control(&mut self, control: Control, w: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.controls.handle(control, cx);
+        w.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Takes back the question whether to close every window.
+    fn keep_all(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.closing = None;
+        self.focus_control(Control::CloseAll, w, cx);
+    }
+
+    fn close_all_question(&mut self, entries: &[MenuEntry], tight: bool, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.model.read(cx).palette();
+        let count = entries.len();
+        let question = format!("Close all {count} windows?");
+        let note = match entries.iter().filter(|entry| entry.on.is_some()).count() {
+            0 => "A command running in a terminal stops.".to_string(),
+            1 => "One is on your own workspaces. A command running in a terminal stops.".to_string(),
+            yours => format!("{yours} are on your own workspaces. A command running in a terminal stops."),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .px(px(if tight { 3. } else { 6. }))
+            .pt(px(4.))
+            .child(
+                div()
+                    .id("close-all-question")
+                    .role(Role::Alert)
+                    .aria_label(format!("{question} {note}"))
+                    .flex()
+                    .flex_col()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(question))
+                    .child(
+                        div()
+                            .text_size(p.interface.px(10.5))
+                            .text_color(rgb(p.muted))
+                            .child(note),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(4.))
+                    .child(self.button(Control::KeepAll, "Cancel", "", tight, w, cx))
+                    .child(
+                        self.button(
+                            Control::ConfirmCloseAll,
+                            "Close all",
+                            &format!("{count} windows"),
+                            tight,
+                            w,
+                            cx,
+                        )
+                        .text_color(rgb(p.danger())),
+                    ),
+            )
+    }
+
     fn button(
         &mut self,
         control: Control,
         label: &'static str,
         of: &str,
-        narrow: bool,
+        tight: bool,
         w: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -330,9 +406,9 @@ impl WindowMenu {
             .id(format!("thread-window-{control:?}"))
             .track_focus(&focus)
             .role(Role::Button)
-            .aria_label(format!("{label} {of}"))
+            .aria_label(format!("{label} {of}").trim_end().to_string())
             .flex_none()
-            .px(px(if narrow { 4. } else { 7. }))
+            .px(px(if tight { 4. } else { 7. }))
             .py(px(3.))
             .whitespace_nowrap()
             .rounded(px(5.))
@@ -367,47 +443,66 @@ impl Render for WindowMenu {
         let size = w.viewport_size();
         let width = (size.width - px(12.)).clamp(px(1.), px(420.));
         let left = px(self.left - 8.).clamp(px(6.), (size.width - width - px(6.)).max(px(6.)));
-        let narrow = width < px(280.);
+        let tight = width < px(280.);
         let m = self.model.read(cx);
         let p = m.palette();
+        let narrow = width < p.interface.px(360.);
         let entries = menu_entries(&m.snapshot, &self.thread);
         let title = agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses())
             .into_iter()
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
+        if self
+            .closing
+            .as_ref()
+            .is_some_and(|closing| !closing.iter().eq(entries.iter().map(|entry| &entry.window)))
+        {
+            self.closing = None;
+        }
+        let asking = self.closing.is_some();
         let several = entries.len() > 1;
         self.controls.retain(|control| match control {
-            Control::Window(id, command) => entries
-                .iter()
-                .any(|e| e.window == *id && e.commands().contains(command)),
-            Control::CloseAll => several,
+            Control::Window(id, command) => {
+                !asking
+                    && entries
+                        .iter()
+                        .any(|e| e.window == *id && e.commands().contains(command))
+            }
+            Control::CloseAll => several && !asking,
+            Control::KeepAll | Control::ConfirmCloseAll => asking,
         });
-        let focused = entries.iter().position(|entry| {
-            entry.commands().into_iter().any(|command| {
-                self.controls
-                    .get(&Control::Window(entry.window.clone(), command))
-                    .is_some_and(|h| h.is_focused(w))
+        let is_focused = |control: &Control| self.controls.get(control).is_some_and(|handle| handle.is_focused(w));
+        let focused = entries
+            .iter()
+            .position(|entry| {
+                entry
+                    .commands()
+                    .into_iter()
+                    .any(|command| is_focused(&Control::Window(entry.window.clone(), command)))
             })
-        });
+            .or_else(|| is_focused(&Control::CloseAll).then_some(entries.len()));
         if let Some(index) = focused {
             self.scroll.scroll_to_item(index);
-        } else if !self.focus.is_focused(w)
-            && !self
-                .controls
-                .get(&Control::CloseAll)
-                .is_some_and(|close_all| close_all.is_focused(w))
+        } else if !self.focus.is_focused(w) && !is_focused(&Control::KeepAll) && !is_focused(&Control::ConfirmCloseAll)
         {
             w.focus(&self.focus, cx);
         }
-        let close_all = several.then(|| {
-            self.button(
-                Control::CloseAll,
-                "Close all",
-                &format!("windows of {title}"),
-                narrow,
-                w,
-                cx,
-            )
+        let question = asking.then(|| self.close_all_question(&entries, tight, w, cx));
+        let close_all = (several && !asking).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .justify_end()
+                .px(px(if tight { 3. } else { 6. }))
+                .pt(px(2.))
+                .child(self.button(
+                    Control::CloseAll,
+                    "Close all",
+                    &format!("windows of {title}"),
+                    tight,
+                    w,
+                    cx,
+                ))
         });
         let panel = div()
             .id("agent-window-menu")
@@ -415,7 +510,7 @@ impl Render for WindowMenu {
             .aria_label(title.clone())
             .w(width)
             .max_h((size.height - px(bar_strip(p.text_size(), size.width.into()) + 10.)).max(px(40.)))
-            .p(px(if narrow { 5. } else { 8. }))
+            .p(px(if tight { 5. } else { 8. }))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -430,22 +525,13 @@ impl Render for WindowMenu {
             .child(
                 div()
                     .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(if narrow { 3. } else { 6. }))
+                    .px(px(6.))
                     .pb(px(3.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(p.interface.px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
-                            .truncate()
-                            .child(title),
-                    )
-                    .children(close_all),
+                    .text_size(p.interface.px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .truncate()
+                    .child(title),
             );
         let mut list = div()
             .id("thread-window-list")
@@ -465,9 +551,11 @@ impl Render for WindowMenu {
         }
         for entry in entries {
             let subtitle = entry_subtitle(&entry);
-            let buttons = entry.commands().map(|command| {
-                let control = Control::Window(entry.window.clone(), command);
-                self.button(control, command.label(), &entry.label, narrow, w, cx)
+            let buttons = (!asking).then(|| {
+                entry.commands().map(|command| {
+                    let control = Control::Window(entry.window.clone(), command);
+                    self.button(control, command.label(), &entry.label, tight, w, cx)
+                })
             });
             list = list.child(
                 div()
@@ -476,8 +564,8 @@ impl Render for WindowMenu {
                     .when(narrow, gpui::Styled::flex_col)
                     .when(!narrow, gpui::Styled::items_center)
                     .gap(px(if narrow { 3. } else { 8. }))
-                    .px(px(if narrow { 3. } else { 6. }))
-                    .py(px(if narrow { 2. } else { 4. }))
+                    .px(px(if tight { 3. } else { 6. }))
+                    .py(px(if tight { 2. } else { 4. }))
                     .child(
                         div()
                             .when(!narrow, gpui::Styled::flex_1)
@@ -507,8 +595,8 @@ impl Render for WindowMenu {
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap(px(if narrow { 3. } else { 4. }))
-                            .children(buttons),
+                            .gap(px(if tight { 3. } else { 4. }))
+                            .children(buttons.into_iter().flatten()),
                     ),
             );
         }
@@ -535,10 +623,16 @@ impl Render for WindowMenu {
                     cx.notify();
                 }
             }))
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
+            .on_action(cx.listener(|this, _: &Close, w, cx| {
+                if this.closing.is_some() {
+                    this.keep_all(w, cx);
+                } else {
+                    this.close(w, cx);
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel.child(list))
+            .child(panel.child(list.children(close_all)).children(question))
     }
 }
 
@@ -570,6 +664,7 @@ pub(crate) fn toggle_menu(model: Entity<Model>, thread: String, left: f32, cx: &
                 controls: crowbar_ui::FocusPool::new(),
                 scroll: ScrollHandle::new(),
                 thread,
+                closing: None,
                 left,
             })
         },

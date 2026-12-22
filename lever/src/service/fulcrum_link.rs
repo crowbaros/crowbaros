@@ -1,7 +1,7 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
-use super::idle_windows::IdleWindows;
+use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
 use std::collections::BTreeSet;
@@ -207,45 +207,43 @@ impl FulcrumLink {
         alias: Option<&str>,
         timeout: Duration,
     ) -> Option<PathBuf> {
+        self.idle_windows.forget(thread_id);
         let mgr = self.manager.as_mut()?;
         mgr.revoke_thread_shares(thread_id, timeout);
         if let Some(alias) = alias {
             mgr.revoke_thread_shares(alias, timeout);
         }
-        self.idle_windows.forget(thread_id);
         mgr.destroy_thread_socket(thread_id)
     }
 
-    /// Every thread with an unseen window, or whose windows were asked to
-    /// close.
-    pub(super) fn threads_with_idle_windows(&self) -> BTreeSet<String> {
-        self.threads_with_unseen_windows()
-            .chain(self.idle_windows.asked_threads().cloned())
-            .collect()
-    }
-
-    fn threads_with_unseen_windows(&self) -> impl Iterator<Item = String> + '_ {
+    /// Every thread with a window in its Agent's workspace that the person is
+    /// not looking at.
+    pub(super) fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
         self.manager
             .iter()
             .flat_map(FulcrumWaylandManager::unseen_windows)
             .filter_map(|window| window.thread.clone())
+            .collect()
     }
 
-    pub(super) fn note_idle_windows(&mut self, busy: &BTreeSet<String>) {
-        let unseen = self.threads_with_unseen_windows().collect();
-        self.idle_windows.note(&unseen, busy, Instant::now());
-    }
-
-    pub(super) fn idle_windows_due(&self) -> Vec<String> {
-        self.idle_windows.due(Instant::now())
+    /// The threads whose windows are due to be asked to close, given which
+    /// threads keep theirs and which a turn works in.
+    pub(super) fn idle_windows_due(&mut self, busy: &BTreeSet<String>, in_turn: &BTreeSet<String>) -> Vec<String> {
+        let now = Instant::now();
+        let manager = self.manager.as_ref();
+        let unseen: Vec<DesktopWindow> = manager.iter().flat_map(|mgr| mgr.unseen_windows()).cloned().collect();
+        let open = manager.and_then(FulcrumWaylandManager::open_windows);
+        let windows = manager.zip(open.as_ref()).map(|(mgr, open)| Windows {
+            connection: mgr.reconnect_generation(),
+            unseen: &unseen,
+            open,
+        });
+        self.idle_windows.note(windows, busy, in_turn, now);
+        self.idle_windows.due(now)
     }
 
     pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
         self.idle_windows.next_wait(Instant::now())
-    }
-
-    pub(super) fn restart_idle_windows(&mut self, thread: &str) {
-        self.idle_windows.restart(thread, Instant::now());
     }
 
     /// Asks an idle thread's unseen windows to close, and says how many.
@@ -266,10 +264,11 @@ impl FulcrumLink {
         count
     }
 
-    pub(super) fn windows_closed_while_idle(&self, thread: &str, open: &DesktopContext) -> Vec<DesktopWindow> {
-        self.idle_windows.closed(thread, &open.windows)
+    pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[DesktopWindow] {
+        self.idle_windows.closed(thread)
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_idle_windows_timeout(&mut self, timeout: Duration) {
         self.idle_windows.set_timeout(timeout);
     }

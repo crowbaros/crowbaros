@@ -1,4 +1,5 @@
 use super::*;
+use common::fake_root_helper::{Answer, FakeRootHelper};
 use serde_json::Value;
 use std::time::Instant;
 
@@ -14,7 +15,8 @@ struct Desk {
     /// of the other.
     busy: String,
     turn: u64,
-    _dir: TempDir,
+    db: rusqlite::Connection,
+    dir: TempDir,
 }
 
 impl Desk {
@@ -23,8 +25,17 @@ impl Desk {
         let project = dir.0.join("project");
         std::fs::create_dir(&project).unwrap();
         let fulcrum = FakeShareFulcrum::with_manager(&dir.0, manager);
-        let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
-        svc.set_idle_windows_timeout(IDLE);
+        let (mut svc, handle, mut log, db) = build_harness_with_fulcrum(
+            &dir,
+            full_capabilities(),
+            fulcrum.sock.clone(),
+            HarnessConfig {
+                kind: HarnessKind::OpenCode,
+                ..fake_config()
+            },
+        );
+        svc.set_idle_windows_timeout_for_test(IDLE);
+        super::composer_delegate::add_reviewer(&mut svc, &handle, &mut log, project.to_str().unwrap());
         let [thread, busy] = ["idle", "busy"].map(|session| {
             let send = json!({ "op": "send", "text": "open a page", "cwd": project, "mode": "full-access" });
             let sent = svc.handle_request(1, false, false, &send, &mut log);
@@ -40,7 +51,8 @@ impl Desk {
             thread,
             busy,
             turn: 1,
-            _dir: dir,
+            db: rusqlite::Connection::open(db).unwrap(),
+            dir,
         };
         desk.show(&[("0x1", 1, None), ("0x7", 0, None)]);
         desk
@@ -68,12 +80,11 @@ impl Desk {
 
     fn tool(&mut self, thread: &str, tool: &str, arguments: Value) -> Value {
         let (auth, session) = mcp_credentials(&self.handle, thread);
-        let call = json!({ "op": "mcp-call", "auth": auth, "session": session, "tool": tool, "arguments": arguments });
-        let reply = self
-            .svc
-            .handle_request(2, false, true, &call, &mut self.log)
-            .reply
-            .unwrap();
+        let main = if thread == self.thread { "idle" } else { "busy" };
+        let call = json!({ "op": "mcp-call", "auth": auth, "session": session, "meta_session": main,
+            "tool": tool, "arguments": arguments });
+        let reply = self.svc.handle_request(2, false, true, &call, &mut self.log).reply;
+        let reply = reply.unwrap_or_else(|| project_reply(&mut self.svc, &mut self.log, 2));
         assert_eq!(reply["ok"], true, "{reply}");
         serde_json::from_str(reply["text"].as_str().unwrap()).unwrap_or(Value::Null)
     }
@@ -90,6 +101,10 @@ impl Desk {
         finish_turn(&mut self.svc, &self.handle, &mut self.log, &self.thread, self.turn);
     }
 
+    fn asked(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.fulcrum.state.lock().unwrap().asked_to_close)
+    }
+
     /// Runs Lever's loop for longer than the idle time, and returns how often
     /// the thread's windows were asked to close in it.
     fn asked_after_the_idle_time(&mut self) -> usize {
@@ -98,7 +113,7 @@ impl Desk {
             self.svc.on_wake(&mut self.log);
             std::thread::sleep(Duration::from_millis(5));
         }
-        let asked = std::mem::take(&mut self.fulcrum.state.lock().unwrap().asked_to_close);
+        let asked = self.asked();
         assert!(asked.iter().all(|thread| *thread == self.thread), "{asked:?}");
         asked.len()
     }
@@ -114,7 +129,8 @@ fn a_threads_unseen_windows_are_asked_once_after_it_stops_working() {
     desk.svc.on_wake(&mut desk.log);
     let wait = desk.svc.poll_timeout_ms();
     assert!(
-        wait <= IDLE.as_millis() as i32 + 1 || !desk.fulcrum.state.lock().unwrap().asked_to_close.is_empty(),
+        (0..=IDLE.as_millis() as i32 + 1).contains(&wait)
+            || !desk.fulcrum.state.lock().unwrap().asked_to_close.is_empty(),
         "Lever sleeps past the idle time: {wait}"
     );
     assert_eq!(desk.asked_after_the_idle_time(), 1);
@@ -146,8 +162,8 @@ fn windows_the_person_has_or_looks_at_are_not_asked() {
 #[test]
 fn only_a_wait_its_windows_may_end_keeps_them() {
     for (wait, keeps) in [
-        (json!({ "on": "notification_arrived", "app": "browser" }), true),
         (json!({ "on": "file_changed", "path": "result" }), true),
+        (json!({ "on": "notification_arrived", "app": "browser" }), true),
         (json!({ "on": "time", "in_minutes": 600 }), false),
     ] {
         let mut desk = Desk::start(NOW);
@@ -158,22 +174,93 @@ fn only_a_wait_its_windows_may_end_keeps_them() {
 }
 
 #[test]
-fn the_next_turn_learns_which_windows_closed() {
+fn a_wait_that_ends_leaves_the_whole_idle_time() {
+    let mut desk = Desk::start(NOW);
+    let wait = json!({ "on": "file_changed", "path": "result" });
+    desk.tool(&desk.thread.clone(), "set_wait", wait);
+    desk.finish();
+    assert_eq!(desk.asked_after_the_idle_time(), 0);
+    desk.db.execute("DELETE FROM waits", []).unwrap();
+    desk.svc.on_wake(&mut desk.log);
+    assert!(desk.asked().is_empty(), "no time has passed since the wait ended");
+    assert_eq!(desk.asked_after_the_idle_time(), 1);
+}
+
+#[test]
+fn a_record_that_cannot_be_read_keeps_the_windows() {
+    for table in ["waits", "queued"] {
+        let mut desk = Desk::start(NOW);
+        desk.finish();
+        let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+        desk.db.execute_batch(&rename(table, "away")).unwrap();
+        assert_eq!(desk.asked_after_the_idle_time(), 0, "{table}");
+        desk.db.execute_batch(&rename("away", table)).unwrap();
+        assert_eq!(desk.asked_after_the_idle_time(), 1, "{table}");
+    }
+}
+
+#[test]
+fn an_answer_the_person_owes_keeps_the_windows() {
+    let mut desk = Desk::start(NOW);
+    desk.finish();
+    desk.fulcrum.state.lock().unwrap().thread_asks = Some(desk.thread.clone());
+    assert_eq!(desk.asked_after_the_idle_time(), 0, "Fulcrum asks the person");
+    desk.fulcrum.state.lock().unwrap().thread_asks = Some(String::new());
+    assert_eq!(desk.asked_after_the_idle_time(), 1);
+}
+
+#[test]
+fn an_act_as_root_that_outlasts_its_turn_keeps_the_windows() {
+    let mut desk = Desk::start(NOW);
+    let (_answer, unanswered) = std::sync::mpsc::channel();
+    let mut unanswered = Some(unanswered);
+    let root = FakeRootHelper::spawn(&desk.dir.0.join("root.sock"), move |_| {
+        Answer::Hold(unanswered.take().unwrap())
+    });
+    desk.svc.set_root_helper_socket(root.path.clone());
+    desk.svc.set_root_ask_in_turn_wait_for_test(Duration::from_millis(1));
+    desk.tool(&desk.thread.clone(), "run_as_root", json!({ "argv": ["true"] }));
+    desk.finish();
+    assert_eq!(desk.asked_after_the_idle_time(), 0);
+}
+
+#[test]
+fn work_a_thread_assigned_keeps_its_windows_until_it_ends() {
+    let mut desk = Desk::start(NOW);
+    let assignment =
+        json!({ "instance": "review-codex", "model": "gpt-5.4", "effort": "high", "brief": "Read the file." });
+    desk.tool(
+        &desk.thread.clone(),
+        "delegate",
+        json!({ "key": "review", "assignments": [assignment] }),
+    );
+    desk.finish();
+    let unfinished = "SELECT count(*) FROM tasks WHERE ended_at IS NULL";
+    let left: i64 = desk.db.query_row(unfinished, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 1);
+    assert_eq!(desk.asked_after_the_idle_time(), 0);
+}
+
+#[test]
+fn the_next_turn_learns_which_windows_closed_and_not_the_one_after() {
     let mut desk = Desk::start(NOW);
     desk.show(&[("0x7", 0, None), ("0x8", 0, None)]);
     desk.finish();
     assert_eq!(desk.asked_after_the_idle_time(), 1);
-    desk.send();
     desk.show(&[("0x8", 0, None)]);
-    let context = desk.context();
+    desk.svc.on_wake(&mut desk.log);
+    desk.send();
+    desk.show(&[]);
+    desk.svc.on_wake(&mut desk.log);
+    let closed = json!([{ "id": "0x7", "app_id": "browser", "title": "Page" }]);
     assert_eq!(
-        context["closed_while_idle"],
-        json!([{ "id": "0x7", "app_id": "browser", "title": "Page" }])
+        desk.context()["closed_while_idle"],
+        closed,
+        "the turn closed 0x8 itself"
     );
     desk.finish();
     desk.svc.on_wake(&mut desk.log);
     desk.send();
-    desk.show(&[("0x8", 0, None)]);
     let context = desk.context();
     assert!(context.get("closed_while_idle").is_none(), "{context}");
 }

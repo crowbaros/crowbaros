@@ -565,16 +565,25 @@ idle for 30 minutes, Lever has Fulcrum ask its windows there to close
 (`close_unseen_windows`), as their own close buttons would. An app may ask
 first or refuse, and the window then stays. Windows on the person's workspaces
 are never asked, and none are while the person is in that Agent's workspace.
-The time runs only while no turn, subagent, request or queued message of the
-thread is under way. It starts again when the thread works or the person looks
-in, and on a wait for a window, a process, a notification or a file, which a
-program in those windows may bring about. A wait on the clock or a service does
-not hold it. A window that stays is asked once until then. The thread's next
-turn finds what closed in `closed_while_idle` in `desktop_context`. Closing a
-terminal's window ends the command in it. An app that runs on with no window
-ends when the thread is archived or deleted, as before. Lever keeps the time in
-memory, so it starts again when Lever does. `src/service/idle_windows.rs` keeps
-it.
+
+The time starts again whenever the person looks in, and while any of these
+hold:
+
+- A turn, a subagent, a queued message or work the thread assigned to another
+  thread is under way.
+- The person owes the thread an answer, or an act as root it asked for has yet
+  to end.
+- It waits for a window, a process, a notification or a file, which a program
+  in those windows may bring about. A wait on the clock or a service does not
+  hold it.
+
+What Lever cannot read counts as one of these. A window that stays is asked
+once until the time starts again. The thread's next turn finds what closed in
+`closed_while_idle` in `desktop_context`.
+Closing a terminal's window ends the command in it. An app that runs on with
+no window ends when the thread is archived or deleted, as before. Lever keeps
+the time in memory, so it starts again when Lever does.
+`src/service/idle_windows.rs` keeps it.
 
 The thread's `apps_start` tool opens an app there: `crowbar apps start`, run
 for a thread, starts it on the thread's socket and in its control group, so

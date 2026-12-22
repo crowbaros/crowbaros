@@ -1949,6 +1949,15 @@ fn build_service_with_fulcrum(
     caps: HarnessCapabilities,
     fulcrum_socket: PathBuf,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_harness_with_fulcrum(dir, caps, fulcrum_socket, fake_config())
+}
+
+fn build_harness_with_fulcrum(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    fulcrum_socket: PathBuf,
+    config: HarnessConfig,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -1957,7 +1966,7 @@ fn build_service_with_fulcrum(
     let handle = FakeHarnessHandle::new(caps);
     let mut svc = Service::new(
         store,
-        Some(fake_config()),
+        Some(config),
         Box::new(handle.factory()),
         None,
         Some(fulcrum_socket),

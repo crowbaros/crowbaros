@@ -495,6 +495,22 @@ fn a_folded_bar_announces_attention_and_the_workspace_in_view(cx: &mut TestAppCo
     menu.simulate_mouse_move(point, None, Default::default());
     menu.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
     assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
+    for key in ["menu", "shift-f10"] {
+        let mut menu = open_menu(&model, &mut bar, cx, 213.);
+        for _ in 0..12 {
+            let tree = crowbar_ui::capture_window_tree(&mut menu).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            if tree.focus == report.find(Role::MenuItemRadio, "Agent · Notes").unwrap().id {
+                break;
+            }
+            menu.simulate_keystrokes("tab");
+        }
+        menu.simulate_keystrokes(key);
+        assert!(
+            model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()),
+            "{key}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -660,6 +676,7 @@ fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: 
     actions.simulate_resize(size(px(213.), px(133.)));
     actions.run_until_parked();
     for (key, label) in [
+        ("shift-tab", "Close all windows of Notes"),
         ("shift-tab", "Close Draft 6"),
         ("shift-tab", "Send back Draft 6"),
         ("shift-tab", "Restore Draft 6"),
@@ -719,14 +736,58 @@ fn the_thread_window_menu_closes_one_window_or_every_one_of_the_threads(cx: &mut
         (menu, fulcrum)
     };
 
+    let on = |menu: &mut VisualTestContext, label: &str| {
+        menu.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(menu).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(tree.focus, report.find(Role::Button, label).unwrap().id, "{label}");
+        report
+    };
     let (mut menu, fulcrum) = open(cx, &CLOSES);
     menu.simulate_keystrokes("tab");
-    menu.run_until_parked();
-    let tree = crowbar_ui::capture_window_tree(&mut menu).unwrap();
-    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    let close_all = report.find(Role::Button, "Close all windows of Notes").unwrap();
-    assert_eq!(tree.focus, close_all.id);
+    on(&mut menu, "Minimize Draft 0x1");
+    menu.simulate_keystrokes("shift-tab");
+    on(&mut menu, "Close all windows of Notes");
+    for cancel in ["enter", "escape"] {
+        menu.simulate_keystrokes("enter");
+        let report = on(&mut menu, "Cancel");
+        assert!(
+            report
+                .find(
+                    Role::Alert,
+                    "Close all 2 windows? One is on your own workspaces. A command running in a terminal stops."
+                )
+                .is_some()
+        );
+        assert!(report.find(Role::Button, "Close Draft 0x1").is_none());
+        menu.simulate_keystrokes(cancel);
+        on(&mut menu, "Close all windows of Notes");
+    }
+    menu.simulate_keystrokes("enter tab");
+    on(&mut menu, "Close all 2 windows");
+    let late = Client {
+        workspace: Workspace { id: 0 },
+        thread: Some("Notes".into()),
+        address: "0x9".into(),
+        ..Default::default()
+    };
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.push(late);
+        cx.refresh_windows();
+    });
     menu.simulate_keystrokes("enter");
+    let report = assert_window_tree(&mut menu);
+    assert!(report.find(Role::Alert, "Close all 3 windows?").is_none());
+    assert!(
+        report.find(Role::Button, "Close Draft 0x1").is_some(),
+        "the question went with its windows"
+    );
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.pop();
+        cx.refresh_windows();
+    });
+    menu.run_until_parked();
+    menu.simulate_keystrokes("shift-tab enter tab enter");
     fulcrum.join().unwrap();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 

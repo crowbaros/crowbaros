@@ -168,6 +168,16 @@ impl Popover for Menu {
 }
 
 impl Menu {
+    /// Puts the menu of a thread's windows, if it has any, in this one's place.
+    fn show_windows(&mut self, thread: &str, left: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        if !agent_workspaces::thread_has_windows(&model.read(cx).snapshot, thread) {
+            return;
+        }
+        self.close(window, cx);
+        agent_workspaces::toggle_menu(model, thread.into(), left, cx);
+    }
+
     fn activate(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
         if !rows(model.read(cx), window.viewport_size().width)
@@ -368,17 +378,20 @@ impl Render for Menu {
                         _ => None,
                     },
                     |d, thread| {
+                        let from_keys = thread.clone();
                         d.on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, event: &MouseDownEvent, w, cx| {
-                                let model = this.model.clone();
-                                if !agent_workspaces::thread_has_windows(&model.read(cx).snapshot, &thread) {
-                                    return;
-                                }
-                                this.close(w, cx);
-                                agent_workspaces::toggle_menu(model, thread.clone(), f32::from(event.position.x), cx);
+                                this.show_windows(&thread, f32::from(event.position.x), w, cx);
                             }),
                         )
+                        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                            let key = &event.keystroke;
+                            if key.key == "menu" || (key.key == "f10" && key.modifiers.shift) {
+                                cx.stop_propagation();
+                                this.show_windows(&from_keys, 0., w, cx);
+                            }
+                        }))
                     },
                 )
                 .on_any_mouse_down(|_, w, _| w.prevent_default())

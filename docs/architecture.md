@@ -604,6 +604,9 @@ that takes no other program's word for who is asking.
   workspace, including one-use shares. The check grants, transfers and
   consumes no access. Lever accepts a reply only for the pending serial
   on the same connection, before its deadline.
+  Version 4 lets Lever say a thread has long been idle. Lever keeps that
+  time, and Fulcrum picks which of the thread's windows to ask to close,
+  since only it knows what the person sees.
 - **An app is offered what a program is on any desktop**, ordinary screencopy
   included. It is refused the capture and the list of windows that go by
   shares, virtual input, the actions on windows, and every one of the Agent's

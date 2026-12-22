@@ -14,7 +14,7 @@ use fulcrum_wire::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     os::fd::RawFd,
     path::{Path, PathBuf},
     task::Poll,
@@ -739,6 +739,12 @@ impl FulcrumWaylandManager {
             .filter(|conn| conn.context.received_done && conn.manager_version >= 4)
             .flat_map(|conn| conn.context.windows.values())
             .filter(|window| window.in_agent_workspace() && window.display.is_none())
+    }
+
+    /// The IDs of every open window, once Fulcrum has told them.
+    pub(crate) fn open_windows(&self) -> Option<BTreeSet<String>> {
+        let conn = self.conn.as_ref().filter(|conn| conn.context.received_done)?;
+        Some(conn.context.windows.values().map(|window| window.id.clone()).collect())
     }
 
     /// Asks Fulcrum to ask a thread's unseen windows to close.
