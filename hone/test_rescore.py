@@ -1,0 +1,117 @@
+from hashlib import sha256
+from itertools import product
+import os
+from pathlib import Path
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from inspect_ai import Task
+from inspect_ai.log import read_eval_log
+from inspect_ai.scorer import CORRECT, INCORRECT
+import pyseccomp
+
+import isolate
+import rescore
+
+
+class ScriptedReview(unittest.TestCase):
+    def test_inspect_regrades_frozen_answers_without_a_reviewer(self):
+        runs = rescore.HERE.parent / ".lab/hone/runs"
+        with patch.object(rescore, "invoke", wraps=rescore.invoke) as invoke:
+            run = rescore.execute(runs)
+            self.assertEqual(invoke.call_count, 5)
+            original, = (run / "execution").glob("*.eval")
+            digest = sha256(original.read_bytes()).hexdigest()
+            first = read_eval_log(original)
+            saved = rescore.rescore(run)
+            self.assertEqual(invoke.call_count, 5)
+        self.assertEqual(sha256(original.read_bytes()).hexdigest(), digest)
+        self.assertEqual(saved.eval.metadata["original_sha256"], digest)
+        self.assertEqual(saved.eval.eval_id, first.eval.eval_id)
+        self.assertEqual([s.name for s in first.eval.scorers], ["behavior_v1"])
+        self.assertEqual([s.name for s in saved.eval.scorers], ["behavior_v1", "location_v2"])
+        self.assertTrue(rescore.evidence(first) == rescore.evidence(saved))
+        self.assertEqual((run / "invocations").read_text().splitlines(), list("abcde"))
+        self.assertTrue(all(p.stat().st_mode & 0o077 == 0 for p in [run, *run.rglob("*")]))
+        grades = {s.id: tuple((s.scores[name].value, s.scores[name].explanation)
+                              for name in ("behavior_v1", "location_v2")) for s in saved.samples}
+        hit = (CORRECT, "hit")
+        miss = (INCORRECT, "missed finding")
+        clean = (CORRECT, "clean control")
+        unsupported = (INCORRECT, "unsupported claim")
+        self.assertEqual(grades, {
+            "a": (hit, hit),
+            "b": (miss, miss),
+            "c": (clean, clean),
+            "d": (unsupported, unsupported),
+            "e": (hit, (INCORRECT, "missing or inaccurate location")),
+        })
+        with self.assertRaises(FileExistsError):
+            rescore.rescore(run)
+
+    def test_only_the_right_file_and_line_can_satisfy_the_second_grader(self):
+        finding = "An empty list of tabs returns -1. It should return 0."
+        for file, line in product(("tabs.py", "other.py", "dir/tabs.py"), ("2", "1", "20", "02", "")):
+            with self.subTest(file=file, line=line):
+                answer = f"{file}:{line}\n{finding}\n"
+                self.assertEqual(rescore.verdict(answer, "subtract", False).value, CORRECT)
+                expected = CORRECT if (file, line) == ("tabs.py", "2") else INCORRECT
+                self.assertEqual(rescore.verdict(answer, "subtract", True).value, expected)
+                for strict in (False, True):
+                    self.assertEqual(rescore.verdict(answer, "count", strict).value, INCORRECT)
+                    self.assertEqual(rescore.verdict(answer + "More\n", "subtract", strict).value, INCORRECT)
+
+    def test_missing_output_is_never_a_miss_or_a_clean_control(self):
+        for case, strict in product(rescore.SOURCES, (False, True)):
+            with self.assertRaises(ValueError):
+                rescore.verdict("", case, strict)
+
+    def test_definition_selects_samples_without_launching_anything(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            definition = root / "experiment.toml"
+            plan = 'version = 1\nbrief = "Check the count"\n'
+            trial = '[[trial]]\nid = "one"\ncase = "count"\nreply = "none"\n'
+            definition.write_text(plan + trial)
+            task = rescore.experiment(root)
+            self.assertIsInstance(task, Task)
+            self.assertEqual(task.version, 1)
+            self.assertEqual([(s.id, s.input) for s in task.dataset], [("one", "Check the count")])
+            for invalid in (plan, plan + trial * 2, plan.replace("1", "true") + trial,
+                            plan + trial + 'model = "other"', plan + trial.replace("count", "other"),
+                            plan + trial.replace("none", "other")):
+                definition.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    rescore.experiment(root)
+            self.assertFalse((root / "invocations").exists())
+
+    def test_the_coordinator_cannot_open_a_network_socket(self):
+        with self.assertRaises(PermissionError):
+            socket.socket()
+
+    def test_failure_to_install_the_reviewer_filter_stops_before_the_probes(self):
+        with (patch.object(pyseccomp.SyscallFilter, "load", side_effect=PermissionError),
+              patch.object(isolate, "require_denied") as probe):
+            with self.assertRaises(PermissionError):
+                isolate.restrict("marker", "grade")
+            probe.assert_not_called()
+
+    def test_a_successful_access_or_a_missing_marker_fails_the_probe(self):
+        with self.assertRaises(RuntimeError):
+            isolate.require_denied(os.stat, ".")
+        with self.assertRaises(FileNotFoundError):
+            isolate.require_denied(os.stat, "absent-marker")
+
+    def test_a_failed_process_cannot_supply_an_answer(self):
+        with TemporaryDirectory() as folder:
+            run = Path(folder)
+            (run / "execution").mkdir()
+            (run / "execution/grades.eval").touch()
+            (run / "experiment.toml").touch()
+            with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, "reviewer")) as process:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    rescore.invoke(run, "test", "review", rescore.SOURCES["count"], "none")
+                self.assertEqual(process.call_count, 1)
