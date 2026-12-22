@@ -161,8 +161,17 @@ impl DirWatcher {
     /// Reads every event that waits, without blocking, and moves the watches
     /// to where they now belong.
     pub fn drain(&mut self) -> Drained {
+        self.drain_counting(0).0
+    }
+
+    /// Drains as in [`Self::drain`] and counts delivered events that changed
+    /// a target and matched any bit in `mask`. Each event counts once across
+    /// all targets. A lost watch, queue overflow or watch placement does not
+    /// contribute to the count. The kernel can combine identical events.
+    pub fn drain_counting(&mut self, mask: u32) -> (Drained, usize) {
         let mut changed = false;
         let mut place = false;
+        let mut count = 0usize;
 
         loop {
             let batch = self.inotify.read(READ_BOUND);
@@ -177,14 +186,19 @@ impl DirWatcher {
                 let Some(indices) = self.by_wd.get(&event.wd) else {
                     continue;
                 };
+                let mut matched = false;
                 for &index in indices {
                     let followed = &mut self.followed[index];
                     let reaction = event.reaction(followed.at_target, &followed.target.filenames);
                     changed |= reaction.changed;
+                    matched |= reaction.changed && !reaction.rearm;
                     place |= reaction.rearm;
                     if event.watch_lost() {
                         followed.watched_path = None;
                     }
+                }
+                if matched && event.mask & mask != 0 {
+                    count = count.saturating_add(1);
                 }
                 if event.mask & libc::IN_IGNORED != 0 {
                     self.by_wd.remove(&event.wd);
@@ -199,7 +213,7 @@ impl DirWatcher {
         if place && self.place(&mut unplaced) {
             changed = true;
         }
-        Drained { changed, unplaced }
+        (Drained { changed, unplaced }, count)
     }
 
     fn place(&mut self, unplaced: &mut Vec<Unplaced>) -> bool {

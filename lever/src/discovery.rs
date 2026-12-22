@@ -399,6 +399,7 @@ pub struct DiscoverySchedule {
     requested_due: Option<Instant>,
     dirty_since: Option<Instant>,
     missed: Option<Instant>,
+    busy_writes: [Option<Instant>; 2],
     continuing: bool,
     pub(crate) writes: StoreWrites,
     pub(crate) rechecking: bool,
@@ -452,6 +453,7 @@ impl DiscoverySchedule {
             requested_due: None,
             dirty_since: None,
             missed: None,
+            busy_writes: [None; 2],
             continuing: false,
             writes: StoreWrites::default(),
             rechecking: false,
@@ -466,8 +468,17 @@ impl DiscoverySchedule {
 
     /// The harness's store changed. `busy` is whether a pass is running.
     pub fn store_changed(&mut self, now: Instant, busy: bool) {
+        self.store_events(now, busy, 1);
+    }
+
+    pub(crate) fn store_events(&mut self, now: Instant, busy: bool, writes: usize) {
         self.writes.previous = [self.writes.latest.replace(now), self.writes.previous[0]];
         if busy {
+            self.busy_writes = match writes {
+                0 => self.busy_writes,
+                1 => [Some(now), self.busy_writes[0]],
+                _ => [Some(now); 2],
+            };
             self.missed = Some(now);
             return;
         }
@@ -561,9 +572,9 @@ impl DiscoverySchedule {
             }
             Reconciliation::Scheduled { write: pending, .. } => *pending = write.max(*pending),
             Reconciliation::Done { checked_extra_write } => {
-                if !*checked_extra_write && self.writes.previous[0] > Some(write) {
+                if !*checked_extra_write && self.busy_writes[1] > Some(write) {
                     *checked_extra_write = true;
-                    self.writes.foreground_only = self.writes.latest;
+                    self.writes.foreground_only = self.busy_writes[0];
                     self.request_followup(now);
                 }
             }
@@ -1148,6 +1159,44 @@ mod tests {
                 assert_eq!(s.writes.background, Some(start));
             }
             assert_eq!(s.wait(now), None);
+        }
+    }
+
+    #[test]
+    fn a_batch_of_writes_can_only_extend_the_last_foreground_check_once() {
+        for first in [0usize, 1, 2, usize::MAX] {
+            for second in [None, Some(0), Some(1), Some(2)] {
+                let (mut s, start) = schedule();
+                s.request(start);
+                assert!(s.take_due(start));
+                s.store_events(start, true, 2);
+                s.pass_finished(start, listed(1));
+                s.reconcile_write(start, start);
+                let due = start + RECONCILE_AFTER;
+                assert!(s.take_due(due));
+                s.store_events(due, true, first);
+                let now = due + Duration::from_millis(1);
+                if let Some(count) = second {
+                    s.store_events(now, true, count);
+                }
+                s.pass_finished(now, listed(1));
+                s.reconcile_write(now, start);
+                assert_eq!(s.writes.previous[0], Some(if second.is_some() { due } else { start }));
+                assert_eq!(s.writes.foreground, Some(start));
+                let extra = first.saturating_add(second.unwrap_or_default()) >= 2;
+                let last = if second.unwrap_or_default() > 0 { now } else { due };
+                assert_eq!(s.writes.foreground_only, extra.then_some(last), "{first}, {second:?}");
+                assert_eq!(s.take_due(now), extra);
+                if extra {
+                    let later = now + Duration::from_millis(1);
+                    s.store_events(later, true, 2);
+                    s.pass_finished(later, listed(1));
+                    s.reconcile_write(later, now);
+                    assert_eq!(s.writes.foreground_only, Some(last));
+                }
+                assert_eq!(s.writes.background, Some(start));
+                assert_eq!(s.wait(now), None);
+            }
         }
     }
 

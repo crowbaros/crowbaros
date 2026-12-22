@@ -195,6 +195,49 @@ fn a_target_with_no_names_reports_every_entry_of_its_directory() {
 }
 
 #[test]
+fn a_drain_counts_each_matching_event_once_across_shared_targets_and_read_batches() {
+    let root = Scratch::new("count");
+    let dir = root.path();
+    let mut first = File::create(dir.join("a".repeat(240))).unwrap();
+    let mut second = File::create(dir.join("b".repeat(240))).unwrap();
+    let mut overlap = wanted_in(dir);
+    overlap.filenames.push("second.db".to_string());
+    let (mut watcher, unplaced) = DirWatcher::replacing(
+        vec![wanted_in(dir), overlap, wanted_in(dir), wanted_in(&dir.join("missing"))],
+        ENTRY_EVENTS,
+    )
+    .unwrap();
+    assert!(unplaced.is_empty());
+    let writes = libc::IN_MODIFY | libc::IN_MOVED_TO;
+    let mut file = File::create(dir.join(WANTED)).unwrap();
+    file.write_all(b"one").unwrap();
+    let (drained, count) = watcher.drain_counting(writes);
+    assert!(drained.changed);
+    assert_eq!(count, 1);
+
+    file.write_all(b"two").unwrap();
+    for _ in 0..=READ_BOUND / 256 {
+        first.write_all(b"x").unwrap();
+        second.write_all(b"x").unwrap();
+    }
+    fs::write(dir.join("temp"), b"other").unwrap();
+    fs::rename(dir.join("temp"), dir.join("second.db")).unwrap();
+    let (drained, count) = watcher.drain_counting(writes);
+    assert!(drained.changed);
+    assert_eq!(count, 2);
+
+    first.write_all(b"x").unwrap();
+    let (drained, count) = watcher.drain_counting(writes);
+    assert!(!drained.changed);
+    assert_eq!(count, 0);
+    fs::create_dir(dir.join("missing")).unwrap();
+    let (drained, count) = watcher.drain_counting(u32::MAX);
+    assert!(drained.changed);
+    assert_eq!(count, 0);
+    assert!(watcher.at_target(3));
+}
+
+#[test]
 fn either_way_an_overflow_is_a_change_and_the_directory_is_still_followed() {
     let limit: usize = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
         .unwrap()
@@ -209,7 +252,8 @@ fn either_way_an_overflow_is_a_change_and_the_directory_is_still_followed() {
         for i in 0..=limit {
             File::create(root.path().join(format!("entry-{i}"))).unwrap();
         }
-        let drained = watcher.drain();
+        let (drained, count) = watcher.drain_counting(u32::MAX);
+        assert_eq!(count, 0);
         assert!(drained.changed, "{way:?}: events were lost");
         assert!(drained.unplaced.is_empty(), "{way:?}");
         assert!(!watcher.drain().changed, "{way:?}");

@@ -1723,10 +1723,13 @@ ACP today:
     budget. A single write as the next listing starts can be OpenCode
     starting up. If the watcher sees two separate writes during that
     pass, Lever gives quiet sessions one further foreground check.
-    Further writes during an unchanged follow-up cannot renew that check
-    or restart the full export deadline.
+    This includes two modifications or replacements read together, such
+    as a database replacement and a write to its log. Creating a file
+    and writing to it counts once. Further writes during an unchanged
+    follow-up cannot renew that check or restart the full export deadline.
 
-    The watcher can report a first message and a startup write together.
+    Linux can combine a first message and a startup write to the same
+    file into one notification before Lever reads it.
     After the three follow-ups and the delayed pass, that single signal
     can still look like the harness's own write. In that case, or if
     the final check fails or times out, an unstamped session's first

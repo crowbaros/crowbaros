@@ -499,7 +499,7 @@ impl Service {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
-        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed)
+        if let Some(writes) = disc.watcher.as_mut().and_then(StoreWatcher::drain_write_count)
             && let Some(runner) = disc.runner.as_ref()
         {
             let now = Instant::now();
@@ -517,7 +517,7 @@ impl Service {
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
-            disc.schedule.store_changed(now, disc.busy());
+            disc.schedule.store_events(now, disc.busy(), writes);
         }
     }
 

@@ -20,8 +20,8 @@ pub struct StoreWatcher {
 /// What changes a store. Closing a file written to is not watched: every
 /// write was told as it was made, and a process that only opened its store
 /// to read it, as a one-shot listing does, closes it as it ends.
-const TARGET_MASK: u32 =
-    libc::IN_MODIFY | libc::IN_CREATE | libc::IN_MOVED_TO | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
+const WRITE_EVENTS: u32 = libc::IN_MODIFY | libc::IN_MOVED_TO;
+const TARGET_MASK: u32 = WRITE_EVENTS | libc::IN_CREATE | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
 impl StoreWatcher {
     /// Creates an `inotify` watcher for `targets`. Returns `Ok(None)` when
@@ -52,6 +52,11 @@ impl StoreWatcher {
     /// store changed (or a watched directory was newly created).
     pub fn drain_changed(&mut self) -> bool {
         self.watcher.drain().changed
+    }
+
+    pub(crate) fn drain_write_count(&mut self) -> Option<usize> {
+        let (drained, writes) = self.watcher.drain_counting(WRITE_EVENTS);
+        drained.changed.then_some(writes)
     }
 }
 
@@ -308,6 +313,37 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         output
+    }
+
+    #[test]
+    fn a_creation_and_its_initial_write_count_once_even_on_overlapping_targets() {
+        let dir = temp_dir("write-count");
+        let store = dir.join(STORE);
+        let spec = Target {
+            dir: dir.clone(),
+            filenames: vec![STORE.to_string()],
+        };
+        let mut watcher = watching_all(vec![spec.clone(), spec]);
+        save(&store);
+        assert_eq!(watcher.drain_write_count(), Some(1));
+        save(&dir.join("other"));
+        assert_eq!(watcher.drain_write_count(), None);
+        OpenOptions::new()
+            .append(true)
+            .open(&store)
+            .unwrap()
+            .write_all(b"two")
+            .unwrap();
+        fs::rename(dir.join("other"), &store).unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(2));
+        fs::remove_file(&store).unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(0));
+        let mut file = File::create(&store).unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(0));
+        file.write_all(b"three").unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(1));
+        assert_eq!(watcher.drain_write_count(), None);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

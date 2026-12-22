@@ -1896,6 +1896,15 @@ fn a_failed_optional_recheck_cannot_delay_the_next_store_write() {
 
 #[test]
 fn a_write_before_listing_startup_is_not_lost_with_the_listings_own_write() {
+    check_write_before_listing_startup(false);
+}
+
+#[test]
+fn a_database_edit_and_a_startup_write_in_one_watcher_drain_recheck_a_quiet_session() {
+    check_write_before_listing_startup(true);
+}
+
+fn check_write_before_listing_startup(one_drain: bool) {
     let dir = TempDir::new();
     let (lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, true);
     let mut fourth = wait_for_attempt(&held, 4);
@@ -1911,16 +1920,34 @@ fn a_write_before_listing_startup_is_not_lost_with_the_listings_own_write() {
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
     let mut client = handshake(&lever.person);
-    fs::OpenOptions::new()
-        .append(true)
-        .open(dir.0.join("opencode.db-wal"))
-        .unwrap()
-        .write_all(b"first message")
-        .unwrap();
-    assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
-    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    let wal = dir.0.join("opencode.db-wal");
+    let before = fs::metadata(&wal).unwrap().len();
+    if one_drain {
+        lever.signal(libc::SIGSTOP);
+        wait_until("Lever to stop before reading the store watcher", || {
+            fs::read_to_string(format!("/proc/{}/status", lever.pid()))
+                .unwrap()
+                .contains("State:\tT")
+        });
+        write_sessions_file(&dir.0.join("opencode.db"), &json!([unstamped("slow")]));
+    } else {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&wal)
+            .unwrap()
+            .write_all(b"first message")
+            .unwrap();
+        assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
+        assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    }
     startup.write_all(&contents).unwrap();
     drop(startup);
+    if one_drain {
+        wait_until("the listing to write at startup", || {
+            fs::metadata(&wal).unwrap().len() > before
+        });
+        lever.signal(libc::SIGCONT);
+    }
 
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let thread = expect_arrival(&mut watcher, "slow", None);
