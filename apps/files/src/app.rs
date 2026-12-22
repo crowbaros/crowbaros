@@ -895,6 +895,14 @@ impl FilesApp {
         cx.notify();
     }
 
+    pub(crate) fn focus_browser(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.prompt.is_some() {
+            window.focus(&self.prompt_input.read(cx).focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+    }
+
     pub(crate) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.controller.toggle_inspector();
         self.enqueue_save(snapshot, cx);
@@ -1358,12 +1366,9 @@ impl FilesApp {
             || self.picker.is_some()
                 && window.viewport_size().width < gpui::px(540.)
                 && self.navigation.contains_focus(window)
-            || matches!(
-                self.controller.overlay,
-                None | Some(Overlay::QuickPreview(..) | Overlay::Help)
-            ) && self.menu_focus.contains_focus(window)
+            || self.controller.overlay.is_none() && self.menu_focus.contains_focus(window)
         {
-            window.focus(&self.focus, cx);
+            self.focus_browser(window, cx);
         }
         self.sync_title(window);
         self.release_images_off_screen(window, cx);

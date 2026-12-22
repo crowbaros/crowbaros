@@ -41,10 +41,16 @@ impl Render for FilesApp {
         self.navigation.begin();
         let header = (!compact).then(|| header::render_header(self, window, p, cx));
         let sidebar = (!compact).then(|| sidebar::render_sidebar(self, p, cx));
-        self.root_element(p, window, cx)
-            .id("file-browser")
-            .role(gpui::Role::Group)
-            .aria_label("Files")
+        let browser = div()
+            .id("files-content")
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(overlay.is_some(), |d| {
+                d.role(gpui::Role::Group)
+                    .aria_label("File browser")
+                    .a11y_synthetic_children(|builder| builder.parent_node().set_hidden())
+            })
             .when(compact, |d| d.child(header::picker_location(self, p, cx)))
             .when_some(header, gpui::ParentElement::child)
             .child(
@@ -70,7 +76,12 @@ impl Render for FilesApp {
             )
             .when_some(self.picker.as_ref(), |d, spec| {
                 d.child(self.picker_bar(spec, window, p, cx))
-            })
+            });
+        self.root_element(p, window, cx)
+            .id("file-browser")
+            .role(gpui::Role::Group)
+            .aria_label("Files")
+            .child(browser)
             .when_some(overlay, gpui::ParentElement::child)
     }
 }

@@ -34,8 +34,8 @@ pub(crate) fn render_overlay(
         Overlay::ContextMenu(entry) => render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx),
         Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
         Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
-        Overlay::QuickPreview(entry, content) => return Some(render_quick_preview(app, entry, content, p, cx)),
-        Overlay::Help => return Some(render_help(p, cx)),
+        Overlay::QuickPreview(entry, content) => render_quick_preview(ctrl, entry, content, focus, p, cx),
+        Overlay::Help => render_help(focus, p, cx),
     };
     if !focus.contains_focus(w) {
         focus.focus_first(w, cx);
@@ -683,13 +683,14 @@ fn render_confirm_delete(
 }
 
 fn render_quick_preview(
-    app: &FilesApp,
+    ctrl: &FilesController,
     entry: &Entry,
     content: &QuickPreviewContent,
+    focus: &mut ControlFocus,
     p: UiPalette,
     cx: &mut Context<FilesApp>,
 ) -> Stateful<Div> {
-    let body: AnyElement = if app.controller.can_preview_image(entry) {
+    let body: AnyElement = if ctrl.can_preview_image(entry) {
         div()
             .flex_1()
             .min_h(px(0.))
@@ -705,8 +706,13 @@ fn render_quick_preview(
                     .rounded(px(4.)),
             )
             .into_any_element()
-    } else if entry.is_previewable_image() && !app.controller.image_probe.is_verified(&entry.path) {
+    } else if entry.is_previewable_image() && !ctrl.image_probe.is_verified(&entry.path)
+        || matches!(content, QuickPreviewContent::Loading)
+    {
         div()
+            .id("preview-loading")
+            .role(Role::Status)
+            .aria_label("Loading preview…")
             .flex_1()
             .flex()
             .items_center()
@@ -715,44 +721,37 @@ fn render_quick_preview(
             .text_color(rgb(p.muted))
             .child("Loading preview…")
             .into_any_element()
+    } else if let QuickPreviewContent::Ready(Some(text)) = content {
+        div()
+            .id("preview-text-scroll")
+            .role(Role::Document)
+            .aria_label("Text preview")
+            .aria_value(text[..text.floor_char_boundary(2048)].to_owned())
+            .flex_1()
+            .min_h(px(0.))
+            .overflow_y_scroll()
+            .p(px(16.))
+            .font(p.mono.font())
+            .text_size(p.mono.px(TEXT_SUPPORTING))
+            .text_color(rgb(p.text))
+            .child(text.clone())
+            .into_any_element()
     } else {
-        match content {
-            QuickPreviewContent::Loading => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(p.interface.px(TEXT_BODY))
-                .text_color(rgb(p.muted))
-                .child("Loading preview…")
-                .into_any_element(),
-            QuickPreviewContent::Ready(Some(text)) => div()
-                .id("preview-text-scroll")
-                .flex_1()
-                .min_h(px(0.))
-                .overflow_y_scroll()
-                .p(px(16.))
-                .font(p.mono.font())
-                .text_size(p.mono.px(TEXT_SUPPORTING))
-                .text_color(rgb(p.text))
-                .child(text.clone())
-                .into_any_element(),
-            QuickPreviewContent::Ready(None) => div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.))
-                .child(entry.icon(p, p.signal_fg(), 56.))
-                .child(
-                    div()
-                        .text_size(p.interface.px(TEXT_BODY))
-                        .text_color(rgb(p.muted))
-                        .child(entry.subtitle()),
-                )
-                .into_any_element(),
-        }
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(entry.icon(p, p.signal_fg(), 56.))
+            .child(
+                div()
+                    .text_size(p.interface.px(TEXT_BODY))
+                    .text_color(rgb(p.muted))
+                    .child(entry.subtitle()),
+            )
+            .into_any_element()
     };
 
     div()
@@ -810,6 +809,9 @@ fn render_quick_preview(
                                 )
                                 .child(
                                     div()
+                                        .id("preview-info")
+                                        .role(Role::Status)
+                                        .aria_label(entry.subtitle())
                                         .text_size(p.interface.px(TEXT_SUPPORTING))
                                         .text_color(rgb(p.muted))
                                         .child(entry.subtitle()),
@@ -822,6 +824,7 @@ fn render_quick_preview(
                                 24.,
                                 p.icon(Icon::Close, p.muted, 14.),
                             )
+                            .map(|d| focus.track("close-preview", d, p, cx))
                             .aria_keyshortcuts("Escape")
                             .rounded(px(4.))
                             .hover(move |s| s.bg(rgb(p.surface)))
@@ -832,7 +835,7 @@ fn render_quick_preview(
         )
 }
 
-fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_help(focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let shortcuts = [
         ("Arrows, Enter", "Move and open"),
         ("F6", "Toolbar and sidebar"),
@@ -946,6 +949,7 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
                                 24.,
                                 p.icon(Icon::Close, p.muted, 14.),
                             )
+                            .map(|d| focus.track("close-help", d, p, cx))
                             .aria_keyshortcuts("Escape")
                             .rounded(px(4.))
                             .hover(move |s| s.bg(rgb(p.surface)))

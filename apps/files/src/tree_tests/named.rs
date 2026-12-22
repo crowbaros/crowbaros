@@ -42,6 +42,203 @@ fn browser<'a>(cx: &'a mut TestAppContext, folder: &Path) -> (gpui::Entity<Files
 }
 
 #[gpui::test]
+fn inspector_clicks_return_to_the_list_and_keyboard_activation_stays_on_the_button(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["first.txt", "second.txt"] {
+        fs::write(dir.path().join(name), "Text").unwrap();
+    }
+    let (_, win) = browser(cx, dir.path());
+    let start = assert_window_tree(win);
+    assert_eq!(
+        start.assert_visible(Role::ListBoxOption, "first.txt").selected,
+        Some(true)
+    );
+    start.assert_visible(Role::Button, "Inspector").click(win);
+    press(win, "down");
+    let next = assert_window_tree(win);
+    assert_eq!(
+        next.assert_visible(Role::ListBoxOption, "second.txt").selected,
+        Some(true)
+    );
+    win.simulate_keystrokes("f6 tab tab");
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::Button, "Inspector")
+            .focused
+    );
+    press(win, "enter");
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::Button, "Inspector")
+            .focused
+    );
+}
+
+#[gpui::test]
+fn closing_sort_returns_to_the_name_prompt(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, win) = browser(cx, dir.path());
+    press(win, "ctrl-shift-n");
+    win.simulate_input("Field");
+    assert_window_tree(win).assert_visible(Role::Button, "Sort").click(win);
+    assert_window_tree(win).assert_visible(Role::RadioButton, "Name");
+    press(win, "escape");
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::TextInput, "New folder name")
+            .focused
+    );
+    win.simulate_input(" notes");
+    let tree = assert_window_tree(win);
+    assert_eq!(
+        tree.assert_visible(Role::TextInput, "New folder name").value.as_deref(),
+        Some("Field notes")
+    );
+}
+
+#[gpui::test]
+fn a_blank_home_entry_has_a_name_and_an_exact_target(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("   ");
+    fs::create_dir(&path).unwrap();
+    let (app, win) = browser(cx, dir.path());
+    win.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.controller.home_dirs = vec![SidebarEntry {
+                label: "   ".into(),
+                path: path.clone(),
+            }];
+            cx.notify();
+        });
+    });
+    assert_window_tree(win)
+        .assert_visible(Role::Button, "Folder with a blank name")
+        .click(win);
+    win.read(|cx| assert_eq!(app.read(cx).controller.pane().location, Location::Directory(path)));
+}
+
+#[gpui::test]
+fn new_folder_is_only_available_in_a_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, win) = browser(cx, dir.path());
+    for name in ["Recents", "Trash"] {
+        assert_window_tree(win).assert_visible(Role::Button, name).click(win);
+        let tree = assert_window_tree(win);
+        assert_eq!(tree.assert_visible(Role::Button, name).selected, Some(true));
+        assert!(
+            tree.find(Role::Button, "New folder")
+                .is_none_or(|button| button.disabled)
+        );
+    }
+    assert_window_tree(win).assert_visible(Role::Button, "Home").click(win);
+    assert!(
+        !assert_window_tree(win)
+            .assert_visible(Role::Button, "New folder")
+            .disabled
+    );
+}
+
+#[gpui::test]
+fn overlays_hide_the_browser_until_dismissed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "Text").unwrap();
+    let (_, win) = browser(cx, dir.path());
+    for trigger in [
+        "View mode",
+        "Sort",
+        "Keyboard shortcuts",
+        "alt-enter",
+        "ctrl-shift-c",
+        "shift-delete",
+        "space",
+    ] {
+        let tree = assert_window_tree(win);
+        tree.assert_visible(Role::Button, "Documents");
+        tree.assert_visible(Role::ListBoxOption, "notes.txt");
+        if let Some(button) = tree.find(Role::Button, trigger) {
+            button.click(win);
+        } else {
+            press(win, trigger);
+        }
+        let modal = assert_window_tree(win);
+        for (role, name) in [(Role::Button, "Documents"), (Role::ListBoxOption, "notes.txt")] {
+            assert!(
+                modal.find(role, name).is_none_or(|item| item.hidden),
+                "{trigger}: {name}"
+            );
+        }
+        assert!(
+            modal.controls.iter().any(|item| item.focused && !item.hidden),
+            "{trigger}"
+        );
+        press(win, "escape");
+        assert_window_tree(win).assert_visible(Role::Button, "Documents");
+    }
+}
+
+#[gpui::test]
+fn preview_and_help_start_inside_the_dialog_and_close_from_the_keyboard(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "Field notes").unwrap();
+    let (_, win) = browser(cx, dir.path());
+    press(win, "space");
+    let preview = assert_window_tree(win);
+    assert!(preview.assert_visible(Role::Button, "Close quick preview").focused);
+    assert_eq!(
+        preview.assert_visible(Role::Document, "Text preview").value.as_deref(),
+        Some("Field notes")
+    );
+    press(win, "enter");
+    assert_window_tree(win)
+        .assert_visible(Role::Button, "Keyboard shortcuts")
+        .click(win);
+    press(win, "tab");
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::Button, "Close keyboard shortcuts")
+            .focused
+    );
+    press(win, "enter");
+    assert_window_tree(win).assert_visible(Role::ListBoxOption, "notes.txt");
+}
+
+#[gpui::test]
+fn a_preview_reports_its_progress_and_only_a_whole_text_prefix(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = "é".repeat(1023);
+    fs::write(dir.path().join("notes.txt"), format!("{prefix}🌊beyond the preview")).unwrap();
+    let (app, win) = browser(cx, dir.path());
+    let (job, subtitle) = win.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let subtitle = app.controller.pane().selected_entry().unwrap().subtitle();
+            let job = app.controller.toggle_quick_preview().unwrap();
+            cx.notify();
+            (job, subtitle)
+        })
+    });
+    let loading = assert_window_tree(win);
+    loading.assert_visible(Role::Status, "Loading preview…");
+    loading.assert_visible(Role::Status, &subtitle);
+    assert!(loading.find(Role::Document, "Text preview").is_none());
+    let result = job.run();
+    win.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            assert!(app.controller.apply_quick_preview_result(result));
+            cx.notify();
+        });
+    });
+    let ready = assert_window_tree(win);
+    assert!(ready.find(Role::Status, "Loading preview…").is_none());
+    assert_eq!(
+        ready.assert_visible(Role::Document, "Text preview").value.as_deref(),
+        Some(prefix.as_str())
+    );
+    crowbar_ui::assert_window_omits(win, "beyond the preview");
+    press(win, "escape");
+    crowbar_ui::assert_window_omits(win, &prefix);
+}
+
+#[gpui::test]
 fn locations_follow_sidebar_breadcrumb_keyboard_and_split_pane_navigation(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     for folder in ["Documents", "Library", "Drive"] {

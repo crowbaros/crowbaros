@@ -104,12 +104,17 @@ pub(crate) fn render_sidebar(app: &mut FilesApp, p: UiPalette, cx: &mut Context<
     for (idx, item) in ctrl.home_dirs.iter().enumerate() {
         let is_active = active_loc == Location::Directory(item.path.clone());
         let target = item.path.clone();
+        let label = if item.label.trim().is_empty() {
+            "Folder with a blank name"
+        } else {
+            &item.label
+        };
         list = list.child(
             div()
                 .id(("home-dir", idx))
                 .map(|d| app.navigation.track(("home-dir", idx), d, p, cx))
                 .role(Role::Button)
-                .aria_label(item.label.clone())
+                .aria_label(label.to_owned())
                 .aria_selected(is_active)
                 .mx(px(6.))
                 .px(px(8.))
@@ -130,7 +135,7 @@ pub(crate) fn render_sidebar(app: &mut FilesApp, p: UiPalette, cx: &mut Context<
                         .text_size(p.interface.px(TEXT_BODY))
                         .when(is_active, |d| d.font_weight(p.interface.emphasis()))
                         .text_color(rgb(if is_active { p.text } else { p.muted }))
-                        .child(elide_end(&item.label, 17)),
+                        .child(elide_end(label, 17)),
                 )
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.navigate_active(Location::Directory(target.clone()), None, w, cx);
@@ -259,20 +264,22 @@ pub(crate) fn render_sidebar(app: &mut FilesApp, p: UiPalette, cx: &mut Context<
                             this.toggle_simple_overlay(Overlay::Help, cx);
                         })),
                     )
-                    .child(
-                        icon_button(
-                            "btn-new-folder",
-                            "New folder",
-                            24.,
-                            p.icon(Icon::FolderPlus, p.muted, 14.5),
+                    .when(active_loc.directory().is_some(), |d| {
+                        d.child(
+                            icon_button(
+                                "btn-new-folder",
+                                "New folder",
+                                24.,
+                                p.icon(Icon::FolderPlus, p.muted, 14.5),
+                            )
+                            .aria_keyshortcuts("Control+Shift+N")
+                            .rounded(px(4.))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.on_new_folder(&NewFolder, w, cx);
+                            })),
                         )
-                        .aria_keyshortcuts("Control+Shift+N")
-                        .rounded(px(4.))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.on_new_folder(&NewFolder, w, cx);
-                        })),
-                    ),
+                    }),
             )
         })
 }

@@ -106,7 +106,12 @@ pub(crate) fn render_header(app: &mut FilesApp, window: &Window, p: UiPalette, c
             )
             .aria_keyshortcuts("Control+I")
             .map(|d| app.navigation.track("btn-inspector", d, p, cx))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_inspector(cx))),
+            .on_click(cx.listener(|this, event, window, cx| {
+                this.toggle_inspector(cx);
+                if !matches!(event, gpui::ClickEvent::Keyboard(_)) {
+                    this.focus_browser(window, cx);
+                }
+            })),
         );
 
     let entity = cx.weak_entity();
