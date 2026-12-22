@@ -1720,12 +1720,17 @@ ACP today:
     without postponing it or letting two slow exports keep restarting
     each other. A write during that last recheck can give quiet sessions,
     including the one being checked, one more try within the foreground
-    budget. The extra check's own writes cannot restart it.
+    budget. A single write as the next listing starts can be OpenCode
+    starting up. If the watcher sees two separate writes during that
+    pass, Lever gives quiet sessions one further foreground check.
+    Further writes during an unchanged follow-up cannot renew that check
+    or restart the full export deadline.
 
-    After the three follow-ups and the delayed pass, a write during an
-    unchanged listing can still look like the harness's own. In that
-    case, or if the extra check fails or times out, an unstamped
-    session's first message may wait for the next store write.
+    The watcher can report a first message and a startup write together.
+    After the three follow-ups and the delayed pass, that single signal
+    can still look like the harness's own write. In that case, or if
+    the final check fails or times out, an unstamped session's first
+    message may wait for the next store write.
 
     For a session OpenCode lists without an update time, Lever uses
     the discovery time when it creates the thread. A later listing can

@@ -94,7 +94,7 @@ pub struct StoreWrites {
     pub foreground: Option<Instant>,
     /// The most recent write that can invalidate a background recheck.
     pub background: Option<Instant>,
-    /// A write while the last background recheck still ran.
+    /// A write eligible for one last check within the foreground budget.
     pub foreground_only: Option<Instant>,
 }
 
@@ -415,7 +415,7 @@ pub struct DiscoverySchedule {
 enum Reconciliation {
     Available,
     Scheduled { due: Instant, write: Instant },
-    Done,
+    Done { checked_extra_write: bool },
 }
 
 /// How long after a full run of unchanged follow-ups the one later pass
@@ -479,7 +479,7 @@ impl DiscoverySchedule {
 
     fn revisit_after_write(&mut self, write: Instant, allow_background: bool) {
         self.writes.revisit(write, allow_background && !self.rechecking);
-        if self.rechecking && matches!(self.reconciliation, Reconciliation::Done) {
+        if self.rechecking && matches!(self.reconciliation, Reconciliation::Done { .. }) {
             self.writes.foreground_only = self.writes.foreground_only.max(Some(write));
         }
     }
@@ -519,7 +519,9 @@ impl DiscoverySchedule {
         if let Reconciliation::Scheduled { due, write } = self.reconciliation
             && due <= now
         {
-            self.reconciliation = Reconciliation::Done;
+            self.reconciliation = Reconciliation::Done {
+                checked_extra_write: false,
+            };
             self.writes.revisit(write, true);
             self.followup_next |= self.debounce_due.is_none();
         }
@@ -558,7 +560,13 @@ impl DiscoverySchedule {
                 }
             }
             Reconciliation::Scheduled { write: pending, .. } => *pending = write.max(*pending),
-            Reconciliation::Done => {}
+            Reconciliation::Done { checked_extra_write } => {
+                if !*checked_extra_write && self.writes.previous[0] > Some(write) {
+                    *checked_extra_write = true;
+                    self.writes.foreground_only = self.writes.latest;
+                    self.request_followup(now);
+                }
+            }
         }
     }
 
@@ -599,7 +607,7 @@ impl DiscoverySchedule {
         if let Some(write) = self.missed.take()
             && again
         {
-            let allow_background = !continuing && !matches!(self.reconciliation, Reconciliation::Done);
+            let allow_background = !continuing && !matches!(self.reconciliation, Reconciliation::Done { .. });
             self.revisit_after_write(write, allow_background);
             self.followup_next = true;
             self.request(now + self.debounce);
@@ -1013,7 +1021,12 @@ mod tests {
             assert_eq!(s.wait(now), None);
             assert_eq!(s.writes.background, Some(allowed));
             assert!(s.rechecking);
-            assert!(matches!(s.reconciliation, Reconciliation::Done));
+            assert!(matches!(
+                s.reconciliation,
+                Reconciliation::Done {
+                    checked_extra_write: false
+                }
+            ));
         }
     }
 
@@ -1101,6 +1114,41 @@ mod tests {
         s.rechecking = false;
         s.store_changed(busy, false);
         assert_eq!(s.writes.background, Some(busy));
+    }
+
+    #[test]
+    fn two_writes_during_a_listing_allow_only_one_more_foreground_recheck() {
+        for count in 0..=4 {
+            let (mut s, start) = schedule();
+            s.store_changed(start, false);
+            s.request(start);
+            assert!(s.take_due(start));
+            s.pass_finished(start, listed(1));
+            s.reconcile_write(start, start);
+            let mut now = start + RECONCILE_AFTER;
+            assert!(s.take_due(now));
+            for _ in 0..count {
+                now += Duration::from_millis(1);
+                s.store_changed(now, true);
+            }
+            s.pass_finished(now, listed(1));
+            s.reconcile_write(now, start);
+            assert_eq!(s.writes.background, Some(start));
+            assert_eq!(s.writes.foreground_only, (count >= 2).then_some(now));
+            assert_eq!(s.take_due(now), count >= 2);
+            if count >= 2 {
+                let before = now;
+                for _ in 0..count {
+                    now += Duration::from_millis(1);
+                    s.store_changed(now, true);
+                }
+                s.pass_finished(now, listed(1));
+                s.reconcile_write(now, before);
+                assert_eq!(s.writes.foreground_only, Some(before));
+                assert_eq!(s.writes.background, Some(start));
+            }
+            assert_eq!(s.wait(now), None);
+        }
     }
 
     #[test]

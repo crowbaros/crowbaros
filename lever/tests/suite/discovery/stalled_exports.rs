@@ -1894,6 +1894,42 @@ fn a_failed_optional_recheck_cannot_delay_the_next_store_write() {
     check_last_foreground_recheck(true, Some(b"{"));
 }
 
+#[test]
+fn a_write_before_listing_startup_is_not_lost_with_the_listings_own_write() {
+    let dir = TempDir::new();
+    let (lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, true);
+    let mut fourth = wait_for_attempt(&held, 4);
+    let script = dir.0.join("script.json");
+    let contents = fs::read(&script).unwrap();
+    replace_with_fifo(&script);
+    fourth.write_all(b"{").unwrap();
+    drop(fourth);
+
+    let mut startup = wait_for_reader(&script);
+    fs::remove_file(&script).unwrap();
+    fs::write(&script, &contents).unwrap();
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    let mut client = handshake(&lever.person);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(dir.0.join("opencode.db-wal"))
+        .unwrap()
+        .write_all(b"first message")
+        .unwrap();
+    assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    startup.write_all(&contents).unwrap();
+    drop(startup);
+
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let thread = expect_arrival(&mut watcher, "slow", None);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["threads"][0]["thread"], thread);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 5);
+}
+
 fn check_last_foreground_recheck(export_writes: bool, response: Option<&[u8]>) {
     let dir = TempDir::new();
     let (_lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, export_writes);
