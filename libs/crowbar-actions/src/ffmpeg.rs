@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! What CrowbarOS knows of `ffmpeg` and `ffprobe` to read a person's media:
-//! their names, their command lines, the limits they run under and what they
-//! print. It starts neither. The caller runs them as the person under
-//! [`READING`], with the open file as their standard input, and gives back
-//! what they printed.
+//! What CrowbarOS knows of `ffmpeg` and `ffprobe` to read a person's media, and
+//! in [`trim`] to write a shorter copy of a video: their names, their command
+//! lines, the limits they run under and what they print. It starts neither. The
+//! caller runs them as the person under [`READING`] or [`trim::writing`], with
+//! the open file as their standard input, and gives back what they printed.
+
+pub mod trim;
 
 use serde::Deserialize;
 use std::{ffi::OsString, path::Path, time::Duration};
@@ -81,7 +83,8 @@ pub fn info_args() -> Vec<OsString> {
         "json",
         "-show_entries",
         concat!(
-            "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height,avg_frame_rate:",
+            "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height,avg_frame_rate,",
+            "pix_fmt,has_b_frames,time_base,channels:",
             "stream_disposition=attached_pic,default:stream_tags=language:stream_side_data=rotation:",
             "chapter=start_time,end_time:chapter_tags=title"
         ),
@@ -162,6 +165,10 @@ pub struct Stream {
     pub width: Option<u32>,
     pub height: Option<u32>,
     avg_frame_rate: Option<String>,
+    pix_fmt: Option<String>,
+    has_b_frames: Option<u32>,
+    time_base: Option<String>,
+    channels: Option<u32>,
     #[serde(default)]
     disposition: Disposition,
     #[serde(default)]
