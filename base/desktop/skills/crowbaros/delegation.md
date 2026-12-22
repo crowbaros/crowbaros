@@ -99,10 +99,13 @@ missing answers and any limits from truncated evidence.
 
 Use `task_result` with the task ID for a specific assignment, even after
 a follow-up. If a finding needs evidence beyond the excerpt, follow
-`next_task_result` to read more of that answer. Use `cancel_task` to
-stop just that assignment. Both tools require
-the original parent and folder. If the person makes the child independent,
-the parent can still read its assigned result but cannot stop or reuse it.
+`next_task_result` to read more of that answer. To stop one assignment,
+give `cancel_task` its `task` ID. To stop a whole group, give it only the
+`group` ID from the receipt. This also cancels the group's automatic
+return. Keep completed answers and let other groups continue.
+Both tools require the original parent and folder. If the person makes
+the child independent, the parent can still read its assigned result but
+cannot stop or reuse it.
 
 Keep existing assignments when the parent moves to another harness.
 Lever checks the receiving session before sharing progress, answers

@@ -504,7 +504,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::FetchEfforts { .. } => "efforts",
                 AgentCommand::FetchCommands { .. } => "commands",
                 AgentCommand::FetchReviewTargets { .. } => "review-targets",
-                AgentCommand::Stop { .. } => "stop",
+                AgentCommand::Stop { .. } | AgentCommand::StopGroup { .. } => "stop",
                 AgentCommand::StopAll => "stop-all",
                 AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } => "answer",
                 AgentCommand::AnswerSecret { .. } => "answer-secret",
@@ -788,6 +788,7 @@ pub(super) fn start_with_stream_clone(
                     continue;
                 }
                 AgentCommand::Stop { thread, turn } => ClientRequest::Stop { thread, turn },
+                AgentCommand::StopGroup { thread, group } => ClientRequest::StopGroup { thread, group },
                 AgentCommand::StopAll => {
                     launch.stop();
                     ClientRequest::StopAll

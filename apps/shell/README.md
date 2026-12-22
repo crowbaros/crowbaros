@@ -1216,7 +1216,16 @@ historical behavior evidence, not a current Fedora workflow.
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
-  renders inline at its chronological place on the parent turn as flat one-line agent rows
+  appears on the parent turn under the group's purpose and ID. **Stop group**
+  (`stop-group:<id>`) stops unfinished attached assignments and cancels that
+  group's automatic return. **Return pending** appears when the report
+  waits for independent threads to finish or for the parent to take it.
+  In either case **Stop group** cancels just the report.
+  The same control works beside a child. The heading shows **Stopping group**
+  until the attached work ends, then **Group stopped**. Completed results stay
+  readable. Other groups and threads marked **Independent** beside the timer
+  keep working.
+  Each assignment renders inline at its chronological place as a row
   (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
@@ -1392,7 +1401,7 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `working-footer:<turn>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and

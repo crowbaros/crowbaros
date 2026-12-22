@@ -219,6 +219,8 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     let mut task = result.assignment.1;
     assert!(result.ready.is_some());
     expect_scope(&store, "branch", None, "ready");
+    task.return_pending = true;
+    assert_eq!(store.task_for_child("branch").unwrap().unwrap().1, task);
     assert!(store.promote("branch", "sibling").unwrap().is_empty());
     let (_, promoted) = store.promote("branch", "branch").unwrap().pop().unwrap();
     assert!(promoted.supersedes(&task));
@@ -229,6 +231,7 @@ fn promotion_rechecks_the_target_and_never_claims_a_ready_return() {
     expect_scope(&store, "branch", None, "ready");
     store.stop_tasks(Some("parent"), None, None).unwrap();
     expect_scope(&store, "branch", None, "suppressed");
+    task.return_pending = false;
     assert_eq!(store.task_for_child("branch").unwrap().unwrap().1, task);
 }
 

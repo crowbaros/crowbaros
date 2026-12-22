@@ -312,6 +312,11 @@ pub(super) struct PendingDelete {
     pub(super) warning: Option<String>,
 }
 
+enum StopUntil {
+    PersonalMessage,
+    PersonalTurn,
+}
+
 #[derive(Default)]
 pub(super) struct TurnTracker {
     secrets: Secrets,
@@ -359,10 +364,7 @@ pub(super) struct TurnTracker {
     /// Threads that had a subagent in the harness now running: what their
     /// session says after their turn ended is a turn the harness began.
     subagent_threads: HashSet<String>,
-    /// Threads whose Stop left nothing of them working, until the person's
-    /// next message: a turn the harness begins on one is stopped as it
-    /// begins, as what reports to it was.
-    held_stops: HashSet<String>,
+    held_stops: HashMap<String, StopUntil>,
     task_parents: HashMap<String, (String, Option<u64>)>,
     side_parents: HashMap<String, String>,
     /// The harness session IDs of the subagents heard of per thread since that
@@ -633,12 +635,13 @@ impl TurnTracker {
 
     /// Tracks the turn a thread begins.
     pub(super) fn begin_working_turn(&mut self, thread_id: String, turn: WorkingTurn) -> Option<WorkingTurn> {
-        if turn.from_person
-            && let Some(children) = self.harness_children.get_mut(&thread_id)
-        {
-            for run in children.values_mut().flatten() {
-                if run.stop == SubagentStop::Asked {
-                    run.stop = SubagentStop::Released;
+        if turn.from_person {
+            self.lift_held_stop(&thread_id);
+            if let Some(children) = self.harness_children.get_mut(&thread_id) {
+                for run in children.values_mut().flatten() {
+                    if run.stop == SubagentStop::Asked {
+                        run.stop = SubagentStop::Released;
+                    }
                 }
             }
         }
@@ -1043,15 +1046,25 @@ impl TurnTracker {
     /// Whether a Stop of the thread still holds, so that a turn the harness
     /// begins on it is stopped as it begins.
     pub(super) fn stop_held(&self, thread_id: &str) -> bool {
-        self.held_stops.contains(thread_id)
+        self.held_stops.contains_key(thread_id)
     }
 
-    pub(super) fn hold_stop(&mut self, thread_id: String) -> bool {
-        self.held_stops.insert(thread_id)
+    fn hold_stop(&mut self, thread_id: String) {
+        self.held_stops.entry(thread_id).or_insert(StopUntil::PersonalMessage);
     }
 
-    pub(super) fn lift_held_stop(&mut self, thread_id: &str) -> bool {
-        self.held_stops.remove(thread_id)
+    fn hold_assignment_stop(&mut self, thread_id: &str) {
+        self.held_stops.insert(thread_id.into(), StopUntil::PersonalTurn);
+    }
+
+    pub(super) fn personal_message_accepted(&mut self, thread_id: &str) {
+        if matches!(self.held_stops.get(thread_id), Some(StopUntil::PersonalMessage)) {
+            self.lift_held_stop(thread_id);
+        }
+    }
+
+    pub(super) fn lift_held_stop(&mut self, thread_id: &str) {
+        self.held_stops.remove(thread_id);
     }
 
     pub(super) fn remember_side(&mut self, child: &str, parent: Option<&str>) {
@@ -1793,6 +1806,11 @@ impl Service {
         self.reply_later_all(cancelled_actions);
 
         broadcasts
+    }
+
+    pub(super) fn hold_assignment_continuation(&mut self, thread_id: &str, assigned: u64) -> Option<u64> {
+        self.turns.hold_assignment_stop(thread_id);
+        self.turns.harness_turn(thread_id).filter(|&turn| turn > assigned)
     }
 
     /// The last part of a Stop of a thread, or of one of its turns, once

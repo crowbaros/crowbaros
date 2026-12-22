@@ -2122,9 +2122,9 @@ impl AgentSurface {
                     .w_full()
                     .child(self.inline_subagent_row(controller, turn, sub, view, cx))
                     .into_any_element(),
-                agent::TimelineItem::TaskGroup(group) => {
-                    self.inline_task_group(controller, group, p, now, cx).into_any_element()
-                }
+                agent::TimelineItem::TaskGroup(group) => self
+                    .inline_task_group(controller, &controller.state, group, p, now, cx)
+                    .into_any_element(),
                 agent::TimelineItem::Prose(text) => {
                     let prefix = if prose_idx == 0 {
                         format!("md-{}", turn.turn)

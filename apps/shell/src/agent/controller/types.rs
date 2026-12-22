@@ -1019,6 +1019,10 @@ pub(crate) enum AgentIntent {
         child: String,
         parent: String,
     },
+    StopGroup {
+        parent: String,
+        group: String,
+    },
     /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
     StopAllFromMark,
     /// Fulcrum reported the global stop key binding (`Super+Escape`), which already

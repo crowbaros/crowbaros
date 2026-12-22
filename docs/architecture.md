@@ -1755,6 +1755,15 @@ from what [Lever supports today](../lever/README.md#review).
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
   resume it.
+- **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
+  the scope on each unfinished attached assignment and suppression of
+  the unsent report in one transaction. Promotion ends the parent's control
+  of a child. The group can still cancel its report even when every child
+  is independent. Stop covers native helpers and any turn the harness
+  began while the assignment remained open. A parent's cancellation
+  keeps the person's queued messages.
+  A person's Stop also clears the queues behind the stopped assignments.
+  Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working or a bounded single-line excerpt of a finished
