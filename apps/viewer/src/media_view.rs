@@ -32,6 +32,8 @@ pub(crate) struct Media {
     kept: Option<(VideoFrame, VideoFrame)>,
     /// Whether the recording looped before only a part of it was kept.
     looped: bool,
+    /// Whether a step back was taken since the last command that named a place.
+    stepped_back: bool,
 }
 
 pub(crate) struct Frame {
@@ -249,10 +251,11 @@ impl Media {
     /// Goes back to the first kept frame when steps taken in haste went before it.
     fn return_to_kept(&mut self) {
         if let Some((first, _)) = self.kept
+            && self.stepped_back
             && self.latest.state.paused
             && self.position() + 1 < first.start / 1000
         {
-            let _ = self.playback.send(Control::Show(first));
+            let _ = self.control(Control::Show(first));
         }
     }
 
@@ -298,6 +301,10 @@ impl Media {
             | Control::FrameStep(_)
             | Control::Jump { .. }
             | Control::Show(..) => {
+                self.stepped_back = match command {
+                    Control::FrameStep(forward) => self.stepped_back || !forward,
+                    _ => false,
+                };
                 self.stopped = false;
                 self.pending_resume = None;
             }
@@ -575,6 +582,7 @@ pub(crate) fn open(
                 activity,
                 kept: None,
                 looped: false,
+                stepped_back: false,
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
@@ -1327,6 +1335,13 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         false
+    }
+
+    /// Tells the view that the player is paused at `ms`, as it hears from the player.
+    pub(crate) fn hear_of(media: &mut Media, ms: u64) {
+        media.latest.state.position = Some(ms as f64 / 1000.);
+        media.latest.state.paused = true;
+        media.return_to_kept();
     }
 
     /// A seek to a time shows the first frame from 5 ms before it, so one to where the first

@@ -7,7 +7,10 @@ use super::{
     saving::names,
     *,
 };
-use crate::{Location, init, media_view::tests::in_player_session};
+use crate::{
+    Location, init,
+    media_view::tests::{hear_of, in_player_session},
+};
 use crowbar_ui::TreeReport;
 use gpui::{
     Modifiers, MouseButton, Pixels, Role, TestAppContext, VisualTestContext,
@@ -318,22 +321,25 @@ fn playing_and_seeking_never_show_a_frame_before_the_first_kept_one(cx: &mut Tes
             "a seek to {ms} ms"
         );
     }
+    win.update(|_, cx| view.update(cx, |view, cx| media_view::control(view, Control::SetSpeed(0.25), cx)));
     win.simulate_keystrokes("end space");
     let began = Instant::now();
     let mut seen = Vec::new();
-    while seen.len() < 2 || began.elapsed() < Duration::from_millis(800) {
+    loop {
         win.run_until_parked();
-        let (frame, playing) = win.update(|_, cx| {
+        let (frame, state) = win.update(|_, cx| {
             let view = view.read(cx);
             let Some(Document::Media(media)) = &view.document else {
                 panic!()
             };
-            (shown(view), !media.state().paused)
+            (shown(view), media.state())
         });
-        if playing {
+        if !state.paused {
             seen.extend(frame);
+        } else if state.ended && !seen.is_empty() {
+            break;
         }
-        assert!(began.elapsed() < Duration::from_secs(10), "{seen:?}");
+        assert!(began.elapsed() < Duration::from_secs(15), "{seen:?}");
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(
@@ -545,6 +551,41 @@ fn playing_keeps_to_what_is_kept(cx: &mut TestAppContext) {
             "{keys}: {frame:?}"
         );
     }
+}
+
+/// Word of where the player was before the start moved can come after the next command.
+#[gpui::test]
+fn late_word_of_an_earlier_place_does_not_undo_what_was_asked_since(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right shift-right");
+    settled(&view, win);
+    shows(&view, win, 120);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            media_view::control(view, Control::Seek(3000), cx);
+            let Some(Document::Media(media)) = &mut view.document else {
+                panic!()
+            };
+            hear_of(media, 0);
+        });
+    });
+    shows(&view, win, 180);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            media_view::control(view, Control::FrameStep(false), cx);
+            media_view::control(view, Control::FrameStep(false), cx);
+            media_view::control(view, Control::FrameStep(true), cx);
+            let Some(Document::Media(media)) = &mut view.document else {
+                panic!()
+            };
+            hear_of(media, 1900);
+        });
+    });
+    shows(&view, win, 120);
 }
 
 /// The picture is drawn whole: inside its place, and as large as fits there.
