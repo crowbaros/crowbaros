@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_theme::typography::TextSize;
 
 use crate::{
@@ -22,6 +23,15 @@ pub(super) enum Group {
     All,
 }
 
+/// How much of the clock a bar has room for.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum Face {
+    Dated,
+    Time,
+    /// The time without AM or PM.
+    Digits,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Layout {
     pub group: Group,
@@ -30,6 +40,7 @@ pub(super) struct Layout {
     pub space: f32,
     pub tools_gap: f32,
     pub clock: f32,
+    pub face: Face,
     pub left: f32,
     pub title: bool,
     pub menu: f32,
@@ -57,10 +68,28 @@ pub(crate) fn recording_width(mark: recorder::Mark, small: bool, text: TextSize)
 
 impl Layout {
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
+        let whole = Self::with(m, width, numbers, threads, timer, Face::Time);
+        if m.time_format == TimeFormat::TwentyFourHour || whole.face == Face::Dated {
+            return whole;
+        }
+        let digits = Self::with(m, width, numbers, threads, timer, Face::Digits);
+        let keeps = |fit: &Self| (fit.fits, fit.group, fit.timer > 0., fit.record > 0., fit.small_record);
+        if keeps(&whole) == keeps(&digits) { whole } else { digits }
+    }
+
+    fn with(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, small: Face) -> Self {
         let sized = |record| {
-            let preferred = Self::measure(m, width, numbers, threads, timer, width < 600., record);
+            let preferred = Self::measure(
+                m,
+                width,
+                numbers,
+                threads,
+                timer,
+                (width < 600.).then_some(small),
+                record,
+            );
             if width >= 600. && preferred.group != Group::None {
-                let compact = Self::measure(m, width, numbers, threads, timer, true, record);
+                let compact = Self::measure(m, width, numbers, threads, timer, Some(small), record);
                 if compact.group < preferred.group {
                     return compact;
                 }
@@ -86,7 +115,18 @@ impl Layout {
         sized(0.)
     }
 
-    fn measure(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, narrow: bool, record: f32) -> Self {
+    fn measure(
+        m: &Model,
+        width: f32,
+        numbers: usize,
+        threads: usize,
+        timer: bool,
+        small: Option<Face>,
+        record: f32,
+    ) -> Self {
+        let narrow = small.is_some();
+        let face = small.unwrap_or(Face::Dated);
+        let twelve = m.time_format == TimeFormat::TwelveHour;
         let state = m.agent.state();
         let marked = state.mark() != Mark::Idle || state.mark_highlighted();
         let access = state.root_sign() == Some(RootSign::Allowance);
@@ -95,12 +135,20 @@ impl Layout {
         let tiny = width < 320.;
         let timer_left = timer && (width < 800. || (width < 940. && stop));
         let text = crate::ui::display_palette(m.palette(), width).text_size();
+        let period = twelve && face == Face::Time;
         let (pad, gap, space, tools_gap, clock, menu) = if tiny {
-            (1., 1., 1., 1., 36., 24.)
+            (1., 1., 1., 1., if period { 46. } else { 36. }, 24.)
         } else if narrow {
-            (4., 4., 4., 2., 42., 32.)
+            (4., 4., 4., 2., if period { 54. } else { 42. }, 32.)
         } else {
-            (10., 12., if timer_left { 4. } else { 8. }, 4., text.grow(120.), 32.)
+            (
+                10.,
+                12.,
+                if timer_left { 4. } else { 8. },
+                4.,
+                text.grow(if twelve { 134. } else { 120. }),
+                32.,
+            )
         };
         let timer = match (timer, narrow) {
             (false, _) => 0.,
@@ -137,6 +185,7 @@ impl Layout {
             space,
             tools_gap,
             clock,
+            face,
             left: 0.,
             title: false,
             menu,

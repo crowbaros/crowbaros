@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::{DesktopContext, ModelInfo};
+use crowbar_actions::time_format::{self, TimeFormat};
 
 /// A provider in the Model picker's rail: its ID, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,21 +45,31 @@ pub(crate) fn format_elapsed(seconds: i64) -> String {
 
 /// Formats a local timestamp, adding the date when it fell on a different local
 /// calendar day than `now`.
-pub(crate) fn format_local_time(at: i64, now: i64) -> Option<String> {
+pub(crate) fn format_local_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
+    dated(at, now, |at| time_format::clock(format, at))
+}
+
+/// [`format_local_time`] to the second.
+pub(crate) fn format_local_second(at: i64, now: i64, format: TimeFormat) -> Option<String> {
+    dated(at, now, |at| time_format::clock_with_seconds(format, at))
+}
+
+fn dated(at: i64, now: i64, clock: impl FnOnce(&chrono::DateTime<chrono::Local>) -> String) -> Option<String> {
     use chrono::{Datelike, TimeZone};
     let at = chrono::Local.timestamp_opt(at, 0).single()?;
     let today = chrono::Local.timestamp_opt(now, 0).single();
-    match today {
-        Some(today) if at.date_naive() == today.date_naive() => Some(at.format("%H:%M").to_string()),
-        Some(today) if at.year() == today.year() => Some(at.format("%b %-d, %H:%M").to_string()),
-        _ => Some(at.format("%b %-d, %Y, %H:%M").to_string()),
-    }
+    let time = clock(&at);
+    Some(match today {
+        Some(today) if at.date_naive() == today.date_naive() => time,
+        Some(today) if at.year() == today.year() => format!("{}, {time}", at.format("%b %-d")),
+        _ => format!("{}, {time}", at.format("%b %-d, %Y")),
+    })
 }
 
 /// Formats a settled completion timestamp in local time, adding the date when
 /// it fell on a different local calendar day than `now`.
-pub(crate) fn format_finished_time(ended: i64, now: i64) -> Option<String> {
-    format_local_time(ended, now).map(|time| format!("Finished {time}"))
+pub(crate) fn format_finished_time(ended: i64, now: i64, format: TimeFormat) -> Option<String> {
+    format_local_time(ended, now, format).map(|time| format!("Finished {time}"))
 }
 
 /// Formats a single-line preview by stripping common Markdown markers and

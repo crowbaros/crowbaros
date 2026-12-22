@@ -11,6 +11,7 @@ use crate::{
     agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
     drawer::{AgentSurface, ProjectStep, style},
 };
+use crowbar_actions::time_format::TimeFormat;
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -1665,8 +1666,9 @@ fn matching_titles_in_one_project_identify_each_thread_and_its_actions(cx: &mut 
             ("first", start, "#1", "thread-hint-first", "thread-title-first"),
             ("second", start + 2, "#2", "thread-hint-second", "thread-title-second"),
         ] {
-            let time = crate::agent::types::format_local_time(at, crate::agent::unix_now()).unwrap();
-            let hint = format!("Started {time}:{:02}", at % 60);
+            let time =
+                crate::agent::types::format_local_second(at, crate::agent::unix_now(), TimeFormat::default()).unwrap();
+            let hint = format!("Started {time}");
             assert!(has(win, Role::Label, number), "{id}: {number}");
             for action in ["Stop", "Details for"] {
                 assert!(has(win, Role::Button, &format!("{action} Review {number}, {hint}")));
@@ -1717,7 +1719,13 @@ fn matching_titles_in_one_project_identify_each_thread_and_its_actions(cx: &mut 
             let group = matches.pop().unwrap();
             assert!(matches.is_empty());
             assert_eq!(group.threads.len(), 1);
-            assert_eq!(group.title_hints(start).get("second").map(|hint| hint.number), Some(2));
+            assert_eq!(
+                group
+                    .title_hints(start, TimeFormat::default())
+                    .get("second")
+                    .map(|hint| hint.number),
+                Some(2)
+            );
         });
         click_drawer_control(&view, win, "filter");
         win.simulate_input("/docs");

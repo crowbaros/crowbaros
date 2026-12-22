@@ -1342,7 +1342,7 @@ impl AgentSurface {
         if !expanded && let Some((id, current)) = &group.current {
             let title = format!("Current · {current}");
             let number = group
-                .title_hints(agent::unix_now())
+                .title_hints(agent::unix_now(), crowbar_ui::time_format::current(cx))
                 .get(id)
                 .map(|hint| format!("#{}", hint.number));
             let label = number
@@ -1511,7 +1511,7 @@ impl AgentSurface {
             let hints = self.navigation().expanded(group.key()).then(|| {
                 let pages = self.navigation().pages.get(group.key()).copied().unwrap_or(0);
                 let targets = targets.get(group.key()).map_or(&[][..], Vec::as_slice);
-                let hints = group.title_hints(now);
+                let hints = group.title_hints(now, crowbar_ui::time_format::current(cx));
                 group.page(query.is_empty().then_some(pages), targets, restoring);
                 hints
             });

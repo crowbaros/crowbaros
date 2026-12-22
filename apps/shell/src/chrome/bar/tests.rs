@@ -6,19 +6,27 @@ use crate::{
     launcher_client::LauncherClient,
     model::Model,
     tests::test_model,
+    ui::ClockDisplay,
 };
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_ui::{TreeReport, assert_window_tree};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 
-const CLOCK: &str = "Calendar, Wed, Sep 30 · 23:59";
+const CLOCK: &str = "Calendar, Wed, Sep 30 · 11:59 PM";
+
+fn show_clock(m: &mut Model, format: TimeFormat) {
+    let late = chrono::NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
+    let now = ClockDisplay::at(format, late.and_hms_opt(23, 59, 0).unwrap());
+    m.time_format = format;
+    (m.clock, m.lock_time) = (now.bar, now.lock_time);
+}
 
 fn bar(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
     cx.update(crowbar_ui::load_fonts);
     cx.update(crate::ui::bind_keys);
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {
-        m.clock = "Wed, Sep 30 · 23:59".into();
-        m.lock_time = "23:59".into();
+        show_clock(m, TimeFormat::TwelveHour);
         m.snapshot.connected = true;
         m.snapshot.workspace = 9;
         m.snapshot.active.title = "Long document name ".repeat(60);
@@ -1165,7 +1173,7 @@ fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
             };
             let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
             assert!(clock.height() >= line, "{pixels}: {clock:?}");
-            let needed = shaped(&mut win, "Wed, Sep 30 · 23:59", emphasis.clone(), 11.5);
+            let needed = shaped(&mut win, "Wed, Sep 30 · 11:59 PM", emphasis.clone(), 11.5);
             assert!(
                 clock.width() >= needed,
                 "{pixels}: the clock needs {needed} in {clock:?}"
@@ -1251,4 +1259,110 @@ fn the_workspace_menu_opens_under_the_strip_and_grows_its_rows_at_every_text_siz
         assert!(model.read_with(&cx, |m, _| m.active_popover.is_none()));
     }
     assert!(text_sizes::grows(&heights), "{heights:?}");
+}
+
+#[test]
+fn a_crowded_bar_shows_the_time_in_either_format_beside_everything_that_must_stay() {
+    use super::{Workspaces, layout::Face};
+    use crate::recorder::Input;
+    use crowbar_protocol::recorder::{State, Target};
+    use gpui::Font;
+    use std::collections::HashSet;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let (model, mut win) = bar(&mut cx);
+    model.update(&mut cx, |m, cx| {
+        m.timer.toggle(cx.background_executor().now());
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+    });
+    let widest = |win: &mut VisualTestContext, words: Vec<String>, font: &Font| {
+        let width =
+            |win: &mut VisualTestContext, word: &str| crate::ui::text_sizes::shaped(win, word, font.clone(), px(100.));
+        words
+            .into_iter()
+            .map(|word| (width(win, &word), word))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    };
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let days = |pattern: &str| {
+        (0..365)
+            .map(|day| (start + chrono::Days::new(day)).format(pattern).to_string())
+            .collect()
+    };
+    let mut faces = HashSet::new();
+    for (format, pixels) in TimeFormat::ALL
+        .into_iter()
+        .flat_map(|format| crate::ui::text_sizes::WALK.map(|pixels| (format, pixels)))
+    {
+        crate::ui::text_sizes::set(&model, pixels, &mut cx);
+        let designed = model.read_with(&cx, |m, _| m.palette());
+        let font = Font {
+            weight: designed.interface.emphasis(),
+            ..designed.interface.font()
+        };
+        let midnight = start.and_hms_opt(0, 0, 0).unwrap();
+        let time = widest(
+            &mut win,
+            (0..1440)
+                .map(|minute| ClockDisplay::at(format, midnight + chrono::TimeDelta::minutes(minute)).lock_time)
+                .collect(),
+            &font,
+        );
+        let date = format!(
+            "{}, {}",
+            widest(&mut win, days("%a"), &font),
+            widest(&mut win, days("%b %-d"), &font)
+        );
+        for recording in [None, Some(7_000), Some(3_600_000)] {
+            model.update(&mut cx, |m, cx| {
+                m.time_format = format;
+                m.clock = format!("{date} · {time}");
+                m.lock_time.clone_from(&time);
+                m.recording.by_bar = true;
+                let heard = recording.map_or(Input::Lost, |elapsed_ms| {
+                    Input::Heard(State::Recording {
+                        target: Target::Display {
+                            output: "Virtual-1".into(),
+                        },
+                        elapsed_ms,
+                    })
+                });
+                m.recording.flow.step(heard, cx.background_executor().now());
+                cx.refresh_windows();
+            });
+            for width in [
+                213., 240., 280., 320., 360., 400., 480., 600., 640., 800., 940., 1280., 1920.,
+            ] {
+                let report = resized(&mut win, width);
+                let case = format!("{format:?}, {pixels} px, {recording:?} at {width}");
+                no_overlaps(&mut win, &report, width);
+                let named = |start: &str| report.controls.iter().find(|c| c.name.starts_with(start));
+                for name in ["YOLO mode", "Calendar, ", "Timer running, ", "Agent working", "Stop"] {
+                    assert!(named(name).is_some(), "{case}: no {name}");
+                }
+                let fit = model.read_with(&cx, |m, _| Workspaces::read(m).layout(m, width));
+                faces.insert((format, fit.face));
+                let shown = win.debug_bounds("Bar time").unwrap().size.width;
+                assert!(shown <= px(fit.clock), "{case}: {shown:?} in {}", fit.clock);
+                let text = match fit.face {
+                    Face::Dated => format!("{date} · {time}"),
+                    Face::Time => time.clone(),
+                    Face::Digits => time.split(' ').next().unwrap().to_owned(),
+                };
+                let at_100 = crate::ui::text_sizes::shaped(&mut win, &text, font.clone(), px(100.));
+                let scale = f64::from(win.update(|w, _| w.scale_factor()));
+                let drawn = f64::from(f32::from(shown)) * scale * 100. / at_100;
+                assert!(drawn >= 8.5, "{case}: {text} drawn at {drawn} px");
+            }
+        }
+    }
+    let twelve = [Face::Dated, Face::Time, Face::Digits].map(|face| (TimeFormat::TwelveHour, face));
+    let day = [Face::Dated, Face::Time].map(|face| (TimeFormat::TwentyFourHour, face));
+    assert_eq!(faces, twelve.into_iter().chain(day).collect());
 }

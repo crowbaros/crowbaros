@@ -2,6 +2,7 @@
 //! Shared GPUI shell primitives: the shell's actions and keys, its assets
 //! and icons, and how each of its layers opens.
 
+use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_theme::typography::TextSize;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::borrow::Cow;
@@ -498,11 +499,15 @@ pub(crate) struct ClockDisplay {
 }
 
 impl ClockDisplay {
-    pub(crate) fn now() -> Self {
-        let now = chrono::Local::now();
+    pub(crate) fn now(format: TimeFormat) -> Self {
+        Self::at(format, chrono::Local::now().naive_local())
+    }
+
+    pub(crate) fn at(format: TimeFormat, now: chrono::NaiveDateTime) -> Self {
+        let time = time_format::clock(format, &now);
         Self {
-            bar: now.format("%a, %b %-d · %H:%M").to_string(),
-            lock_time: now.format("%H:%M").to_string(),
+            bar: format!("{} · {time}", now.format("%a, %b %-d")),
+            lock_time: time,
             lock_date: now.format("%A, %B %-d").to_string(),
         }
     }
