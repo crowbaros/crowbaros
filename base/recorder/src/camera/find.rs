@@ -76,8 +76,9 @@ impl Places {
     }
 
     /// What udev says of a node with these numbers: its ID, unless it gives no
-    /// pictures. The ID says where the camera is plugged in and which it is, as
-    /// far as udev knows either.
+    /// pictures. The ID says where the camera is plugged in and which it is. Of
+    /// one with no serial number it says when it was plugged in, since nothing
+    /// else tells it from another of its kind.
     fn known(&self, numbers: &str, node: &str, index: &str) -> Option<String> {
         let told = fs::read_to_string(self.udev.join("data").join(format!("c{numbers}"))).ok()?;
         let value = |name: &str| {
@@ -88,9 +89,14 @@ impl Places {
         gives.split(':').any(|word| word == "capture").then(|| {
             let known = |name: &str| value(name).filter(|value| !value.is_empty());
             let place = known("ID_PATH=").map_or_else(|| node.to_owned(), |path| format!("{path}-{index}"));
-            known("ID_SERIAL=")
+            let of = known("ID_SERIAL=")
                 .map(|serial| format!("{place}-{serial}"))
-                .unwrap_or(place)
+                .unwrap_or(place);
+            let plugged_in = told.lines().find_map(|line| line.strip_prefix("I:"));
+            match (known("ID_SERIAL_SHORT="), plugged_in) {
+                (None, Some(at)) => format!("{of}@{at}"),
+                _ => of,
+            }
         })
     }
 
@@ -151,7 +157,7 @@ impl Places {
 
 /// Where there is one camera, all in `folder`.
 #[cfg(test)]
-pub(super) fn with_a_camera(folder: &Path) -> Places {
+pub(crate) fn with_a_camera(folder: &Path) -> Places {
     tests::add(folder, 0, "Desk Camera", 0, "E:ID_V4L_CAPABILITIES=:capture:\n");
     tests::places(folder)
 }
@@ -226,13 +232,13 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("pci-usb-0:1:1.0-0".into(), "Integrated Camera".into(), dev("video2")),
+                ("pci-usb-0:1:1.0-0@1".into(), "Integrated Camera".into(), dev("video2")),
                 (
-                    "pci-usb-0:1:1.2-0".into(),
+                    "pci-usb-0:1:1.2-0@1".into(),
                     "Integrated Camera: Integrated I".into(),
                     dev("video4")
                 ),
-                ("pci-usb-0:2:1.0-0".into(), "Desk Camera".into(), dev("video10")),
+                ("pci-usb-0:2:1.0-0@1".into(), "Desk Camera".into(), dev("video10")),
                 ("video12".into(), "Desk Camera 2".into(), dev("video12")),
             ]
         );
@@ -257,6 +263,22 @@ mod tests {
         assert!(places.camera(&id).is_none());
         add(folder.path(), 3, "Desk Camera", 0, &told("usb-1", "Maker_Desk_7"));
         assert_eq!(chosen.node(), node(3), "it is not found again at another node");
+    }
+
+    #[test]
+    fn a_camera_with_no_serial_number_is_another_each_time_it_is_plugged_in() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = places(folder.path());
+        let told = |at: u32, more: &str| {
+            format!("I:{at}\nE:ID_PATH=usb-1\nE:ID_SERIAL=Maker_Desk\n{more}E:ID_V4L_CAPABILITIES=:capture:\n")
+        };
+        for (more, stays) in [("", false), ("E:ID_SERIAL_SHORT=7\n", true)] {
+            add(folder.path(), 0, "Desk Camera", 0, &told(100, more));
+            let chosen = places.camera(&places.cameras()[0].camera.id).unwrap();
+            assert!(chosen.node().is_some());
+            add(folder.path(), 0, "Desk Camera", 0, &told(200, more));
+            assert_eq!(chosen.node().is_some(), stays, "{more:?}");
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::program::{Recorder, SCENE, STUB, WAIT, display, probe, refusal, saved
 use super::tools::{films, installed};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{
-    Bubble, Camera, Ending, MAX_LINE, Refusal, Reply, Request, Seen, Shown, Source, Stage, State, Target,
+    Bubble, Camera, Ending, MAX_LINE, Refusal, Reply, Request, Seen, Shown, Source, Stage, State, Target, Told,
 };
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -45,15 +45,20 @@ PATH="${PATH#*:}" exec ffmpeg -v quiet -re -f lavfi -i "color=c=0xff8000:s=720x7
 esac
 "#;
 
-/// The connection that shows the person themselves.
+/// The connection that shows the person themselves. It says that its sign is
+/// up as soon as it hears that the camera opens, unless it draws nothing.
 struct Mirror {
     stream: BufReader<UnixStream>,
+    draws: bool,
 }
 
 impl Mirror {
     fn next(&mut self) -> Option<(Seen, Vec<u8>)> {
         let line = read_buffered_bounded_bytes(&mut self.stream, MAX_LINE, false).ok()?;
         let seen: Seen = serde_json::from_slice(&line).ok()?;
+        if let (Seen::Opening { opening }, true) = (&seen, self.draws) {
+            let _ = write_json_line(&mut self.stream.get_ref(), &Told::Signed { opening: *opening });
+        }
         let mut pixels = Vec::new();
         if let Seen::Frame { side } = seen {
             pixels.resize((side * side * 4) as usize, 0);
@@ -63,7 +68,9 @@ impl Mirror {
     }
 
     fn until(&mut self, there: impl Fn(&Seen) -> bool) -> Vec<u8> {
+        let until = Instant::now() + WAIT;
         loop {
+            assert!(Instant::now() < until, "it is never said");
             let (seen, pixels) = self.next().expect("the recorder hung up");
             if there(&seen) {
                 return pixels;
@@ -76,7 +83,7 @@ impl Mirror {
     }
 
     fn moves(&self, shown: &Shown) {
-        write_json_line(&mut self.stream.get_ref(), shown).unwrap();
+        write_json_line(&mut self.stream.get_ref(), &Told::Shows(*shown)).unwrap();
     }
 
     fn drain(&mut self) {
@@ -88,6 +95,10 @@ impl Mirror {
         self.stream.get_ref().shutdown(Shutdown::Write).unwrap();
         self.drain();
     }
+}
+
+fn is_opening(seen: &Seen) -> bool {
+    matches!(seen, Seen::Opening { .. })
 }
 
 fn write_program(program: &Path, script: &str) {
@@ -153,7 +164,7 @@ fn asks(recorder: &Recorder, stage: Stage) -> Result<Mirror, Reply> {
     let mut stream = BufReader::new(stream);
     let line = read_buffered_bounded_bytes(&mut stream, MAX_LINE, false).unwrap();
     match serde_json::from_slice(&line).unwrap() {
-        Reply::Changed => Ok(Mirror { stream }),
+        Reply::Changed => Ok(Mirror { stream, draws: true }),
         other => Err(other),
     }
 }
@@ -680,8 +691,7 @@ fn another_way_to_encode_keeps_the_camera() {
         return;
     };
     let mut mirror = recording(&recorder);
-    mirror.until(|seen| *seen == Seen::Resting);
-    assert_eq!(mirror.next().map(|(seen, _)| seen), Some(Seen::Opening));
+    mirror.until(is_opening);
     mirror.frame();
     std::thread::scope(|scope| {
         scope.spawn(|| mirror.drain());
@@ -730,7 +740,8 @@ fn a_camera_that_gives_nothing_goes_with_a_killed_recorder() {
         return;
     };
     sees(&recorder, "exec sleep 60");
-    let _mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    mirror.until(is_opening);
     wait_for("it never opens", || is_open(&recorder));
     recorder.signal(Signal::SIGKILL);
     let killed = Instant::now();
@@ -887,7 +898,7 @@ fn a_resume_says_that_the_camera_opens_before_it_gives_anything() {
     sees(&recorder, "exec sleep 60");
     let resumed = Instant::now();
     assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
-    assert_eq!(mirror.next().map(|(seen, _)| seen), Some(Seen::Opening));
+    assert!(mirror.next().is_some_and(|(seen, _)| is_opening(&seen)));
     assert!(resumed.elapsed() < Duration::from_secs(1), "{:?}", resumed.elapsed());
     wait_for("it never opens", || is_open(&recorder));
     saved(recorder.ask(&Request::Stop { id: None }));
@@ -993,7 +1004,10 @@ impl Asked {
             }
             self.said.drain(..=end + pixels);
             match seen {
-                Some(Seen::Opening) => (self.up, *opens) = (true, true),
+                Some(Seen::Opening { opening }) => {
+                    (self.up, *opens) = (true, true);
+                    let _ = write_json_line(&mut &self.stream, &Told::Signed { opening });
+                }
                 Some(Seen::Resting | Seen::Lost) => self.up = false,
                 Some(Seen::Frame { .. }) => assert!(self.up, "a frame comes with no sign"),
                 None => {}
@@ -1108,4 +1122,52 @@ fn keeps_the_sign_up(mut seed: u32) {
         over.store(true, Ordering::Relaxed);
         assert!(watch.join().is_ok(), "after {done:?}");
     });
+}
+
+#[test]
+fn a_camera_whose_sign_nobody_draws_is_lost_and_never_opened() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    let tries = || std::fs::read_to_string(recorder.folder.path().join("tools/heard-camera")).unwrap_or_default();
+    let mut mirror = recording(&recorder);
+    let before = tries();
+    assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+    mirror.until(|seen| *seen == Seen::Resting);
+    mirror.draws = false;
+    let resumed = Instant::now();
+    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+    mirror.until(is_opening);
+    mirror.moves(&PLACE);
+    mirror.until(|seen| *seen == Seen::Lost);
+    assert!((1..5).contains(&resumed.elapsed().as_secs()), "{:?}", resumed.elapsed());
+    recorder.until(|state| camera(state) == Source::Lost);
+    assert_eq!(tries(), before, "it was opened");
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
+fn who_asks_is_answered_while_a_start_waits_for_a_camera_to_close() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    sees(&recorder, SLOW_TO_CLOSE);
+    let answered = (0..5).any(|_| {
+        let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+        mirror.frame();
+        let answered = std::thread::scope(|scope| {
+            let start = scope.spawn(|| recorder.begin(window()));
+            let mut answered = false;
+            while !start.is_finished() {
+                let starts = matches!(recorder.status(), State::Starting { .. });
+                answered |= starts && is_open(&recorder);
+            }
+            assert_eq!(start.join().unwrap(), Reply::Started);
+            answered
+        });
+        mirror.drain();
+        saved(recorder.ask(&Request::Stop { id: None }));
+        answered
+    });
+    assert!(answered, "nobody is answered until the camera is closed");
 }

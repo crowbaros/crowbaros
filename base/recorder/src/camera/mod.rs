@@ -5,11 +5,13 @@
 mod eye;
 mod find;
 
+#[cfg(test)]
+pub(crate) use find::with_a_camera;
 pub(crate) use find::{Chosen, Places};
 
 use crate::bubble::{self, Face, SIDE, Worn};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
-use crowbar_protocol::recorder::{MAX_LINE, Seen, Shown, Source};
+use crowbar_protocol::recorder::{MAX_LINE, Seen, Shown, Source, Told};
 use eye::{Eye, Takes, Way};
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
@@ -24,6 +26,8 @@ const SILENT_FOR: Duration = Duration::from_secs(3);
 /// How long the shell may leave a frame untaken. It shows the person nothing
 /// then.
 const SHOW_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the shell has to draw the sign before a camera is opened.
+const SIGN_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long letting go of a camera may take, a wait for another doing it
 /// included.
 const REST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -52,6 +56,10 @@ struct Held {
     chosen: Chosen,
     shown: Shown,
     way: Way,
+    /// The opening the shell was told of, and until when it has to show the sign.
+    announced: Option<(u64, Instant)>,
+    /// The opening the shell last showed the sign for.
+    signed: Option<u64>,
     lost: bool,
     /// Whether it gave a frame since it was opened last.
     gave: bool,
@@ -73,6 +81,8 @@ struct Inner {
     open: Vec<u64>,
     /// Which time a camera was opened. What an earlier one gives is dropped.
     openings: u64,
+    /// How many openings the shell was told of.
+    announcements: u64,
     /// Someone is opening or closing the camera and does not hold the lock.
     moving: bool,
     /// When the camera was opened or last gave a frame.
@@ -88,8 +98,14 @@ pub(crate) struct Lens {
     changed: Condvar,
 }
 
+/// A camera that somebody let go of and that may be open still.
+#[must_use]
+pub(crate) struct Left(u64);
+
 /// What the thread of a connection does next.
 enum Step {
+    /// Say that the camera opens, for the shell to show the sign.
+    Announce,
     Open(Chosen, Way),
     Lose(Loss),
     /// Open it another way.
@@ -154,7 +170,12 @@ impl Inner {
             return Err(None);
         }
         let Some((_, eye)) = &self.eye else {
-            return Ok(Step::Open(held.chosen.clone(), held.way));
+            return match held.announced {
+                None => Ok(Step::Announce),
+                Some((opening, _)) if held.signed == Some(opening) => Ok(Step::Open(held.chosen.clone(), held.way)),
+                Some((_, by)) if now >= by => Ok(Step::Lose(Loss::Gone)),
+                Some((_, by)) => Err(Some(by)),
+            };
         };
         if self.over {
             return Ok(match held.way.next() {
@@ -267,23 +288,62 @@ impl Lens {
     /// Give a connection the camera, in place of any other. It opens once it
     /// may.
     pub(crate) fn hold(self: &Arc<Self>, chosen: Chosen, shown: Shown) -> u64 {
-        let mut turn = 0;
-        self.let_go(|inner| {
-            inner.turns += 1;
-            turn = inner.turns;
-            inner.held = Some(Held {
-                turn,
-                chosen,
-                shown,
-                way: Way::Compressed,
-                lost: false,
-                gave: false,
-                works: false,
-                newest: None,
-            });
-            true
-        });
+        let (turn, left) = self.seat(chosen, shown);
+        self.finish(&left);
         turn
+    }
+
+    /// Give a connection the camera as [`Lens::hold`] does, and wait for
+    /// nothing. The camera of the one before is for [`Lens::finish`] to close.
+    pub(crate) fn seat(&self, chosen: Chosen, shown: Shown) -> (u64, Left) {
+        let mut inner = self.lock();
+        inner.turns += 1;
+        let turn = inner.turns;
+        inner.held = Some(Held {
+            turn,
+            chosen,
+            shown,
+            way: Way::Compressed,
+            announced: None,
+            signed: None,
+            lost: false,
+            gave: false,
+            works: false,
+            newest: None,
+        });
+        inner.openings += 1;
+        let left = Left(inner.openings);
+        drop(inner);
+        self.changed.notify_all();
+        (turn, left)
+    }
+
+    /// Take the camera from whoever has it, until the next recording, and wait
+    /// for nothing. It is for [`Lens::finish`] to close.
+    pub(crate) fn leave(&self) -> Left {
+        let mut inner = self.lock();
+        inner.held = None;
+        inner.may = false;
+        inner.openings += 1;
+        let left = Left(inner.openings);
+        drop(inner);
+        self.changed.notify_all();
+        left
+    }
+
+    /// Close the camera that was left. Whoever let go of it since closes it
+    /// instead, and this waits for that.
+    pub(crate) fn finish(self: &Arc<Self>, left: &Left) {
+        let mut inner = self.settled(self.lock(), Instant::now() + REST_TIMEOUT);
+        if inner.openings != left.0 {
+            return;
+        }
+        let Some((turn, eye)) = inner.eye.take() else { return };
+        inner.moving = true;
+        drop(inner);
+        self.shut(turn, eye);
+        self.lock().moving = false;
+        self.changed.notify_all();
     }
 
     /// Take the camera from a connection.
@@ -299,11 +359,8 @@ impl Lens {
 
     /// Take the camera from whoever has it, until the next recording.
     pub(crate) fn close(self: &Arc<Self>) {
-        self.let_go(|inner| {
-            inner.held = None;
-            inner.may = false;
-            true
-        });
+        let left = self.leave();
+        self.finish(&left);
     }
 
     pub(crate) fn state(&self) -> Source {
@@ -349,7 +406,7 @@ impl Lens {
         inner.over = false;
         inner.open.push(turn);
         if let Some(held) = &mut inner.held {
-            held.gave = false;
+            (held.gave, held.announced) = (false, None);
         }
         Some(Opening {
             lens: Arc::clone(self),
@@ -390,6 +447,12 @@ impl Lens {
         loop {
             let now = Instant::now();
             let until = match inner.step(turn, sent, resting, now) {
+                Ok(Step::Rest) => {
+                    if let Some(held) = &mut inner.held {
+                        held.announced = None;
+                    }
+                    return Step::Rest;
+                }
                 Ok(step) => return step,
                 Err(until) => until,
             };
@@ -405,16 +468,32 @@ impl Lens {
         }
     }
 
-    /// Take in where the shell shows the bubble, until it hangs up.
+    /// The opening to tell the shell of, or nothing once the connection lost the
+    /// camera.
+    fn announce(&self, turn: u64) -> Option<u64> {
+        let mut inner = self.lock();
+        inner.announcements += 1;
+        let opening = inner.announcements;
+        let held = inner.held.as_mut().filter(|held| held.turn == turn)?;
+        held.announced = Some((opening, Instant::now() + SIGN_TIMEOUT));
+        Some(opening)
+    }
+
+    /// Take in where the shell shows the bubble and that its sign is up, until
+    /// it hangs up.
     fn follow(self: &Arc<Self>, turn: u64, stream: &UnixStream) {
         let mut lines = BufReader::new(stream);
         while let Ok(line) = read_buffered_bounded_bytes(&mut lines, MAX_LINE, false) {
-            let Ok(shown) = serde_json::from_slice::<Shown>(&line) else {
+            let Ok(told) = serde_json::from_slice::<Told>(&line) else {
                 break;
             };
             if let Some(held) = self.lock().held.as_mut().filter(|held| held.turn == turn) {
-                held.shown = shown;
+                match told {
+                    Told::Shows(shown) => held.shown = shown,
+                    Told::Signed { opening } => held.signed = Some(opening),
+                }
             }
+            self.changed.notify_all();
         }
         self.release(turn);
     }
@@ -438,9 +517,13 @@ impl Lens {
             loop {
                 match self.next(turn, sent, resting) {
                     Step::End => return Ok(()),
+                    Step::Announce => {
+                        if let Some(opening) = self.announce(turn) {
+                            resting = false;
+                            say(stream, &Seen::Opening { opening })?;
+                        }
+                    }
                     Step::Open(chosen, way) => {
-                        resting = false;
-                        say(stream, &Seen::Opening)?;
                         self.open(turn, &chosen, way);
                         let missing = matches!(self.lock().holds(turn), Some(held) if held.lost);
                         if missing && !std::mem::replace(&mut told, true) {
@@ -513,6 +596,10 @@ mod tests {
         let lens = Arc::new(Lens::default());
         let turn = lens.hold(places.camera(&id).unwrap(), Shown { bubble, pixels: 1 });
         lens.wake();
+        assert!(matches!(
+            lens.lock().step(turn, None, false, Instant::now()),
+            Ok(Step::Announce)
+        ));
         let opening = lens.opening(turn).unwrap();
         let number = opening.number;
         let eye = Eye::open(Path::new("/nonexistent/video0"), Way::Compressed, opening);

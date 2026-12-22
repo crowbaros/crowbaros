@@ -86,6 +86,17 @@ pub struct Shown {
     pub pixels: u32,
 }
 
+/// What the shell says on the connection of a [`Request::Camera`], one line
+/// each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "shell", rename_all = "snake_case")]
+pub enum Told {
+    /// The bubble moved or changed its size.
+    Shows(Shown),
+    /// The sign is drawn for the opening that [`Seen::Opening`] told of.
+    Signed { opening: u64 },
+}
+
 /// The recording a camera is for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "when", rename_all = "snake_case", deny_unknown_fields)]
@@ -100,15 +111,16 @@ pub enum Stage {
 /// line each.
 ///
 /// The sign that the camera is on is up from before it is opened until after
-/// it is closed. So the recorder says [`Seen::Opening`] before every opening,
-/// and [`Seen::Resting`], [`Seen::Lost`] and the end of the connection only
+/// it is closed. So the recorder says [`Seen::Opening`] before every opening and
+/// waits for [`Told::Signed`], and says [`Seen::Resting`], [`Seen::Lost`] and the end of the connection only
 /// once the camera is closed. The shell shows the sign from when it asks for
 /// the camera, or hears that it opens, until it hears one of those.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "camera", rename_all = "snake_case")]
 pub enum Seen {
-    /// The camera is about to be opened.
-    Opening,
+    /// The camera is opened once the shell says that its sign is up. One that it
+    /// says so of nothing in time is lost and is not opened.
+    Opening { opening: u64 },
     /// A frame follows the line: `side` rows of `side` pixels, each blue,
     /// green, red and one byte unused. It is mirrored, as the person expects
     /// of themselves. The recording is not.
@@ -168,7 +180,7 @@ pub enum Request {
     /// Put the person in the recording. The camera is open only as long as
     /// this connection is, and the end of the connection is told once it is
     /// let go of. After [`Reply::Changed`] the recorder sends [`Seen`], and
-    /// the shell sends [`Shown`] whenever the bubble moves.
+    /// the shell sends [`Told`].
     Camera {
         camera: String,
         stage: Stage,
@@ -329,7 +341,18 @@ mod tests {
             there_and_back(&Seen::Frame { side: 240 }),
             r#"{"camera":"frame","side":240}"#
         );
-        assert_eq!(there_and_back(&Seen::Opening), r#"{"camera":"opening"}"#);
+        assert_eq!(
+            there_and_back(&Told::Shows(SHOWN)),
+            r#"{"shell":"shows","bubble":{"x":1,"y":2,"side":3,"of":[4,5]},"pixels":6}"#
+        );
+        assert_eq!(
+            there_and_back(&Told::Signed { opening: 7 }),
+            r#"{"shell":"signed","opening":7}"#
+        );
+        assert_eq!(
+            there_and_back(&Seen::Opening { opening: 7 }),
+            r#"{"camera":"opening","opening":7}"#
+        );
         assert_eq!(there_and_back(&Seen::Resting), r#"{"camera":"resting"}"#);
         assert_eq!(there_and_back(&Seen::Lost), r#"{"camera":"lost"}"#);
         let target = Target::Display { output: "DP-1".into() };
