@@ -123,7 +123,7 @@ def changed_frame(ppm, width, height, theme, previous, *, channels=8000, older=F
         raise ValueError('Expected a complete RGB image from grim')
     rows = [ppm[i:i + stride] for i in range(len(header), len(ppm), stride)]
     if previous is None:
-        return rows if canvas_fraction(rows, theme) > 0.25 else None
+        return rows if canvas_fraction(rows, theme) > 0.2 else None
     if older:
         return rows if older_threads_visible(previous, rows, width) else None
     return rows if frames_differ(previous, rows, channels=channels) else None
