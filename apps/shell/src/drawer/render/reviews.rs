@@ -150,7 +150,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .activity
             .as_deref()
             .and_then(|s| agent::single_line_excerpt(s, 160))
-            .map(|s| format!("Last progress · {s}")),
+            .map(|s| format!("{} · {s}", task.last_progress_label())),
         Activity::Failed | Activity::Refused | Activity::Interrupted => task
             .error
             .as_deref()

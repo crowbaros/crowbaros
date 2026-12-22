@@ -205,7 +205,9 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
             .as_deref()
             .filter(|_| task.state == TaskState::Interrupted)
         {
-            line.push_str("\n    Last progress · ");
+            line.push_str("\n    ");
+            line.push_str(&task.last_progress_label());
+            line.push_str(" · ");
             line.push_str(&plain(progress));
         }
     }
@@ -973,6 +975,7 @@ mod tests {
             purpose: None,
             independent: false,
             activity: Some("Reading files".into()),
+            progress_turn: None,
             excerpt: None,
             at: None,
             seq: None,

@@ -184,6 +184,9 @@ pub struct TaskSummary {
     /// Current activity or the last observed progress on an interrupted assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// Earlier child turn that supplied progress when a repeat stopped before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_turn: Option<u64>,
     /// Short single-line excerpt of the child's settled answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
@@ -209,6 +212,13 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
+    pub fn last_progress_label(&self) -> String {
+        self.progress_turn.map_or_else(
+            || "Last progress".into(),
+            |turn| format!("Last progress from turn {turn}"),
+        )
+    }
+
     pub fn active_and_attached(&self) -> bool {
         !self.independent && self.state.is_active()
     }

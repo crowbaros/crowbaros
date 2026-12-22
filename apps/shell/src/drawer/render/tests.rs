@@ -5875,8 +5875,9 @@ fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_requir
             .map(|(i, status)| {
                 json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
                 "state":"interrupted","instance":"work","model":"example","purpose":format!("Check {i}"),
-                "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":1},
-                "activity":(i==2).then_some("Running cargo test"),"recovery":{"state":status,"revision":2}})
+                "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":if i==2 {3} else {1}},
+                "activity":(i==2).then_some("Running cargo test"),"progress_turn":(i==2).then_some(1),
+                "recovery":{"state":status,"revision":2}})
             })
             .collect::<Vec<_>>();
         model.update(cx, |m, _| {
@@ -5908,7 +5909,7 @@ fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_requir
         assert!(!button("Resume · Check 2") && !button("Send again"));
         assert!(tree.nodes.iter().any(|(_, node)| {
             node.label()
-                .is_some_and(|l| l.contains("Last progress · Running cargo test"))
+                .is_some_and(|l| l.contains("Last progress from turn 1 · Running cargo test"))
         }));
         focus_button(win, "Send again… · Check 2");
         press_and_hold(win, "enter");

@@ -742,6 +742,10 @@ mod tests {
                         "{name}"
                     );
                     assert_eq!(controller.confirming_repeat(), name == "reviews-uncertain", "{name}");
+                    if name == "reviews-uncertain" {
+                        assert_eq!(tasks[2].child.as_ref().unwrap().turn, 2);
+                        assert_eq!(tasks[2].progress_turn, Some(1));
+                    }
                     assert_eq!(
                         RecoveryAction::ReturnResults {}.request("parent", tasks).is_some(),
                         matches!(name, "reviews-interrupted" | "reviews-uncertain" | "reviews-saved"),

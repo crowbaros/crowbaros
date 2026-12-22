@@ -682,9 +682,32 @@ fn stop_group_while_checking_an_approved_prompt_discards_the_late_account_answer
     assert!(!dir.0.join("reviews").exists());
 }
 
-#[test]
-fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
-    let dir = TempDir::new();
+fn block_repeat(dir: &Path, lever: &RunningLever, peer: &mut UnixStream, parent: &str, task: &Value) -> Value {
+    let repeat = decision(parent, task, json!({"kind":"send-again","task":task["id"]}));
+    std::fs::write(dir.join("hold-review"), "").unwrap();
+    assert_eq!(call(peer, repeat.clone())["reply"], "ok");
+    wait_until("the resumed session", || dir.join("checking-review").exists());
+    std::fs::remove_file(dir.join("checking-review")).unwrap();
+    std::fs::write(dir.join("fail-account"), "").unwrap();
+    std::fs::remove_file(dir.join("hold-review")).unwrap();
+    wait_until("the blocked repeat", || tasks(peer, parent)[0]["state"] != "working");
+    let current = tasks(peer, parent);
+    assert_eq!(current[0]["recovery"]["state"], "uncertain", "{current}");
+    assert_ne!(current[0]["recovery"]["revision"], task["recovery"]["revision"]);
+    assert!(
+        store(lever)
+            .query_row(
+                "SELECT delivery='held' AND return_turn IS NULL FROM task_groups WHERE id=?1",
+                [task["group"].as_str().unwrap()],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap()
+    );
+    std::fs::remove_file(dir.join("fail-account")).unwrap();
+    repeat
+}
+
+fn blocked_repeat(dir: &TempDir) -> (RunningLever, UnixStream, String, Value) {
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
     let receipt = call(&mut peer, review(&parent, "wait", "wait"));
     let child = receipt["child"].as_str().unwrap();
@@ -694,20 +717,7 @@ fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
     let (mut lever, mut peer) = restart(&dir.0, &mut lever);
     let original = resume(&mut peer, child)["turns"][0].clone();
     let held = tasks(&mut peer, &parent);
-    let action = json!({"kind":"send-again","task":receipt["task"]});
-    let repeat = decision(&parent, &held[0], action.clone());
-    std::fs::write(dir.0.join("hold-review"), "").unwrap();
-    assert_eq!(call(&mut peer, repeat.clone())["reply"], "ok");
-    wait_until("the resumed session", || dir.0.join("checking-review").exists());
-    std::fs::write(dir.0.join("fail-account"), "").unwrap();
-    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
-    wait_until("the blocked repeat", || {
-        tasks(&mut peer, &parent)[0]["state"] != "working"
-    });
-    let current = tasks(&mut peer, &parent);
-    assert_eq!(current[0]["recovery"]["state"], "uncertain", "{current}");
-    expect_held(&lever);
-    std::fs::remove_file(dir.0.join("fail-account")).unwrap();
+    let repeat = block_repeat(&dir.0, &lever, &mut peer, &parent, &held[0]);
     let (lever, mut peer) = restart(&dir.0, &mut lever);
     let held = tasks(&mut peer, &parent);
     assert_eq!(held[0]["recovery"]["state"], "uncertain");
@@ -716,7 +726,149 @@ fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
     let all = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
     assert_eq!(call(&mut peer, all)["code"], "refused");
     assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
-    let fresh = decision(&parent, &held[0], action);
+    (lever, peer, parent, receipt)
+}
+
+#[test]
+fn a_blocked_repeat_returns_the_previous_attempts_progress_once() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, receipt) = blocked_repeat(&dir);
+    let mut drawer = handshake(&lever.surface);
+    let held = tasks(&mut peer, &parent);
+    let opened = resume(&mut drawer, &parent);
+    let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+    let release = decision(&parent, &held[0], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut peer, release.clone())["reply"], "ok");
+    let results = report(&mut drawer, &parent, 1);
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert_eq!(result["partial"], "waiting", "{result}");
+    assert_eq!(result["progress_turn"], 1);
+    assert_eq!(result["child"], json!({"thread":receipt["child"],"turn":2}));
+    assert_eq!(result["prompt_may_have_been_sent"], true);
+    assert!(result["answer"].is_null());
+    assert_eq!(held[0]["activity"], "waiting");
+    assert_eq!(held[0]["progress_turn"], 1);
+    assert_eq!(opened["turns"][0]["tasks"], held);
+    assert!(listed.contains("Last progress from turn 1 · waiting"), "{listed}");
+    assert!(listed.contains("Prompt may have been sent"), "{listed}");
+    assert_eq!(call(&mut peer, release)["code"], "refused");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn a_blocked_repeat_keeps_the_last_act_without_copying_later_work_or_a_private_question() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let first = call(&mut peer, review(&parent, "first", "long command"));
+    let child = first["child"].as_str().unwrap();
+    wait_until("the first command", || {
+        tasks(&mut peer, &parent)[0]["activity"]
+            .as_str()
+            .is_some_and(|s| s.contains("cargo test"))
+    });
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    let original = &tasks(&mut peer, &parent)[0];
+    block_repeat(&dir.0, &lever, &mut peer, &parent, original);
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    let mut next = reassign(&parent, child, "second");
+    next["brief"] = json!("Which change?");
+    let second = call(&mut peer, next);
+    assert_eq!(second["child"], child, "{second}");
+    wait_until("a private question on the second assignment", || {
+        tasks(&mut peer, &parent)[0]["waiting"] == true
+    });
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = &tasks(&mut peer, &parent)[0];
+    assert_eq!(held["id"], second["task"]);
+    block_repeat(&dir.0, &lever, &mut peer, &parent, held);
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Private review"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, child, 5)), "Independent answer");
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[1]["activity"], original["activity"]);
+    assert_eq!(held[1]["progress_turn"], 1);
+    assert!(
+        held[0].get("activity").is_none() && held[0].get("progress_turn").is_none(),
+        "{held}"
+    );
+    for (index, parent_turn) in [(1, 1), (0, 2)] {
+        let release = decision(&parent, &held[index], json!({"kind":"return-results"}));
+        assert_eq!(call(&mut peer, release)["reply"], "ok");
+        let results = report(&mut drawer, &parent, parent_turn);
+        assert_eq!(results.len(), 1);
+        let result = &results[0];
+        assert_eq!(result["id"], held[index]["id"]);
+        assert_eq!(result["child"], held[index]["child"]);
+        assert_eq!(result["prompt_may_have_been_sent"], true);
+        assert!(result["answer"].is_null());
+        assert_eq!(result["partial"], held[index]["activity"]);
+        assert_eq!(result["progress_turn"], held[index]["progress_turn"]);
+    }
+    let read = |id: &Value| json!({"name":"task_result","arguments":{"task":id}});
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([read(&first["task"]), read(&second["task"])]),
+    );
+    let results = tool_results(&mut peer, &parent, n);
+    assert_eq!(results["replies"][0]["partial"], original["activity"]);
+    assert_eq!(results["replies"][0]["progress_turn"], 1);
+    assert!(results["replies"][1].get("partial").is_none());
+    let history = resume(&mut peer, &parent).to_string();
+    for private in ["Independent answer", "Which change should I check?", "Private review"] {
+        assert!(!history.contains(private));
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "long command\nWhich change?\nPrivate review\n"
+    );
+}
+
+#[test]
+fn repeated_checks_keep_the_source_turn_until_a_new_prompt_reaches_the_reviewer() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent, receipt) = blocked_repeat(&dir);
+    let held = tasks(&mut peer, &parent);
+    let stale = block_repeat(&dir.0, &lever, &mut peer, &parent, &held[0]);
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let task = &tasks(&mut peer, &parent)[0];
+    assert_eq!(task["child"]["turn"], 3);
+    assert_eq!(task["activity"], "waiting");
+    assert_eq!(task["progress_turn"], 1);
+    assert_eq!(task["recovery"]["state"], "uncertain");
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    std::fs::write(dir.0.join("finding"), "New finding").unwrap();
+    let fresh = decision(&parent, task, json!({"kind":"send-again","task":receipt["task"]}));
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    assert_eq!(call(&mut peer, fresh)["reply"], "ok");
+    let results = report(&mut drawer, &parent, 1);
+    assert_eq!(results.len(), 1);
+    let result = &results[0];
+    assert_eq!(result["answer"], "New finding", "{result}");
+    assert_eq!(result["child"]["turn"], 4);
+    assert!(result.get("partial").is_none() && result.get("progress_turn").is_none());
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\nwait\n");
+    let saved = &tasks(&mut peer, &parent)[0];
+    assert_eq!(saved["excerpt"], "New finding");
+    assert!(saved.get("progress_turn").is_none() && saved.get("activity").is_none());
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, receipt) = blocked_repeat(&dir);
+    let child = receipt["child"].as_str().unwrap();
+    let held = tasks(&mut peer, &parent);
+    let fresh = decision(&parent, &held[0], json!({"kind":"send-again","task":receipt["task"]}));
     assert_eq!(call(&mut peer, fresh)["reply"], "ok");
     wait_until("the newly confirmed attempt", || {
         resume(&mut peer, child)["turns"][2]["answer"] == "waiting"

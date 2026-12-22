@@ -152,6 +152,7 @@ fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     let results = report(&mut drawer, &parent, n);
     assert_eq!(results.len(), 3);
     assert!(results[0]["partial"].as_str().unwrap().contains("cargo test"));
+    assert!(results[1].get("partial").is_none());
     assert_eq!(results[2]["partial"], "waiting");
     for result in results {
         assert!(result["answer"].is_null());
@@ -725,7 +726,8 @@ fn a_second_interruption_never_bundles_an_uncertain_prompt_with_unsent_siblings(
 
 fn before_dispatch_tracking(db: &rusqlite::Connection) {
     db.execute_batch(
-        "ALTER TABLE turns DROP COLUMN review_admission;
+        "ALTER TABLE tasks DROP COLUMN progress_turn;
+        ALTER TABLE turns DROP COLUMN review_admission;
         ALTER TABLE task_groups DROP COLUMN recovery_version;
         UPDATE meta SET value='46' WHERE key='schema_version';",
     )

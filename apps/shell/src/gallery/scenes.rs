@@ -1872,7 +1872,12 @@ fn reviews(name: &str) -> Scene {
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
         row.working |= row.waiting;
-        row.turns = if row.working && recovery.is_some() { 2 } else { 1 };
+        let blocked_repeat = recovery == Some(RecoveryState::Uncertain);
+        row.turns = if blocked_repeat || row.working && recovery.is_some() {
+            2
+        } else {
+            1
+        };
         row.started = now - assigned_ago;
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
@@ -1904,6 +1909,7 @@ fn reviews(name: &str) -> Scene {
             started: row.started,
             ended: (!row.working).then_some(row.updated),
             error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
+            progress_turn: blocked_repeat.then_some(1),
             activity: match recovery {
                 Some(RecoveryState::Uncertain) => Some("Running the restart tests".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),

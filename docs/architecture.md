@@ -1863,13 +1863,17 @@ from what [Lever supports today](../lever/README.md#review).
   Lever saves the source observation before it calls the
   harness with a prompt. Only a known unsent attempt with no evidence
   of work can join a group continuation. Missing admission history or
-  any earlier uncertain attempt requires a separate confirmation. The
-  person can release the available results with partial progress and
-  the uncertainty marked for the parent. Keep a completed assigned answer
-  readable in pages even when an interrupted helper or harness continuation
-  holds the group. Bound unfinished replies separately from the single-line
-  preview and mark any truncation. A Stop that suppressed delivery or an
-  existing claim closes recovery.
+  any earlier uncertain attempt requires a separate confirmation. On a
+  repeat, save the source turn of the assignment’s last progress with
+  the new attempt. Use it only when the repeat stopped before dispatch
+  with no evidence of work. Attribute that progress to its turn in the
+  clients and the report. The person can release the available results
+  with partial progress and the uncertainty marked for the parent.
+  Keep a completed assigned answer readable in pages even when an
+  interrupted helper or harness continuation holds the group. Bound
+  unfinished replies separately from the single-line preview and mark
+  any truncation. Leave questions and request details out of the report.
+  A Stop that suppressed delivery or an existing claim closes recovery.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
   the unsent report in one transaction. Promotion ends the parent's control

@@ -171,6 +171,7 @@ mod proofs {
             ended: ended.then_some(2),
             error: None,
             activity: None,
+            progress_turn: None,
             excerpt: None,
             at: None,
             seq: None,

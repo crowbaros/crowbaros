@@ -220,9 +220,13 @@ impl Store {
                 let updated = self
                     .conn
                     .execute(
-                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL
+                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,
+                        progress_turn=CASE WHEN ?5='send-again' THEN (
+                            SELECT p.turn_number FROM interrupted_progress p WHERE p.task=tasks.id
+                              AND (p.answer<>'' OR p.act_title IS NOT NULL)
+                        ) END
                      WHERE id=?1 AND child_thread=?2 AND child_turn=?3 AND state='interrupted' AND stop_scope IS NULL",
-                        params![saved.task, child.thread, child.turn as i64, turn as i64],
+                        params![saved.task, child.thread, child.turn as i64, turn as i64, admission],
                     )
                     .map_err(|e| format!("could not resume the assignment: {e}"))?;
                 if updated != 1 {

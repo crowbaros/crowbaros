@@ -530,6 +530,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
+    ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
@@ -841,10 +842,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
-         CREATE TEMP VIEW unsent_assignments AS
-         SELECT c.thread_id,c.turn_number,c.mode,c.origin FROM main.turns c
+         CREATE TEMP VIEW undispatched_attempts AS
+         SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission FROM main.turns c
          WHERE c.state='interrupted' AND c.origin IN ('review','research')
-           AND c.review_admission IN ('initial','resume') AND c.review_source IS NULL
+           AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
@@ -852,6 +853,20 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
            AND NOT EXISTS (SELECT 1 FROM subagents a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM compactions a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
            AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
+         CREATE TEMP VIEW unsent_assignments AS
+         SELECT thread_id,turn_number,mode,origin FROM undispatched_attempts WHERE review_admission IN ('initial','resume');
+         CREATE TEMP VIEW interrupted_progress AS
+         SELECT t.id AS task,p.turn_number,p.answer,
+           (SELECT a.title FROM acts a WHERE a.thread_id=p.thread_id AND a.turn_number=p.turn_number
+              AND a.kind<>'question' AND NOT EXISTS (SELECT 1 FROM requests q
+                WHERE q.thread_id=a.thread_id AND q.turn_number=a.turn_number AND q.act_id=a.id)
+            ORDER BY a.seq DESC LIMIT 1) AS act_title
+         FROM main.tasks t JOIN main.turns p ON p.thread_id=t.child_thread AND p.turn_number=CASE
+           WHEN t.progress_turn IS NOT NULL AND EXISTS (
+             SELECT 1 FROM undispatched_attempts c WHERE c.thread_id=t.child_thread
+              AND c.turn_number=t.child_turn AND c.review_admission='send-again')
+           THEN t.progress_turn ELSE t.child_turn END
+         WHERE t.state='interrupted' AND p.state='interrupted';
          CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
          WHEN NEW.delivery='held' OR OLD.recovery_version>0
          BEGIN

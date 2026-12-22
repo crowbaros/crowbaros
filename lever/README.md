@@ -2355,8 +2355,12 @@ had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
 bounded single-line `activity` preview of the child's current act or reasoning.
 An interrupted task can show the first line of the partial answer or the
-last act title in `activity`. A finished assigned turn can show a bounded
-single-line `excerpt` of its answer even if related work was interrupted.
+last act title in `activity`. The preview skips questions and acts
+linked to requests. When a repeat stops before dispatch,
+`progress_turn` identifies the earlier turn that supplied this progress.
+`child.turn` still identifies the latest attempt. A finished assigned
+turn can show a bounded single-line `excerpt` of its answer even if
+related work was interrupted.
 The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
@@ -2422,6 +2426,10 @@ If Lever cannot start or finish an account check after you choose to
 continue, it holds the assignment without sending that prompt. Check the
 sign-in and choose again. If an earlier attempt may have reached the Model,
 you still need to confirm **Send again…** for that assignment.
+If a repeat stops before dispatch, the **Last progress** label names
+the earlier turn. The parent receives the same turn number with any
+partial reply or act. Once a new prompt is dispatched, only progress
+from that attempt counts.
 
 Changing the parent’s account or session folder can prevent recovery.
 For a Codex parent, Lever checks the signed-in user and workspace when
@@ -2781,6 +2789,8 @@ finished, `answer` and its pages are still available. If the turn itself
 was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
 reply or a preview of the last act when there is no reply. A longer reply
 sets `truncated` to true. Only completed answers have a next page.
+When `progress_turn` is present, cite that turn for `partial`. Later
+follow-ups and other assignments in the child stay out of the report.
 The parent must identify what remains and which uncertain effects
 need the person's decision.
 A return carries no desktop context, chooses no new
