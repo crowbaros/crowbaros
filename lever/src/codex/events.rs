@@ -994,16 +994,14 @@ impl Codex {
         let access = p.access.as_ref().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
         if let Some(review) = &p.review {
-            if !servers.is_empty() {
-                return Err("A read-only session cannot use the Crowbar bridge.".into());
-            }
+            review.verify_servers(servers)?;
             review.apply(&mut params, p.loading.is_none());
         } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
-        } else {
-            if let Some(enabled) = p.background_compaction {
-                params["config"]["features.async_compaction"] = json!(enabled);
-            }
+        } else if let Some(enabled) = p.background_compaction {
+            params["config"]["features.async_compaction"] = json!(enabled);
+        }
+        if !self.unsaved {
             for server in servers {
                 let mut env: BTreeMap<_, _> = server.env.iter().cloned().collect();
                 if server.name == mcp::MCP_SERVER_NAME {

@@ -1,5 +1,6 @@
 use super::{Model, Value, json};
 use crate::harness::ReviewSession;
+use crate::mcp::{self, McpServerSpec};
 use std::collections::BTreeSet;
 
 const DISABLED: &[&str] = &[
@@ -34,6 +35,7 @@ pub(super) fn restrict(args: &mut Vec<String>) {
 pub(super) struct Review {
     session: ReviewSession,
     servers: BTreeSet<String>,
+    desktop: bool,
 }
 
 impl Review {
@@ -41,7 +43,39 @@ impl Review {
         Self {
             session,
             servers: BTreeSet::new(),
+            desktop: false,
         }
+    }
+
+    pub(super) fn desktop(session: ReviewSession) -> Self {
+        Self {
+            desktop: true,
+            ..Self::new(session)
+        }
+    }
+
+    pub(super) fn verify_servers(&self, servers: &[McpServerSpec]) -> Result<(), String> {
+        if !self.desktop {
+            return if servers.is_empty() {
+                Ok(())
+            } else {
+                Err("A read-only session cannot use the Crowbar bridge.".into())
+            };
+        }
+        let [server] = servers else {
+            return Err("A desktop task needs its own Crowbar bridge.".into());
+        };
+        if server.name != mcp::MCP_SERVER_NAME
+            || server.args != ["mcp-bridge"]
+            || !server.action_permissions.is_empty()
+            || server.env.len() != 3
+            || ![mcp::ENV_MCP_AUTH, mcp::ENV_MCP_SESSION, mcp::ENV_MCP_SOCKET]
+                .iter()
+                .all(|key| server.env.iter().any(|(name, value)| name == key && !value.is_empty()))
+        {
+            return Err("The desktop task’s Crowbar bridge is unavailable.".into());
+        }
+        Ok(())
     }
 
     pub(super) fn check_models(&self, models: &[Model]) -> Result<(), String> {
@@ -81,6 +115,9 @@ impl Review {
             .as_object()
             .ok_or("Codex did not report its tool servers.")?;
         self.servers = servers.keys().cloned().collect();
+        if self.desktop && self.servers.contains(mcp::MCP_SERVER_NAME) {
+            return Err("Use a Codex instance without a separate crowbar server for a desktop task.".into());
+        }
         Ok(())
     }
 
@@ -115,14 +152,25 @@ impl Review {
     }
 
     pub(super) fn check_tools(&self, result: &Value) -> Result<(), String> {
-        let error = "Codex did not confirm that every tool server is disabled.";
+        let error = if self.desktop {
+            "Codex did not confirm the restricted desktop tools."
+        } else {
+            "Codex did not confirm that every tool server is disabled."
+        };
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
+        if self.desktop {
+            expected.insert(mcp::MCP_SERVER_NAME.into());
+        }
         if !result.get("nextCursor").is_some_and(Value::is_null)
             || rows.iter().any(|row| {
+                let ready = if self.desktop && row["name"] == mcp::MCP_SERVER_NAME {
+                    row["runtimeStatus"] == "ready" && mcp::desktop::verified_tools(&row["tools"])
+                } else {
+                    row["runtimeStatus"] == "disabled" && row["tools"] == json!({})
+                };
                 !row["name"].as_str().is_some_and(|name| expected.remove(name))
-                    || row["runtimeStatus"] != "disabled"
-                    || row["tools"] != json!({})
+                    || !ready
                     || row["resources"] != json!([])
                     || row["resourceTemplates"] != json!([])
             })
@@ -135,5 +183,87 @@ impl Review {
 
     pub(super) fn matches(&self, model: Option<&str>, effort: Option<&str>) -> bool {
         model == Some(self.session.model.as_str()) && effort == Some(self.session.effort.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn session() -> ReviewSession {
+        ReviewSession {
+            cwd: "/project".into(),
+            model: "sample".into(),
+            effort: "medium".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_desktop_session_can_be_given_one_session_bound_bridge() {
+        let review = Review::new(session());
+        let desktop = Review::desktop(session());
+        let bridge = McpServerSpec::crowbar("/lever".into(), Path::new("/socket"), "auth", "session");
+        assert!(review.verify_servers(&[]).is_ok());
+        assert!(review.verify_servers(std::slice::from_ref(&bridge)).is_err());
+        assert!(desktop.verify_servers(&[]).is_err());
+        assert!(desktop.verify_servers(std::slice::from_ref(&bridge)).is_ok());
+        assert!(desktop.verify_servers(&[bridge.clone(), bridge.clone()]).is_err());
+        for index in 0..bridge.env.len() {
+            let mut missing = bridge.clone();
+            missing.env[index].1.clear();
+            assert!(desktop.verify_servers(&[missing]).is_err());
+        }
+        let mut other = bridge.clone();
+        other.name = "another".into();
+        assert!(desktop.verify_servers(&[other]).is_err());
+        let mut other = bridge;
+        other.args.push("other".into());
+        assert!(desktop.verify_servers(&[other]).is_err());
+    }
+
+    #[test]
+    fn desktop_needs_the_entire_verified_tool_set_and_no_other_service_or_resources() {
+        let mut review = Review::new(session());
+        let mut desktop = Review::desktop(session());
+        let mut config = json!({"agents":{"enabled":false},"web_search":"disabled","plugins":{},
+            "features":{},"mcp_servers":{"example":{"enabled":true}}});
+        for flag in DISABLED {
+            config["features"][*flag] = json!(false);
+        }
+        review.configure(&config).unwrap();
+        desktop.configure(&config).unwrap();
+        let mut status = json!({"nextCursor":null,"data":[{
+            "name":"example","runtimeStatus":"disabled","tools":{},"resources":[],"resourceTemplates":[]
+        }]});
+        assert!(review.check_tools(&status).is_ok());
+        assert!(desktop.check_tools(&status).is_err());
+        let mut tools = json!({});
+        for tool in mcp::desktop::definitions(json!({"name":mcp::desktop::start_tool()})) {
+            let name = tool["name"].as_str().unwrap().to_owned();
+            tools[name] = tool;
+        }
+        status["data"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name":mcp::MCP_SERVER_NAME,"runtimeStatus":"ready",
+            "tools":tools,"resources":[],"resourceTemplates":[]}));
+        assert!(desktop.check_tools(&status).is_ok());
+        assert!(review.check_tools(&status).is_err());
+        for (path, bad) in [
+            ("/nextCursor", json!("next")),
+            ("/data/0/runtimeStatus", json!("ready")),
+            ("/data/1/runtimeStatus", json!("disabled")),
+            ("/data/1/resources", json!([{}])),
+            ("/data/1/resourceTemplates", json!([{}])),
+            ("/data/1/tools", json!({})),
+            ("/data/1/name", json!("example")),
+        ] {
+            let mut changed = status.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            assert!(desktop.check_tools(&changed).is_err(), "{path}");
+        }
+        config["mcp_servers"][mcp::MCP_SERVER_NAME] = json!({"enabled":true});
+        assert!(desktop.configure(&config).is_err());
     }
 }

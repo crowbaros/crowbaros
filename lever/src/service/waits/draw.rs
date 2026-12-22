@@ -70,7 +70,7 @@ impl Service {
         let timeout = Duration::from_millis(effective_wait_ms.max(500) + 4000);
         let alias = self.share_cards().alias(thread_id);
 
-        let primary_path = match self.fulcrum.ensure_thread_socket(thread_id, DRAW_SOCKET_SETUP_TIMEOUT) {
+        let primary_path = match self.operation_socket(thread_id, DRAW_SOCKET_SETUP_TIMEOUT) {
             Some(Ok(path)) => {
                 self.sync_fulcrum_wayland_generation();
                 path

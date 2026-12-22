@@ -10,6 +10,7 @@
 //! passed exclusively via environment variables (never command-line arguments).
 
 mod bridge;
+pub(crate) mod desktop;
 mod project_actions;
 pub(crate) mod secret;
 

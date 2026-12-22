@@ -177,6 +177,14 @@ impl Service {
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
         let wait_effects = self.process_waits();
+        for (child, turn) in self.expired_desktop_tasks() {
+            effects
+                .broadcasts
+                .extend(self.withdraw_stopped_work(&child, Some(turn), false, log));
+            effects
+                .broadcasts
+                .extend(self.stop_turn_work(&child, Some(turn), false, false, log));
+        }
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         let (mut replies, offers) = self.pending_actions.drain_replies();

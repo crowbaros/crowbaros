@@ -97,6 +97,7 @@ pub(super) struct ActionInvocationRequest {
     pub(super) arguments: serde_json::Value,
     pub(super) cgroup_dir: Option<PathBuf>,
     pub(super) wayland_display: Option<PathBuf>,
+    pub(super) require_workspace: bool,
 }
 
 impl PendingActions {
@@ -162,6 +163,7 @@ impl PendingActions {
             arguments,
             cgroup_dir,
             wayland_display,
+            require_workspace,
         } = req;
         if let Some(prev) = self.active.remove(&peer_id) {
             prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -190,6 +192,7 @@ impl PendingActions {
                     thread_id: Some(&thread_id),
                     cgroup_dir: cgroup_dir.as_deref(),
                     wayland_display: wayland_display.as_deref(),
+                    require_workspace,
                     cancel: Some(&cancel),
                 },
                 None,

@@ -8,9 +8,9 @@ use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
-    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
-    TaskSummary, ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, ProviderKeyStatus, REPEAT_WARNING,
+    RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, TaskSummary,
+    ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -816,7 +816,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Refused);
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
-    eprintln!("{PROMOTION_EXPLANATION}");
+    eprintln!("{}", source.promotion_explanation());
     if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }

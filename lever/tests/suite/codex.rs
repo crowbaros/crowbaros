@@ -1,4 +1,5 @@
 mod antigravity;
+mod desktop;
 mod forks;
 mod groups;
 mod launch;

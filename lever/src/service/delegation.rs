@@ -542,8 +542,7 @@ impl Service {
     }
 
     fn desktop_parent_fits(&self, thread: &str, parent: &ThreadMeta) -> bool {
-        self.cgroups.is_enabled()
-            && self.fulcrum.is_configured()
+        self.desktop_workspace_available()
             && parent
                 .session_instance
                 .as_deref()
@@ -557,6 +556,27 @@ impl Service {
         self.instance_config(instance)
             .is_some_and(|inst| inst.enabled && factory::supports_desktop_assignment(inst.kind))
             && self.desktop_parent_fits(thread, parent)
+    }
+
+    pub(super) fn desktop_current(&self, child: &str) -> bool {
+        let Some(scope) = self.desktop_slot(child) else {
+            return false;
+        };
+        let Some((instance, _, false)) = self.review_slot(child) else {
+            return false;
+        };
+        self.desktop_workspace_live(child)
+            && !self.machine_turns_stopped(child)
+            && self
+                .review_parent(&scope.parent)
+                .is_ok_and(|parent| self.desktop_eligible(&scope.parent, &parent, instance))
+    }
+
+    pub(super) fn expired_desktop_tasks(&self) -> Vec<(String, u64)> {
+        self.active_desktop_tasks()
+            .filter(|(child, _)| !self.desktop_current(child))
+            .map(|(child, turn)| (child.clone(), turn))
+            .collect()
     }
 
     fn review_limits<'a>(
@@ -875,6 +895,11 @@ impl Service {
             .read_only_thread(child)
             .map_err(storage)?
             .ok_or_else(|| refused("This read-only thread is no longer available."))?;
+        if source.desktop && !active.from_person && !self.desktop_current(child) {
+            return Err(refused(
+                "The desktop task lost its workspace or access. No message was sent.",
+            ));
+        }
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?

@@ -970,10 +970,6 @@ impl Service {
         }
     }
 
-    pub(in super::super) fn project_revision(&self) -> u64 {
-        self.instances.settings.project_revision()
-    }
-
     pub(in super::super) fn checking_thread_send(&self, thread: &str) -> bool {
         self.instances.projects.iter().any(|job| match &job.request {
             Some((_, ProjectCheck::Destination { request, .. })) => {
@@ -996,11 +992,6 @@ impl Service {
             revision: self.project_revision(),
             rules: self.project_delegation().to_vec(),
         }
-    }
-
-    pub(in super::super) fn review_settings_current(&self, revision: u64) -> bool {
-        let settings = &self.instances.settings;
-        settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
     pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {

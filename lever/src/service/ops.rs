@@ -1993,6 +1993,8 @@ impl Service {
                         ErrorCode::Refused,
                         if source.task.is_none() {
                             "Send text only to Side."
+                        } else if source.desktop {
+                            "Send text only to a desktop task."
                         } else {
                             "Send text only to a reviewer."
                         },
@@ -3838,6 +3840,18 @@ impl Service {
             }
         };
         let mut message = active.message.clone();
+        if self.desktop_slot(child).is_some() {
+            self.prime_turn_waits(child);
+            if !self.watched_workspace(child) || !self.desktop_current(child) {
+                return self.fail_turn(
+                    child,
+                    turn,
+                    "The desktop task lost its workspace before it could start.",
+                    log,
+                );
+            }
+            self.turns.shares_mut().turn_reached_fulcrum(child);
+        }
         let side = match self.recorded().side_origin(child) {
             Ok(side) => side,
             Err(err) => return self.fail_turn(child, turn, &err, log),

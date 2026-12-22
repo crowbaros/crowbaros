@@ -517,6 +517,16 @@ impl Service {
                 broadcasts: Vec::new(),
             },
             Err(FulcrumError::NotShared) => {
+                if self.desktop_slot(thread_id).is_some() {
+                    return RequestOutcome {
+                        reply: Some(mcp_result(
+                            false,
+                            "This task no longer has access to its window.".into(),
+                            None,
+                        )),
+                        ..RequestOutcome::default()
+                    };
+                }
                 if !self.peers.has_surface() {
                     let what = share_kind_noun(kind);
                     let ask_what = match kind {
@@ -844,8 +854,12 @@ impl Service {
                 }
             }
             Err(FulcrumError::NotShared) => {
-                if !self.peers.has_surface() {
-                    let msg = format_input_refusal(&FulcrumError::NotShared, kind, false);
+                if self.desktop_slot(thread_id).is_some() || !self.peers.has_surface() {
+                    let msg = if self.desktop_slot(thread_id).is_some() {
+                        "This task no longer has access to its window.".into()
+                    } else {
+                        format_input_refusal(&FulcrumError::NotShared, kind, false)
+                    };
                     let broadcasts =
                         self.record_input_act(thread_id, turn, subagent_id.as_deref(), &op, false, Some(&msg));
                     return RequestOutcome {

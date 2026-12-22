@@ -40,7 +40,7 @@ impl Service {
         thread_id: &str,
         alias: Option<&str>,
     ) -> Result<(PathBuf, Option<PathBuf>, Vec<u32>), FulcrumError> {
-        let Some(primary_res) = self.fulcrum.ensure_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
+        let Some(primary_res) = self.operation_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT) else {
             return Err(FulcrumError::Unavailable(
                 "Fulcrum's Wayland socket is not configured.".to_string(),
             ));
@@ -87,6 +87,9 @@ impl Service {
     ) -> FulcrumError {
         if err != FulcrumError::NotShared {
             return err;
+        }
+        if self.desktop_slot(thread_id).is_some() {
+            return FulcrumError::Unavailable("This task no longer has access to its window.".into());
         }
         let Some(ctx) = self.fetch_capture_snapshot() else {
             return err;

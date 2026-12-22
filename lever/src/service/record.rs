@@ -68,6 +68,7 @@ pub(super) struct ReadOnlyLink {
     pub(super) thread: String,
     pub(super) independent: bool,
     pub(super) task: Option<String>,
+    pub(super) desktop: bool,
 }
 
 pub(super) struct RecordedReviews {
@@ -870,6 +871,7 @@ impl<'a> Recorded<'a> {
                     thread: parent.thread,
                     independent: parent.independent,
                     task: Some(parent.task),
+                    desktop: parent.kind == crowbar_protocol::lever::TaskKind::Desktop,
                 },
                 instance,
             )));
@@ -880,6 +882,7 @@ impl<'a> Recorded<'a> {
                     thread,
                     independent,
                     task: None,
+                    desktop: false,
                 },
                 instance,
             )

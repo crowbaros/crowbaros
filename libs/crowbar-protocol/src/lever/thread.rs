@@ -61,6 +61,17 @@ pub struct TaskParent {
     pub task: String,
 }
 
+impl TaskParent {
+    pub fn promotion_explanation(&self) -> &'static str {
+        if self.kind == TaskKind::Desktop {
+            "Making this thread independent stops its active desktop task. Later messages have read-only access. \
+             Stopping the parent will no longer stop this thread. The parent keeps the task and can still receive its result once."
+        } else {
+            PROMOTION_EXPLANATION
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewEvidence {
     pub task: String,
