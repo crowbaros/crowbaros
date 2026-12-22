@@ -68,12 +68,12 @@ pub(crate) struct Card {
     remaining: Duration,
     hovering: bool,
     busy: bool,
-    message: Option<&'static str>,
+    message: Option<SharedString>,
 }
 
 impl Card {
     /// A card whose `message`, if any, stands in for its details.
-    pub(crate) fn new(message: Option<&'static str>) -> Self {
+    pub(crate) fn new(message: Option<SharedString>) -> Self {
         Self {
             expiry: None,
             remaining: IDLE,
@@ -85,7 +85,7 @@ impl Card {
 
     /// Shows `message` and holds the card open, its actions off, until [`Card::finish`].
     pub(crate) fn start<H: Host>(&mut self, message: &'static str, cx: &mut Context<H>) {
-        self.message = Some(message);
+        self.message = Some(message.into());
         self.busy = true;
         self.expiry = None;
         cx.notify();
@@ -93,7 +93,7 @@ impl Card {
 
     /// Turns the actions on again and gives the card its whole time.
     pub(crate) fn finish<H: Host>(&mut self, message: Option<&'static str>, w: &Window, cx: &mut Context<H>) {
-        self.message = message;
+        self.message = message.map(Into::into);
         self.busy = false;
         self.expiry = None;
         self.remaining = IDLE;
@@ -175,7 +175,8 @@ impl Card {
                 })
         };
         let icon_button = |action, icon, color| button(action).w(row).flex_none().child(p.icon(icon, color, 14.));
-        let status = self.message.map_or(details, Into::into);
+        let status = self.message.clone().unwrap_or(details);
+        let alone = actions.is_empty();
         let mut heading = div().flex().w_full().items_center().gap(px(2.)).child(
             div()
                 .id(format!("{}-result", name.to_lowercase()))
@@ -184,6 +185,7 @@ impl Card {
                 .min_w_0()
                 .flex_1()
                 .text_ellipsis()
+                .when(alone, |d| d.line_clamp(2))
                 .font_weight(p.interface.emphasis())
                 .child(status),
         );

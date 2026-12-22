@@ -12,7 +12,7 @@ builds produce byte-identical binaries. The move changed nothing that is built.
 | CrowbarOS | `30fadd8e88fbeb9991eb340f5dee27998b02c9fe` | The last commit with the compositor in `compositor/`. The baseline |
 | Fulcrum | `f779d6f5c33807694de13a7062e36040194c65fc`, tag `import/crowbaros-30fadd8` | `git subtree split --prefix=compositor` of the baseline. Seven commits; its tree is `30fadd8:compositor` exactly |
 | Fulcrum | `d11400fa36f8056b81023a5c71fffe7197e50d85` | What the import needed to stand alone. No Rust source changed. The pinned commit |
-| CrowbarOS | `d9ed44646067902bccfc4c65ed9eb7da9411b9b7`, branch `compositor-from-fulcrum` | Deletes `compositor/`, pins Fulcrum `d11400f`, and builds it in the Void lab. ADR 0027, proposed |
+| CrowbarOS | `d9ed44646067902bccfc4c65ed9eb7da9411b9b7`, branch `compositor-from-fulcrum` | Deletes `compositor/`, pins Fulcrum `d11400f`, and builds it in the Void lab. Proposed |
 
 ## What was run
 
@@ -51,7 +51,7 @@ workspace root.
   guest run set `FULCRUM_REPOSITORY` to the local clone. The commit ID, not the
   location, decides what is built.
 - **Cross-linking the slice issues.** Issues 71, 78, 79, 87, 166, and 174 stay
-  in CrowbarOS's tracker (ADR 0027). Each needs a note that its code is now in
+  in CrowbarOS's tracker. Each needs a note that its code is now in
   Fulcrum, once Fulcrum is published.
-- **ADR 0027 is proposed, not accepted.** It needs Jim Martin's agreement
+- **The move is proposed, not accepted.** It needs Jim Martin's agreement
   before the CrowbarOS branch merges.

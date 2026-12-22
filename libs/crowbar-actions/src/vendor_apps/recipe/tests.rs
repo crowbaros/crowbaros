@@ -108,6 +108,57 @@ fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
 }
 
 #[test]
+fn chrome_starts_with_base_s_program_and_only_a_package_s_launcher_entry_can() {
+    let recipe = parse(GOOGLE_CHROME).unwrap();
+    let start = recipe.start.as_ref().unwrap();
+    assert_eq!(start.with, "google-chrome");
+    let actions: Vec<_> = start.actions.iter().map(|action| action.argument.as_str()).collect();
+    assert_eq!(actions, ["--crowbar-agent-sign-in", "--crowbar-agent-clear"]);
+    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+
+    for (from, to, what) in [
+        (
+            "with = \"google-chrome\"",
+            "with = \"../google-chrome\"",
+            "`start.with`",
+        ),
+        ("id = \"agent-clear\"", "id = \"agent-sign-in\"", "`start.actions`"),
+        ("id = \"agent-clear\"", "id = \"a]\"", "`start.actions`"),
+        (
+            "name = \"Sign in for the Agent\"",
+            "name = \"a\\nExec=b\"",
+            "single display name",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
+            "argument = \"--a %u\"",
+            "must be one option",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
+            "argument = \"--\"",
+            "must be one option",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
+            "argument = \"---\"",
+            "must be one option",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
+            "argument = \"a\"",
+            "must be one option",
+        ),
+    ] {
+        assert!(GOOGLE_CHROME.contains(from), "{from}");
+        let error = parse(&GOOGLE_CHROME.replace(from, to)).unwrap_err();
+        assert!(error.contains(what), "{to}: {error}");
+    }
+    let codex = format!("{CODEX}\n[start]\nwith = \"codex\"\n");
+    assert!(parse(&codex).unwrap_err().contains("`[start]` is for a `.deb`"));
+}
+
+#[test]
 fn the_shipped_cursor_recipe_installs_the_stable_editor_on_both_architectures() {
     let recipe = parse(CURSOR).unwrap();
     recipe.check_supported().unwrap();

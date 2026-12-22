@@ -31,6 +31,7 @@ impl Target {
         let &[l, t, w, h] = self.windows.get(index)?;
         let (l, t) = (f64::from(l), f64::from(t));
         Some(Selection::Window {
+            index,
             top_left: (l, t),
             bottom_right: (l + f64::from(w), t + f64::from(h)),
         })
@@ -438,6 +439,7 @@ mod tests {
                 scale_120: 150,
                 pointer: None,
                 windows: vec![[20, 20, 100, 80], [0, 0, 200, 200]],
+                window_ids: Vec::new(),
             },
             Mode::Smart,
             (20., 20.),
@@ -451,6 +453,7 @@ mod tests {
             (
                 (20., 20.),
                 Selection::Window {
+                    index: 0,
                     top_left: (20., 20.),
                     bottom_right: (120., 100.),
                 },
@@ -458,6 +461,7 @@ mod tests {
             (
                 (120., 20.),
                 Selection::Window {
+                    index: 1,
                     top_left: (0., 0.),
                     bottom_right: (200., 200.),
                 },

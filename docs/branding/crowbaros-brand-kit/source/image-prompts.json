@@ -1,7 +1,7 @@
 {
   "generator": "Built-in image_gen",
   "mode": "edit / reference-guided generation",
-  "reference": "/home/jasona/coding/my-linux/docs/branding/round-03-cyan-crow/cyan-crow-name-studies.png",
+  "reference": "source/references/cyan-crow-name-studies.png",
   "jobs": [
     {
       "id": "crow-master",

@@ -245,6 +245,24 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                       [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::RecordStart => format!(
+            "Usage: crowbar record start [--display <name> | --window <id> | --region <display>:<x>,<y>,<width>x<height>] \\\n\
+             \x20                           [--no-pointer] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::RecordStop | ActionId::RecordStatus => {
+            format!("Usage: crowbar record {} [--json]\n\n{}\n", id.act(), desc.description)
+        }
+        ActionId::TimeZoneGet => format!("Usage: crowbar time-zone get [--json]\n\n{}\n", desc.description),
+        ActionId::TimeZoneList => format!(
+            "Usage: crowbar time-zone list [<search>] [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::TimeZoneSet => format!(
+            "Usage: crowbar time-zone set <zone> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ClockStatus => format!("Usage: crowbar clock status [--json]\n\n{}\n", desc.description),
         ActionId::DisplaysList => format!("Usage: crowbar displays list [--json]\n\n{}\n", desc.description),
         ActionId::DisplaysConfigure => format!(
             "Usage: crowbar displays configure <name> [--mode <width>x<height>[@<hz>]] \\\n\

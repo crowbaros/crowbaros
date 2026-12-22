@@ -39,6 +39,7 @@ PROGRAMS = {
     "crowbar-notify": "base/notify",
     "crowbar": "libs/crowbar-actions/cli",
     "crowbar-transfer": "base/transfer",
+    "crowbar-recorder": "base/recorder",
     "crowbar-vendor-updates": "base/vendor-updates",
 }
 LAB_PROGRAMS = ("crowbar-probe", "crowbar-tree-driver")

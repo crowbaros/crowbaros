@@ -5,9 +5,7 @@ and changes the person's `crowbar-transfer` setting through the launcher
 service. Incoming transfer approval stays in the Transfer app.
 
 The Rust/GPUI desktop slice: workspace bar, dock, command launcher,
-Signal Feather wallpaper, and the Agent's surface. The interface and its assets carry forward to
-Void; Fedora packaging and session hooks are
-[archived](../../docs/archive/fedora-workflow/README.md).
+Signal Feather wallpaper, and the Agent's surface.
 
 ## Build and run
 
@@ -122,10 +120,8 @@ nested, same-user rendering experiment, which runs no launcher service and has
 no separate accounts. The shell needs Base's launcher service, so that
 experiment starts an app and not the shell.
 
-The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
-shows rendering, resize, and suspend/resume for the tested setup. The earlier
-[shell validation](../../docs/development/shell-validation-2026-11-14.md) remains
-historical behavior evidence, not a current Fedora workflow.
+The [RTX 5060 record](../../docs/research/fulcrum-rtx-5060-2026-11-20.md)
+shows the shell on Fulcrum on real hardware.
 
 ## How it behaves on the desktop
 
@@ -136,7 +132,8 @@ historical behavior evidence, not a current Fedora workflow.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the
-  bar clock calendar (`crowbaros-calendar`), YOLO mode's popover
+  bar clock calendar (`crowbaros-calendar`), the recording countdown and
+  mark (`crowbaros-recording-*`), YOLO mode's popover
   (`crowbaros-yolo`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
@@ -214,6 +211,11 @@ historical behavior evidence, not a current Fedora workflow.
   away the popped-out Agent window. After five icons, `+N` opens a scrollable
   list of the remaining windows. Hover or focus a row to reveal Close.
   A double-click on a shelf icon restores just that window.
+- When a window Fulcrum frames as the Agent's is on one of the person's
+  workspaces, the dock's menus, its shelf and the launcher name it to a screen
+  reader with "Agent" after its title. The launcher's visible text does not
+  say so, since other apps can capture it. The shelf does show the Agent mark
+  for a minimized thread's window, in captures as well.
 - When the dock fills up, use the arrows to page through the apps and
   minimized windows, or scroll the wheel over the dock to move by whole
   icons. Applications stays on the left and the minimized count stays on
@@ -497,7 +499,13 @@ historical behavior evidence, not a current Fedora workflow.
   offers **Bring here** (for a window in the Agent's workspace, via
   `move_window`, also showing the person's workspace if they are visiting the
   Agent's) or **Send back** (for a window on a person workspace, via
-  `return_window`). The keys do the same:
+  `return_window`). **Close** asks the window to close (`close_window`), and
+  the app may ask first. **Close all**, after the windows when there are
+  several, asks first how many to close, with those on the person's
+  workspaces counted, and closes only the windows it named. By keyboard, the
+  launcher's **Show windows** on an Agent workspace opens this menu, as do the
+  Menu key and Shift+F10 on a thread in the workspace menu. The keys move
+  windows as well:
   Super+Shift+1 to 9 move the window with the keyboard to that workspace,
   and Super+Shift+0 sends a thread's window back. A window keeps its place
   and size where it lands, does not take the keyboard, and stays the
@@ -2142,8 +2150,7 @@ Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
 The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
-Brand origins remain in [assets/README.md](assets/README.md). No source, font,
-license, asset, or Cargo lockfile was removed with the RPM recipe.
+Brand origins remain in [assets/README.md](assets/README.md).
 
 ## Themes in the launcher
 
@@ -2489,6 +2496,57 @@ picture is saved. **Ask** opens Quote for review. Click **×**, middle-click
 the picture or press Escape with the card focused to close it.
 
 ![A focused pin with Edit, Copy, a check for Saved, Ask and Close above the picture](docs/assets/screenshot-pin.webp)
+
+## Screen recording
+
+Press **Super+Print**, or choose **Record Screen** in the launcher. The
+[screenshot picker](#screenshots) opens in Record mode with **Region**,
+**Window** and **Display**. Drag a region, or press `W` or `D`, then press
+Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
+(`P`) starts on. The other keys aim as they do for a screenshot, and `?`
+lists them.
+
+A 3-second countdown follows in a small card (layer
+`crowbaros-recording-countdown`). It sits beside the region or window where
+there is room, and in the middle of a whole display. Press Enter or click
+the card to start at once. Escape, **Cancel**, Super+Print and the lock
+each cancel it, and so does opening the launcher or another popover. The
+card is gone before the shell asks the recorder to start.
+
+While recording, a red mark in the bar shows the time and **Stop**. It
+is a layer of its own (`crowbaros-recording-mark`) over a space the bar
+keeps to the right of the clock, because Fulcrum leaves that layer out
+of the video. A bar with no room for it has the mark just below. A
+recorded display with no bar shows it at the top. Over a fullscreen
+window it becomes a small floating mark
+(`crowbaros-recording-floating-mark`), on an Agent's workspace too while
+you visit it. Neither takes the keyboard, as the bar does not:
+Super+Print stops the recording from any window, and the launcher's
+command reads **Stop Recording**. **Stop** takes a click in at least 24
+by 24 pixels, past the pill it is drawn as. In the bar it takes the
+whole height of the strip the bar reserves, however low the bar. The
+mark says **Starting…** and **Saving…** in words, on a plain ground with
+a red edge. While the last recording is saved, Super+Print and **Record
+Screen** say so in the notice above the dock. Super+Print and **Stop**
+also end a recording that is still starting, without a message.
+
+The shell follows the recorder service at `/run/crowbar-recorder/surface`,
+or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
+`crowbar record` starts has the same mark. The mark clears when that
+connection ends and comes back with the right time when the recorder
+answers again. A refused start shows the recorder's reason in the notice
+above the dock. The recorder sends the notification that says where the
+file was saved.
+
+The recording gallery shows each of these from fixed records:
+
+```sh
+cargo run --release --locked --features gallery -- --record-gallery recording \
+  [--theme light] [--text large]
+```
+
+Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
+`starting`, `recording`, `saving` and `floating`.
 
 ## Clipboard history and characters
 

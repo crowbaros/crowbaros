@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 async-channel = { workspace = true }
 futures-lite = { workspace = true }
-libloading = "0.8"
+libloading = { workspace = true }
 serde = { workspace = true }
 libc = { workspace = true }
 chrono = { workspace = true, features = ["unstable-locales"] }

@@ -1,18 +1,21 @@
 //! Lever's persistent Wayland connection to Fulcrum and the reconnect
 //! generation tracked beside it.
 
-use crate::fulcrum::{self, DesktopContext};
+use super::idle_windows::{IdleWindows, Windows};
+use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Owns Lever's persistent Wayland connection to Fulcrum and the reconnect
 /// generation last observed by the service.
 pub(super) struct FulcrumLink {
     manager: Option<FulcrumWaylandManager>,
     generation: u64,
+    idle_windows: IdleWindows,
 }
 
 impl FulcrumLink {
@@ -24,7 +27,11 @@ impl FulcrumLink {
             generation = mgr.reconnect_generation();
             mgr
         });
-        Self { manager, generation }
+        Self {
+            manager,
+            generation,
+            idle_windows: IdleWindows::default(),
+        }
     }
 
     pub(super) fn is_configured(&self) -> bool {
@@ -200,12 +207,75 @@ impl FulcrumLink {
         alias: Option<&str>,
         timeout: Duration,
     ) -> Option<PathBuf> {
+        self.idle_windows.forget(thread_id);
         let mgr = self.manager.as_mut()?;
         mgr.revoke_thread_shares(thread_id, timeout);
         if let Some(alias) = alias {
             mgr.revoke_thread_shares(alias, timeout);
         }
         mgr.destroy_thread_socket(thread_id)
+    }
+
+    /// Every thread with a window in its Agent's workspace that the person is
+    /// not looking at.
+    pub(super) fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
+        self.manager
+            .iter()
+            .flat_map(FulcrumWaylandManager::unseen_windows)
+            .filter_map(|window| window.thread.clone())
+            .collect()
+    }
+
+    /// The threads whose windows are due to be asked to close, given which
+    /// threads keep theirs and the turn each working thread is in.
+    pub(super) fn idle_windows_due(&mut self, busy: &BTreeSet<String>, in_turn: &BTreeMap<String, u64>) -> Vec<String> {
+        let now = Instant::now();
+        let looked_at = self
+            .manager
+            .as_mut()
+            .map_or_default(FulcrumWaylandManager::take_looked_at);
+        let manager = self.manager.as_ref();
+        let unseen: Vec<DesktopWindow> = manager.iter().flat_map(|mgr| mgr.unseen_windows()).cloned().collect();
+        let open = manager.and_then(FulcrumWaylandManager::open_windows);
+        let windows = manager.zip(open.as_ref()).map(|(mgr, open)| Windows {
+            connection: mgr.reconnect_generation(),
+            unseen: &unseen,
+            open,
+            looked_at: &looked_at,
+        });
+        self.idle_windows.note(windows, busy, in_turn, now);
+        self.idle_windows.due(now)
+    }
+
+    pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
+        self.idle_windows.next_wait(Instant::now())
+    }
+
+    /// Asks an idle thread's unseen windows to close, and says how many.
+    pub(super) fn close_idle_windows(&mut self, thread: &str) -> usize {
+        let Some(mgr) = self.manager.as_mut() else {
+            return 0;
+        };
+        let windows: Vec<DesktopWindow> = mgr
+            .unseen_windows()
+            .filter(|window| window.thread.as_deref() == Some(thread))
+            .cloned()
+            .collect();
+        if !mgr.close_unseen_windows(thread, &windows) {
+            return 0;
+        }
+        let count = windows.len();
+        self.idle_windows.asked(thread, windows);
+        count
+    }
+
+    pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[DesktopWindow] {
+        self.idle_windows.closed(thread)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_idle_windows_timeout(&mut self, timeout: Duration) {
+        self.idle_windows.set_timeout(timeout);
     }
 
     pub(super) fn take_tree_events(&mut self) -> Vec<TreeBridgeEvent> {

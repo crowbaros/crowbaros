@@ -201,7 +201,7 @@ impl State {
                 .and_then(|()| self.resume_agent_input())
                 .map(|()| ok_reply()),
             "frame_capabilities" => only(&[], &request).map(|()| {
-                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true,"cursor":true}"#.into()
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true,"cursor":true,"agent":true}"#.into()
             }),
             "set_frame_style" => only(
                 &[
@@ -209,6 +209,7 @@ impl State {
                     "focused",
                     "unfocused",
                     "background",
+                    "agent",
                     "border",
                     "radius",
                     "shadow",
@@ -350,26 +351,32 @@ impl State {
             .find(|o| o.number == number)
             .ok_or("display disconnected")?;
         let bounds = output.rect();
-        let windows: Vec<_> = self
+        let (windows, window_ids): (Vec<_>, Vec<_>) = self
             .window_stack()
             .iter()
             .rev()
             .filter(|w| w.workspace == self.workspace_on_output(number) && !w.minimized)
-            .map(|w| self.window_rect(w).intersection(&bounds))
-            .filter(|r| !r.is_empty())
-            .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
-            .collect();
+            .map(|w| (w.surface, self.window_rect(w).intersection(&bounds)))
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(surface, r)| {
+                (
+                    format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height),
+                    quote(&window_id(surface)),
+                )
+            })
+            .unzip();
         let pointer = self.pointer_at();
         let x = pointer.0 - f64::from(bounds.x);
         let y = pointer.1 - f64::from(bounds.y);
         self.screenshot_output = Some(ScreenshotOutput::Capture(number, Instant::now()));
         Ok(format!(
-            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}]}}"#,
+            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}],"window_ids":[{}]}}"#,
             quote(&output.name),
             bounds.width,
             bounds.height,
             output.scale_120,
-            windows.join(",")
+            windows.join(","),
+            window_ids.join(",")
         ))
     }
 
@@ -411,7 +418,7 @@ impl State {
                     "available"
                 };
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{},"agent":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
@@ -420,7 +427,8 @@ impl State {
                     window.mode == crate::model::modes::Mode::Fullscreen && !window.minimized,
                     window.minimized,
                     quote(output),
-                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
+                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote),
+                    self.is_threads_window(window.surface)
                 )
             })
             .collect();
@@ -644,19 +652,21 @@ fn placement_from_request(request: &BTreeMap<String, Value>) -> Result<Placement
     )
 }
 
-fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
-    let color = |name: &str| -> Result<u32, String> {
-        match request.get(name) {
-            Some(Value::String(value))
-                if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                u32::from_str_radix(&value[1..], 16)
-                    .map(|rgb| 0xff00_0000 | rgb)
-                    .map_err(|e| e.to_string())
-            }
-            _ => Err(format!("{name} must be an opaque #rrggbb color")),
+fn color(request: &BTreeMap<String, Value>, name: &str) -> Result<u32, String> {
+    match request.get(name) {
+        Some(Value::String(value))
+            if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            u32::from_str_radix(&value[1..], 16)
+                .map(|rgb| 0xff00_0000 | rgb)
+                .map_err(|e| e.to_string())
         }
-    };
+        _ => Err(format!("{name} must be an opaque #rrggbb color")),
+    }
+}
+
+fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
+    let color = |name| color(request, name);
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
@@ -703,7 +713,11 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
         radius: pixels("radius", 14)?,
         shadow: pixels("shadow", 12)?,
     };
-    Ok(FrameTheme::new(theme_colors(request)?, style, icons))
+    let agent = request
+        .contains_key("agent")
+        .then(|| color(request, "agent"))
+        .transpose()?;
+    Ok(FrameTheme::new(theme_colors(request)?, agent, style, icons))
 }
 
 #[cfg(test)]

@@ -29,6 +29,19 @@ Each window in the snapshot reply and event has a `placement` field.
 omits capture. The launcher service checks the actual window state again
 at capture time.
 
+In the `prepare_screenshot` reply, `window_ids` names the window of each
+rectangle in `windows`, in the same order.
+
+`record_screen` says the person pressed Super+Print on the unlocked desktop.
+The shell decides what it does: open the picker, cancel the countdown, or
+stop the recording.
+
+`thread` names the thread that opened a window, and decides what may be done
+with it. `agent` says that Fulcrum frames the window as the Agent's, which is
+also so for a dialog another program opened over a thread's window. The shell
+uses `agent` in the window's accessible names alone. Without the field it
+goes by `thread`.
+
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
 
@@ -52,6 +65,12 @@ the shell includes `icons` with the value `outline`, `solid` or `duotone`.
 Omitting it selects Outline. Folder color stays with the apps. The
 [window symbol list](../app-ids/window-icons.json) identifies the built-in
 symbols. The Agent mark and supplied RGBA pixels keep their own shape.
+
+When the reply advertises `agent: true`, the shell includes `agent`, the
+opaque color of the ring and sign on a thread's window. Without the field
+Fulcrum uses its built-in color for a dark or light desktop. A sign whose
+color has less than 3:1 contrast with the titlebar wears the titlebar's ink,
+and the ring keeps the color.
 
 When the reply advertises `cursor: true`, the shell includes both
 `cursor_family` (`outline`, `solid` or `duotone`) and `cursor_size` (20, 24,
@@ -100,8 +119,8 @@ more. The last column says what such a reply is written for.
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
 | `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person is starting an app | The token for the app, 32 hex digits, new for each launch |
-| `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur, shadows, icon treatments and cursors | Both renderers |
-| `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow, opacity, icon treatment and cursor together | |
+| `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur, shadows, icon treatments, cursors and the Agent's color | Both renderers |
+| `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow, opacity, icon treatment, cursor and the Agent's color together | |
 | `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
 | `lock` | [`lock.request.json`](lock.request.json) | [`lock.reply.json`](lock.reply.json) | Locks the desktop. `locked` comes before the reply |  |
 | `start_screensaver` | [`start_screensaver.request.json`](start_screensaver.request.json) | [`start_screensaver.reply.json`](start_screensaver.reply.json) | Requests one [manual visit](../idle-art/README.md) on an eligible desktop. Acceptance leaves the lock and suspend deadlines alone. |  |

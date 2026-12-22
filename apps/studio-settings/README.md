@@ -3,8 +3,7 @@
 Studio Settings is a native Rust and GPUI app. The
 [Appearance page](#appearance) previews the installed catalog and personal
 designs. Preview, Undo and Save are separate steps. The window warns
-before closing with unsaved changes. The Fedora RPM and Hyprland startup
-hook are [archived](../../docs/archive/fedora-workflow/README.md).
+before closing with unsaved changes.
 
 ## Build and run on Void
 
@@ -30,9 +29,7 @@ launcher service starts it as the person's account. The
 [desktop check](../../lab/void/README.md#the-desktop-check) does the same on a
 copy of Base's image. For a same-user rendering experiment, run it in a
 development Wayland session. It has also rendered on
-[Void/NVIDIA](../../docs/research/compositor-nvidia-2026-11-15.md). The earlier
-[Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
-is retained as dated evidence.
+[real hardware](../../docs/research/fulcrum-rtx-5060-2026-11-20.md).
 
 Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing
@@ -874,6 +871,24 @@ time it starts. In a small window, look for this status beside **Refresh**.
 | Browse keyboard layouts | Check the lock timer |
 | --- | --- |
 | ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
+
+## Date & Time
+
+**Time zone** shows the city whose time every clock on this machine shows,
+and the time there. Choose it to search by city, country or region. The list
+gives each city's time now. Use the arrow keys, then Enter, or click a city.
+Escape closes the list and changes nothing. The new zone takes effect at once
+and needs no password. **Time Zone** in the launcher opens the same list.
+
+The arrow keys move into the list, and typing goes back to the search.
+
+**Clock sync** says whether the clock follows a time server that still
+answers, and when it last synced. The page reads it again every 15 seconds while it is open.
+
+A zone set by a name outside the list, as `crowbar time-zone set
+Asia/Calcutta` does, shows by its city.
+
+![The time zone list open on Date & Time in Nullkeel Dark](docs/assets/date-time.webp)
 
 ## Default Apps
 

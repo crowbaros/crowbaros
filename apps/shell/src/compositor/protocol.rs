@@ -46,6 +46,10 @@ pub(crate) struct Client {
     /// and stays the thread's wherever the person moves it. `None` for the
     /// person's own window.
     pub(crate) thread: Option<String>,
+    /// Fulcrum frames the window as the Agent's: a thread opened it, or it is
+    /// a dialog of a window one opened. It only names the window to assistive
+    /// technology; `thread` says what may be done with it.
+    pub(crate) agent: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -139,6 +143,18 @@ pub(crate) struct Target {
     pub(crate) scale_120: u32,
     pub(crate) pointer: Option<(f64, f64)>,
     pub(crate) windows: Vec<[i32; 4]>,
+    /// The ID of each of `windows`, in the same order.
+    #[serde(default)]
+    pub(crate) window_ids: Vec<String>,
+}
+
+impl Target {
+    /// The ID of the window at `index` of `windows`, if Fulcrum named each one.
+    pub(crate) fn window_id(&self, index: usize) -> Option<&str> {
+        (self.window_ids.len() == self.windows.len())
+            .then(|| self.window_ids.get(index))?
+            .map(String::as_str)
+    }
 }
 
 /// One JSON frame received from Fulcrum on the control channel.
@@ -211,6 +227,7 @@ impl IncomingEvent {
 enum WireEvent {
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
     ClipboardChanged,
     Clipboard,
     Characters,
@@ -253,6 +270,7 @@ impl WireEvent {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
             Self::EditLastScreenshot => Some(Event::EditLastScreenshot),
+            Self::RecordScreen => Some(Event::RecordScreen),
             Self::ClipboardChanged => Some(Event::ClipboardChanged),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
@@ -577,6 +595,7 @@ pub(crate) enum Event {
     ResetAppearance,
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
     Picker(Kind),
     ClipboardChanged,
     Summon(Summon),
@@ -975,6 +994,8 @@ pub(super) enum ControlRequest<'a> {
         version: u8,
         #[serde(flatten)]
         colors: FrameColors,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         border: u8,
         radius: u8,
         shadow: u8,
@@ -1197,6 +1218,7 @@ struct WireWindow {
     output: String,
     #[serde(default)]
     thread: Option<String>,
+    agent: Option<bool>,
 }
 
 /// The desktop state carried by a `snapshot` reply or `snapshot` event.
@@ -1226,6 +1248,7 @@ impl SnapshotPayload {
                 fullscreen: w.fullscreen,
                 minimized: w.minimized,
                 output: w.output,
+                agent: w.agent.unwrap_or(w.thread.is_some()),
                 thread: w.thread,
             })
             .collect();

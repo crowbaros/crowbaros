@@ -14,7 +14,7 @@ use fulcrum_wire::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     os::fd::RawFd,
     path::{Path, PathBuf},
     task::Poll,
@@ -31,6 +31,14 @@ pub(crate) enum WindowEvent {
 }
 
 const MAX_PENDING_WINDOW_EVENTS: usize = 128;
+/// How many windows one request names, so that it fits a Wayland message.
+const WINDOWS_NAMED_AT_ONCE: usize = 128;
+
+/// Whether a window is in its thread's Agent's workspace and the person is
+/// not looking at it.
+fn is_unseen(window: &DesktopWindow) -> bool {
+    window.in_agent_workspace() && window.display.is_none()
+}
 
 #[derive(Default)]
 pub(super) struct ContextCache {
@@ -44,6 +52,9 @@ pub(super) struct ContextCache {
     received_done: bool,
     batch_opened: Vec<String>,
     batch_closed: Vec<DesktopWindow>,
+    /// The threads' windows the person came to see, or no longer sees, since
+    /// this was last taken, each with its thread.
+    looked_at: BTreeMap<String, String>,
     pending_events: VecDeque<WindowEvent>,
 }
 
@@ -125,21 +136,25 @@ impl ContextCache {
                     .pending_minimized
                     .remove(&id)
                     .unwrap_or_else(|| self.windows.get(&id).is_some_and(|w| w.minimized));
-                self.windows.insert(
-                    id.clone(),
-                    DesktopWindow {
-                        id: clean_id,
-                        app_id: sanitize_label(&app_id),
-                        title: sanitize_label(&title),
-                        workspace: workspace as i32,
-                        display: display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
-                        mode: Some(mode_str.to_string()),
-                        rect: Some(WindowRect { x, y, width, height }),
-                        attention: attention != 0,
-                        minimized,
-                        thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
-                    },
-                );
+                let window = DesktopWindow {
+                    id: clean_id,
+                    app_id: sanitize_label(&app_id),
+                    title: sanitize_label(&title),
+                    workspace: workspace as i32,
+                    display: display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
+                    mode: Some(mode_str.to_string()),
+                    rect: Some(WindowRect { x, y, width, height }),
+                    attention: attention != 0,
+                    minimized,
+                    thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
+                };
+                if let Some(before) = self.windows.get(&id)
+                    && is_unseen(before) != is_unseen(&window)
+                    && let Some(thread) = &window.thread
+                {
+                    self.looked_at.insert(window.id.clone(), thread.clone());
+                }
+                self.windows.insert(id.clone(), window);
                 if self.received_done && !existed && !self.batch_opened.contains(&id) {
                     self.batch_opened.push(id);
                 }
@@ -289,7 +304,7 @@ pub(crate) struct AllowanceCheck {
 }
 
 struct ManagerConn {
-    can_check: bool,
+    manager_version: u32,
     serial: u32,
     checks: HashMap<u32, (Instant, Option<bool>)>,
     raw: RawWayland,
@@ -470,11 +485,11 @@ impl FulcrumWaylandManager {
                 break;
             }
         }
-        let can_check = raw
+        let manager_version = raw
             .globals()
             .iter()
             .find(|g| g.interface == crowbar_agent_manager_v1::NAME)
-            .is_some_and(|g| g.version >= 3);
+            .map_or(0, |g| g.version);
         let manager_id = raw
             .bind_global(
                 crowbar_agent_manager_v1::NAME,
@@ -497,7 +512,7 @@ impl FulcrumWaylandManager {
             Err(e) => return Err(format!("Fulcrum Wayland tree bridge bind failed: {e}")),
         };
         let conn = self.conn.insert(ManagerConn {
-            can_check,
+            manager_version,
             serial: 0,
             checks: HashMap::new(),
             raw,
@@ -536,7 +551,7 @@ impl FulcrumWaylandManager {
         pending_alias: Option<String>,
         timeout: Duration,
     ) -> Option<AllowanceCheck> {
-        let conn = self.conn.as_mut().filter(|conn| conn.can_check)?;
+        let conn = self.conn.as_mut().filter(|conn| conn.manager_version >= 3)?;
         let now = Instant::now();
         conn.checks.retain(|_, (deadline, _)| *deadline > now);
         if conn.checks.len() >= 64 {
@@ -730,6 +745,48 @@ impl FulcrumWaylandManager {
             .as_ref()
             .filter(|c| c.context.received_done)
             .map(|c| c.context.locked)
+    }
+
+    /// The windows in an Agent's workspace that the person is not looking at.
+    pub(crate) fn unseen_windows(&self) -> impl Iterator<Item = &DesktopWindow> {
+        self.conn
+            .iter()
+            .filter(|conn| conn.context.received_done && conn.manager_version >= 4)
+            .flat_map(|conn| conn.context.windows.values())
+            .filter(|window| is_unseen(window))
+    }
+
+    /// The threads' windows the person came to see, or no longer sees, since
+    /// this was last asked, each with its thread.
+    pub(crate) fn take_looked_at(&mut self) -> BTreeMap<String, String> {
+        self.conn
+            .as_mut()
+            .map_or_default(|conn| std::mem::take(&mut conn.context.looked_at))
+    }
+
+    /// The IDs of every open window, once Fulcrum has told them.
+    pub(crate) fn open_windows(&self) -> Option<BTreeSet<String>> {
+        let conn = self.conn.as_ref().filter(|conn| conn.context.received_done)?;
+        Some(conn.context.windows.values().map(|window| window.id.clone()).collect())
+    }
+
+    /// Asks Fulcrum to ask these of a thread's unseen windows to close.
+    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
+        self.drop_if_peer_closed();
+        let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
+            return false;
+        };
+        for named in windows.chunks(WINDOWS_NAMED_AT_ONCE) {
+            let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+                windows: named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
+            };
+            if conn.raw.send_now(conn.manager_id, request).is_err() {
+                self.drop_connection();
+                return false;
+            }
+        }
+        true
     }
 
     fn sync_manager_conn(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {

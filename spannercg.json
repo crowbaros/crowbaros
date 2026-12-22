@@ -1,0 +1,6 @@
+{
+  "repoId": "crowbaros/crowbaros",
+  "exclude": [
+    "**/fixtures/"
+  ]
+}

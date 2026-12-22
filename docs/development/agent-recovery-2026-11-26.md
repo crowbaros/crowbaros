@@ -84,7 +84,7 @@ does not add history replay to that fallback. Keep replacement-session history
 transfer in Milestone 3's project-continuity work
 ([#383](https://github.com/crowbaros/crowbaros/issues/383)), where moving a thread
 must preserve what came before, using either the existing session or history
-handed to a replacement. ADR 0036 remains the plan of record.
+handed to a replacement. The [vision](../VISION.md) remains the plan of record.
 
 Text evidence copies remove host paths, host CPU model details, terminal
 color codes, and trailing whitespace. The original evidence is unchanged.

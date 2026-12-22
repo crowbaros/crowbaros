@@ -66,6 +66,10 @@ pub(crate) const CAPTURE_LAYER: &str = "capture";
 pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const CAPTURE_STATUS_LAYER: &str = "capture-status";
 pub(crate) const CAPTURE_PINS_LAYER: &str = "capture-pins";
+pub(crate) const RECORDING_COUNTDOWN_LAYER: &str = "recording-countdown";
+pub(crate) const RECORDING_FLOATING_MARK_LAYER: &str = "recording-floating-mark";
+pub(crate) const RECORDING_MARK_LAYER: &str = "recording-mark";
+pub(crate) const NOTIFICATIONS_LAYER: &str = "notifications";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
@@ -349,7 +353,8 @@ mod key_tests {
 mod layer_tests {
     use super::{
         AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LAUNCHER_LAYER,
-        LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer,
+        LOCK_LAYER, MARK_LAYER, NOTIFICATIONS_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, RECORDING_COUNTDOWN_LAYER,
+        RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -389,6 +394,10 @@ mod layer_tests {
             ("capture_notice", CAPTURE_NOTICE_LAYER),
             ("capture_status", CAPTURE_STATUS_LAYER),
             ("capture_pins", CAPTURE_PINS_LAYER),
+            ("notifications", NOTIFICATIONS_LAYER),
+            ("recording_countdown", RECORDING_COUNTDOWN_LAYER),
+            ("recording_floating_mark", RECORDING_FLOATING_MARK_LAYER),
+            ("recording_mark", RECORDING_MARK_LAYER),
             ("quote", QUOTE_LAYER),
             ("quote_landing", QUOTE_LANDING_LAYER),
         ]

@@ -14,7 +14,7 @@ The shape, in the terms the rest of this guide uses:
   call the same one.
 - **A root helper apart from everything else.** One program acts as root. It
   links none of the desktop's other contracts, and on the desktop it acts only
-  on Fulcrum's word.
+  on Fulcrum's word, but for the person's own change of time zone.
 - **Ports at the edges, and nowhere else.** A port is an interface one crate
   defines and another implements. The vendor-app installer and theme
   archive reader implement ports in `crowbar-actions`. Lever's harness
@@ -52,6 +52,7 @@ in `PROGRAMS`.
 | The notification service, `crowbar-notify`, and the portal backend, `crowbar-portal` | The session bus, the first time each one's name is asked for | The person's account |
 | Lever, `crowbar-lever` | runit, in the launcher's environment for apps and in a control group of its own (`lever-run`) | The person's account |
 | Transfer, `crowbar-transfer` | runit, in the launcher's environment for apps ([`transfer-run`](../base/desktop/transfer-run)) | The person's account |
+| The recorder, `crowbar-recorder` | runit, in the launcher's environment for apps ([`recorder-run`](../base/desktop/recorder-run)) | The person's account |
 | The vendor-app update check, `crowbar-vendor-updates` | runit, in the launcher's environment for apps ([`vendor-updates-run`](../base/desktop/vendor-updates-run)). It runs the `crowbar` command's `vendor-apps check` every 6 hours | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
@@ -61,6 +62,7 @@ in `PROGRAMS`.
 | The unlock helper, `crowbar-unlock` | runit (`unlock-run`), and zzz's suspend hook to lock | root |
 | `crowbar-ctrl-alt-del` | runit (`ctrl-alt-del-run`) | root |
 | PipeWire | runit (`pipewire-run`) | The person's account |
+| chrony, `chronyd` | runit, with Void's own service and its default pool | root, then its own account, `chrony` |
 | The service report | runit (`monitor-status-run`), which writes `sv status` to a file every five seconds | root |
 | The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
@@ -137,10 +139,32 @@ from the desktop canvas. On its control channel the shell asks for
 and remembers the reply for that connection. It sends the three colors
 and bounded frame measurements together in `set_frame_style`. If Fulcrum
 also advertises `icons`, the same message names the resolved symbol
-treatment. A peer without that field uses Outline. A missing frame
+treatment. A peer without that field uses Outline. If it advertises
+`agent`, the message carries the palette's
+[Agent color](../DESIGN.md#the-agents-color) too. A missing frame
 capability or rejected update leaves the color-only `set_theme` path
 available. The border, top corners and shadow affect drawing only.
 Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
+
+Fulcrum alone says whose a window is. It draws the Agent's ring and sign
+from the thread it recorded when the window opened, or the thread of the
+window a dialog belongs to. Neither the app nor the shell can set or clear
+them on a window a thread opened. An app's own window gains or loses them
+as the app makes it a dialog of a thread's window or stops. The ring wears
+the shell's color, or a built-in one until the shell sends it. The sign
+wears the ring's color, or the titlebar's own ink where that color would be
+lost on the bar. Both appear on the person's display, in the shell's own
+screencopy and in the person's recording of a display. Other apps' screencopy and every capture under a thread's shares
+show the plain frame, and leave out the screenshot picker with the person's
+own picture.
+
+A frame can reach a display its app's surface is not on. When a frame
+changes or moves, Fulcrum checks every display, and one that shows nothing
+new draws nothing. A commit that leaves the frame alone draws only the
+displays the app's surface is on.
+
+The snapshot gives the shell the same answer as `agent`, for a window's
+accessible name. What may be done with a window goes by its `thread`.
 
 The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
 holds the shell and Fulcrum to the same names. The shell draws the
@@ -244,6 +268,46 @@ of controls within Fulcrum’s limit of 256 rectangles. Pins are part
 of an ordinary screenshot. The shell unmaps them on lock and maps them
 again on unlock.
 
+### Screen recording
+
+The [recorder](../base/recorder/README.md) makes one recording at a time,
+as the person. It gets every picture from Fulcrum and writes the video.
+The shell chooses what to record, counts down and shows the mark. The
+`crowbar record` command starts and stops the same recorder.
+
+Super+Print sends the shell `record_screen`. The shell hosts the
+[picker](../apps/shell/src/picker.rs) with Region, Window and Display, counts
+down and sends the recorder a target. A window goes by the ID that
+`prepare_screenshot` gives beside its bounds. The shell holds a subscription
+to the recorder, so the mark follows a recording started at a terminal and
+clears when the recorder goes away.
+
+Fulcrum decides what a recording holds. Its scene is what the display
+shows, less the asks and the layers that the
+[layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
+recording mark, the floating mark, the countdown, notifications, the
+capture and its notice. Screenshot's overlay is left out because the frozen
+picture it shows can hold a notification card. A pinned screenshot stays in.
+The bar's mark is a layer of its own over a space the bar leaves free, since
+Fulcrum leaves out whole layers. A lock stops every capture before the lock
+screen draws, and the recorder saves what it has. Every recording passes
+through this scene, so nothing reads a display below Fulcrum.
+
+The recorder allocates the buffers Fulcrum draws into. It uses the first of
+these routes that starts:
+
+| Route | Where the picture goes | Copies through the CPU |
+| --- | --- | --- |
+| NVIDIA | dma-buf, through EGL and CUDA, to NVENC | None |
+| Another GPU | dma-buf, converted to NV12 and read back, to `ffmpeg` with VAAPI | One a frame |
+| No usable GPU encoder | The same readback, or shared memory where Fulcrum offers no dma-buf, to `ffmpeg` with x264 | One a frame |
+
+A child `ffmpeg` writes fragmented MP4 into a private draft, so a recorder
+that is killed leaves a playable file. The recorder's next run gives that
+draft its name. A recording that ends in order is copied once into an MP4
+with its index at the front before it gets its name. Free disk space bounds
+a recording, since it has no time limit.
+
 ### The sockets
 
 Every arrow goes from the program that connects to the program that listens.
@@ -297,6 +361,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-apps/wayland-0` | Fulcrum, for the person's account | Apps, as `wayland-0` in the person's runtime directory | Wayland. `policy.rs` says what an app is refused |
 | `/run/crowbar-trusted/agent/wayland` | Fulcrum, for the person's account, one connection at a time | Lever | The Agent's Wayland wire, `crowbar_agent_v1`: `fulcrum-wire`, generated from [`compositor/protocols/`](../compositor/protocols/README.md) |
 | A socket for each thread, under `/run/crowbar-trusted/agent/threads/` | Fulcrum, at Lever's request, for the person's account | That thread's harness and what it starts | Wayland with the Agent's globals: `fulcrum-wire`, whose client side is `fulcrum_wire::client` |
+| `/run/crowbar-trusted/recorder/wayland` | Fulcrum, for the person's account, one connection at a time, in a folder open to the recorder's group alone. It refuses a process in Lever's control group | The recorder | Wayland with the capture globals and `crowbar_recorder_source_manager_v1`: `fulcrum-wire`. `policy.rs` lists what it is offered |
 | `/run/crowbar-apps/actions` | Fulcrum, for the person's account | The `crowbar` command, Transfer, Viewer, Studio Settings and Lever Settings through `crowbar_actions::windows` | `crowbar_windows_v1`: `fulcrum-wire` |
 | `/run/crowbar-trusted/root-helper/compositor` | Fulcrum, for root alone | The root helper | The ask channel: `crowbar_ipc::root_helper` on the helper's side, held by the fixtures [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) |
 | `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock` and `unlock`, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
@@ -311,6 +376,8 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-lever/surface` | Lever, for the shell's account | The shell | `crowbar_protocol::lever` |
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
+| `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
+| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a process in Lever's control group | `crowbar record`, through `crowbar-actions` | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
@@ -519,6 +586,18 @@ that takes no other program's word for who is asking.
   the act only when Fulcrum answers yes with the same act, every word byte
   for byte. A no, a dropped
   connection, or a mismatch runs nothing. Lever's word is never enough.
+- **The person's own change of time zone needs no word.** `time-zone set`
+  from a program of the person's account on the desktop, outside Lever's
+  control groups, runs with no ask and no password. The root helper decides
+  that itself, from the control group and login the kernel reports. The act
+  can only point `/etc/localtime` at a zone the system ships, harms nothing
+  and is undone the same way, so an ask would guard nothing. It also means any
+  program the person runs could change the zone, and so could one a thread has
+  the launcher service start, which runs outside Lever's control groups
+  ([what is not separated](#what-is-not-separated)). A thread's own call raises
+  Fulcrum's ask as every act as root does, and one from a console or over SSH
+  takes the password. So is the person asked when Lever runs with no control
+  groups to tell a thread by. No other act is exempt, and neither is a list of acts.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
   root owns, and answers no at once when it has none.
   A yes counts only from the person's own keyboard or pointer, after the ask
@@ -572,6 +651,14 @@ that takes no other program's word for who is asking.
   Agent's ops, the virtual keyboard and pointer, and the actions on windows. It is
   refused layer shell, session lock, security contexts, and Lever's own
   globals.
+- **A thread's browser has a profile of the thread's own**, kept with the
+  thread's files and deleted with them. The person's is never read, copied or
+  changed. Google Chrome can start a thread with sign-ins the person saved for
+  the Agent through a launcher action of their own. They are copied one way,
+  when a thread first opens it. Its windows have an app ID of their own, so
+  the shell never takes one for the person's Google Chrome. Threads run as the
+  person's account, so this keeps sign-ins apart and is not a boundary against
+  a thread's processes.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
@@ -604,11 +691,29 @@ that takes no other program's word for who is asking.
   workspace, including one-use shares. The check grants, transfers and
   consumes no access. Lever accepts a reply only for the pending serial
   on the same connection, before its deadline.
+  Version 4 lets Lever ask that a long-idle thread's windows close. Lever
+  keeps the time and names the windows it takes to be unseen. Fulcrum asks
+  only those of them that still are, since only it knows what the person
+  sees now.
 - **An app is offered what a program is on any desktop**, ordinary screencopy
   included. It is refused the capture and the list of windows that go by
   shares, virtual input, the actions on windows, and every one of the Agent's
   globals. It is refused layer shell and session lock too, so only the shell
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
+- **Recording is the person's.** Fulcrum's recorder socket and the
+  recorder's own refuse a process anywhere in Lever's control group, a
+  thread's or a group a thread made there. The catalog names the three
+  `record` actions in `person_only`, and Lever makes no tool of them. A
+  recording spends no share and draws no outline. The shell's mark shows for
+  as long as the recorder makes one.
+- **Only the recorder reaches Fulcrum's recorder socket.** Its folder is open
+  to a group that runit's script gives that service and no login has, so a
+  program of the person's gains no way to capture a covered window or to
+  record with no mark. Such a program can ask the recorder for a recording,
+  as `crowbar record` does, and the mark shows. That includes one an app's
+  launcher entry starts, whoever wrote the entry. The recorder still runs as
+  the person, so the group stops no program that the kernel lets trace the
+  recorder's process ([what is not separated](#what-is-not-separated)).
 - **Lever's tool socket tells one thread from another** by a secret Lever
   gives each harness in its environment, never on a command line
   ([`lever/src/mcp.rs`](../lever/src/mcp.rs)).
@@ -711,8 +816,8 @@ A thread is told from another by its control group and its socket, and by no
 account of its own. The apps' socket takes any program of the person's
 account, so the shares bound what a thread is given on its own socket and
 are no wall around a program that runs as the person. The vision keeps it
-so: the Agent acts with the person's permissions, and the substrate vision's
-compartments are not part of the plan. See [the trade-offs](#trade-offs).
+so: the Agent acts with the person's permissions, and compartments are not
+part of the plan. See [the trade-offs](#trade-offs).
 
 ## The action layer
 
@@ -987,8 +1092,8 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
       │                      ├──► base/person        │
       │                      │    (helpers and       │
       │                      │    launcher only)     │
-      ├──► crowbar-ui        │                       ├──► fulcrum-wire (lever only)
-      │       │              │                       │
+      ├──► crowbar-ui        ├──► fulcrum-wire       ├──► fulcrum-wire (lever only)
+      │       │              │    (recorder only)    │
       ▼       ▼              ▼                       ▼
   Layer 2 (domain — headless, no UI crates)
     libs/crowbar-transfer (base/transfer only)
@@ -1013,7 +1118,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-transfer-service`, `crowbar-vendor-updates`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -1028,7 +1133,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 ### Cross-workspace boundary
 
 `fulcrum-wire` is the only crate in `compositor/` imported by the root workspace
-(`crowbar-actions` and `crowbar-lever`, and the tests of `crowbar-cli`), so
+(`crowbar-actions`, `crowbar-lever` and `crowbar-recorder`, and the tests of `crowbar-cli`), so
 `fulcrum-wire` remains dependency-minimal (`rustix` only) and `unsafe`-free.
 
 ### `unsafe` isolation
@@ -1039,7 +1144,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
   modules (such as `crowbar-ipc::{peer, secret, frames::connect_sys}`,
   `crowbar-fs::inotify`,
   `crowbar-person::account`, `crowbar-helpers::{crypt, sys}`,
-  `crowbar-launcher::sys`, `crowbar-agent::sys`, `crowbar-lever::sys`, and
+  `crowbar-launcher::sys`, `crowbar-recorder::gpu`, `crowbar-agent::sys`, `crowbar-lever::sys`, and
   the `crowbar` command's `terminal`). `crowbar-protocol` has none and sets
   `#![forbid(unsafe_code)]`. `crowbar-actions` has none either: the password
   prompt at a terminal is the `crowbar` command's, which it registers as the
@@ -1855,6 +1960,47 @@ proposed work from what Lever supports today.
   paths directly; opening the full image in Viewer goes through Base's
   launcher.
 
+### Remote access
+
+Design for [remote access](VISION.md#remote-access). The
+[remote access plan](development/remote-access.md) and
+[delivery checks](development/remote-access-issues.md) separate the proposed
+work from what CrowbarOS ships today.
+
+- **Dedicated companion service.** Remote access runs as a separate service,
+  `crowbar-remote`, under the person's account rather than adding HTTP,
+  WebSocket or device-auth handling to Lever's event loop. It connects locally
+  to Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and is
+  shipped as an opt-in runit service, disabled by default and bound strictly
+  to `127.0.0.1` when enabled.
+- **Transport without cloud relays or Base bloat.** `crowbar-remote` exposes
+  its loopback listener through the user's installed `tailscale` CLI via
+  `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
+  collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
+  fallback and no cloud relay sits between the phone and the machine.
+- **Versioned remote contract and replay.** `crowbar-remote` serves a narrow,
+  versioned HTTP and WebSocket surface (`/api/v1/auth/*`, `/api/v1/lever/*`,
+  `/ws/v1`, reserving `/api/v1/system/*` for v2 OS controls) with explicit
+  capability negotiation, an allowlist of v1 Lever operations and an in-memory
+  monotonic-sequence ring buffer that replays brief disconnects by cursor and
+  falls back to an authoritative snapshot on gaps or Lever restarts.
+- **Key-bound device sessions and scopes.** Tailscale supplies the encrypted
+  network route, never device authorization. Single-use, 5-minute pairing
+  grants (hashed at rest) exchange for P-256 DPoP key-bound sessions
+  (in-place renewal for active sessions, 30-day inactivity expiry, individual
+  revocation) with explicit scopes (`lever:read`, `lever:operate`,
+  `lever:secrets`, `remote:manage`, reserving `os:read` / `os:operate`).
+  WebSocket upgrades use short-lived, single-use, proof-key-bound tickets
+  minted over HTTP so long-lived tokens never appear in socket URLs.
+- **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
+  Unix control socket checks `SO_PEERCRED` and refuses any caller inside
+  Lever's control group (matching `crowbar-recorder`), and `crowbar remote`
+  actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+  them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
+  v1: root asks display read-only as *"Waiting on desktop"*, desktop window
+  shares stay desktop-only, and remote access continues working while the
+  desktop is locked.
+
 ## Hone
 
 [Hone](development/hone-plan.md) starts on the developer's side of the
@@ -2463,7 +2609,7 @@ the programs a crate starts is
   `wpctl` (`apps/studio-settings`, `base/launcher`), `pw-mon`
   (`apps/studio-settings`), `pdfinfo`, `pdftoppm`, `pdftocairo`, `pdftotext`, `qpdf`,
   `ffmpeg`, `ffprobe`, `vips`, `vipsheader`, `heif-dec`, `heif-convert`, and `djxl`
-  (`apps/viewer`), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
+  (`apps/viewer`, and `ffmpeg` in `base/recorder` too), `btrfs` (`base/helpers`), `fjord` and `dbus-daemon`
   (`base/launcher`), and the rest. A start through another crate's constant
   belongs to the crate that starts it. A program with no row fails the test,
   and so does a `started_by` crate that no longer starts its program.

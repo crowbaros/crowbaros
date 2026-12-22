@@ -4,5 +4,6 @@
   "blur": false,
   "shadows": true,
   "icons": true,
-  "cursor": true
+  "cursor": true,
+  "agent": true
 }

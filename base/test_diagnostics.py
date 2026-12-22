@@ -434,7 +434,7 @@ class LogRun(unittest.TestCase):
     def test_each_service_logs_to_a_directory_of_its_own_that_only_its_readers_read(self):
         for service, readers in (('crowbar-shell', 'socklog'), ('crowbar-compositor', 'socklog'),
                                  ('crowbar-lever', 'jim'), ('crowbar-pipewire', 'jim'), ('crowbar-apps', 'jim'),
-                                 ('crowbar-transfer', 'jim'), ('crowbar-vendor-updates', 'jim'),
+                                 ('crowbar-transfer', 'jim'), ('crowbar-recorder', 'jim'), ('crowbar-vendor-updates', 'jim'),
                                  ('crowbar-root-helper', 'root')):
             directory = self.logs / service
             self.assertEqual(self.start(service), [

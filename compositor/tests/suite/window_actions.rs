@@ -395,7 +395,7 @@ fn a_window_a_thread_moves_onto_a_display_it_uses_is_under_that_use_share() {
 
 /// The control group this test process is in, split into its parent and its
 /// last part, or none where the process sits at the top.
-fn own_cgroup() -> Option<(String, String)> {
+pub(super) fn own_cgroup() -> Option<(String, String)> {
     let file = std::fs::read_to_string("/proc/self/cgroup").ok()?;
     let path = file
         .lines()

@@ -15,15 +15,13 @@ sides hold.
   the machine, a call to an outside program, a name another program reads, or
   code that only tests use.
 - Write with the terms in the [glossary](GLOSSARY.md). Call the project
-  CrowbarOS and the earlier plans "the Fedora blueprint" and "the substrate
-  vision".
-- [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
-  vision, the vision is right.
+  CrowbarOS.
 - A decision that is hard to reverse amends the vision, which says what
   CrowbarOS does, or the architecture guide, which says how it is built, in the
   pull request that makes the change. Its reasoning goes in that pull request.
-- Dated validation records and evidence logs stay as written. New results get a
-  new record.
+- Dated validation records and evidence logs stay as written, except to drop
+  citations of documents the repository no longer keeps. New results get a new
+  record.
 - When changing what Lever gives the Agent, follow the
   [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
   They apply to prompts, shipped skills, tools and delegated work.
@@ -48,6 +46,7 @@ check at a time from the repository root.
 - [Agent drawer](lab/void/README.md#review-a-drawer-change) — `lab/void/desktop_check.py --only drawer`
 - [Editor](lab/void/README.md#review-an-editor-change) — `lab/void/desktop_check.py --only editor`
 - [Screenshot](lab/void/README.md#review-a-screenshot-change) — `lab/void/desktop_check.py --only screenshot`
+- [Recording](lab/void/README.md#review-a-recording-change) — `lab/void/desktop_check.py --only recording`
 - [Viewer](lab/void/README.md#review-a-viewer-change) — `lab/void/desktop_check.py --only viewer`
 - [Launch performance](lab/void/README.md#measure-launch-performance) — `lab/void/launch_timing.py --only editor,viewer` or `--only launcher`
 - [Typing, clicks and scrolling in Editor](lab/void/README.md#measure-interaction-performance) — `lab/void/interaction_timing.py --output .lab/before.json`

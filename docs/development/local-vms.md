@@ -1,8 +1,6 @@
 # Void development environments
 
-Void Linux is the active Base and compositor target. The
-[Fedora VM workflow](../archive/fedora-workflow/README.md) is archived. Its
-scripts, RPM recipes, and session hooks are no longer active entry points.
+Void Linux is the Base and compositor target.
 
 ## What is available in this checkout
 
@@ -96,10 +94,8 @@ WAYLAND_DISPLAY=/tmp/fulcrum/apps \
   "$PWD/target/release/crowbaros-studio-settings"
 ```
 
-For a dedicated Void TTY, use the operator-led procedure and prerequisites in
-the [NVIDIA record](../research/compositor-nvidia-2026-11-15.md). It includes
-seatd, runtime-directory ownership, driver setup, and suspend hooks. Do not take
-over a TTY/GPU used by another active session.
+For real hardware, follow [Base's hardware guide](../../base/HARDWARE.md). Do
+not take over a TTY or GPU used by another active session.
 
 ## What the desktop does not use
 
@@ -108,5 +104,4 @@ launcher starts
 apps as the person, at the compositor's ordinary socket for apps. The shell
 follows the preferences Settings saves. Reduced motion skips the shell's
 [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions).
-Fulcrum has no window animations. Archived Fedora service files are not
-a supported alternative session.
+Fulcrum has no window animations.

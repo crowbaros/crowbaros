@@ -1481,6 +1481,7 @@ dependencies = [
  "crowbar-theme",
  "fulcrum-wire",
  "image",
+ "jiff 1.1.0",
  "libc",
  "proptest",
  "rustix",
@@ -1557,8 +1558,10 @@ name = "crowbar-ipc"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "proptest",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1671,6 +1674,24 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "crowbar-recorder"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-protocol",
+ "fulcrum-wire",
+ "libloading",
+ "nix",
+ "proptest",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1936,6 +1957,7 @@ name = "crowbaros-studio-settings"
 version = "0.1.3"
 dependencies = [
  "async-channel",
+ "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",
@@ -3025,14 +3047,13 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "git2"
-version = "0.21.0"
+version = "0.22.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ddddbf932745a6be37109b6112d3ee09696106f848449069d3a57bba937ab82e"
+checksum = "c497be5cd0f0d090cea6eb2dfc4a241900a884379509ab78d7cca2a30f5b8150"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
  "libgit2-sys",
- "log",
 ]
 
 [[package]]
@@ -4688,9 +4709,9 @@ dependencies = [
 
 [[package]]
 name = "libgit2-sys"
-version = "0.18.8+1.9.7"
+version = "0.19.0+2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f7c568b25d7489bc3fb2988ed69ab111d2944d2f5fec3d5c987fe545ea97b50"
+checksum = "0124c60fca92c1c21f68e342143c8f40e8731af94856c6bfde41ef0ee2de0750"
 dependencies = [
  "cc",
  "libc",

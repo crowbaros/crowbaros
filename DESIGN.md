@@ -10,6 +10,7 @@ colors:
   secondary-text: "#A8BAC7"
   dark-line: "#667781"
   dark-focus: "#79EAFA"
+  dark-agent: "#E781D2"
   light-canvas: "#F4F7F9"
   light-surface: "#EAF0F3"
   light-secondary-text: "#3E515D"
@@ -17,6 +18,7 @@ colors:
   light-accent: "#086A78"
   light-on-accent: "#FFFFFF"
   light-focus: "#003C48"
+  light-agent: "#981E87"
   paper-canvas: "#F7F2E8"
   paper-surface: "#EAE3D7"
   paper-text: "#211F1C"
@@ -25,11 +27,13 @@ colors:
   paper-accent: "#476765"
   paper-on-accent: "#FCF9F2"
   paper-focus: "#243934"
+  paper-agent: "#981E87"
   studio-background: "#111111"
   studio-surface: "#212121"
   studio-text: "#E5E5E5"
   studio-secondary-text: "#B8B8B8"
   studio-line: "#767676"
+  studio-agent: "#ACACAC"
 typography:
   title:
     fontFamily: "Manrope"
@@ -145,11 +149,11 @@ components:
 
 CrowbarOS keeps the approved Nullkeel blue-black field, controlled Ice signal, Rookslash crow and proportional Manrope interface. Engraved artwork supplies the identity's organic detail; functional controls remain quiet, precise and readable. This is an extension of that established world, not a replacement identity.
 
-This root record combines shared brand commitments with the implemented Studio Settings surface: a native Linux desktop application built in Rust/GPUI on Wayland. The frontmatter's type, spacing and component values describe that native surface. The [brand-kit design system](docs/branding/crowbaros-brand-kit/DESIGN.md) remains authoritative for logo geometry, artwork, desktop concept compositions and the HTML review viewer. The archived [blueprint design system](docs/archive/fedora-blueprint/crowbaros-page/DESIGN.md) records the retired reading page. Their larger type scales, shadows and layout rules remain scoped to those surfaces. For general UI defaults not specified here, follow the [craft guide](docs/design-craft.md).
+This root record combines shared brand commitments with the implemented Studio Settings surface: a native Linux desktop application built in Rust/GPUI on Wayland. The frontmatter's type, spacing and component values describe that native surface. The [brand kit](docs/branding/crowbaros-brand-kit/README.txt) remains authoritative for logo geometry, clear space, minimum sizes and artwork. For general UI defaults not specified here, follow the [craft guide](docs/design-craft.md).
 
 Sources are [the canonical brand tokens](docs/branding/crowbaros-brand-kit/tokens/crowbaros.tokens.json), [native palette mapping](apps/studio-settings/src/theme.rs), [native controls](apps/studio-settings/src/main.rs), [product commitments](PRODUCT.md) and the [surface brief](.impeccable/surfaces/apps-studio-settings-src-main-rs.md). The first-build captures in [.impeccable/review/studio-settings](.impeccable/review/studio-settings/) establish the four appearance variants, compact layout, About, close protection and error placement. Current source includes the subsequent focus, native-title and error-copy corrections; those captures predate them. This document records implementation, not a final build or validation verdict. Follow the [finish review](.impeccable/review/studio-settings/finish-review.md) for that evidence.
 
-Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Base owns trusted system surfaces (asks, the confirm gesture, previews and the powerbox). A theme cannot style them and a Tool must never imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
+Under the [vision](docs/VISION.md), this system has a wider job than one settings app. The shell, the Agent's drawer and every default app are built from these tokens and components. Fulcrum owns the trusted surfaces, such as the ask card and the confirm gesture. A theme cannot style them and no app may imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces). [PRODUCT.md](PRODUCT.md) lists the constraints.
 
 **Key Characteristics:**
 
@@ -188,6 +192,15 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 | accent | ice | light-accent | paper-accent | studio-text |
 | on_accent | void | light-on-accent | paper-on-accent | studio-background |
 | focus | dark-focus | light-focus | paper-focus | studio-text |
+| agent (derived) | dark-agent | light-agent | paper-agent | studio-agent |
+
+### The Agent's color
+
+`ThemeColors::agent` derives one color for each palette from its canvas, surfaces, accent, focus and line. It marks the frame and titlebar sign of a window a thread opened. Use it only for what belongs to the Agent, never for selection, status or decoration. It is an orchid where the palette allows, in the nearest tone that is readable and clear of the accent, focus and line, or else a violet, orange or green, or a gray if no tint fits. It keeps 4.5:1 against the canvas and 3:1 against each surface. A palette with a gray accent and focus, such as Studio or Nullkeel Mono, gets the gray nearest the middle of its focus and line that is clear of all three.
+
+A custom palette may leave no color that meets every bound. Distance from the accent, focus and line gives way first, then 3:1 against the surfaces. 4.5:1 against the canvas always holds.
+
+In a gray palette the sign tells a thread's window apart. A fullscreen window, or one whose app draws its own titlebar, has no sign there and only a quiet gray ring.
 
 **The Signal Rule.** Reserve Ice and its pale-surface counterparts for purposeful selection and action. Keep Steel decorative and use the palette's readable muted role for supporting text.
 
@@ -207,7 +220,7 @@ Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes
 
 ## Layout
 
-Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding, or 8px above and below when the pages need the room. Let the page list scroll when it still does not fit. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
 
 In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. During a display mode change, reserve that row for the countdown, **Keep** and **Revert**. Use **Expand** and **Exit** on the narrowest screens.
 
@@ -304,6 +317,10 @@ The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the p
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
 
+A window a thread opened wears the Agent's color wherever it goes, and so does a dialog of one. A 1px ring in that color runs outside a 1px ring in the usual focus or line color. The inner ring says which window has the keyboard, as on any other window. Both stay within the 2px reserved for a border. A borderless style keeps the Agent's ring and its focus line under the titlebar. The [Agent's sign](apps/shell/assets/robot.svg) sits 8px after the app icon at 16px, in the same color, or in the titlebar's ink where that color has less than 3:1 contrast with the bar. When there is room for only one, it takes the icon's place. Fullscreen hides the bar and the sign and draws both rings inside the display's edge. The Agent's use outline sits inside the rings, and a capture outline covers them around the app's area, below the titlebar, for as long as it shows.
+
+![A person's window beside a thread's, with each focused in turn, in Dark and Light](compositor/docs/assets/frame-agent.webp)
+
 The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The titlebar colors in the token list describe the default desktop.
 
 Floating windows can have a 1px or 2px border, rounded top corners and a shadow. With no border, a 2px line under the titlebar shows which window has the keyboard. Snapped and maximized windows keep square corners and no shadow. These choices leave the titlebar controls, client area and resize targets in place.
@@ -324,7 +341,7 @@ The bar, 24px tall beside the default text and taller beside larger text, stays 
 
 - **Bar workspace chips** use a filled background for the active workspace, a 3px dot for a workspace with visible windows and a hollow ring when all its windows are minimized. An attention underline can sit on either side of the ring. Keep the numbers together in a compact grid under the current workspace when the row no longer fits. Put any displaced shortcuts in one row below the workspaces.
 - **Bar spacing** separates groups without dividers. Keep the full date and centered clock on roomy desktops. Truncate or omit the window title when space is tight. Let the clock show just the time and move off center to keep the shield, timer, activity and Stop legible.
-- **Bar Agent thread chips:** A thread chip's right-click window menu reflects each window's minimized state and offers Minimize or Restore alongside Bring here and Send back.
+- **Bar Agent thread chips:** A thread chip's right-click window menu reflects each window's minimized state and offers Minimize or Restore alongside Bring here, Send back and Close. **Close all** comes after the windows and asks first, in place of the buttons: it says how many windows close and how many are on the person's own workspaces, with focus on Cancel. Esc or a change in the windows takes the question back.
 - **Dock app icons** show a 4px hollow ring when every window is minimized. Tint it with the accent if a window wants attention. Click to cycle visible windows or restore a minimized window when none is visible. A click on the focused window keeps it open.
 - **The minimized shelf** starts a small gap after the apps. Show the first five minimized windows on person workspaces in minimize order, including each window of a multi-window app. Use the generic window icon for an unknown app and the Agent mark for thread windows. Dim the icon to 65% and keep a hollow dot below it. Keep the title above the hovered icon and the workspace visible even when the title is long. Click to restore, right-click for Restore and Close, or open `+N` for the remaining windows.
 - **Crowded docks** keep Applications on the left and the minimized count, when present, on the right. Shrink the app and window slots together down to 20px. If they still do not fit, page through them with arrows or move by whole slots with the wheel. Keep the item with an open menu in view.
@@ -357,6 +374,14 @@ Keep the screenshot preview above the dock on the capture display without taking
 Offer **Pin** in the preview, the editor’s output bar and **Finish**. Ctrl+P pins the current picture. P still opens color and size. Place each new card in free space on the captured display. Keep pins above windows across workspaces, with no controls over the picture at rest. Draw the edge outside the picture. A click gives the card keyboard focus and a visible ring. Drag anywhere on the picture to move it. Scroll to scale it from 25% to 200% about the pointer. Double-click to return to 100%.
 
 On hover, show **Edit**, **Copy**, **Save**, **Ask** and Close beside the picture. On a focused card, Enter opens the editor, Ctrl+C copies, Ctrl+S saves and Ctrl+Shift+A opens Quote for review. Show the result briefly even when the pointer has moved away. Keep the layers and undo history. **Update pin** and Escape return edits to the same card. Escape deselects a mark first. Copy and Save use the full resolution at any zoom. Close, middle-click or Escape on a focused card removes it. Hide pins while locked and restore them in place on unlock. Include visible cards in subsequent screenshots.
+
+### Recording controls
+
+Record uses the screenshot controls with Region, Window and Display and one switch, **Show pointer**. Its filled button reads **Record**.
+
+Count down from 3 in a small card beside the region or window, or in the middle of a whole display. Name Enter and Escape on it. With reduced motion, change the number without movement. Take the card away before the first frame.
+
+Mark a recording with a filled pill in the danger color, a dot, the time and **Stop**. Keep a space for it to the right of the clock so nothing in the bar is covered. Over a fullscreen window show the same pill alone at the top center. While it starts or saves, use an outlined pill and say **Starting…** or **Saving…**, so the state never rests on color. Super+Print and **Stop Recording** in the launcher are its keyboard paths, since the bar takes no keyboard focus. Keep the mark apart from the Agent's.
 
 ### Theme choices
 
@@ -406,7 +431,7 @@ When closing with unsaved changes, replace the footer actions with **Keep editin
 
 ### Identity and artwork
 
-The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/DESIGN.md). The detailed crow remains brand artwork, never a functional assistant or notification icon.
+The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/README.txt). The detailed crow remains brand artwork, never a functional assistant or notification icon.
 
 ### Lock screen
 
@@ -434,7 +459,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Structure.**
 
-- The authority mark: an amber line (3px) across the card's top, and an 18px amber tile with a keyhole cut from it at the title's right. A Tool must never draw either.
+- The authority mark: an amber line (3px) across the card's top, and an 18px amber tile with a keyhole cut from it at the title's right. No app may draw either.
 - The head: the title names the act; the line beneath says who asked, naming a thread by its title in quotes and its ID in mono, the ID on a smaller line of its own where it would wrap; "2 more waiting" on a chip left of the mark.
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
@@ -447,7 +472,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Elevation.** The ask card is the one surface with an authored shadow, a soft drop 24px around it, so it stands above the Agent's own cards.
 
-**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. A Tool must never use the amber mark, its keyhole or the card’s layout.
+**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. No app may use the amber mark, its keyhole or the card’s layout.
 
 ## Do's and Don'ts
 
@@ -458,7 +483,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - Do accompany selected and enabled states with visible labels, border treatment and switch position.
 - Do keep the native footer reachable as content scrolls at the minimum window size.
 - Do describe appearance as an app preview and desktop motion as an apply-on-Save preference.
-- Do preserve the existing brand-viewer and blueprint design records within their own surfaces.
+- Do preserve the existing brand-viewer design record within its own surface.
 
 ### Don't:
 

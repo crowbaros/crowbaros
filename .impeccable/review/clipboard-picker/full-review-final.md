@@ -4,7 +4,7 @@ Inputs: native Linux/GPUI extension; no browser detector ran. A separate quality
 
 ## persistence
 
-Pass. `PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`, the surface contract, original issue text, and ADR 0039 are present. The existing design records agree with the overlay's established visual world and are preserved. Their pre-existing historical product wording is outside this change.
+Pass. `PRODUCT.md`, `DESIGN.md`, `.impeccable/design.json`, the surface contract, and original issue text are present. The existing design records agree with the overlay's established visual world and are preserved. Their pre-existing historical product wording is outside this change.
 
 The current source is identified in `fixes.md` as `58b5a23`; its final evidence supersedes the earlier source/regression notes in `captures.md`. The original named overlay captures were re-opened at their exact paths for this full review. The final glyph, error, pending, and confirmed captures supplied in `fixes.md` were also inspected. The required normal and 200% native viewports exist, depict their named states, and have no malformed or blank capture regions. The corrected `clipboard-clear-pending.png` now visibly depicts pending Clear, closing the earlier evidence failure. Historical review reports remain unchanged.
 
@@ -26,7 +26,7 @@ The review authority is the incumbent launcher, shared design records, issue #36
 | Operation status | Match. Refresh and Clear failures remain visible above cached rows; recovery text names the relevant action. Pending Clear retains rows and dims Clear. Only the confirmed capture shows an empty history. |
 | Keyboard focus | Match. The input starts focused; arrows return focus to search; Tab reaches Clear; its focus treatment and Enter hint name Clear. Native logs support paging, copy, dismissal, lock refusal, and focus restoration. |
 
-The first-view memory test holds: the heading distinguishes the task, search is the primary action, selected content is obvious, and the footer explains completion and dismissal. The fixtures are explicitly synthetic in the packet. Memory/lock claims agree with the supplied ADR, bounded in-memory implementation, and native assertions. No commercial claims or new visual assets are introduced. The craft-floor inspection finds no material violation: picker glyphs are content and keycap symbols are literal keyboard legends, not an improvised icon system.
+The first-view memory test holds: the heading distinguishes the task, search is the primary action, selected content is obvious, and the footer explains completion and dismissal. The fixtures are explicitly synthetic in the packet. Memory/lock claims agree with the issue, bounded in-memory implementation, and native assertions. No commercial claims or new visual assets are introduced. The craft-floor inspection finds no material violation: picker glyphs are content and keycap symbols are literal keyboard legends, not an improvised icon system.
 
 ## ceiling
 

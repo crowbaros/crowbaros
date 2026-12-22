@@ -160,6 +160,7 @@ fn show(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
         scale_120: 180,
         pointer: None,
         windows: vec![[100, 80, 320, 240]],
+        window_ids: Vec::new(),
     };
     let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
     cx.update(|cx| {

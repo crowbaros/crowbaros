@@ -1,6 +1,7 @@
 use crate::{
     State,
-    model::{capture::CaptureSourceKind, ids::SurfaceId, shares::ShareTarget},
+    identity::CaptureOwner,
+    model::{capture::CaptureSourceKind, ids::SurfaceId, scene::Scene, shares::ShareTarget},
 };
 
 impl State {
@@ -48,9 +49,54 @@ impl State {
         }
     }
 
-    /// Computes the native pixel buffer size of `source` if `thread_socket` is
-    /// currently authorized to capture it and the desktop is unlocked.
-    pub(super) fn capture_source_size(&self, thread_socket: u64, source: CaptureSourceKind) -> Option<(i32, i32)> {
+    /// The native pixel size of `source`, if `owner` may capture it now.
+    pub(super) fn capture_source_size(&self, owner: CaptureOwner, source: CaptureSourceKind) -> Option<(i32, i32)> {
+        match owner {
+            CaptureOwner::Thread(socket) => self.thread_source_size(socket, source),
+            CaptureOwner::Recorder => self.recorder_source_size(source),
+        }
+    }
+
+    /// What a frame of `source` shows `owner` now, in native pixels.
+    pub(super) fn capture_scene(
+        &self,
+        owner: CaptureOwner,
+        source: CaptureSourceKind,
+        paint_cursors: bool,
+    ) -> Option<Scene> {
+        match (owner, source) {
+            (CaptureOwner::Thread(_), CaptureSourceKind::Output(number)) => {
+                self.display_capture_scene_native(number, paint_cursors)
+            }
+            (CaptureOwner::Recorder, CaptureSourceKind::Output(number)) => {
+                self.recording_scene(number, None, paint_cursors)
+            }
+            (CaptureOwner::Recorder, CaptureSourceKind::Region(number, region)) => {
+                self.recording_scene(number, Some(region), paint_cursors)
+            }
+            (_, CaptureSourceKind::Window(surface)) => self.window_capture_scene_native(surface, owner, paint_cursors),
+            (CaptureOwner::Thread(_), CaptureSourceKind::Region(..)) | (_, CaptureSourceKind::Closed) => None,
+        }
+    }
+
+    /// The person records any display, region, or mapped window of theirs,
+    /// and nothing while the desktop is locked.
+    fn recorder_source_size(&self, source: CaptureSourceKind) -> Option<(i32, i32)> {
+        if self.locked() {
+            return None;
+        }
+        let area = match source {
+            CaptureSourceKind::Output(number) => self.recorded_area(number, None)?,
+            CaptureSourceKind::Region(number, region) => self.recorded_area(number, Some(region))?,
+            CaptureSourceKind::Window(surface) => {
+                return self.window_capture_pixel_size(surface, CaptureOwner::Recorder);
+            }
+            CaptureSourceKind::Closed => return None,
+        };
+        Some((area.width, area.height))
+    }
+
+    fn thread_source_size(&self, thread_socket: u64, source: CaptureSourceKind) -> Option<(i32, i32)> {
         let thread_id = self.thread_id_for_socket(thread_socket)?;
         if self.locked()
             && !matches!(source, CaptureSourceKind::Window(surface) if self.thread_owns_window(thread_id, surface))
@@ -67,9 +113,9 @@ impl State {
                 if !self.thread_can_see_window(thread_id, surface) {
                     return None;
                 }
-                self.window_capture_pixel_size(surface)
+                self.window_capture_pixel_size(surface, CaptureOwner::Thread(thread_socket))
             }
-            CaptureSourceKind::Closed => None,
+            CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => None,
         }
     }
 
@@ -77,7 +123,7 @@ impl State {
         match source {
             CaptureSourceKind::Output(_) => !self.locked(),
             CaptureSourceKind::Window(surface) => !self.locked() && self.window_is_shown(surface),
-            CaptureSourceKind::Closed => false,
+            CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => false,
         }
     }
 }

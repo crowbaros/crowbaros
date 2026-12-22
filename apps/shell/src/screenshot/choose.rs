@@ -11,6 +11,7 @@ pub(super) const ASK: &str = "capture-ask";
 
 pub(super) static SETUP: Setup = Setup {
     name: "Screenshot controls",
+    mode_name: "Capture mode",
     opens_in: Mode::Smart,
     modes: &[Mode::Smart, Mode::Region, Mode::Window, Mode::Display],
     switches: &[

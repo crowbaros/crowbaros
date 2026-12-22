@@ -14,6 +14,8 @@
 //!   shell, and the bounds both ends hold its text to.
 //! - [`quote`]: the shell's quote intake socket contract for apps, extensions,
 //!   and `crowbar quote`.
+//! - [`recorder`]: what the shell and `crowbar record` ask of the recorder
+//!   service, and what it tells them of the recording it runs.
 //! - [`service_report`]: the file Base publishes `sv status` of its services
 //!   to, and what its readers hold in common.
 //! - [`settings`]: shared typed Settings page registry, deep-link URI parsers,
@@ -33,6 +35,7 @@ pub mod lever;
 pub mod notifications;
 pub mod picker;
 pub mod quote;
+pub mod recorder;
 pub mod service_report;
 pub mod settings;
 pub mod settings_bridge;

@@ -9,6 +9,7 @@ mod copies;
 mod drafts;
 mod forks;
 mod history;
+mod idle_windows;
 mod review_returns;
 mod secrets;
 mod thread_actions;
@@ -1948,6 +1949,15 @@ fn build_service_with_fulcrum(
     caps: HarnessCapabilities,
     fulcrum_socket: PathBuf,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_harness_with_fulcrum(dir, caps, fulcrum_socket, fake_config())
+}
+
+fn build_harness_with_fulcrum(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    fulcrum_socket: PathBuf,
+    config: HarnessConfig,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -1956,7 +1966,7 @@ fn build_service_with_fulcrum(
     let handle = FakeHarnessHandle::new(caps);
     let mut svc = Service::new(
         store,
-        Some(fake_config()),
+        Some(config),
         Box::new(handle.factory()),
         None,
         Some(fulcrum_socket),
@@ -2168,6 +2178,7 @@ struct ShareFulcrumState {
     forced_input_error: Option<(String, String)>,
     revoked_threads: Vec<String>,
     ended_turns: Vec<String>,
+    asked_to_close: Vec<(String, String)>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
     /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
@@ -3326,6 +3337,7 @@ impl FakeShareFulcrum {
             forced_input_error: None,
             revoked_threads: Vec::new(),
             ended_turns: Vec::new(),
+            asked_to_close: Vec::new(),
             read_calls: Vec::new(),
             input_requests: Vec::new(),
             agent_clipboard_thread: None,
@@ -3560,6 +3572,12 @@ impl FakeShareFulcrum {
                                             g.use_grants
                                                 .retain(|(t, _), scope| !(t == &thread_id && scope == "once"));
                                             g.ended_turns.push(thread_id);
+                                        }
+                                        crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                                            thread_id,
+                                            windows,
+                                        } => {
+                                            st_wl.lock().unwrap().asked_to_close.push((thread_id, windows));
                                         }
                                         crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
                                             let mut g = st_wl.lock().unwrap();

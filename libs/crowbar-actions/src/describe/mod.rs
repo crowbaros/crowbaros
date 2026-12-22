@@ -10,12 +10,14 @@ mod drafts;
 mod export;
 mod history;
 mod icons;
+mod record;
 mod settings;
 mod spelling;
 mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod time_zone;
 mod transfer;
 mod typography;
 mod vendor_apps;
@@ -133,11 +135,18 @@ pub enum ActionId {
     DisplaysConfigure,
     DisplaysKeep,
     DisplaysRevert,
+    RecordStart,
+    RecordStop,
+    RecordStatus,
+    TimeZoneGet,
+    TimeZoneList,
+    TimeZoneSet,
+    ClockStatus,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 94;
+    pub const COUNT: usize = 101;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -235,6 +244,13 @@ impl ActionId {
         Self::DisplaysConfigure,
         Self::DisplaysKeep,
         Self::DisplaysRevert,
+        Self::RecordStart,
+        Self::RecordStop,
+        Self::RecordStatus,
+        Self::TimeZoneGet,
+        Self::TimeZoneList,
+        Self::TimeZoneSet,
+        Self::ClockStatus,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -334,7 +350,19 @@ impl ActionId {
             Self::DisplaysConfigure => 91,
             Self::DisplaysKeep => 92,
             Self::DisplaysRevert => 93,
+            Self::RecordStart => 94,
+            Self::RecordStop => 95,
+            Self::RecordStatus => 96,
+            Self::TimeZoneGet => 97,
+            Self::TimeZoneList => 98,
+            Self::TimeZoneSet => 99,
+            Self::ClockStatus => 100,
         }
+    }
+
+    /// Whether a thread is always refused this action.
+    pub fn is_the_persons_alone(self) -> bool {
+        matches!(self, Self::RecordStart | Self::RecordStop | Self::RecordStatus)
     }
 
     pub const fn thing(self) -> &'static str {
@@ -358,6 +386,9 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
+            Self::RecordStart | Self::RecordStop | Self::RecordStatus => "record",
+            Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
+            Self::ClockStatus => "clock",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
@@ -424,9 +455,9 @@ impl ActionId {
             | Self::VendorAppsList
             | Self::DisplaysList
             | Self::ThemeList => "list",
-            Self::AppsStart | Self::ServicesStart => "start",
+            Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
-            Self::ServicesStop => "stop",
+            Self::ServicesStop | Self::RecordStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
@@ -474,8 +505,10 @@ impl ActionId {
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
-            Self::TransferStatus => "status",
-            Self::TransferSet => "set",
+            Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
+            Self::TransferSet | Self::TimeZoneSet => "set",
+            Self::TimeZoneGet => "get",
+            Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
             Self::IdleArtGet => "get",
@@ -566,6 +599,13 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),
         ActionId::DisplaysRevert => displays::describe(id, displays::Action::Revert),
+        ActionId::RecordStart => record::describe(id, record::Action::Start),
+        ActionId::RecordStop => record::describe(id, record::Action::Stop),
+        ActionId::RecordStatus => record::describe(id, record::Action::Status),
+        ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
+        ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
+        ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),
+        ActionId::ClockStatus => time_zone::describe(id, time_zone::Action::ClockStatus),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
@@ -648,5 +688,10 @@ pub fn describe() -> CatalogDescription {
     CatalogDescription {
         schema_version: DESCRIPTION_SCHEMA_VERSION,
         actions: ActionId::ALL.iter().copied().map(descriptor_for).collect(),
+        person_only: ActionId::ALL
+            .iter()
+            .filter(|id| id.is_the_persons_alone())
+            .map(|id| format!("{} {}", id.thing(), id.act()))
+            .collect(),
     }
 }

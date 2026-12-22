@@ -1,3 +1,16 @@
 #!/bin/sh
-# Pre-suspend hook: lock synchronously (waits for compositor reply) before sleeping.
-exec /usr/local/bin/crowbar-unlock lock
+# Pre-suspend hook: lock synchronously (waits for compositor reply) before sleeping, then give a recording the lock ended up to five seconds to be saved.
+/usr/local/bin/crowbar-unlock lock || exit
+recorder_is_done() {
+  state=$(timeout 1 chpst -u crowbar-shell:crowbar-shell \
+    env CROWBAR_RECORDER_SOCKET=/run/crowbar-recorder/surface \
+    /usr/local/bin/crowbar record status --json 2>/dev/null) || return 0
+  case $state in
+    *'"state": "idle"'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+uptime() { read -r up _ < /proc/uptime; echo "${up%.*}"; }
+deadline=$(($(uptime) + 5))
+until recorder_is_done || [ "$(uptime)" -ge "$deadline" ]; do sleep 0.1; done
+exit 0

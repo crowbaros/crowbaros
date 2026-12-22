@@ -1828,6 +1828,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2309,6 +2310,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2445,6 +2447,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2614,6 +2617,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
     use crate::compositor::{Client, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32, output: &str| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2757,6 +2761,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.md".into(),
@@ -2769,6 +2774,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         thread: None,
     };
     let terminal = Client {
+        agent: false,
         address: "0x3".into(),
         class: "com.crowbaros.Terminal".into(),
         title: "~/Code/crowbaros".into(),
@@ -2975,6 +2981,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.txt".into(),
@@ -2987,6 +2994,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         thread: None,
     };
     let terminal = Client {
+        agent: false,
         address: "0x3".into(),
         class: "com.crowbaros.Terminal".into(),
         title: "~/Code/crowbaros".into(),
@@ -3171,6 +3179,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         connected: true,
         workspace: 1,
         clients: vec![Client {
+            agent: false,
             address: "0x9".into(),
             class: "mpv".into(),
             title: "Video".into(),
@@ -3304,6 +3313,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         connected: true,
         workspace: 1,
         clients: vec![Client {
+            agent: false,
             address: "0x9".into(),
             class: "mpv".into(),
             title: "Video".into(),
@@ -3617,6 +3627,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     use crate::compositor::{Client, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.md".into(),
@@ -7393,6 +7404,11 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         ..Default::default()
     };
     assert_eq!(chrome_source.card_label(), "Chrome · Guide");
+    let agents_chrome = QuoteSource {
+        app_id: Some(crate::catalog::AGENT_CHROME.into()),
+        ..chrome_source
+    };
+    assert_eq!(agents_chrome.card_label(), "Google Chrome for the Agent · Guide");
 
     let dir_source = QuoteSource {
         app_id: Some("com.crowbaros.Files".into()),

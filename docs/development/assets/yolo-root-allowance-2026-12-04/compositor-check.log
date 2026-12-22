@@ -94,7 +94,7 @@
 [05:15:33]     /proc/1080/fd/0 /proc/1080/fd/1 /proc/1080/fd/2 /proc/1080/fd/3 /proc/1080/fd/4
 [05:15:33] PASS: every descriptor the compositor opened on the TTY is close-on-exec
 [05:15:33] 
-[05:15:33] == routes around the compositor that ADR 0014 names: input devices and tracing
+[05:15:33] == routes around the compositor: input devices and tracing
 [05:15:33] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
 [05:15:33]     crw------- 1 root root 10, 223 Dec  5 05:15 /dev/uinput
 [05:15:33]     
@@ -949,7 +949,7 @@ EOF
 [05:15:53]        7.209 key 46 released
 [05:15:53] PASS: back on the desktop, the keyboard that stayed still types into the window
 [05:15:53] 
-[05:15:53] == a still desktop draws no frames (ADR 0020)
+[05:15:53] == a still desktop draws no frames
 [05:16:06]     frames drawn: 8 then 8; times the compositor's process ran: 1185 then 1195
 [05:16:06] PASS: ten seconds with a window on screen and nothing changing draw no frame
 [05:16:06] PASS: the compositor's process barely ran in those ten seconds - it ran 10 times, of 1195 since it started
@@ -988,7 +988,7 @@ EOF
 [05:16:22] PASS: foot runs as the person's account
 [05:16:22] guest$ pkill -x foot; true
 [05:16:22] 
-[05:16:22] == starting an app through Base's launcher with crowbar apps start (ADR 0049, ADR 0050)
+[05:16:22] == starting an app through Base's launcher with crowbar apps start
 [05:16:22] guest$ sv up crowbar-launcher
 [05:16:22] PASS: Base's launcher service binds the person's launch socket
 [05:16:22] guest$ chpst -u crowbar:crowbar env HOME=/home/crowbar XDG_RUNTIME_DIR=/run/user/1003 /usr/local/bin/crowbar apps list --json
@@ -1294,7 +1294,7 @@ EOF
 [05:16:24] guest$ rmdir /sys/fs/cgroup/crowbar-lever/threads/t-appscheck001 2>/dev/null || true
 [05:16:24] guest$ sv down crowbar-launcher
 [05:16:25] 
-[05:16:25] == the actions on windows and workspaces with crowbar windows and workspaces (ADR 0057)
+[05:16:25] == the actions on windows and workspaces with crowbar windows and workspaces
 [05:16:25] guest$ chpst -u crowbar:crowbar mkdir -p /sys/fs/cgroup/crowbar-lever/threads/t-windows001
 [05:16:25] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe keylog wa-one >/tmp/wa-one.out 2>&1 &); true
 [05:16:25] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar WAYLAND_DISPLAY=/run/crowbar-apps/wayland-0 crowbar-probe keylog wa-two >/tmp/wa-two.out 2>&1 &); true
@@ -1659,7 +1659,7 @@ EOF
 [05:16:34] guest$ pkill -f 'crowbar-probe keylog wa-[ot]'; rm -f /tmp/wa-one.out /tmp/wa-two.out /tmp/wa.out /tmp/wa.err; true
 [05:16:34] guest$ rmdir /sys/fs/cgroup/crowbar-lever/threads/t-windows001 2>/dev/null || true
 [05:16:34] 
-[05:16:34] == Agent input, human step-in hold, and Super+Escape global stop (ADR 0046)
+[05:16:34] == Agent input, human step-in hold, and Super+Escape global stop
 [05:16:34] guest$ pkill -f '[c]rowbar-probe' || true; rm -f /tmp/agent-shared.out /tmp/agent-person.out /tmp/agent-surface.out /tmp/agent-driver.out /tmp/agent-driver.sock
 [05:16:34] guest$ (chpst -u crowbar:crowbar env HOME=/home/crowbar crowbar-probe agent-driver /run/crowbar/compositor-agent/wayland /tmp/agent-driver.sock >/tmp/agent-driver.out 2>&1 &); true
 [05:16:34] PASS: the persistent Wayland Agent driver connects
@@ -2672,7 +2672,7 @@ print(s.makefile('"'"'rb'"'"').readline().decode().strip())
 [05:16:50]       14.903 key 36 released
 [05:16:50] PASS: resuming after Super+Escape lets Agent input continue without re-sharing - {"resume": {"reply": "ok"}, "key": {"reply": "input_done", "drawn": false}}
 [05:16:50] 
-[05:16:50] == capture streams on a thread socket, standing outline, and stream rate (ADR 0047)
+[05:16:50] == capture streams on a thread socket, standing outline, and stream rate
 [05:16:50] guest$ chpst -u crowbar-shell:crowbar-shell python3 -c '
 import json, socket, struct, sys
 strict = len(sys.argv) > 4 and sys.argv[4] == "1"

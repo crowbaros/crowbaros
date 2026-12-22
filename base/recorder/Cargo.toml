@@ -1,0 +1,37 @@
+[package]
+name = "crowbar-recorder"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "CrowbarOS person's screen recorder service"
+
+[[bin]]
+name = "crowbar-recorder"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { workspace = true }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-ipc = { path = "../../libs/crowbar-ipc" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+fulcrum-wire = { path = "../../compositor/wire" }
+libloading = { workspace = true }
+nix = { workspace = true, features = ["signal"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe"] }
+serde_json = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[features]
+test-support = []
+
+[[example]]
+name = "measure_gpu"
+required-features = ["test-support"]
+
+[lints]
+workspace = true

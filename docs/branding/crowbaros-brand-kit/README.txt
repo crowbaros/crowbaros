@@ -1,19 +1,9 @@
 CROWBAROS — BRAND KIT 1.0
 Created 13 November 2026
-Architecture notes updated 14 November 2026
 
-START HERE
-  CrowbarOS-brand-overview.png — one-page visual overview
-  guide/CrowbarOS-brand-guide.pdf — 14-page usage and design guide
-  mockups/desktop.html — local interactive desktop studies
-
-Extract the complete ZIP before opening desktop.html. All fonts, images and
-styles are local. Scene selection, appearance buttons and Studio Mode work in
-the viewer. App chrome and other operating-system controls are illustrative.
-Nothing in this kit installs or changes a desktop configuration.
-The PDF, PNGs, and exported ZIP are version-1.0 visual snapshots. For current
-architecture decisions, use ../../community_foss_distro_plan.md. Existing
-horizontal compositions are references for optional tiling/scrolling.
+All fonts, images and tokens are local. Nothing in this kit installs or
+changes a desktop configuration. For what CrowbarOS is, use ../../VISION.md;
+for how the identity is applied in native interfaces, use ../../../DESIGN.md.
 
 IDENTITY
   Name: CrowbarOS (one word, capital C, O and S)
@@ -49,32 +39,20 @@ WALLPAPERS
   Raster originals are not upscaled. Use fit/contain if a display crop removes
   the crow or its perch. Native sizes are recorded in asset-manifest.json.
 
-DESKTOP STUDIES
-  Eight PNGs at 1600 × 900: workspace, Zen, dark settings, light settings,
-  Warm Paper settings, neutral Studio Mode, lock screen and boot splash.
-  Original layout studies predate the floating-window default. The selected
-  native stack is Fedora (non-Atomic), Hyprland, Rust, and GPUI. Five default apps:
-  Zen Browser, Nautilus Files, Ghostty, Studio Settings and Bazaar.
-  Glyphs are original illustrative role icons, not upstream app logos.
-  Demo values, filenames, clock, user and app content are synthetic.
-  Zen's writing sample represents an optional user-installed editor.
-  Studio's neutral colors are a visual treatment, not ICC calibration.
-
 EXTRAS
   social/ — 1200 × 630 share card and 1500 × 500 profile header.
   fonts/ — unmodified open-source fonts, OFL texts and source URLs.
   tokens/ — CSS, JSON and calculated contrast checks.
-  DESIGN.md + .impeccable/design.json — documented built system.
   source/ — exact prompts, source artwork provenance, render scripts and checks.
 
 REBUILD
   build_identity.py uses Python 3 + fontTools (temporary import path can be
-  adapted). Run it first; it also creates temporary fonts for build_guide.py.
-  render_assets.cjs uses Sharp + Playwright and local Chromium.
-  render_layouts.cjs renders the overview and social layouts.
-  build_guide.py uses ReportLab + Pillow (Pillow reads dimensions only).
+  adapted). Run it first.
+  render_assets.cjs uses Sharp to export the logo and wallpaper PNGs.
+  render_layouts.cjs renders the social layouts with Playwright
+  and local Chromium.
   Runtime paths reflect the authoring workstation; adjust them for another
-  machine. Shipped assets and the local viewer need no build dependencies.
+  machine. Shipped assets need no build dependencies.
 
 PROVENANCE AND RIGHTS
   Four new raster assets were created with the built-in image generator using

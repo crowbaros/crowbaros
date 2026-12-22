@@ -165,6 +165,7 @@ impl State {
                 xdg.toplevel.parent = None;
             }
             self.foreign.parent_changed(child);
+            self.queue_redraw_for_frame(child);
             return Ok(());
         }
         let Some(xdg) = self.find_xdg_mut(child) else {
@@ -183,6 +184,7 @@ impl State {
             self.sync_reparented_minimized(child, parent);
         }
         self.lift_children(parent);
+        self.queue_redraw_for_frame(child);
         Ok(())
     }
 
@@ -256,6 +258,7 @@ impl State {
             if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = None;
             }
+            self.queue_redraw_for_frame(child);
         }
     }
 

@@ -109,7 +109,8 @@ On Base:
   service. Without it, such a wait is refused.
 - `--thread-files` is `$HOME/.local/state/crowbaros/threads`, where a
   thread's own files are kept, one directory a thread named by its ID. Base's
-  Chromium wrapper keeps a thread's Chromium profile there.
+  Chromium wrapper keeps a thread's Chromium profile there, and its Google
+  Chrome start program a thread's Chrome profile.
   Deleting a thread removes `<thread-files>/<thread>`, after the thread's
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
@@ -559,6 +560,32 @@ the thread on in each `DesktopWindow`, groups a thread's windows under its
 Agent's workspace in the desktop context the harness reads, marks the windows
 the thread opened as its own (`"yours": true` in `desktop_context`), and never
 turns a refusal on one of them into a share card or a `locked` error.
+
+A window left there would run on where nobody sees it. Once a thread has been
+idle for 30 minutes, Lever has Fulcrum ask its windows there to close
+(`close_unseen_windows`), as their own close buttons would. An app may ask
+first or refuse, and the window then stays. Windows on the person's workspaces
+are never asked, and none are while the person is in that Agent's workspace.
+
+The time starts again whenever the person looks in or moves one of the thread's
+windows, and while any of these hold:
+
+- A turn, a subagent, a queued message or work the thread assigned to another
+  thread is under way.
+- The person owes the thread an answer, or an act as root it asked for has yet
+  to end.
+- It waits for a window, a process, a notification or a file, which a program
+  in those windows may bring about. A wait on the clock or a service does not
+  hold it.
+
+What Lever cannot read counts as one of these. A window that stays is asked
+once until the time starts again. The thread's next turn finds what closed in
+`closed_while_idle` in `desktop_context`. A window still closing as that turn
+starts is not listed.
+Closing a terminal's window ends the command in it. An app that runs on with
+no window ends when the thread is archived or deleted, as before. Lever keeps
+the time in memory, so it starts again when Lever does.
+`src/service/idle_windows.rs` keeps it.
 
 The thread's `apps_start` tool opens an app there: `crowbar apps start`, run
 for a thread, starts it on the thread's socket and in its control group, so

@@ -6,12 +6,11 @@ mode; no replacement identity, concept seed, generated artwork, or web UI.
 Direction contract: `.impeccable/surfaces/apps-shell-src-clipboard-picker-rs.md`.
 Visual authority: `DESIGN.md`, `.impeccable/design.json`, and the existing
 launcher in `apps/shell/src/main.rs`. Product truth: `docs/VISION.md` and
-`PRODUCT.md`; pre-existing substrate wording is historical drift, not part
-of this change.
+`PRODUCT.md`.
 
 Implementation: `apps/shell/src/clipboard_picker.rs`, `symbols.rs`, `input.rs`,
 `session.rs`, and the small integration in `main.rs`. Privacy/lifetime:
-`compositor/src/clipboard.rs` and ADR 0039. Native check:
+`compositor/src/clipboard.rs`. Native check:
 `Check.clipboard_picker_check` in `lab/void/desktop_check.py`.
 
 The initial visual pass found mixed font fallback in emoji rows. Emoji now

@@ -23,6 +23,7 @@ fn editor(address: &str, title: &str, workspace: i32) -> Client {
 fn desktop() -> Snapshot {
     let mut agent = editor("0x3", "Parser", 0);
     agent.thread = Some("t-1".into());
+    agent.agent = true;
     let mut other = editor("0x2", "Work notes", 2);
     other.minimized = true;
     let active = editor("0x1", "Draft", 1);
@@ -92,6 +93,64 @@ fn window_rows_follow_live_titles_classes_minimization_and_agent_ownership(cx: &
 }
 
 #[gpui::test]
+fn the_agents_google_chrome_has_a_name_and_does_not_answer_for_the_persons(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    model.update(cx, |m, _| {
+        m.apps = vec![app_entry("google-chrome.desktop", "Google Chrome")];
+    });
+    let mut snapshot = desktop();
+    snapshot.clients[0].class = crate::catalog::AGENT_CHROME.into();
+    snapshot.clients[0].title = "Example".into();
+    snapshot.active = snapshot.clients[0].clone();
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    search(&mut win, "#example");
+    handle
+        .read_with(cx, |v, _| {
+            let item = v.selected_item().unwrap();
+            assert_eq!(item.subtitle, "Google Chrome for the Agent · Workspace 1");
+            assert!(matches!(&item.kind, ItemKind::Window { app: None, .. }));
+        })
+        .unwrap();
+    model.read_with(cx, |m, _| assert!(m.recent_window(&m.apps[0]).is_none()));
+}
+
+#[gpui::test]
+fn a_row_tells_only_assistive_technology_that_a_window_beside_the_persons_is_the_agents(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    let named = |win: &mut VisualTestContext| {
+        let report = crowbar_ui::assert_window_tree(win);
+        let mut rows = report
+            .controls
+            .iter()
+            .filter(|item| !item.hidden && item.role == gpui::Role::ListBoxOption && item.name.starts_with("Parser"));
+        let name = rows.next().unwrap().name.clone();
+        assert!(rows.next().is_none());
+        name
+    };
+    for (thread, agent, name) in [
+        (Some("t-1"), true, "Parser · Agent"),
+        (None, true, "Parser · Agent"),
+        (None, false, "Parser"),
+    ] {
+        let mut snapshot = desktop();
+        snapshot.clients[2].workspace.id = 1;
+        snapshot.clients[2].thread = thread.map(Into::into);
+        snapshot.clients[2].agent = agent;
+        cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+        search(&mut win, "#parser editor");
+        assert_eq!(named(&mut win), name);
+        handle
+            .read_with(cx, |v, _| {
+                let item = v.selected_item().unwrap();
+                assert_eq!((&*item.title, &*item.subtitle), ("Parser", "Editor · Workspace 1"));
+            })
+            .unwrap();
+    }
+}
+
+#[gpui::test]
 fn enter_targets_the_selected_window_or_workspace_and_apps_follow_recent_personal_focus(cx: &mut TestAppContext) {
     let (model, _, mut win) = opened(cx);
     install(&model, cx);
@@ -151,6 +210,36 @@ fn window_actions_dispatch_only_to_the_chosen_client(cx: &mut TestAppContext) {
         peer.join().unwrap();
         cx.update(|cx| toggle(model.clone(), cx));
     }
+}
+
+#[gpui::test]
+fn every_window_of_a_thread_can_be_closed_from_the_launcher_by_keyboard(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    install(&model, cx);
+    let mut snapshot = desktop();
+    for (client, workspace) in snapshot.clients.iter_mut().zip([AGENT_WORKSPACE, 2]) {
+        client.thread = Some("t-1".into());
+        client.workspace.id = workspace;
+    }
+    snapshot.clients.truncate(2);
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    search(&mut win, "#fix parser");
+    win.simulate_keystrokes("tab down enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+    let menu = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+    let ok: &[&str] = &[r#"{"reply":"ok"}"#];
+    let (adapter, peer) = scripted(vec![
+        (r#"{"op":"close_window","id":"0x1"}"#, ok),
+        (r#"{"op":"close_window","id":"0x2"}"#, ok),
+    ]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    let mut menu = VisualTestContext::from_window(*menu, cx);
+    menu.run_until_parked();
+    menu.simulate_keystrokes("shift-tab enter tab enter");
+    peer.join().unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
 
 #[gpui::test]

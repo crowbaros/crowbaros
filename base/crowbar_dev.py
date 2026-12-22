@@ -86,10 +86,14 @@ SERVICE_RESTARTS = {
     ),
     "crowbar-lever": ("crowbar-lever",),
     "crowbar-transfer": ("crowbar-transfer",),
+    "crowbar-recorder": ("crowbar-recorder",),
     "crowbar-vendor-updates": ("crowbar-vendor-updates",),
     "crowbar-notify": ("pkill:crowbar-notify",),
     "crowbar-portal": ("pkill:crowbar-portal",),
 }
+
+# Groups image.sh makes that a machine installed from an older image lacks.
+SERVICE_GROUPS = ("crowbar-recorder",)
 
 DISRUPTIVE_SERVICES = frozenset(
     {"crowbar-compositor", "crowbar-launcher", "crowbar-pipewire", "crowbar-apps"}
@@ -334,6 +338,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
     system_desktop_files = {
         "base/desktop/sudoers",
         "base/desktop/zzz-lock",
+        "base/desktop/zzz-clock",
         "base/desktop/power",
         "base/desktop/crowbar-session.sh",
     }
@@ -446,6 +451,7 @@ def collect_service_targets(programs, layers):
             "crowbar-shell",
             "crowbar-lever",
             "crowbar-transfer",
+            "crowbar-recorder",
             "crowbar-vendor-updates",
             "crowbar-unlock",
             "crowbar-ctrl-alt-del",
@@ -1136,6 +1142,14 @@ def run_detached_restart(
     return 1 if failed else 0
 
 
+def ensure_service_groups():
+    """Make each group the services' run scripts name that this machine lacks."""
+    for group in SERVICE_GROUPS:
+        if subprocess.run(["getent", "group", group], stdout=subprocess.DEVNULL, check=False).returncode:
+            subprocess.run(["groupadd", "-r", group], check=True)
+            print(f"{group}: made the group", flush=True)
+
+
 def run_apply_root(plan_path):
     """Execute the privileged half of an apply or revert plan."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
@@ -1184,6 +1198,8 @@ def run_apply_root(plan_path):
         append_log(store, f"apply packages ({len(packages)}) {stamp}")
 
     install_modes = [m for m in layers if m in ("system", "services", "assets", "skills", "spelling", "opencode")]
+    if "services" in install_modes:
+        ensure_service_groups()
     if install_modes:
         env = dict(os.environ)
         env["REPO_ROOT"] = str(repo_root)

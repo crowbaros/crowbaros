@@ -247,13 +247,9 @@ impl State {
         Some((output.name.clone(), window.workspace))
     }
 
-    pub(crate) fn collect_visible_window_meta(&self) -> Vec<WindowVisMeta> {
-        // While locked, threads still list their own windows but none of the person's.
-        let locked = self.locked();
+    pub(crate) fn collect_window_meta(&self) -> Vec<WindowVisMeta> {
         self.windows
             .iter()
-            .filter(|w| !self.is_agent_window(w.surface))
-            .filter(|w| !locked || w.thread.is_some())
             .map(|w| {
                 let disp_ws = self.window_display_and_workspace_for_use(w.surface);
                 let (app_id, title) = self

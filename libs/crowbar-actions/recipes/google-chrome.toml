@@ -34,6 +34,22 @@ google-chrome = "opt/google/chrome/google-chrome"
 entry = "google-chrome.desktop"
 icons = "opt/google/chrome/product_logo_{size}.png"
 
+[start]
+with = "google-chrome"
+
+[[start.actions]]
+id = "agent-sign-in"
+name = "Sign in for the Agent"
+argument = "--crowbar-agent-sign-in"
+
+[[start.actions]]
+id = "agent-clear"
+name = "Clear the Agent's sign-ins"
+argument = "--crowbar-agent-clear"
+
+[remove]
+keeps = [".config/google-chrome", ".local/state/crowbaros/agent-browser/google-chrome"]
+
 # Google signs the repository's InRelease with PGP. It is not checked yet.
 [signature]
 pgp = "dists/stable/InRelease"

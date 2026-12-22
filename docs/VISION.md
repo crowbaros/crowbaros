@@ -3,8 +3,7 @@
 **Status:** accepted on November 24, 2026, by Jim Martin and Jason Alexander.
 Proposed on November 23 by Jim Martin. It changes the vision they accepted on
 November 18, 2026: what the Agent is made of, the milestones after the second,
-and the open questions. That vision replaced the [substrate vision](archive/substrate-vision/README.md),
-which replaced the [Fedora blueprint](archive/fedora-blueprint/README.md).
+and the open questions.
 Jim Martin changed it on December 3, 2026: the Agent is a user of the OS in
 its own right,
 and what the rest is built on comes first. He changed it on December 5,
@@ -114,6 +113,21 @@ Asking about an app, window or Settings page prepares a draft with
 its name. Sharing the screen, clipboard or controls takes a separate
 choice in the Agent's surface.
 
+## Screen recording
+
+Super+Print records a display, a window or a region, from the picker that
+Print opens for a screenshot. **Record Screen** in the launcher and
+`crowbar record` do the same. A countdown gives the person time to get
+ready, and a red mark shows the elapsed time and Stop until the recording
+ends. The video goes to `Videos/Recordings`.
+
+Fulcrum decides what a recording can show. Asks, the lock screen,
+notification cards, Screenshot's controls and the recording's own are
+never in it.
+Locking the desktop ends a recording and saves it. A recording is the
+person's to start: the Agent has no tool for one, and the recorder refuses
+a thread.
+
 ## The Agent
 
 1. **Always reachable.** One gesture, Super+L, brings the Agent up over
@@ -203,6 +217,9 @@ choice in the Agent's surface.
    it has the use of, and the person sees its pointer go there.
    An Agent's workspace needs no display, so the Agent has hands on a
    machine with no monitor.
+   Windows nobody can see do not pile up. When a thread has long been idle,
+   the windows left in its Agent's workspace are asked to close. An app may
+   ask first, and a window the person brought to their own workspace stays.
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, skills, roles, teams and tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one
@@ -238,6 +255,24 @@ Harnesses remain responsible for threads, coding tools and their own sign-ins. F
 Every harness reaches the same capability through Lever's `crowbar` MCP bridge, and CrowbarOS apps (such as Theme Studio) and CLI clients invoke it directly over Lever's person socket without starting a thread. When a thread is already on the harness chosen for a capability, Lever defers to that harness's native tool instead of spawning a second copy of it. Provider API keys stay in the person's desktop keyring, Agent thread calls follow thread mode with explicit disclosure before anything leaves the machine, and Stop cancels in-flight work immediately.
 
 The [capabilities plan](development/lever-capabilities.md) describes the Providers, routing rules, image-generation contract and [delivery checks](development/lever-capabilities-issues.md).
+
+## Remote access
+
+A person can watch, steer, start and answer Lever threads on their CrowbarOS
+machine from a phone over Tailscale, with no cloud relay between them. Remote
+access is off by default; turning it on serves an authenticated local bridge
+over the person's own Tailscale HTTPS address, and each device pairs with a
+one-time code and can be revoked individually.
+
+A paired phone acts strictly within the person's account authority on Lever
+and coexists with the desktop Agent drawer and `crowbar-agent`, including
+while the desktop is locked. Fulcrum root asks and desktop window shares
+remain desktop-only, and an Agent thread cannot enable remote access or pair
+or revoke devices. The remote protocol reserves room for broader CrowbarOS
+controls beyond Lever later.
+
+The [remote access plan](development/remote-access.md) describes the service,
+pairing, mobile client and [delivery checks](development/remote-access-issues.md).
 
 ## Projects
 
@@ -369,9 +404,9 @@ then on, a feature of the shell or an app uses an action where one exists.
 The rest of Milestone 6 follows, and beside it the root helper and the ask,
 since every act as root, and YOLO mode for the use share, wait on them.
 
-The substrate vision's security architecture, with its broker, gate, labels,
-and compartments, is not part of this plan. It stays in the archive. If the
-Agent's reach makes a real risk, a new record decides what to do about it.
+A security architecture of brokers, gates, labels and compartments is not
+part of this plan. If the Agent's reach makes a real risk, an amendment to
+this vision decides what to do about it.
 
 ## Open questions
 
@@ -397,7 +432,9 @@ Agent's reach makes a real risk, a new record decides what to do about it.
 - **What starts a thread.** A schedule, a thing on the desktop, and
   something that happens on the machine are decided.
   A call from outside it?
-- **Away from the desk.** Whether the person can watch and answer threads
-  from a phone or a browser.
+- **Away from the desk.** Phone access to Lever threads over Tailscale is
+  decided in [Remote access](#remote-access). Whether CrowbarOS adds a
+  browser client, background push alerts without a cloud relay, or remote
+  approval of desktop-only acts remains open.
 - **What leaves the machine.** What each harness sends to a model provider
   and what the person may choose to share beyond a thread's own machine.

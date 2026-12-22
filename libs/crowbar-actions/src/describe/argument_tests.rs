@@ -82,6 +82,13 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
         ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),
+        ActionId::RecordStart => args_type::<crate::record::RecordStartArgs>(),
+        ActionId::RecordStop => args_type::<crate::record::RecordStopArgs>(),
+        ActionId::RecordStatus => args_type::<crate::record::RecordStatusArgs>(),
+        ActionId::TimeZoneGet => args_type::<crate::time_zone::TimeZoneGetArgs>(),
+        ActionId::TimeZoneList => args_type::<crate::time_zone::TimeZoneListArgs>(),
+        ActionId::TimeZoneSet => args_type::<crate::time_zone::TimeZoneSetArgs>(),
+        ActionId::ClockStatus => args_type::<crate::time_zone::ClockStatusArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
         ActionId::PowerSet => args_type::<PowerSetArgs>(),
         ActionId::IdleArtGet => args_type::<IdleArtGetArgs>(),
@@ -736,4 +743,12 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
     ] {
         assert_eq!(shortest_match(pattern, "a test"), shortest, "{pattern}");
     }
+}
+
+#[test]
+fn the_catalog_keeps_recording_for_the_person() {
+    assert_eq!(
+        super::describe().person_only,
+        ["record start", "record stop", "record status"]
+    );
 }

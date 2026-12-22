@@ -45,6 +45,10 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
         "an account is looked up in the password database with libc's reentrant calls, and its groups and IDs are taken with `setgroups`, `setresgid`, and `setresuid`",
     ),
     (
+        "base/recorder/src/gpu",
+        "the recorder loads GBM, EGL, GLES, CUDA and NVENC when a recording first needs each, and this module keeps each behind a safe interface",
+    ),
+    (
         "compositor/sys/src",
         "Fulcrum's bindings to DRM, GBM, EGL and GLES, libinput, xkbcommon, and the kernel's buffers and sync objects are kept in this one crate, each behind a safe interface",
     ),
@@ -287,6 +291,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["base/helpers"],
     },
     OutsideInterface {
+        name: "chronyc",
+        spelled_by: &["libs/crowbar-actions"],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "claude",
         spelled_by: &[],
         started_by: &["lever/client"],
@@ -339,7 +348,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "ffmpeg",
         spelled_by: &[],
-        started_by: &["apps/viewer"],
+        started_by: &["apps/viewer", "base/recorder"],
     },
     OutsideInterface {
         name: "ffprobe",

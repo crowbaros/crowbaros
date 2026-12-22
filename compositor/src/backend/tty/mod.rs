@@ -532,15 +532,17 @@ impl Backend for Tty {
         let draw_started = Instant::now();
         let (framebuffer, mut fence, fence_created, mut sampled) = {
             let monitor = &mut self.monitors[index];
+            let due = monitor.needs_modeset || monitor.cursor.as_ref().is_some_and(|plane| !plane.state.active());
             match &mut monitor.buffers {
                 Buffers::Dumb(buffers) => {
-                    let image = match self.gpu.as_mut() {
-                        Some(gpu) => state
-                            .scene_with_cursor(output)
-                            .and_then(|scene| gpu.renderer.draw_to_image(state, &scene).ok()),
-                        None => state.render_output_with_cursor(output),
+                    let Some(scene) = state.scene_with_cursor(output) else {
+                        return Drawn::Nothing;
                     };
-                    let Some(image) = image else {
+                    let gpu = self.gpu.as_mut();
+                    let Some(image) = monitor.damage.picture(state, &scene, due, |scene| match gpu {
+                        Some(gpu) => gpu.renderer.draw_to_image(state, scene).ok(),
+                        None => Some(state.draw_scene(scene)),
+                    }) else {
                         return Drawn::Nothing;
                     };
                     buffers[back].write(&image.pixels, image.width as u32);
@@ -555,10 +557,7 @@ impl Backend for Tty {
                     let (Some(scene), Some(gpu)) = (scene, self.gpu.as_mut()) else {
                         return Drawn::Nothing;
                     };
-                    if monitor.needs_modeset
-                        || monitor.cursor.as_ref().is_some_and(|plane| !plane.state.active())
-                        || monitor.damage.changes(state, &scene)
-                    {
+                    if due || monitor.damage.changes(state, &scene) {
                         let buffer = &mut buffers[back];
                         let age = match buffer.holds {
                             Some(held) if !monitor.needs_modeset => (monitor.frames + 1 - held) as usize,

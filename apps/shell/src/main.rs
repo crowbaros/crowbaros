@@ -38,6 +38,8 @@ mod quick_status;
 mod quick_timer;
 mod quote_card;
 mod quote_intake;
+mod record;
+mod recorder;
 mod result_card;
 mod screenshot;
 mod symbols;
@@ -92,6 +94,8 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
             Event::EditLastScreenshot => screenshot::edit_last(model, cx),
+            Event::RecordScreen => record::toggle(model, cx),
+            Event::Recorder(event) => record::heard(model, event, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
@@ -175,9 +179,11 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let _ = drawer::apply_effects_from_app(model, effects, cx);
                 launcher::refresh_entries(model, cx);
                 if lock_changes {
+                    record::lock(model, locked, cx);
                     lock::set_lock_screen(model, locked, cx);
                 }
                 drawer::sync_mark_overlay(model, cx);
+                record::sync(model, cx);
                 refresh = true;
             }
             Event::Displays(displays) => {
@@ -231,6 +237,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
+                record::lock(model, locked, cx);
                 lock::set_lock_screen(model, locked, cx);
                 model.update(cx, |m, _| m.snapshot.locked = locked);
                 drawer::sync_mark_overlay(model, cx);
@@ -640,6 +647,8 @@ fn run() -> anyhow::Result<()> {
         Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
         Some("--dock-gallery") => return gallery::run_dock(std::env::args().skip(2).collect()),
+        #[cfg(feature = "gallery")]
+        Some("--record-gallery") => return gallery::run_record(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --launcher or --quit")
         }
@@ -669,6 +678,7 @@ fn run() -> anyhow::Result<()> {
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
     let notify_link = notifications::start_from_env(tx.carrying());
     quote_intake::start_from_env(tx.carrying());
+    let recorder = recorder::start_from_env(tx.carrying());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
@@ -746,6 +756,7 @@ fn run() -> anyhow::Result<()> {
 
         watch_fonts(&model, cx);
         model.update(cx, |m, _| {
+            m.recording.client = recorder;
             m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
             (m.drawer_place, m.drawer_columns) = m.drawer_place_keeper.read();
             m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);

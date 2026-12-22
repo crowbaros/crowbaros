@@ -34,10 +34,12 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Window placement](#review-window-placement) | `lab/void/desktop_check.py --only windows` | Guide position and size, stacking, launcher, snapped capture, per-app rules, 300% scale, restarts, reboot and a second display |
 | [Editor](#review-an-editor-change) | `lab/void/desktop_check.py --only editor` | Seven `editor-*.png` frames, saved file and reopened buffer checks |
 | [Screenshot](#review-a-screenshot-change) | `lab/void/desktop_check.py --only screenshot` | `screenshot-*.png` in Dark and Light, region and window bounds, redaction after redo, clipboard and saved PNG agreement, focus after cancel |
+| [Recording](#review-a-recording-change) | `lab/void/desktop_check.py --only recording` | `recording-*.png` in Dark and Light, frames read back from the saved files, each way a recording ends, playback in Viewer and Chromium |
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
 | [Large originals](#review-large-originals) | `lab/void/desktop_check.py --only viewer-originals` | Native detail, memory use, switching, seeking and consent for a large selection |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
+| Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, and chrony starts again after a resume in `results.json` |
 | Text size | `lab/void/desktop_check.py --only text-size` | `text-size-*.png` at 20 and 11 px: the bar, Quick Settings, the launcher's sizes, the Agent drawer and Studio Settings; a running GTK 4 app, Chromium and a GTK 3 window at 13 and 20 px; a new terminal's font, the portal's and GSettings' factor and the display scale in `results.json` |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
 | App color scheme and file picker | `lab/void/desktop_check.py --only portal` | `portal-*.png`, app colors after Save and returned path |
@@ -641,6 +643,29 @@ Check `results.json` for focus, unchanged bytes before Save and the exact
 saved note. Ctrl+A and Ctrl+C read the reopened buffer through the desktop
 clipboard. The full desktop check covers plain text in both themes.
 
+### Review a Recording change
+
+Run `lab/void/desktop_check.py --only recording`. It records with
+Super+Print in Dark and Light and with `crowbar record`, reads each file
+with `ffprobe` and compares frames from it with the display. A capture that
+ends in `frame` comes from the video. The others show the display.
+
+| Input | Captures | What to see |
+| --- | --- | --- |
+| Super+Print, W, D | `region`, `window`, `display` | The picker offers Region, Window and Display with Show pointer |
+| Enter, then Escape | `countdown` | A small card counts down. Escape records nothing. |
+| Super+Print, Ctrl+A, wait, a notification, Super+Print | `mark`, `frame`, `saved` | The display shows the mark and the card. The frame has neither. A notice says where the file is. |
+| `crowbar record start` twice, Stop on the mark | `from-a-terminal` | The same mark shows. The second start is refused. |
+| Drag a region, Enter, Enter | `region-drawn` | The second Enter skips the countdown |
+| Record a covered window, then close it | `window-covered`, `window-frame` | The frame holds that window alone |
+| Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
+| Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
+| Lock while recording | `locked`, `lock-last-frame` | The last frame is the desktop |
+| Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
+| Open a file in Viewer and Chromium | `in-viewer`, `in-chromium` | Both play it |
+
+The guest has no GPU encoder, so it records through the CPU.
+
 ### Review a Viewer change
 
 ```sh
@@ -786,12 +811,6 @@ Open `viewer-actions-*.png` in order.
 
 ## Lab tools
 
-Through the substrate vision this lab also ran
-[Milestone 1](../../docs/archive/substrate-vision/milestones/milestone-1.md)
-and the Warden's tests; those are at the
-[`substrate-final`](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/void)
-tag.
-
 | Path | Contents |
 | --- | --- |
 | `compositor_check.py` | The check of the [compositor](../../compositor/README.md) on a TTY in Base's image |
@@ -799,7 +818,7 @@ tag.
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
 | `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
-| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
+| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
@@ -882,11 +901,7 @@ desktop draws no frames; and a monitor plugged in while it runs. On the
 root helper's socket it raises and cancels the person's ask and a thread's.
 It checks that the shell raises no ask for YOLO mode without the person's
 press on the shell, or for a thread's root allowance without their press
-on the Agent's surface, and turns either off with no ask. The
-[slice 1 record](../../docs/research/compositor-slice-1-2026-11-15.md) holds an
-earlier run. The run of the
-[spike](https://github.com/crowbaros/crowbaros/tree/substrate-final/lab/compositor-spike)
-is in the [spike record](../../docs/research/compositor-spike-2026-11-15.md).
+on the Agent's surface, and turns either off with no ask.
 
 It reads the trees of real windows through Lever's bridge (#530): with
 Base's launcher up, it checks that the person's accessibility bus runs beside

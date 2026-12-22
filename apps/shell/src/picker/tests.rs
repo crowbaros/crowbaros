@@ -53,6 +53,7 @@ const fn switch(id: &'static str, starts_on: bool, key: fn(&gpui::Keystroke) -> 
 
 const SETUP: Setup = Setup {
     name: "Film controls",
+    mode_name: "Film mode",
     opens_in: Mode::Region,
     modes: &[Mode::Region, Mode::Window, Mode::Display],
     switches: &[
@@ -117,6 +118,7 @@ fn picker(setup: &'static Setup) -> Picker {
         scale_120: 180,
         pointer: Some((200., 200.)),
         windows: vec![[100, 80, 320, 240], [40, 40, 600, 400]],
+        window_ids: Vec::new(),
     };
     let frozen = Arc::new(FrozenOutput::from_bgra(preview, (800., 600.)).unwrap());
     Picker::at(setup, target, frozen, (200., 200.))
@@ -202,6 +204,7 @@ fn a_caller_gets_its_own_switches_and_words(cx: &mut TestAppContext) {
     let capture = win.debug_bounds("Start film").unwrap().center();
     win.simulate_click(capture, Modifiers::default());
     let window = Selection::Window {
+        index: 0,
         top_left: (100., 80.),
         bottom_right: (420., 320.),
     };
@@ -310,6 +313,7 @@ proptest! {
         let modes: &'static [Mode] = modes.leak();
         let setup: &'static Setup = Box::leak(Box::new(Setup {
             name: SETUP.name,
+            mode_name: SETUP.mode_name,
             opens_in: modes[opens_in.index(modes.len())],
             modes,
             switches: &[],

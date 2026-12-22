@@ -24,9 +24,33 @@ pub enum Identity {
     /// the actions on windows and workspaces alone. A caller whose
     /// control group is a thread's is held to that thread's rules.
     Person,
+    /// The person's screen recorder on the recorder's socket, offered capture
+    /// of displays, regions, and windows, and nothing it could act with. No
+    /// process in Lever's control group is accepted there.
+    Recorder,
+}
+
+/// Whose a capture session or a list of windows is, which decides what it may
+/// hold and who is told of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureOwner {
+    /// A thread, by its socket's internal ID: held to its shares, and shown
+    /// to the person as it looks.
+    Thread(u64),
+    /// The person's own recorder, which needs no share.
+    Recorder,
 }
 
 impl Identity {
+    /// Whose this client's captures are, if it may capture.
+    pub(crate) fn capture_owner(self) -> Option<CaptureOwner> {
+        match self {
+            Identity::Thread(id) => Some(CaptureOwner::Thread(id)),
+            Identity::Recorder => Some(CaptureOwner::Recorder),
+            _ => None,
+        }
+    }
+
     /// Whether this client is the shell and may use the shell's descriptor
     /// reserve.
     pub fn is_shell(self) -> bool {
