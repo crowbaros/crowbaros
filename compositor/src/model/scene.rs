@@ -2,6 +2,7 @@ mod material;
 
 use crate::{
     geometry::Rect,
+    image::contrast,
     model::{icons::IconTreatment, ids::SurfaceId},
 };
 pub(crate) use material::{FrameStyle, Tile};
@@ -44,8 +45,15 @@ impl FrameTheme {
         self.colors[2]
     }
 
-    pub(crate) fn agent(self) -> Option<u32> {
-        self.agent
+    pub(crate) fn agent(self) -> u32 {
+        let against = |colour: &u32| contrast(*colour, self.background());
+        self.agent.unwrap_or_else(|| {
+            if against(&FRAME_AGENT) >= against(&FRAME_AGENT_ON_LIGHT) {
+                FRAME_AGENT
+            } else {
+                FRAME_AGENT_ON_LIGHT
+            }
+        })
     }
 
     pub(crate) fn style(self) -> FrameStyle {
@@ -63,6 +71,10 @@ pub(crate) const AGENT_RING: i32 = 1;
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
 pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
+/// The Agent's colour on a dark desktop until the shell sends the theme's.
+pub const FRAME_AGENT: u32 = 0xffe7_81d2;
+/// The Agent's colour on a light desktop until the shell sends the theme's.
+pub const FRAME_AGENT_ON_LIGHT: u32 = 0xff98_1e87;
 
 /// A titlebar shape drawn at the exact size it is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

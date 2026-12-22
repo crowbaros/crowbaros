@@ -248,6 +248,7 @@ mod tests {
             },
         );
         state.windows.push(Window {
+            framed: Vec::new(),
             surface: toplevel,
             location: (48, 48),
             workspace: 1,

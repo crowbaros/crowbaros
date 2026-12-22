@@ -133,8 +133,10 @@ impl ThemeColors {
     }
 
     /// The color kept for what belongs to the Agent, such as the frame of a
-    /// window a thread opened. It stays apart from the accent, the focus ink
-    /// and the line, and is a gray between the last two in a gray palette.
+    /// window a thread opened, or a gray where the accent and focus are gray.
+    /// It is readable on the canvas at 4.5:1. Where the palette leaves room it
+    /// is also readable on both surfaces at 3:1, and then apart from the
+    /// accent, the focus ink and the line.
     pub fn agent(&self) -> u32 {
         agent::color(self)
     }

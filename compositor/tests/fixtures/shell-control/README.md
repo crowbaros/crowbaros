@@ -67,9 +67,10 @@ Omitting it selects Outline. Folder color stays with the apps. The
 symbols. The Agent mark and supplied RGBA pixels keep their own shape.
 
 When the reply advertises `agent: true`, the shell includes `agent`, the
-opaque color of the ring and sign on a thread's window. Fulcrum uses its
-built-in color for a dark or light titlebar if the field is missing or has
-less than 3:1 contrast with the titlebar.
+opaque color of the ring and sign on a thread's window. Without the field
+Fulcrum uses its built-in color for a dark or light desktop. A sign whose
+color has less than 3:1 contrast with the titlebar wears the titlebar's ink,
+and the ring keeps the color.
 
 When the reply advertises `cursor: true`, the shell includes both
 `cursor_family` (`outline`, `solid` or `duotone`) and `cursor_size` (20, 24,

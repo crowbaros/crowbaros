@@ -330,6 +330,7 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
     .unwrap();
     assert_eq!(older.visiting, None);
     assert_eq!(older.clients[0].thread, None);
+    assert!(!older.clients[0].agent);
 }
 
 #[test]

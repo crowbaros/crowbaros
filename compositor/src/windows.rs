@@ -15,7 +15,7 @@ pub use crate::model::{window_placement::LEVER_SETTINGS_APP_ID, windows::BACKGRO
 use crate::{
     State,
     geometry::Rect,
-    model::{ids::SurfaceId, modes::Mode, window_placement::Placement, xdg::XdgRole},
+    model::{ids::SurfaceId, modes::Mode, scene::FRAME_WIDTH, window_placement::Placement, xdg::XdgRole},
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -150,7 +150,7 @@ impl State {
         let after: Vec<SurfaceId> = self.windows.iter().map(|window| window.surface).collect();
         if before != after {
             for surface in lifted {
-                for output in self.outputs_showing(surface) {
+                for output in self.outputs_drawing(surface) {
                     self.queue_redraw(output);
                 }
             }
@@ -178,7 +178,38 @@ impl State {
         let Some(rect) = self.xdg_rect(surface).or_else(|| self.layer_rect(surface)) else {
             return Vec::new();
         };
-        let bounds = self.tree_rect(surface, rect);
+        self.outputs_meeting(surface, self.tree_rect(surface, rect))
+    }
+
+    /// The outputs a window draws on with its frame and shadow, whose client
+    /// hears only of those its own tree is on, or as
+    /// [`State::outputs_showing`] for any other surface.
+    pub(crate) fn outputs_drawing(&self, surface: SurfaceId) -> Vec<u64> {
+        let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
+            return self.outputs_showing(surface);
+        };
+        let content = window.tile().unwrap_or_else(|| self.window_rect(window));
+        let margin = match window.mode {
+            Mode::Fullscreen => 0,
+            Mode::Floating => FRAME_WIDTH + self.theme_colors.style().shadow,
+            _ => FRAME_WIDTH,
+        };
+        let bar = if window.mode == Mode::Fullscreen {
+            0
+        } else {
+            self.bar_height(surface)
+        };
+        let outer = crate::model::frame::outer(content, bar);
+        let frame = Rect::new(
+            outer.x - margin,
+            outer.y - margin,
+            outer.width + 2 * margin,
+            outer.height + 2 * margin,
+        );
+        self.outputs_meeting(surface, self.tree_rect(surface, content).union(&frame))
+    }
+
+    fn outputs_meeting(&self, surface: SurfaceId, bounds: Rect) -> Vec<u64> {
         let workspace = self
             .toplevel_of(surface)
             .and_then(|toplevel| self.workspace_of(toplevel));
@@ -786,7 +817,7 @@ impl State {
         keyed.sort_by_key(|(key, _)| *key);
         self.windows.extend(keyed.into_iter().map(|(_, window)| window));
         if self.windows[at..].iter().map(|window| window.surface).ne(before) {
-            for output in self.outputs_showing(surface) {
+            for output in self.outputs_drawing(surface) {
                 self.queue_redraw(output);
             }
         }
@@ -799,7 +830,7 @@ impl State {
         if index + 1 < self.window_stack().len() {
             let window = self.windows.remove(index);
             self.windows.push(window);
-            for output in self.outputs_showing(surface) {
+            for output in self.outputs_drawing(surface) {
                 self.queue_redraw(output);
             }
         }

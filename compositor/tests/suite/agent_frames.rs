@@ -232,6 +232,18 @@ fn both_agree(compositor: &Compositor, scale: u32, at: &str) {
     }
 }
 
+fn luminance(argb: u32) -> f64 {
+    let [_, r, g, b] = argb.to_be_bytes().map(|channel| {
+        let channel = f64::from(channel) / 255.;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
 fn blank(pixels: &[u32]) -> bool {
     pixels.iter().all(|pixel| *pixel == pixels[0])
 }
@@ -476,6 +488,100 @@ fn a_dialog_on_another_display_loses_the_ring_with_the_window_it_belonged_to() {
     let (after, _) = desk.compositor.wait_until_still();
     assert_eq!(desk.rings("Picker"), [FRAME_UNFOCUSED; 2]);
     assert!(after - before >= 2, "both displays are drawn: {}", after - before);
+}
+
+fn drawn(desk: &Desk, change: impl FnOnce()) -> u64 {
+    let (before, _) = desk.compositor.wait_until_still();
+    change();
+    desk.compositor.wait_until_still().0 - before
+}
+
+fn stacked() -> (Desk, Client, u32, Toplevel) {
+    let mut desk = Desk::on(2);
+    desk.compositor.with(|state| {
+        let below = state.outputs()[1].number;
+        state.set_output_position(below, (0, OUTPUT_SIZE.1));
+    });
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1));
+    (desk, portal, import, picker)
+}
+
+#[test]
+fn a_titlebar_alone_on_the_display_above_is_drawn_again_with_its_dialog() {
+    let (mut desk, mut portal, import, picker) = stacked();
+    desk.focus("Mine");
+    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 32);
+    assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
+    let displays = drawn(&desk, || import_as_parent(&mut portal, import, &picker));
+    assert_eq!(above(&desk), Some(FRAME_AGENT));
+    assert!(displays >= 2, "{displays}");
+    let displays = drawn(&desk, || forget_import(&mut portal, import));
+    assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
+    assert!(displays >= 2, "{displays}");
+}
+
+#[test]
+fn a_border_alone_on_the_display_beside_is_drawn_again_with_its_dialog() {
+    let mut desk = Desk::on(2);
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (OUTPUT_SIZE.0, 300));
+    desk.focus("Mine");
+    let beside = |desk: &Desk| desk.compositor.screen(0).pixel(OUTPUT_SIZE.0 - 2, 350);
+    for (agent, outer) in [(true, FRAME_AGENT), (false, FRAME_UNFOCUSED)] {
+        let displays = drawn(&desk, || {
+            if agent {
+                import_as_parent(&mut portal, import, &picker);
+            } else {
+                forget_import(&mut portal, import);
+            }
+        });
+        assert_eq!(beside(&desk), Some(outer));
+        assert!(displays >= 2, "{displays}");
+    }
+}
+
+#[test]
+fn a_titlebar_is_drawn_again_when_its_app_is_off_every_display() {
+    let mut desk = Desk::new();
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1));
+    desk.focus("Mine");
+    let displays = drawn(&desk, || import_as_parent(&mut portal, import, &picker));
+    assert_eq!(desk.screen().pixel(400, OUTPUT_SIZE.1 - 32), Some(FRAME_AGENT));
+    assert!(displays >= 1);
+}
+
+#[test]
+fn focus_and_a_resize_draw_the_display_a_titlebar_alone_is_on_or_leaves() {
+    let (mut desk, mut portal, _, picker) = stacked();
+    desk.focus("Mine");
+    desk.drag_bar("Mine", (700, 1000));
+    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 32);
+    assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
+    let id = desk.id("Picker");
+    let (before, _) = desk.compositor.wait_until_still();
+    desk.ask(&format!(r#"{{"op":"focus_window","id":"{id}"}}"#));
+    let (after, _) = desk.compositor.wait_until_still();
+    assert_eq!(above(&desk), Some(FRAME_FOCUSED));
+    assert!(after - before >= 2, "{}", after - before);
+
+    const BTN_RIGHT: u32 = 0x111;
+    desk.compositor.pointer(310, 810);
+    desk.compositor.key(SUPER, true);
+    desk.compositor.with(|state| state.pointer_button(BTN_RIGHT, true, 0));
+    desk.compositor.pointer(360, 880);
+    portal.roundtrip().unwrap();
+    let displays = drawn(&desk, || {
+        portal.redraw(&picker, (1, 1), PERSON).unwrap();
+        portal.roundtrip().unwrap();
+    });
+    assert_eq!(desk.rect("Picker"), Rect::new(350, 870, 150, 80));
+    assert_eq!(above(&desk), Some(crowbar_compositor::BACKGROUND));
+    assert!(displays >= 2, "{displays}");
 }
 
 #[test]
@@ -750,17 +856,37 @@ fn layer_popup(shell: &mut Client, layer: u32, colour: u32) {
 }
 
 #[test]
-fn the_titlebar_keeps_a_readable_agents_color_whatever_the_shell_sends() {
+fn the_ring_wears_the_color_the_shell_sends_and_the_sign_stays_readable() {
     let mut desk = Desk::new();
+    desk.focus("Page");
     for (background, agent, expected) in [
         ("#11161c", "", FRAME_AGENT),
         ("#11161c", r##","agent":"#ee66bb""##, 0xffee_66bb),
-        ("#11161c", r##","agent":"#201820""##, FRAME_AGENT),
+        ("#11161c", r##","agent":"#201820""##, 0xff20_1820),
         ("#f4f7f9", "", FRAME_AGENT_ON_LIGHT),
-        ("#f4f7f9", r##","agent":"#ffe0f0""##, FRAME_AGENT_ON_LIGHT),
+        ("#f4f7f9", r##","agent":"#ffe0f0""##, 0xffff_e0f0),
+        ("#7f7f7f", r##","agent":"#060606""##, 0xff06_0606),
+        ("#111111", r##","agent":"#7c7c7c""##, 0xff7c_7c7c),
     ] {
         desk.ask(&style(2, 0, 0, background, agent));
         assert_eq!(desk.rings("Page")[0], expected, "{background} {agent}");
+        let page = desk.rect("Page");
+        let screen = desk.screen();
+        let bar = luminance(screen.pixel(page.x + 100, page.y - 15).unwrap());
+        let clearest = slot(&screen, page, 1)
+            .into_iter()
+            .map(|pixel| (luminance(pixel).max(bar) + 0.05) / (luminance(pixel).min(bar) + 0.05))
+            .fold(0., f64::max);
+        assert!(clearest >= 2.7, "{background} {agent}: {clearest:.2}");
+        desk.compositor.chord(&[SUPER, F]);
+        desk.agents.roundtrip().unwrap();
+        assert_eq!(
+            desk.screen().pixel(0, 100),
+            Some(expected),
+            "{background} {agent} fullscreen"
+        );
+        desk.compositor.chord(&[SUPER, F]);
+        desk.agents.roundtrip().unwrap();
     }
     let before = desk.screen();
     for bad in [

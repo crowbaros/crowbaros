@@ -49,30 +49,43 @@ fn apart(a: u32, b: u32) -> f64 {
     (l - m).hypot((a - c).hypot(b - d))
 }
 
-fn nearest_first(lightness: f64) -> Vec<f64> {
-    let mut tones: Vec<f64> = (0..=100).map(|step| f64::from(step) / 100.).collect();
-    tones.sort_by(|a, b| (a - lightness).abs().total_cmp(&(b - lightness).abs()));
-    tones.insert(0, lightness);
+fn nearest_first<T>(mut tones: Vec<T>, lightness: impl Fn(&T) -> f64, middle: f64) -> Vec<T> {
+    tones.sort_by(|a, b| {
+        let away = |tone| (lightness(tone) - middle).abs();
+        away(a).total_cmp(&away(b))
+    });
     tones
+}
+
+fn tints(chroma: f64, middle: f64) -> impl Iterator<Item = u32> {
+    let steps = (0..=100).map(|step| f64::from(step) / 100.).chain([middle]).collect();
+    let tones = nearest_first(steps, |tone| *tone, middle);
+    HUES.into_iter()
+        .flat_map(move |hue| {
+            tones
+                .clone()
+                .into_iter()
+                .map(move |tone| oklch_to_rgb(tone, chroma, hue).rgb)
+        })
+        .filter(|rgb| rgb_to_oklch(*rgb)[1] >= TINT)
+}
+
+fn grays(middle: f64) -> Vec<u32> {
+    let all = (0..=255).map(|gray| gray * 0x010101).collect();
+    nearest_first(all, |rgb| rgb_to_oklch(*rgb)[0], middle)
 }
 
 pub(crate) fn color(colors: &ThemeColors) -> u32 {
     let gray = [colors.accent, colors.focus].iter().all(|&c| rgb_to_oklch(c)[1] < GRAY);
     let dark = contrast_ratio(0xffffff, colors.canvas) >= contrast_ratio(0, colors.canvas);
-    let (lightness, chroma, hues, least) = if gray {
-        let between = f64::midpoint(rgb_to_oklch(colors.focus)[0], rgb_to_oklch(colors.line)[0]);
-        (between, 0., &HUES[..1], GRAYS_APART)
-    } else if dark {
-        (0.74, 0.16, &HUES[..], APART)
+    let (tones, least) = if gray {
+        let middle = f64::midpoint(rgb_to_oklch(colors.focus)[0], rgb_to_oklch(colors.line)[0]);
+        (grays(middle), GRAYS_APART)
     } else {
-        (0.48, 0.19, &HUES[..], APART)
+        let (middle, chroma) = if dark { (0.74, 0.16) } else { (0.48, 0.19) };
+        (tints(chroma, middle).chain(grays(middle)).collect(), APART)
     };
-    let tones = nearest_first(lightness);
-    let choices: Vec<Choice> = hues
-        .iter()
-        .flat_map(|hue| tones.iter().map(move |tone| oklch_to_rgb(*tone, chroma, *hue).rgb))
-        .map(|rgb| Choice::new(rgb, colors))
-        .collect();
+    let choices: Vec<Choice> = tones.into_iter().map(|rgb| Choice::new(rgb, colors)).collect();
     let farthest = || {
         choices
             .iter()
@@ -87,7 +100,7 @@ pub(crate) fn color(colors: &ThemeColors) -> u32 {
     };
     choices
         .iter()
-        .find(|choice| choice.readable() && choice.apart >= least && (gray || rgb_to_oklch(choice.rgb)[1] >= TINT))
+        .find(|choice| choice.readable() && choice.apart >= least)
         .or_else(farthest)
         .or_else(clearest)
         .map_or(colors.text, |choice| choice.rgb)

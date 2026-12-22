@@ -113,14 +113,33 @@ fn a_palette_with_no_clear_color_left_gets_the_readable_one_farthest_from_the_ot
         ..ThemeColors::studio_neutral()
     };
     let agent = c.agent();
-    assert!(readable(&c, agent, 0.), "{agent:06x}");
+    assert!(readable(&c, agent), "{agent:06x}");
     assert!((0.04..0.09).contains(&apart(agent, c.line)), "{agent:06x}");
 }
 
-fn readable(c: &ThemeColors, rgb: u32, slack: f64) -> bool {
-    contrast_ratio(rgb, c.canvas) >= 4.5 + slack
-        && contrast_ratio(rgb, c.surface) >= 3. + slack
-        && contrast_ratio(rgb, c.surface_elevated) >= 3. + slack
+#[test]
+fn a_single_gray_that_meets_every_bound_is_found() {
+    for ([canvas, surface], [accent, line], agent) in [
+        ([0x111111, 0xdbdbdb], [0xffffff, 0x464646], 0x7c7c7c),
+        ([0x7f7f7f, 0x909090], [0x000000, 0x202020], 0x060606),
+    ] {
+        let c = ThemeColors {
+            canvas,
+            surface,
+            surface_elevated: if surface == 0x909090 { 0x989898 } else { surface },
+            accent,
+            focus: accent,
+            line,
+            ..ThemeColors::studio_neutral()
+        };
+        assert_eq!(c.agent(), agent, "{:06x}", c.agent());
+    }
+}
+
+fn readable(c: &ThemeColors, rgb: u32) -> bool {
+    contrast_ratio(rgb, c.canvas) >= 4.5
+        && contrast_ratio(rgb, c.surface) >= 3.
+        && contrast_ratio(rgb, c.surface_elevated) >= 3.
 }
 
 proptest! {
@@ -136,7 +155,7 @@ proptest! {
         let rgb = |(lightness, chroma, hue)| oklch_to_rgb(lightness, chroma, hue).rgb;
         [c.accent, c.focus] = [rgb(accent), focus.map_or(c.focus, rgb)];
         let agent = c.agent();
-        prop_assert!(readable(&c, agent, 0.), "{agent:06x}");
+        prop_assert!(readable(&c, agent), "{agent:06x}");
         if !(gray(c.accent) && gray(c.focus)) {
             for other in [c.accent, c.focus, c.line] {
                 prop_assert!(apart(agent, other) >= 0.15, "{agent:06x} {other:06x}");
@@ -154,14 +173,14 @@ proptest! {
         c.accent = accent * 0x010101;
         c.focus = focus * 0x010101;
         let agent = c.agent();
-        prop_assert!(gray(agent) && readable(&c, agent, 0.), "{agent:06x}");
+        prop_assert!(gray(agent) && readable(&c, agent), "{agent:06x}");
         let clear = |rgb| [c.accent, c.focus, c.line].map(|other| apart(rgb, other)).into_iter().fold(1., f64::min);
         let room = (0..=255)
             .map(|gray| gray * 0x010101)
-            .filter(|rgb| readable(&c, *rgb, 0.1))
+            .filter(|rgb| readable(&c, *rgb))
             .map(clear)
             .fold(0., f64::max);
-        prop_assert!(clear(agent) >= 0.09_f64.min(room - 0.02), "{agent:06x} {room:.3}");
+        prop_assert!(clear(agent) >= 0.09_f64.min(room), "{agent:06x} {room:.3}");
     }
 
     #[test]
@@ -176,7 +195,7 @@ proptest! {
         };
         let agent = c.agent();
         prop_assert!(contrast_ratio(agent, canvas) >= 4.5);
-        let room = (0..=255).map(|gray| gray * 0x010101).any(|rgb| readable(&c, rgb, 0.1));
-        prop_assert!(!room || readable(&c, agent, 0.), "{agent:06x} {c:?}");
+        let room = (0..=255).map(|gray| gray * 0x010101).any(|rgb| readable(&c, rgb));
+        prop_assert!(!room || readable(&c, agent), "{agent:06x} {c:?}");
     }
 }

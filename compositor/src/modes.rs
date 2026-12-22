@@ -90,7 +90,6 @@ impl State {
         if old == mode {
             return;
         }
-        let before = self.outputs_showing(surface);
         let Some(window) = self.window_mut(surface) else {
             return;
         };
@@ -111,10 +110,6 @@ impl State {
         }
         crate::log::debug!("window mode surface={surface} mode={mode:?}");
         self.configure(surface);
-        self.update_outputs_of(surface);
-        for output in before {
-            self.queue_redraw(output);
-        }
         self.queue_redraw_for(surface);
     }
 

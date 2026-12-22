@@ -16,12 +16,6 @@ const PADDING: i32 = 10;
 const GAP: i32 = 8;
 pub(crate) const MIN_TILE_WIDTH: i32 = 32 + 4 * BUTTON + 3 * GAP + PADDING;
 const GRAB: i32 = FRAME_WIDTH + 8;
-const INK_ON_LIGHT: u32 = 0xff22_2222;
-
-/// The Agent's colour on a dark titlebar until the shell sends the theme's.
-pub const FRAME_AGENT: u32 = 0xffe7_81d2;
-/// The Agent's colour on a light titlebar until the shell sends the theme's.
-pub const FRAME_AGENT_ON_LIGHT: u32 = 0xff98_1e87;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
@@ -146,19 +140,17 @@ impl Palette {
         let opaque = |[r, g, b]: [u8; 3]| u32::from_be_bytes([255, r, g, b]);
         Self {
             surface: opaque(surface),
-            ink: if light { INK_ON_LIGHT } else { 0xffe5_e5e5 },
+            ink: if light { 0xff22_2222 } else { 0xffe5_e5e5 },
             hover: opaque(surface.map(|c| if light { c - 28 } else { c + 28 })),
         }
     }
 
-    pub(crate) fn agent(self, asked: Option<u32>) -> u32 {
-        asked
-            .filter(|colour| contrast(*colour, self.surface) >= 3.)
-            .unwrap_or(if self.ink == INK_ON_LIGHT {
-                FRAME_AGENT_ON_LIGHT
-            } else {
-                FRAME_AGENT
-            })
+    pub(crate) fn sign(self, agent: u32) -> u32 {
+        if contrast(agent, self.surface) >= 3. {
+            agent
+        } else {
+            self.ink
+        }
     }
 
     pub(crate) fn control(self, part: Part, hovered: bool) -> (u32, u32) {
@@ -279,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_color_is_readable_on_every_titlebar_whatever_was_asked_for() {
+    fn the_agents_sign_is_readable_on_every_titlebar_whatever_its_ring_wears() {
         let grid = || {
             (0..=255_u8).step_by(51).flat_map(|r| {
                 (0..=255_u8).step_by(51).flat_map(move |g| {
@@ -291,10 +283,10 @@ mod tests {
         };
         for canvas in grid() {
             let palette = Palette::from_canvas(canvas);
-            for asked in grid().map(Some).chain([None]) {
-                let agent = palette.agent(asked);
-                assert!(contrast(agent, palette.surface) >= 3., "{asked:x?} on {canvas:#x}");
-                assert!(asked == Some(agent) || [FRAME_AGENT, FRAME_AGENT_ON_LIGHT].contains(&agent));
+            for agent in grid() {
+                let sign = palette.sign(agent);
+                assert!(contrast(sign, palette.surface) >= 3., "{agent:#x} on {canvas:#x}");
+                assert!([agent, palette.ink].contains(&sign));
             }
         }
     }

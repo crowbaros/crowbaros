@@ -29,7 +29,7 @@ impl State {
     pub(crate) fn destroy_surface(&mut self, id: SurfaceId, tell: bool) {
         let root = self.root_of(id);
         let is_icon_child = root != id && (self.drag_icon() == Some(root) || self.is_visible_agent_drag_icon(root));
-        let outputs = self.outputs_showing(root);
+        let outputs = self.outputs_drawing(root);
         // Clear entered outputs before `forget_xdg` unmaps so destroy never emits `wl_surface.leave`.
         if let Some(surface) = self.find_surface_mut(id) {
             surface.entered.clear();

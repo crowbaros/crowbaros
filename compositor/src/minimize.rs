@@ -17,7 +17,7 @@ impl State {
         }
         let mut affected_outputs = Vec::new();
         for &member in &newly_hidden {
-            for output in self.outputs_showing(member) {
+            for output in self.outputs_drawing(member) {
                 if !affected_outputs.contains(&output) {
                     affected_outputs.push(output);
                 }

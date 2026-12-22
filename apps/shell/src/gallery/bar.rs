@@ -81,6 +81,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
         minimized: false,
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),
+        agent: thread.is_some(),
     };
     let mut foot = window("0x2", "foot", "foot — ~/src", 1, None);
     if scene == "minimized" {

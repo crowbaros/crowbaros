@@ -35,6 +35,9 @@ impl State {
             return;
         }
         let toplevel = self.toplevel_of(root).unwrap_or(root);
+        if root == toplevel {
+            self.queue_redraw_for_frame(root);
+        }
         if let Some(workspace) = self.workspace_of(toplevel)
             && (!self.window_is_shown(toplevel) || self.is_window_offscreen_active(toplevel))
         {
@@ -51,6 +54,23 @@ impl State {
             self.update_outputs_of(root);
         }
         let now = self.surface(root).map_or_default(|surface| surface.entered.clone());
+        for output in before.into_iter().chain(now) {
+            self.queue_redraw(output);
+        }
+    }
+
+    /// Queues the outputs a window's frame was on and those it is on now,
+    /// which its client may not be on.
+    fn queue_redraw_for_frame(&mut self, surface: SurfaceId) {
+        let now = self.outputs_drawing(surface);
+        let Some(window) = self.window_mut(surface) else {
+            return;
+        };
+        let before = std::mem::replace(&mut window.framed, now.clone());
+        let (minimized, workspace) = (window.minimized, window.workspace);
+        if minimized || !self.workspace_is_showing(workspace) {
+            return;
+        }
         for output in before.into_iter().chain(now) {
             self.queue_redraw(output);
         }

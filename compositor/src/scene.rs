@@ -8,8 +8,7 @@
 
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
-pub use crate::model::frame::{FRAME_AGENT, FRAME_AGENT_ON_LIGHT};
-pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
+pub use crate::model::scene::{FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
     geometry::{Rect, TreePlacement, subtract_rect},
@@ -752,8 +751,8 @@ impl State {
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
         let palette = self.frame_palette();
-        let agent = (audience == Audience::Person && self.is_threads_window(window.surface))
-            .then(|| palette.agent(self.theme_colors.agent()));
+        let agent =
+            (audience == Audience::Person && self.is_threads_window(window.surface)).then(|| self.theme_colors.agent());
         let agent_owner = (audience != Audience::Thread)
             .then(|| self.window_owner(window.surface))
             .flatten();
@@ -1410,7 +1409,7 @@ fn push_titlebar(
         let end = rect.x + rect.width;
         (bar.x + bar.width >= end + 10 && buttons(bar, window.mode).all(|(_, r)| r.x >= end + 6)).then_some(rect)
     };
-    let sign = agent.and_then(|colour| {
+    let sign = agent.map(|agent| palette.sign(agent)).and_then(|colour| {
         let rect = slot(1).or_else(|| slot(0))?;
         Some(Element::Glyph {
             rect,

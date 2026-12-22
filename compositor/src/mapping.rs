@@ -194,6 +194,7 @@ impl State {
         let icon = self.frame_icon(&self.xdg[&surface].toplevel.app_id);
         let icon_serial = self.next_icon_serial();
         self.windows.push(Window {
+            framed: Vec::new(),
             surface,
             location,
             workspace,
@@ -378,7 +379,7 @@ impl State {
         let was_shown = self.window_is_shown(surface);
         let was_regular_window =
             self.windows.iter().any(|window| window.surface == surface) && !self.is_agent_window(surface);
-        let outputs = self.outputs_showing(surface);
+        let outputs = self.outputs_drawing(surface);
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = false;
             xdg.clear_sent_configure();
