@@ -12,6 +12,7 @@ mod releases;
 mod spelling;
 mod suggestions;
 mod theme;
+mod time_format;
 mod transfer;
 mod trials;
 

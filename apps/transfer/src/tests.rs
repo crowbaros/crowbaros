@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Control, Page, TransferApp, TransferModel, bind_text_input_keys, bootstrap_app, control_id, key_bindings};
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
 use crowbar_protocol::{
     quote,
@@ -313,6 +314,38 @@ fn the_agent_receives_the_paths_or_text_in_a_versioned_quote() {
         quote::submit_to(&socket, &request, quote::DEFAULT_TIMEOUT).unwrap();
     }
     service.join().unwrap();
+}
+
+#[gpui::test]
+fn an_open_receipt_follows_the_time_format(cx: &mut TestAppContext) {
+    let (updates, heard) = async_channel::bounded(1);
+    cx.update(|cx| crowbar_ui::time_format::install((), heard, cx));
+    let (app, cx) = window(cx);
+    cx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.model.recent = vec![receipt(Some("Hello"))];
+            app.model.page = Page::Recent;
+            cx.notify();
+        });
+    });
+    let at = chrono::DateTime::from_timestamp_secs(1_760_000_000)
+        .unwrap()
+        .with_timezone(&chrono::Local);
+    for (format, style) in [
+        (TimeFormat::TwelveHour, "%b %-d, %Y · %-I:%M %p · Hello"),
+        (TimeFormat::TwentyFourHour, "%b %-d, %Y · %H:%M · Hello"),
+    ] {
+        updates.force_send(format).unwrap();
+        cx.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(cx).unwrap();
+        let expected = at.format(style).to_string();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.value() == Some(expected.as_str())),
+            "{expected}"
+        );
+    }
 }
 
 #[gpui::test]

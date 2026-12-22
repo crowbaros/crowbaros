@@ -278,7 +278,7 @@ impl AgentSurface {
         let targets = self.navigation().search_targets(agent);
         let status = search.status(targets.is_empty(), agent.state().connected(), cx);
         let hints = if targets.iter().any(|target| matches!(target, Target::Work(_))) {
-            rows::thread_hints(agent)
+            rows::thread_hints(agent, crowbar_ui::time_format::current(cx))
         } else {
             HashMap::new()
         };

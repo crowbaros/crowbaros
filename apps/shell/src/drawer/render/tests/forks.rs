@@ -3,6 +3,7 @@ use crate::{
     agent::{AgentController, AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event},
     drawer::{AgentSurface, controls_on_display},
 };
+use crowbar_actions::time_format::TimeFormat;
 use gpui::{Entity, Focusable, MouseButton, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -1693,16 +1694,19 @@ fn person_message_footer_shows_time_and_runs_copy_link_and_edit_in_fork(cx: &mut
     win.simulate_resize(size(px(960.), px(860.)));
     win.run_until_parked();
 
-    let expected_time = crate::drawer::render::turn::format_message_time(same_day_ts, now).unwrap();
-    assert_eq!(expected_time, "16:18");
+    let expected_time =
+        crate::drawer::render::turn::format_message_time(same_day_ts, now, TimeFormat::TwelveHour).unwrap();
+    assert_eq!(expected_time, "4:18 PM");
     let earlier_day = same_day_ts - 86_400 * 2;
-    let earlier_day_text = crate::drawer::render::turn::format_message_time(earlier_day, now).unwrap();
+    let earlier_day_text =
+        crate::drawer::render::turn::format_message_time(earlier_day, now, TimeFormat::TwentyFourHour).unwrap();
     assert!(
         earlier_day_text.ends_with("16:18") && earlier_day_text.contains(','),
         "{earlier_day_text}"
     );
     let earlier_year = same_day_ts - 86_400 * 400;
-    let earlier_year_text = crate::drawer::render::turn::format_message_time(earlier_year, now).unwrap();
+    let earlier_year_text =
+        crate::drawer::render::turn::format_message_time(earlier_year, now, TimeFormat::TwelveHour).unwrap();
     assert!(earlier_year_text.matches(',').count() == 2, "{earlier_year_text}");
 
     win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));

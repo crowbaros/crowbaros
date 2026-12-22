@@ -12,6 +12,7 @@ use crate::{
     agent::{AgentEvent, AgentIntent, controller::ProjectPanel, types::StatusInfo, wire::parse_agent_event},
     drawer::{AgentSurface, ProjectStep, style},
 };
+use crowbar_actions::time_format::TimeFormat;
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
@@ -1624,6 +1625,48 @@ fn expanded_rows_show_a_distinct_working_folder_and_keep_the_project_path_in_rea
 }
 
 #[gpui::test]
+fn a_threads_details_show_a_one_time_wait_in_the_persons_format(cx: &mut TestAppContext) {
+    use chrono::TimeZone;
+    bind(cx);
+    let (updates, heard) = async_channel::bounded(1);
+    cx.update(|cx| crowbar_ui::time_format::install((), heard, cx));
+    let model = new_thread_before_inventory(cx);
+    let (view, win) = cx.add_window_view(|_, cx| AgentSurface::new(model, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(600.)));
+    let next = chrono::Local
+        .with_ymd_and_hms(2099, 12, 5, 15, 5, 0)
+        .unwrap()
+        .timestamp();
+    let wait = |id: &str, repeat: bool, what: &str| json!({"wait":id,"thread":"notes","on":"time","what":what,"repeat":repeat,"next":next,"set":1,"turns":0});
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"notes","title":"Notes","started":100}]}),
+    );
+    deliver(
+        &view,
+        win,
+        json!({"reply":"waits","waits":[
+            wait("w-once", false, "At 2099-12-05 15:05 UTC"),
+            wait("w-daily", true, "Every day")
+        ]}),
+    );
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "thread-details:notes");
+    for (format, shown) in [
+        (TimeFormat::TwelveHour, "On Sat, Dec 5 at 3:05 PM"),
+        (TimeFormat::TwentyFourHour, "On Sat, Dec 5 at 15:05"),
+    ] {
+        updates.force_send(format).unwrap();
+        win.run_until_parked();
+        assert!(has(win, Role::Label, shown), "{shown}");
+        assert!(has(win, Role::Label, "Every day"));
+        assert!(!has(win, Role::Label, "At 2099-12-05 15:05 UTC"));
+    }
+}
+
+#[gpui::test]
 fn folding_a_project_still_identifies_the_current_draft_among_matching_threads(cx: &mut TestAppContext) {
     bind(cx);
     let model = new_thread_before_inventory(cx);
@@ -1666,8 +1709,9 @@ fn matching_titles_in_one_project_identify_each_thread_and_its_actions(cx: &mut 
             ("first", start, "#1", "thread-hint-first", "thread-title-first"),
             ("second", start + 2, "#2", "thread-hint-second", "thread-title-second"),
         ] {
-            let time = crate::agent::types::format_local_time(at, crate::agent::unix_now()).unwrap();
-            let hint = format!("Started {time}:{:02}", at % 60);
+            let time =
+                crate::agent::types::format_local_second(at, crate::agent::unix_now(), TimeFormat::default()).unwrap();
+            let hint = format!("Started {time}");
             assert!(has(win, Role::Label, number), "{id}: {number}");
             for action in ["Stop", "Details for"] {
                 assert!(has(win, Role::Button, &format!("{action} Review {number}, {hint}")));
@@ -1718,7 +1762,13 @@ fn matching_titles_in_one_project_identify_each_thread_and_its_actions(cx: &mut 
             let group = matches.pop().unwrap();
             assert!(matches.is_empty());
             assert_eq!(group.threads.len(), 1);
-            assert_eq!(group.title_hints(start).get("second").map(|hint| hint.number), Some(2));
+            assert_eq!(
+                group
+                    .title_hints(start, TimeFormat::default())
+                    .get("second")
+                    .map(|hint| hint.number),
+                Some(2)
+            );
         });
         click_drawer_control(&view, win, "filter");
         win.simulate_input("/docs");

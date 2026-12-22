@@ -6,7 +6,7 @@ use gpui::{Bounds, Entity, Pixels, Role, TestAppContext, TestDispatcher, VisualT
 fn screen(password: bool, cx: &mut TestAppContext) -> (Entity<LockScreen>, VisualTestContext) {
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {
-        m.lock_time = "08:58".into();
+        m.lock_time = "12:58 AM".into();
         m.lock_date = "Wednesday, September 30".into();
         m.person = "A person with a very long display name ".repeat(5);
         if password {

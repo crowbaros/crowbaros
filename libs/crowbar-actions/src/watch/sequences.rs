@@ -125,7 +125,7 @@ fn a_watched_file_is_reported_as_it_is_created_written_closed_renamed_deleted_an
     );
 
     fs::rename(&wanted, dir.join("moved.json")).unwrap();
-    assert!(!watcher.drain_changed(), "the file renamed away is not reported");
+    assert!(watcher.drain_changed(), "the file was renamed away");
     fs::rename(dir.join("moved.json"), &wanted).unwrap();
     assert!(watcher.drain_changed(), "a file was renamed to the watched name");
 

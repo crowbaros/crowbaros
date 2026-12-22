@@ -5,6 +5,7 @@ use super::{
     TransferApp, control_id, model,
 };
 use chrono::{DateTime, Local};
+use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_protocol::transfer::{Peer, Progress, SendOutcome, TransferRecord};
 use crowbar_ui::{
     ButtonLabel,
@@ -52,13 +53,16 @@ fn size(bytes: u64) -> String {
     format!("{bytes} B")
 }
 
-fn timestamp(seconds: u64) -> String {
+fn timestamp(seconds: u64, format: TimeFormat) -> String {
     i64::try_from(seconds)
         .ok()
         .and_then(DateTime::from_timestamp_secs)
         .map_or_else(
             || "Time unavailable".into(),
-            |dt| dt.with_timezone(&Local).format("%b %-d, %Y · %H:%M").to_string(),
+            |at| {
+                let at = at.with_timezone(&Local);
+                format!("{} · {}", at.format("%b %-d, %Y"), time_format::clock(format, &at))
+            },
         )
 }
 
@@ -494,7 +498,7 @@ impl TransferApp {
         }
         actions = actions.child(self.button(Control::AskAgent(id), "Ask Agent", Secondary, true, w, cx));
         let heading = format!("Received from {}", record.sender);
-        let when = timestamp(record.timestamp);
+        let when = timestamp(record.timestamp, crowbar_ui::time_format::current(cx));
         panel(p, w)
             .id(SharedString::from(format!("receipt-{}", record.id)))
             .role(Role::Group)
@@ -534,7 +538,7 @@ impl TransferApp {
                 };
                 view = view.child(panel(p, w).flex_none().child(section_header(
                     result,
-                    Some(&timestamp(record.timestamp)),
+                    Some(&timestamp(record.timestamp, crowbar_ui::time_format::current(cx))),
                     p,
                 )));
             }
