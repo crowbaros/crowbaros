@@ -2003,6 +2003,10 @@ fn reviews(name: &str) -> Scene {
             ended: (!row.working).then_some(row.updated),
             error: match status {
                 "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
+                "interrupted" if recovery == Some(RecoveryState::Unsent) => Some(
+                    "The task was interrupted before its prompt was sent. No work had started in the child thread."
+                        .into(),
+                ),
                 "interrupted" => {
                     Some("The task was interrupted. Check the child thread for saved work before continuing.".into())
                 }

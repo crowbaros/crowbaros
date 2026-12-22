@@ -14,8 +14,8 @@ use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
-    ActState, HarnessKind, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState, TaskSummary, ThreadState,
-    TurnOrigin, TurnState,
+    ActState, HarnessKind, RecoveryState, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState, TaskSummary,
+    ThreadState, TurnOrigin, TurnState,
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
@@ -281,6 +281,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         TaskState::Failed if child.is_some() => {
             let reason: Option<String> = r.get(13)?;
             Some(crate::harness::review_failure::explanation(reason.as_deref(), r.get("checked_folder")?).to_owned())
+        }
+        TaskState::Interrupted if child.is_some() && recovery.is_some_and(|r| r.state == RecoveryState::Unsent) => {
+            Some("The task was interrupted before its prompt was sent. No work had started in the child thread.".into())
         }
         TaskState::Interrupted if child.is_some() => {
             Some("The task was interrupted. Check the child thread for saved work before continuing.".into())

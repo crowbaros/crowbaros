@@ -38,6 +38,10 @@ fn before_dispatch(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
         assert_eq!(task["id"], group["tasks"][index]["task"]);
         assert_eq!(task["state"], "interrupted", "{task}");
         assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+        assert!(
+            task["error"].as_str().unwrap().contains("before its prompt was sent"),
+            "{task}"
+        );
     }
     assert_eq!(resume(&mut peer, &parent)["turns"][1]["tasks"], held);
     assert!(!dir.join("reviews").exists());
@@ -170,6 +174,7 @@ fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     for task in held.as_array().unwrap() {
         assert_eq!(task["state"], "interrupted");
         assert_eq!(task["recovery"]["state"], "uncertain", "{task}");
+        assert!(task["error"].as_str().unwrap().contains("saved work"), "{task}");
         assert!(task["waiting"].is_null());
         let automatic = decision(&parent, task, json!({"kind":"resume","task":task["id"]}));
         assert_eq!(call(&mut peer, automatic)["code"], "refused");

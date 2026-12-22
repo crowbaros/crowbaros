@@ -184,7 +184,7 @@ and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.m
 
 Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).
 The project work supplies independent threads and the common operations.
-L32 attaches a copy to an assignment and includes the choice of place (L33). Integration (L35), undo (L36) and
+L32 attaches a copy to an assignment. Integration (L35), undo (L36) and
 cleanup (L38) are each built once for every managed copy, so 5b has no
 issue of its own. System copies remain with L39.
 

@@ -3088,7 +3088,11 @@ files. Keep the result in the answer. Temporary files disappear with the
 process. Git metadata outside the folder, including a linked worktree’s
 external Git directory, personal tools and home caches may be unavailable.
 Network installs and tests that write into the original will fail.
-The CLI can still save its session in its account. The command sandbox
+The CLI can still save its session in its account. A file-only review of a
+folder that contains the account, such as the home folder, can therefore
+change files under it. A review with commands is not offered there. The
+isolated CLI does not inherit proxy or certificate settings from Lever, so
+set those on the instance. The command sandbox
 blocks access to that account and the provider environment. Files in
 the project itself can be read, including hidden files. See the
 [launch checks](../docs/architecture.md#delegation-between-threads)

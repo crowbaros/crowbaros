@@ -67,8 +67,7 @@ pub(crate) fn offered(instance: &HarnessInstanceConfig, version: Option<&str>, c
     }
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let home = crate::harness::instance_home_dir(instance, &home);
-    let config = crate::harness::instance_config_dir(instance, Some(CLAUDE_CONFIG_DIR_ENV), &home)
-        .unwrap_or_else(|| home.join(".claude"));
+    let config = instance.claude_home(&home);
     folders(Path::new(cwd), &home, &config)
         && config.is_dir()
         && config.canonicalize().is_ok_and(|path| path == config)
