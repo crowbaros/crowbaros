@@ -144,22 +144,23 @@ impl AppearanceProfile {
         choices.validate()?;
         let switched = !next.same_design(current);
         next.resolve_apps(store, &Default::default(), |_| switched)?;
-        if let Some(wallpaper) = self.wallpaper {
-            if !current.wallpaper_pinned() {
-                next.artwork.picture = None;
-            }
-            next.artwork.wallpaper = match self.background.as_deref() {
-                Some(file) => Wallpaper::of_background(file).unwrap_or(next.artwork.wallpaper),
-                None => wallpaper,
-            };
-        }
-        let switched = !next.same_design(current);
         let keeps_catalog_origin = current.wallpaper_pinned()
             && !switched
             && self.background.is_some()
             && current
                 .profile_wallpaper()
                 .is_some_and(|(_, file)| file == self.background.as_deref());
+        if let Some(wallpaper) = self.wallpaper {
+            if !current.wallpaper_pinned() {
+                next.artwork.picture = None;
+            }
+            if !keeps_catalog_origin {
+                next.artwork.wallpaper = match self.background.as_deref() {
+                    Some(file) => Wallpaper::of_background(file).unwrap_or(next.artwork.wallpaper),
+                    None => wallpaper,
+                };
+            }
+        }
         if (self.wallpaper.is_some() || switched) && !keeps_catalog_origin {
             next.background = CatalogBackground {
                 filename: self.background.clone().or_else(|| {
@@ -287,6 +288,7 @@ impl ProfilePlan {
                 return Err(invalid("This profile needs the selected theme wallpaper."));
             }
             next.background.revision = Some(info.revision);
+            next.background.bundled = true;
         }
         Ok(next)
     }

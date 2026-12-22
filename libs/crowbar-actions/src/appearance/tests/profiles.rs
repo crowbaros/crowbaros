@@ -885,6 +885,41 @@ fn pinned_profiles_distinguish_builtin_and_bundled_wallpaper_sources() {
 }
 
 #[test]
+fn a_pinned_profile_keeps_its_catalog_wallpaper_when_the_displayed_choice_differs() {
+    let fx = fixture("profile-pinned-wallpaper-choice");
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::Light),
+            wallpaper: Some(Wallpaper::QuietSignal),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[11; 4]).unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::WarmPaper),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    save(&fx, "Work");
+
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Work".into(),
+        },
+    )
+    .unwrap();
+    assert!(comparison.to.is_current, "{comparison:?}");
+    assert!(comparison.differences.is_empty(), "{comparison:?}");
+}
+
+#[test]
 fn the_same_picture_from_two_sources_names_the_origin_of_each() {
     let fx = fixture("same-artwork");
     save(&fx, "Initial");
