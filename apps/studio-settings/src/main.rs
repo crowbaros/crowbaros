@@ -919,8 +919,9 @@ impl Render for Settings {
             });
 
         let footer = if self.close_guard.confirming_close {
+            let question = "Discard unsaved changes?";
             confirm_bar(
-                "Discard unsaved changes?",
+                question,
                 p,
                 page_action_button(
                     PageAction {
@@ -951,7 +952,12 @@ impl Render for Settings {
                     },
                 ),
             )
+            .id("confirm-close")
+            .role(Role::AlertDialog)
+            .aria_label(question)
         } else {
+            let footer_text =
+                (!compact && self.page != PageId::Appearance && !status.trim().is_empty()).then(|| status.clone());
             let hints = (self.page == PageId::Appearance && !compact)
                 .then(|| self.pages.appearance.history_footer(p, window))
                 .flatten();
@@ -967,6 +973,8 @@ impl Render for Settings {
                         status_footer(status, p)
                     }
                 })
+                .id("settings-footer")
+                .when_some(footer_text, |d, text| d.role(Role::Status).aria_label(text))
                 .when(footer_mode == FooterMode::Refresh && live_comparison.is_none(), |d| {
                     d.child(
                         page_action_button(

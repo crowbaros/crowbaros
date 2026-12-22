@@ -75,6 +75,7 @@ exercises the separate path through the accessibility bus and Lever's bridge.
 | [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters |
 | [Theme Studio](../../apps/theme-studio/src/ui/tests.rs) | Library sections, empty drafts, study and accent selection, name errors, Save theme and discard, including a narrow window |
 | [Transfer](../../apps/transfer/src/tests.rs) | Send, incoming review, simultaneous transfers, receipts, failure and offline states, Settings and [Browser Drop](../../apps/transfer/src/browser/tests.rs) with a private link |
+| [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and discard, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
 
 ## Settings navigation
 
