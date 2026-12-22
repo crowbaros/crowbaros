@@ -14,7 +14,7 @@ use crate::theme::Palette;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_actions::time_zone::{ClockStatus, CurrentZone, Zone, city};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, card, toggle_pill};
-use gpui::{App, Context, Div, FocusHandle, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use picker::{Choice, Picker};
 use std::sync::Arc;
 use std::time::Duration;
@@ -123,7 +123,7 @@ impl DateTimePage {
         let begun = self.change(
             format!("Changing the time zone to {}…", city(&zone)),
             move |backend| backend.set_zone(&zone),
-            |clock, _| format!("The time zone is {}.", clock.zone_label()),
+            |clock| format!("The time zone is {}.", clock.zone_label()),
             "The time zone was not changed.",
             cx,
         );
@@ -136,7 +136,7 @@ impl DateTimePage {
         &mut self,
         pending: String,
         change: impl FnOnce(&dyn ClockBackend) -> Result<(), String> + Send + 'static,
-        done: impl FnOnce(&Clock, &mut App) -> String + 'static,
+        done: impl FnOnce(&Clock) -> String + 'static,
         failed: &'static str,
         cx: &mut Context<Settings>,
     ) -> bool {
@@ -156,7 +156,7 @@ impl DateTimePage {
                 match changed {
                     Ok(()) => {
                         log::info!("STUDIO event=date-time-changed");
-                        let status = done(&clock, cx);
+                        let status = done(&clock);
                         state.finish_mutation_ok(clock, status);
                     }
                     Err(error) => {
@@ -209,10 +209,7 @@ impl DateTimePage {
             page.change(
                 "Saving…".to_owned(),
                 move |backend| backend.set_time_format(next),
-                move |_, cx| {
-                    crowbar_ui::time_format::show(next, cx);
-                    "The time format is saved.".to_owned()
-                },
+                |_| "The time format is saved.".to_owned(),
                 "The time format was not changed.",
                 cx,
             );

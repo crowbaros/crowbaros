@@ -575,25 +575,39 @@ fn twenty_four_hour(cx: &mut VisualTestContext) -> Option<gpui::Toggled> {
 }
 
 #[gpui::test]
-fn the_24_hour_switch_changes_every_time_on_the_page_by_click_or_key(cx: &mut TestAppContext) {
+fn the_24_hour_switch_saves_by_click_or_key_and_shows_what_the_saved_choice_is(cx: &mut TestAppContext) {
+    use gpui::Toggled::{False, True};
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Clock::default());
-    let (sender, updates) = async_channel::unbounded();
+    let (saved, updates) = async_channel::unbounded();
     cx.update(|cx| crowbar_ui::time_format::install((), updates, cx));
     let (view, cx) = open(&clock, &dir, cx);
+    let asked = |clock: &Clock| clock.saved_format.lock().unwrap().take();
+    let deliver = |format, cx: &mut VisualTestContext| {
+        saved.try_send(format).unwrap();
+        cx.run_until_parked();
+    };
     click_control(cx, Role::Tab, "Date & Time");
-    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    assert_eq!(twenty_four_hour(cx), Some(False));
+
     click_control(cx, Role::Switch, TWENTY_FOUR);
-    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::True));
-    assert_eq!(*clock.saved_format.lock().unwrap(), Some(TimeFormat::TwentyFourHour));
+    assert_eq!(asked(&clock), Some(TimeFormat::TwentyFourHour));
+    assert_eq!(twenty_four_hour(cx), Some(False), "another program put it back at once");
+    visible(cx, Role::Button, UTC);
+
+    deliver(TimeFormat::TwentyFourHour, cx);
+    assert_eq!(twenty_four_hour(cx), Some(True));
     visible(cx, Role::Button, "Time zone: UTC · 12:00");
     focused(cx, Role::Switch, TWENTY_FOUR);
+
     keypress(cx, "space");
-    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    assert_eq!(asked(&clock), Some(TimeFormat::TwelveHour));
+    deliver(TimeFormat::TwelveHour, cx);
+    assert_eq!(twenty_four_hour(cx), Some(False));
     visible(cx, Role::Button, UTC);
-    sender.try_send(TimeFormat::TwentyFourHour).unwrap();
-    cx.run_until_parked();
-    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::True));
+
+    deliver(TimeFormat::TwentyFourHour, cx);
+    assert_eq!(twenty_four_hour(cx), Some(True));
     let footer = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
     assert_eq!(footer, "The time format is saved.");
     resize(cx, 213., 133.);
