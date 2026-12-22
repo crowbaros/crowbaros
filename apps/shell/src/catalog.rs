@@ -135,6 +135,7 @@ pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str)
             keywords: a.keywords,
             icon_name: a.icon_name,
             mime_types: Vec::new(),
+            categories: Vec::new(),
             actions: a.actions,
         })
         .collect();

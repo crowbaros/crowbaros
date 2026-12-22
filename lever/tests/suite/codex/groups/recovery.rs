@@ -38,6 +38,10 @@ fn before_dispatch(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
         assert_eq!(task["id"], group["tasks"][index]["task"]);
         assert_eq!(task["state"], "interrupted", "{task}");
         assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+        assert!(
+            task["error"].as_str().unwrap().contains("before its prompt was sent"),
+            "{task}"
+        );
     }
     assert_eq!(resume(&mut peer, &parent)["turns"][1]["tasks"], held);
     assert!(!dir.join("reviews").exists());
@@ -100,6 +104,38 @@ fn one_unsent_task_then_the_rest_of_its_group_keep_their_places_and_return_once(
 }
 
 #[test]
+fn a_resumed_assignment_keeps_the_tools_it_was_given() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let db = store(&lever);
+    let child = held[1]["child"]["thread"].as_str().unwrap();
+    let assign = |tools: &str| {
+        assert_eq!(
+            db.execute("UPDATE threads SET review_tools=?1 WHERE id=?2", [tools, child])
+                .unwrap(),
+            1
+        );
+    };
+    let choose = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assign("files-only");
+    let refusal = call(&mut peer, choose.clone());
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert!(
+        refusal["message"].as_str().unwrap().contains("access changed"),
+        "{refusal}"
+    );
+    assert!(!dir.0.join("reviews").exists());
+    expect_delivery(&db, "held");
+    assign("commands");
+    let reply = call(&mut peer, choose);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    wait_until("the remaining prompts", || {
+        (1..=3).all(|index| dir.0.join(format!("ready-{index}")).exists())
+    });
+    assert_eq!(tasks(&mut peer, &parent)[1]["tools"], "commands");
+}
+
+#[test]
 fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     let dir = TempDir::new();
     let (mut lever, mut peer, parent) = review_parent(&dir.0);
@@ -138,6 +174,7 @@ fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     for task in held.as_array().unwrap() {
         assert_eq!(task["state"], "interrupted");
         assert_eq!(task["recovery"]["state"], "uncertain", "{task}");
+        assert!(task["error"].as_str().unwrap().contains("saved work"), "{task}");
         assert!(task["waiting"].is_null());
         let automatic = decision(&parent, task, json!({"kind":"resume","task":task["id"]}));
         assert_eq!(call(&mut peer, automatic)["code"], "refused");

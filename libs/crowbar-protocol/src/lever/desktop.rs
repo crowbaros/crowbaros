@@ -288,10 +288,25 @@ pub struct ShareRequestWire {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// What a recording is to have besides its picture, whether or not that is
+    /// shared already.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hears: Option<RecordingSound>,
+    /// Whether a yes is to share what the desktop plays too, which a recording
+    /// needs and the thread does not have.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub desktop_sound: bool,
     #[serde(default = "default_share_request_state")]
     pub state: ShareRequestState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+}
+
+/// The sources of sound a recording is asked for with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingSound {
+    pub desktop: bool,
+    pub microphone: bool,
 }
 
 fn default_share_request_state() -> ShareRequestState {

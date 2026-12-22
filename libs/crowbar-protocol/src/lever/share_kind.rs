@@ -17,6 +17,23 @@ pub const SHARE_KIND_USE_WINDOW: &str = "use_window";
 /// The use of every window on one display.
 pub const SHARE_KIND_USE_DISPLAY: &str = "use_display";
 
+/// What the desktop plays, for a recording: Fulcrum's word for that share.
+pub const SHARE_KIND_DESKTOP_SOUND: &str = "desktop_sound";
+/// A recording of one window.
+pub const SHARE_KIND_RECORD_WINDOW: &str = "record_window";
+/// A recording of one display.
+pub const SHARE_KIND_RECORD_DISPLAY: &str = "record_display";
+/// What the desktop plays, in a recording of what is shared already.
+pub const SHARE_KIND_RECORD_SOUND: &str = "record_sound";
+
+/// Whether `kind` is asked for a recording.
+pub fn share_kind_is_recording(kind: &str) -> bool {
+    matches!(
+        kind,
+        SHARE_KIND_RECORD_WINDOW | SHARE_KIND_RECORD_DISPLAY | SHARE_KIND_RECORD_SOUND
+    )
+}
+
 /// Whether `kind` is a use Share, of a window or of a display.
 pub fn share_kind_is_use(kind: &str) -> bool {
     matches!(kind, SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY)
@@ -36,13 +53,17 @@ pub fn share_kind_is_capture(kind: &str) -> bool {
 mod tests {
     use super::*;
 
-    const EVERY_KIND: [&str; 6] = [
+    const EVERY_KIND: [&str; 10] = [
         SHARE_KIND_CLIPBOARD,
         SHARE_KIND_SELECTION,
         SHARE_KIND_WINDOW,
         SHARE_KIND_DISPLAY,
         SHARE_KIND_USE_WINDOW,
         SHARE_KIND_USE_DISPLAY,
+        SHARE_KIND_DESKTOP_SOUND,
+        SHARE_KIND_RECORD_WINDOW,
+        SHARE_KIND_RECORD_DISPLAY,
+        SHARE_KIND_RECORD_SOUND,
     ];
 
     fn kinds_that(question: fn(&str) -> bool) -> Vec<&'static str> {
@@ -57,6 +78,17 @@ mod tests {
         assert_eq!(SHARE_KIND_DISPLAY, "display");
         assert_eq!(SHARE_KIND_USE_WINDOW, "use_window");
         assert_eq!(SHARE_KIND_USE_DISPLAY, "use_display");
+        assert_eq!(SHARE_KIND_RECORD_WINDOW, "record_window");
+        assert_eq!(SHARE_KIND_RECORD_DISPLAY, "record_display");
+        assert_eq!(SHARE_KIND_RECORD_SOUND, "record_sound");
+    }
+
+    #[test]
+    fn a_recording_is_asked_for_with_kinds_of_its_own() {
+        assert_eq!(
+            kinds_that(share_kind_is_recording),
+            ["record_window", "record_display", "record_sound"]
+        );
     }
 
     #[test]

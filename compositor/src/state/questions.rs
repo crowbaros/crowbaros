@@ -19,7 +19,10 @@ use crate::{
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface, floats_over_fullscreen},
+        layer::{
+            CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface, RECORDING_CAMERA_NAMESPACE, floats_over_fullscreen,
+            marks_a_recording,
+        },
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -155,6 +158,16 @@ impl State {
         self.captures.has_active_window_session(surface)
     }
 
+    /// Whether the recorder holds an open session, for the person or a thread.
+    pub(crate) fn recorder_records(&self) -> bool {
+        self.captures.is_recording()
+    }
+
+    /// The threads' recordings that the recorder holds a session of.
+    pub(crate) fn recordings_with_sessions(&self) -> Vec<u64> {
+        self.captures.recordings_with_sessions()
+    }
+
     /// Whether the person's recorder is recording this window.
     pub(crate) fn is_window_recorded(&self, surface: SurfaceId) -> bool {
         self.captures.records_window(surface)
@@ -252,16 +265,42 @@ impl State {
                         && other.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
                 });
         }
-        if !floats_over_fullscreen(&layer.namespace) {
-            return true;
-        }
-        let workspace = self.workspace_on_output(layer.output);
+        !floats_over_fullscreen(&layer.namespace) || self.shows_fullscreen(layer.output)
+    }
+
+    /// Whether an output shows a fullscreen window.
+    fn shows_fullscreen(&self, output: u64) -> bool {
+        let workspace = self.workspace_on_output(output);
         self.windows.iter().any(|window| {
             window.mode == Mode::Fullscreen
                 && !window.minimized
                 && window.workspace == workspace
-                && self.output_at_window_corner(window) == Some(layer.output)
+                && self.output_at_window_corner(window) == Some(output)
         })
+    }
+
+    /// The shell's layers of this kind that are shown, back to front, as they
+    /// are drawn and clicked. The camera's preview is over the bar and the
+    /// windows, a fullscreen one too, and right under the recording's marks.
+    pub(crate) fn stacked_layers(&self, kind: u32) -> Vec<&LayerSurface> {
+        let is_preview = |layer: &LayerSurface| layer.namespace == RECORDING_CAMERA_NAMESPACE;
+        let kind_of = |layer: &LayerSurface| {
+            if is_preview(layer) && !self.shows_fullscreen(layer.output) {
+                zwlr_layer_shell_v1::layer::TOP
+            } else {
+                layer.layer()
+            }
+        };
+        let shown = || {
+            self.layers
+                .iter()
+                .filter(|layer| self.layer_is_shown(layer) && kind_of(layer) == kind)
+        };
+        let mut stacked: Vec<_> = shown().filter(|layer| !is_preview(layer)).collect();
+        let mark = stacked.iter().position(|layer| marks_a_recording(&layer.namespace));
+        let under = mark.unwrap_or(stacked.len());
+        stacked.splice(under..under, shown().filter(|layer| is_preview(layer)));
+        stacked
     }
 
     /// Layers that still have a client and an output to receive input on.

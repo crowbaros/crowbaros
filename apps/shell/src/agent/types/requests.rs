@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
-    SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
-    action_tool_name, bare_tool_name, share_kind_is_use,
+    RecordingSound, SHARE_KIND_DISPLAY, SHARE_KIND_RECORD_DISPLAY, SHARE_KIND_RECORD_SOUND, SHARE_KIND_RECORD_WINDOW,
+    SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, action_tool_name,
+    bare_tool_name, share_kind_is_recording, share_kind_is_use,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -116,7 +117,7 @@ pub(crate) enum RequestView {
 }
 
 /// An inline Share request raised when the Agent asks for an unshared resource
-/// (clipboard, primary selection, window, or display) via MCP.
+/// (clipboard, primary selection, window, display, or a recording) via MCP.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct ShareRequest {
     #[serde(rename = "request")]
@@ -126,6 +127,12 @@ pub(crate) struct ShareRequest {
     pub(crate) target: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) label: Option<String>,
+    /// What a recording is to have besides its picture, shared already or not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) hears: Option<RecordingSound>,
+    /// Whether a yes shares what the desktop plays too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) desktop_sound: bool,
     pub(crate) state: RequestState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) answer: Option<String>,
@@ -140,11 +147,16 @@ impl ShareRequest {
         share_kind_is_use(&self.kind)
     }
 
+    pub(crate) fn is_recording(&self) -> bool {
+        share_kind_is_recording(&self.kind)
+    }
+
     pub(crate) fn kind_label(&self) -> &'static str {
         match self.kind.as_str() {
             SHARE_KIND_SELECTION => "Primary selection",
-            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => "Window",
-            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => "Display",
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW | SHARE_KIND_RECORD_WINDOW => "Window",
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY | SHARE_KIND_RECORD_DISPLAY => "Display",
+            SHARE_KIND_RECORD_SOUND => "Desktop sound",
             _ => "Clipboard",
         }
     }
@@ -199,7 +211,49 @@ impl ShareRequest {
                     "The Agent wants to use this display.".to_string()
                 }
             }
+            SHARE_KIND_RECORD_WINDOW | SHARE_KIND_RECORD_DISPLAY | SHARE_KIND_RECORD_SOUND => {
+                let what = effective_label
+                    .or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .unwrap_or("this");
+                let (first, rest) = self.recorded_sound().split_at(1);
+                format!("The Agent wants to record {what}, {}{rest}", first.to_lowercase())
+            }
             _ => "The Agent wants to read your clipboard.".to_string(),
+        }
+    }
+
+    /// Whether a recording is to have any sound.
+    pub(crate) fn is_heard(&self) -> bool {
+        let sound = self.sound();
+        sound.desktop || sound.microphone
+    }
+
+    fn sound(&self) -> RecordingSound {
+        self.hears.unwrap_or(RecordingSound {
+            desktop: self.desktop_sound,
+            microphone: false,
+        })
+    }
+
+    /// Every sound a recording is to have.
+    pub(crate) fn recorded_sound(&self) -> &'static str {
+        match self.sound() {
+            RecordingSound {
+                desktop: false,
+                microphone: false,
+            } => "Without sound.",
+            RecordingSound {
+                desktop: true,
+                microphone: false,
+            } => "With everything the desktop plays, calls included.",
+            RecordingSound {
+                desktop: false,
+                microphone: true,
+            } => "With your microphone, which is asked for next.",
+            RecordingSound {
+                desktop: true,
+                microphone: true,
+            } => "With everything the desktop plays, calls included, and your microphone, which is asked for next.",
         }
     }
 
@@ -213,10 +267,11 @@ impl ShareRequest {
     }
 
     pub(crate) fn answer_label_for(&self, answer: &str) -> &'static str {
-        if self.is_use() && answer == "once" {
-            "Allowed for one turn"
-        } else {
-            Self::answer_label(answer)
+        match answer {
+            "once" if self.is_use() => "Allowed for one turn",
+            "once" if self.is_recording() => "Allowed once",
+            "no" if self.is_recording() => "Not allowed",
+            _ => Self::answer_label(answer),
         }
     }
 
@@ -224,6 +279,7 @@ impl ShareRequest {
         match answer {
             "no" => "Declining…",
             "once" if self.is_use() => "Allowing this turn…",
+            "once" if self.is_recording() => "Allowing once…",
             "once" => "Sharing once…",
             "allowance" => "Allowing in thread…",
             _ => "Sending decision…",
@@ -238,7 +294,7 @@ impl ShareRequest {
             .filter(|s| !s.is_empty())
             .or_else(|| self.target.as_deref().map(str::trim).filter(|s| !s.is_empty()))?;
         match self.kind.as_str() {
-            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
+            SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW | SHARE_KIND_RECORD_WINDOW | SHARE_KIND_RECORD_SOUND => {
                 let (app, title) = label.split_once(" — ").unwrap_or((label, ""));
                 if is_terminal_app(app) {
                     if title.is_empty() || title == app {
@@ -248,7 +304,7 @@ impl ShareRequest {
                 }
                 Some(label.into())
             }
-            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => Some(label.into()),
+            SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY | SHARE_KIND_RECORD_DISPLAY => Some(label.into()),
             _ => None,
         }
     }

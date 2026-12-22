@@ -96,6 +96,17 @@ fn launch(presentation: &Presentation, mut command: Command) -> Result<(), Actio
         }
         Presentation::Jump(_) => return Err(invalid("Jump needs an existing Viewer window.")),
     }
+    start(command)
+}
+
+/// Opens the video at `path` in a new Viewer window with Trim on. `command` runs Viewer.
+pub fn trim(mut command: Command, path: &Path) -> Result<(), ActionError> {
+    command.arg(TRIM).arg(path);
+    start(command)
+}
+
+/// Starts Viewer in a window that outlives the caller's request.
+fn start(mut command: Command) -> Result<(), ActionError> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -200,12 +211,10 @@ pub fn launch_person(presentation: &Presentation, command: Command, runtime: &Pa
     }
 }
 
-pub fn inspect(presentation: Presentation) -> Result<(), ActionError> {
+/// Has the launcher service at `launcher` show `presentation` to the person in Viewer.
+pub fn inspect(launcher: &Path, presentation: Presentation) -> Result<(), ActionError> {
     validate_presentation(&presentation)?;
-    apps::request_launch(
-        &apps::default_launcher_socket_path(),
-        &PersonRequest::InspectViewer { presentation },
-    )
+    apps::request_launch(launcher, &PersonRequest::InspectViewer { presentation })
 }
 
 fn destination(
@@ -281,7 +290,7 @@ pub fn present(mut presentation: Presentation, windows: &dyn WindowsPort) -> Res
                 launch(&presentation, command)?;
             }
         }
-        (None, Target::Person) => inspect(presentation.clone())?,
+        (None, Target::Person) => inspect(&apps::default_launcher_socket_path(), presentation.clone())?,
     }
     Ok(match presentation {
         Presentation::Jump(a) => Presented::Jumped {

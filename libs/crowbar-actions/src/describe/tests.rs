@@ -26,6 +26,32 @@ fn a_field_marked_write_only_is_secret_and_no_other_is() {
 }
 
 #[test]
+fn default_apps_catalog_names_every_category_and_needs_no_root() {
+    let get = descriptor_for(ActionId::DefaultAppsGet);
+    let set = descriptor_for(ActionId::DefaultAppsSet);
+    assert!(!get.mutates && set.mutates);
+    assert!(!get.needs_root && !set.needs_root);
+    assert_eq!(get.input_schema, empty_input_schema());
+    assert_eq!(set.input_schema["required"], json!(["category", "id"]));
+    assert_eq!(
+        set.input_schema["properties"]["category"]["enum"],
+        json!([
+            "browser",
+            "terminal",
+            "file-manager",
+            "text-editor",
+            "viewer",
+            "media-player"
+        ])
+    );
+    assert_eq!(get.output_schema, set.output_schema);
+    assert_eq!(
+        get.output_schema["properties"]["categories"]["items"]["properties"]["category"],
+        set.input_schema["properties"]["category"]
+    );
+}
+
+#[test]
 fn the_whole_catalog_reads_back_as_it_was_printed() {
     let catalog = describe();
     let printed = serde_json::to_string(&catalog).unwrap();
@@ -756,4 +782,36 @@ fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offe
         let encoded = serde_json::to_value(args).unwrap();
         assert_eq!(encoded["generate"], settings);
     }
+}
+
+#[test]
+fn appearance_profiles_describe_shared_choices_and_keep_browsing_read_only() {
+    let list = descriptor_for(ActionId::ProfileList);
+    let compare = descriptor_for(ActionId::ProfileCompare);
+    let save = descriptor_for(ActionId::ProfileSave);
+    let apply = descriptor_for(ActionId::ProfileApply);
+    for (action, mutates) in [(&list, false), (&compare, false), (&save, true), (&apply, true)] {
+        assert_eq!(action.thing, "profile");
+        assert_eq!(action.mutates, mutates);
+        assert!(!action.needs_root);
+        assert_eq!(action.input_schema["additionalProperties"], false);
+        assert_eq!(action.output_schema["additionalProperties"], false);
+    }
+    assert_eq!(
+        list.output_schema["properties"]["profiles"]["items"],
+        save.output_schema
+    );
+    assert_eq!(compare.input_schema["required"], json!(["to"]));
+    assert_eq!(
+        compare.output_schema["properties"]["from"],
+        compare.output_schema["properties"]["to"]
+    );
+    assert_eq!(
+        compare.output_schema["properties"]["to"]["properties"]["summary"],
+        save.output_schema
+    );
+    assert_eq!(
+        apply.output_schema,
+        descriptor_for(ActionId::AppearanceSet).output_schema
+    );
 }

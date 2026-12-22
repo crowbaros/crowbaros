@@ -1,4 +1,5 @@
 mod history;
+mod profiles;
 mod record;
 mod time_zone;
 mod transfer;
@@ -186,6 +187,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceReset
+        | ActionId::ProfileApply
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
@@ -385,6 +387,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 }
             },
         ),
+        ActionId::ProfileList | ActionId::ProfileSave | ActionId::ProfileCompare => {
+            profiles::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
+        }
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(
@@ -468,6 +473,23 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => {
+            let Ok(defaults) = serde_json::from_value::<crate::default_apps::DefaultApps>(output.clone()) else {
+                return serde_json::to_string_pretty(output).unwrap_or_default();
+            };
+            let mut lines = Vec::new();
+            for category in defaults.categories {
+                lines.push(format!(
+                    "{}  {}",
+                    category.category.label(),
+                    printable(&category.current_label())
+                ));
+                for app in category.candidates {
+                    lines.push(format!("  {}  {}", printable(&app.id), printable(&app.name)));
+                }
+            }
+            lines.join("\n")
+        }
         ActionId::AppsList => {
             if let Ok(list) = serde_json::from_value::<AppList>(output.clone()) {
                 if list.apps.is_empty() {

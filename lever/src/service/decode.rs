@@ -1428,6 +1428,7 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
             instance,
             model,
             effort,
+            ..
         } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
         SendDelegate::Named { name }
             if !name.trim().is_empty()
@@ -1733,6 +1734,7 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
                 delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
+                    tools: None,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
@@ -1983,6 +1985,7 @@ mod tests {
                 ..Default::default()
             }),
             ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
+                tools: None,
                 thread: thread(),
                 turn: 3,
                 key: "check".into(),
@@ -1994,6 +1997,7 @@ mod tests {
                 stop_when: None,
             }),
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+                tools: None,
                 thread: thread(),
                 turn: 3,
                 key: "check".into(),

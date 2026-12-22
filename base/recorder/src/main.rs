@@ -2,6 +2,8 @@
 //! The person's screen recorder: one recording at a time, from Fulcrum's
 //! socket for it to a video in the person's folder.
 
+mod bubble;
+mod camera;
 mod capture;
 mod clock;
 mod desktop;
@@ -39,7 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder>";
+const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder> [--thread-files <folder>] [--system <folder>] [--udev <folder>]";
 /// runit kills a service that has not ended after seven seconds.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(5500);
 const LAST_NOTICE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -50,19 +52,26 @@ struct Arguments {
     fulcrum: PathBuf,
     home: PathBuf,
     devices: PathBuf,
+    thread_files: Option<PathBuf>,
+    system: PathBuf,
+    udev: PathBuf,
 }
 
 impl Arguments {
     fn read(mut words: impl Iterator<Item = OsString>) -> Option<Self> {
         let mut surface = PathBuf::from(SURFACE_SOCKET);
         let (mut shell_uid, mut fulcrum) = (None, None);
-        let (mut home, mut devices) = (None, None);
+        let (mut home, mut devices, mut thread_files) = (None, None, None);
+        let (mut system, mut udev) = (PathBuf::from("/sys"), PathBuf::from("/run/udev"));
         while let Some(option) = words.next() {
             let value = words.next()?;
             match option.to_str()? {
                 "--surface-socket" => surface = value.into(),
                 "--home" => home = Some(PathBuf::from(value)).filter(|home| home.is_absolute()),
                 "--devices" => devices = Some(value.into()),
+                "--thread-files" => thread_files = Some(PathBuf::from(value)).filter(|folder| folder.is_absolute()),
+                "--system" => system = value.into(),
+                "--udev" => udev = value.into(),
                 "--shell-uid" => shell_uid = Some(value.to_str()?.parse().ok()?),
                 "--fulcrum-wayland-socket" => fulcrum = Some(value.into()),
                 _ => return None,
@@ -74,6 +83,9 @@ impl Arguments {
             fulcrum: fulcrum?,
             home: home?,
             devices: devices?,
+            thread_files,
+            system,
+            udev,
         })
     }
 }
@@ -119,7 +131,13 @@ fn run(arguments: Arguments) -> io::Result<()> {
     let options = Options {
         fulcrum,
         home: arguments.home,
+        thread_files: arguments.thread_files,
         disk: footage::Disk::PERSONS,
+        cameras: camera::Places {
+            devices: arguments.devices.clone(),
+            system: arguments.system,
+            udev: arguments.udev,
+        },
         devices: arguments.devices,
         routes: |plan, output, feed| Box::new(graphics::Fitting::new(plan, output, feed)),
         start_limit: START_LIMIT,

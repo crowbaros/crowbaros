@@ -5,6 +5,8 @@ use std::time::Duration;
 
 pub const VIEWER_PROGRAM: &str = "crowbaros-viewer";
 pub const HEADLESS: &str = "--headless";
+/// Before one path, opens that video with Trim on.
+pub const TRIM: &str = "--trim";
 pub const INSPECT: &str = "inspect-in-viewer";
 pub const MAX_REPLY: usize = 255 * 1024;
 pub const MAX_VARIANTS: usize = 12;

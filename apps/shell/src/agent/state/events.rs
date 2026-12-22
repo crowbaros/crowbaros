@@ -1334,11 +1334,11 @@ impl AgentState {
                     }
                 }
             }
-            AgentEvent::ReviewTargets { key, targets } => {
+            AgentEvent::ReviewTargets { key, capacity, targets } => {
                 if key != self.review_targets_key() {
                     return false;
                 }
-                self.instances.set_review_targets(key, targets)
+                self.instances.set_review_targets(key, capacity, targets)
             }
             AgentEvent::ReviewTargetsError { key, message } => {
                 if key != self.review_targets_key() {

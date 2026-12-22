@@ -9,7 +9,14 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+pub(crate) const PROGRAMS: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// Where a child works, and the folders its program is found in.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) scratch: &'a Path,
+    pub(crate) programs: &'a str,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -93,6 +100,39 @@ pub(crate) fn run_bounded_to_file(
     output.rewind().map_err(Failure::Io)
 }
 
+/// Writes to the empty `output` for as long as it takes. `limits.wall` bounds how
+/// long the child may go without `advanced` finding that it has come further.
+pub(crate) fn run_while_advancing(
+    place: Place<'_>,
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    (input, output): (&File, &File),
+    cancelled: &AtomicBool,
+    mut advanced: impl FnMut() -> bool,
+) -> Result<(), Failure> {
+    let mut last = Instant::now();
+    let stdout = output.try_clone().map_err(Failure::Io)?;
+    run_while(
+        place,
+        program,
+        args,
+        limits,
+        (Some(input), stdout),
+        cancelled,
+        move || {
+            if advanced() {
+                last = Instant::now();
+            }
+            last.elapsed() < limits.wall
+        },
+    )?;
+    if output.metadata().map_err(Failure::Io)?.len() >= limits.output {
+        return Err(Failure::TooLarge);
+    }
+    Ok(())
+}
+
 pub(crate) fn stream_bounded<T, E>(
     program: &str,
     args: &[OsString],
@@ -153,10 +193,6 @@ fn collect_bounded(
     }
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
-)]
 fn run_bounded_io(
     scratch: &Path,
     program: &str,
@@ -166,6 +202,29 @@ fn run_bounded_io(
     input: Option<&File>,
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
+    let deadline = Instant::now() + limits.wall;
+    let place = Place {
+        scratch,
+        programs: PROGRAMS,
+    };
+    run_while(place, program, args, limits, (input, stdout), cancelled, move || {
+        Instant::now() < deadline
+    })
+}
+
+#[expect(
+    unsafe_code,
+    reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
+)]
+fn run_while(
+    Place { scratch, programs }: Place<'_>,
+    program: &str,
+    args: &[OsString],
+    limits: Limits,
+    (input, stdout): (Option<&File>, File),
+    cancelled: &AtomicBool,
+    mut may_go_on: impl FnMut() -> bool,
+) -> Result<(), Failure> {
     if cancelled.load(Ordering::Acquire) {
         return Err(Failure::Timeout);
     }
@@ -173,7 +232,7 @@ fn run_bounded_io(
     command
         .args(args)
         .env_clear()
-        .env("PATH", SEARCH_PATH)
+        .env("PATH", programs)
         .env("LC_ALL", "C")
         .env("HOME", scratch)
         .env("TMPDIR", scratch)
@@ -188,12 +247,19 @@ fn run_bounded_io(
         memory,
         cpu_seconds,
         output: output_limit,
-        wall,
+        ..
     } = limits;
-    // SAFETY: The child hook uses only setrlimit and errno reads, with no
-    // allocations, locking, or inherited runtime access after fork.
+    let viewer = std::process::id().cast_signed();
+    // SAFETY: The child hook uses only prctl, getppid, setrlimit and errno reads, with
+    // no allocations, locking, or inherited runtime access after fork.
     unsafe {
         command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != viewer {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
             for (resource, value) in [
                 (libc::RLIMIT_CORE, 0),
                 (libc::RLIMIT_AS, memory),
@@ -212,13 +278,12 @@ fn run_bounded_io(
         });
     }
     let mut child = command.spawn().map_err(Failure::Start)?;
-    let deadline = Instant::now() + wall;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(status)) if status.signal() == Some(libc::SIGXFSZ) => return Err(Failure::TooLarge),
             Ok(Some(_)) => return Err(Failure::Exit),
-            Ok(None) if !cancelled.load(Ordering::Acquire) && Instant::now() < deadline => {
+            Ok(None) if !cancelled.load(Ordering::Acquire) && may_go_on() => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             outcome => {

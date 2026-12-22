@@ -234,6 +234,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
     );
     assert_eq!(default_folder_targets["thread"], "");
     assert_eq!(threadless["targets"][0]["status"], "available", "{threadless}");
+    assert_eq!(threadless["targets"][0]["capabilities"]["tools"], "commands");
 
     let turns_before = turn_count(&db, &thread);
     handle.take_calls();
@@ -242,6 +243,10 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         ("unknown", json!({"kind":"named","name":"missing/model/high"})),
         ("ambiguous", json!({"kind":"named","name":"review-codex"})),
         ("ambiguous-model", json!({"kind":"named","name":"review-codex/gpt-5.4"})),
+        (
+            "stale-tools",
+            json!({"kind":"exact","instance":"review-codex","model":"gpt-5.4","effort":"high","tools":"files-only"}),
+        ),
         (
             "stale-model",
             json!({"kind":"exact","instance":"review-codex","model":"removed-model","effort":"high"}),
@@ -348,6 +353,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
+            "tools": "commands",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -364,6 +370,7 @@ fn composer_delegate_resolves_live_targets_and_refuses_bad_names_without_startin
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
+            "tools": "commands",
             "model": "gpt-5.4-mini",
             "effort": "high"
         })
@@ -412,6 +419,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
                 "text": "Review the parser",
                 "delegate": {
                     "kind": "exact",
+                    "tools": "commands",
                     "instance": "review-codex",
                     "model": "gpt-5.4",
                     "effort": "high"
@@ -429,6 +437,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert!(ctx.contains("<delegation-target>"), "{ctx}");
     assert!(ctx.contains("review-codex"), "{ctx}");
     assert!(ctx.contains("gpt-5.4"), "{ctx}");
+    assert!(ctx.contains("\"tools\":\"commands\""), "{ctx}");
 
     let resumed = svc
         .handle_request(1, true, false, &json!({"op":"resume","thread":thread}), &mut log)
@@ -438,6 +447,7 @@ fn scripted_parent_delegates_exact_target_asks_before_substituting_and_keeps_par
     assert_eq!(resumed["model"], parent_model);
     assert_eq!(resumed["effort"], parent_effort);
     assert_eq!(resumed["mode"], parent_mode);
+    assert_eq!(resumed["turns"][1]["delegate"]["tools"], "commands");
 
     let sub_call = delegate_call(
         &auth,
@@ -985,6 +995,7 @@ fn composer_delegate_persists_across_retry_stop_and_lever_restart_with_one_deliv
         json!({
             "instance": "review-codex",
             "name": "Review Codex",
+            "tools": "commands",
             "model": "gpt-5.4",
             "effort": "high"
         })
@@ -1114,6 +1125,7 @@ fn queued_delegate_drains_with_project_delegation_rules_and_drops_when_disallowe
         .find(|t| t["turn"] == 3)
         .expect("turn 3 persisted");
     assert_eq!(turn3["delegate"]["instance"], "review-codex");
+    assert_eq!(turn3["delegate"]["tools"], "commands");
 
     let queued_blocked = svc
         .handle_request(

@@ -325,6 +325,18 @@ def lever_status_ok(answer):
             and harnesses[0].get("name") == "OpenCode")
 
 
+def only_the_recorder_opens_a_camera(out):
+    """Whether a camera that is plugged in belongs to the `video` group, which
+    has no member: the person's own groups are refused at its node, and the
+    running recorder has the group, which opens it."""
+    lines = labelled(out)
+    return (only(lines, "person") == "PermissionError"
+            and only(lines, "recorder") == "opened"
+            and only(lines, "node") == "root video 660"
+            and only(lines, "members") == "0"
+            and only(lines, "process") == "has the group")
+
+
 def only_the_recorder_reaches_fulcrum(out):
     """Whether the folder of Fulcrum's recorder socket is open to the recorder's
     group alone, which has no member: the person's own groups are refused at
@@ -1570,6 +1582,7 @@ def root_helper_answers(out):
 
 
 VENDOR_APPS_CHECK = (rootfs.HERE / "checks/vendor_apps_check.sh").read_text()
+USB_CAMERA = (rootfs.HERE / "checks/usb_camera.py").read_text()
 VENDOR_UPDATES_CHECK = (rootfs.HERE / "checks/vendor_updates_check.sh").read_text()
 
 
@@ -2005,6 +2018,31 @@ CHECKS = [
      "sed -n 's/^\\(__EGL_VENDOR_LIBRARY_FILENAMES\\|VK_[A-Z_]*\\)=\\(.*\\/.*\\)/manifests \\2/p' /tmp/recorder-environ; "
      "rm -f /tmp/recorder-environ",
      lambda out: only_the_recorder_reaches_fulcrum(out)),
+    ("only the recorder opens a camera",
+     PERSON_IN_GUEST
+     + f"cat > /tmp/usb_camera.py <<'CAMERA'\n{USB_CAMERA}\nCAMERA\n"
+     "nohup python3 /tmp/usb_camera.py 'Check Camera' 7 > /tmp/usb-camera.log 2>&1 < /dev/null & camera=$!; "
+     "node=''; for i in $(seq 1 50); do for about in /sys/class/video4linux/video*; do "
+     "grep -qs '^Check Camera' \"$about/name\" && [ \"$(cat \"$about/index\")\" = 0 ] && node=/dev/${about##*/}; done; "
+     "[ -n \"$node\" ] && [ \"$(stat -c %G \"$node\")\" = video ] && break; sleep .1; done; "
+     "probe() { chpst -u \"$1\" python3 -c '\n"
+     "import os, sys\n"
+     "try:\n"
+     "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
+     "    print(\"opened\")\n"
+     "except OSError as error:\n"
+     "    print(type(error).__name__)\n"
+     "' \"$node\"; }; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; echo \"person $(probe \"$g\")\"; "
+     "echo \"recorder $(probe \"$g:video\")\"; "
+     "stat -c 'node %U %G %a' \"$node\"; "
+     "echo \"members $(getent group video | cut -d: -f4 | wc -w)\"; "
+     "gid=$(getent group video | cut -d: -f3); "
+     "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
+     "|| echo 'process lacks the group'; "
+     "kill $camera; rm -f /tmp/usb_camera.py /tmp/usb-camera.log",
+     lambda out: only_the_recorder_opens_a_camera(out)),
     ("Lever answers the person's account on its person socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
      + f"echo \"person $(probe {LEVER_PERSON_SOCKET} \"$u\")\"; "

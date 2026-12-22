@@ -354,6 +354,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["apps/viewer", "base/recorder"],
     },
     OutsideInterface {
+        name: "pw-dump",
+        spelled_by: &[],
+        started_by: &["base/recorder"],
+    },
+    OutsideInterface {
         name: "pw-metadata",
         spelled_by: &[],
         started_by: &["base/recorder"],

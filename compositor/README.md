@@ -687,6 +687,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version and support for blur, shadows, icon treatment, cursors and the Agent's color |
 | [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements, and the optional Agent's color, icon treatment and cursor choices together |
 | [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border, no shadow and the built-in Agent's color |
+| `{"op":"follow_window","id":"0x2"}` | Tells this connection where a window is, now and on each change, as the event `window_bounds`: its display and its `[x,y,width,height]` there, and every display with its own on the desktop, also while it is hidden. A `null` ID, or another window, ends it. The last event of a window that closed has `null` bounds |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
@@ -706,8 +707,8 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"configure_window_default","x_bp":2000,"y_bp":1000,"width_bp":6000,"height_bp":7500,"apply_size":true}` | Sets the global rule. Send only `"clear":true` with the op to reset it |
 | `{"op":"configure_window_app","app_id":"foot","mode":"app_default"}` | Opts out of the global rule. For a custom rule, send `"mode":"custom"` and the rectangle fields |
 | `{"op":"clear_window_placement","app_id":"foot"}` | Removes one override. Omit the app ID to clear the global rule alone, or send `"all":true` without an app ID to clear all rules |
-| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), or `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted). Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/control/shares.rs`) |
-| `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"allowance","visual_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface (`src/control/shares.rs`) |
+| `{"op":"grant_share","thread":"t-1","kind":"clipboard","scope":"once","token":"..."}` | Grants a thread Share (`"once"`, optionally bound to `"token"`) or Allowance (`"allowance"`) for `"clipboard"`, `"window"` (with `"target":"0x..."`), `"display"` (with `"target":"HDMI-A-1"`), `"use_window"` (with `"target":"0x..."`), `"use_display"` (with `"target":"HDMI-A-1"`, pinned to the workspace showing when granted), or `"desktop_sound"`, what the desktop plays in a recording made for the thread. `"recording":true` says that a share for once to see is for a recording: it then pays for no capture, and one without it pays for no recording. Accepted only while unlocked, with the Agent's surface mapped, and within 5 seconds of real human pointer or keyboard input on the Agent's surface (`src/control/shares.rs`) |
+| `{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"...","visual_kind":"window","visual_target":"0x2","visual_scope":"once","visual_token":"...","recording":true,"desktop_sound_scope":"once","desktop_sound_token":"...","use_kind":"use_window","use_target":"0x2","use_scope":"once","use_token":"..."}` | Atomically grants clipboard, visual (`"window"` / `"display"`), desktop sound, and/or use (`"use_window"` / `"use_display"`) Shares for one `thread` from a single real human press on the Agent's surface. `recording` is that of `grant_share`, for the visual share (`src/control/shares.rs`) |
 | `{"op":"revoke_share","thread":"t-1","kind":"clipboard","token":"..."}` | Revokes a matching Share/Allowance for a thread (all Shares/Allowances for that thread when `"kind"` is omitted, or only the single matching one-shot `"token"` when `"token"` is given) |
 | `{"op":"bind_share","from":"pending:1","thread":"t-1"}` | Moves a human-verified new-thread pending Share/Allowance onto the thread's real ID once Lever creates it |
 | `{"op":"list_shares"}` | Lists all live thread Allowances held in memory, plus `"turn_uses"` when any turn-scoped (`once`) use shares are active, `"active_uses"` when an Agent thread's pointer currently owns a window, `"active_streams"` when any `ext-image-copy-capture-v1` session is actively streaming a shared window or display, and `"stopped":true` while the global Agent stop is active (`{"reply":"shares","allowances":[{"thread":"t-1","kind":"use_window","target":"0x2"}],"turn_uses":[...],"active_uses":[{"thread":"t-1","window":"0x2"}],"active_streams":[{"thread":"t-1","kind":"window","target":"0x2"}],"stopped":true}`) |
@@ -795,6 +796,7 @@ Clipboard history adds shell-only messages on the existing control channel:
 | --- | --- |
 | `{"event":"screenshot"}` | The person pressed Print, Super+Ctrl+Alt+C, or Super+Shift+S on the unlocked desktop |
 | `{"event":"record_screen"}` | The person pressed Super+Print, with no other modifier, on the unlocked desktop. The shell starts, cancels, or stops a recording |
+| `{"event":"window_bounds","id":"0x2","output":"DP-1","bounds":[48,48,400,300],"displays":[{"output":"DP-1","bounds":[0,0,1280,800]}]}` | Where the window is that this connection follows with `follow_window`, and where each display is on the desktop |
 | `{"event":"recording_menu"}` | The person pressed Super+Shift+Print, with no other modifier, on the unlocked desktop. The shell opens or closes the menu of the recording that runs |
 | `{"event":"edit_last_screenshot"}` | The person pressed Shift+Print or Super+Shift+E to edit the latest screenshot held by the unlocked shell |
 | `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, the output-local logical pointer position `[x,y]` for the first frame and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. `window_ids` names the window of each rectangle, in the same order. Pins the next `crowbaros-capture` layer and its `crowbaros-capture-notice` preview to this output. A standalone `crowbaros-capture-status` follows the current pointer independently. Refused while locked |
@@ -839,10 +841,10 @@ which no other client is offered. It has no surfaces, input, or window actions.
 
 - **A display, or a region of it,** is what the display shows, wallpaper and
   the Agent's surface included, less Fulcrum's asks and their scrim, the lock
-  screen, and the layers `kept_out_of_recordings` in `src/model/layer.rs`
-  names, each with its popups: `crowbaros-recording-mark`,
+  screen, and the layers that `LAYERS` in `src/model/layer.rs` keeps from
+  a recording, each with its popups: `crowbaros-recording-mark`,
   `crowbaros-recording-floating-mark`, `crowbaros-recording-menu`,
-  `crowbaros-recording-countdown`,
+  `crowbaros-recording-countdown`, `crowbaros-recording-camera`,
   `crowbaros-notifications`, the screenshot picker and editor
   (`crowbaros-capture`) and result card (`crowbaros-capture-notice`), which
   show a picture of the whole display, and the shell's ask layers. Pinned
@@ -860,17 +862,79 @@ which no other client is offered. It has no surfaces, input, or window actions.
   session before `lock` returns, so no frame is drawn after it. A new session
   stops at once until the unlock. Windows stay listed. The displays stay
   blank until the recorder has ended every session the lock stopped, or for
-  300 ms, so that it can let go of the microphone before the lock screen shows.
+  300 ms, so that it can let go of the microphone and the camera before the lock
+  screen shows.
 - **A closed window** closes its handle and stops its sessions. A display that
   goes stops its own and its regions'.
 
-A recording needs and spends no share, draws no outline, and is in neither
-`share_take` nor `active_streams`. An open session holds off the idle art, not
+A recording for the person needs and spends no share, draws no outline, and is
+in neither `share_take` nor `active_streams`. An open session holds off the idle art, not
 the lock. Fulcrum waits for the GPU before it sends `ready`, so a dma-buf's
 pixels are complete for a reader in another process on a driver without
 implicit sync too. A session's next frame comes no sooner than 4 ms after the
 last was drawn, so a client that asks at every commit does not hold the loop,
 and a recording misses no refresh.
+
+#### What is recorded for a thread
+
+Lever asks on the thread's own socket with `crowbar_agent_ops_v1.record`,
+which names one window or display, whether what the desktop plays is recorded,
+how long it may be, up to ten minutes, and the microphone by its PipeWire
+serial, if there is to be one. Fulcrum takes the thread from the socket. Where
+`--thread-cgroups` is given, it takes the request from a process in Lever's
+own group alone. That keeps the request to Lever, and is no wall around a
+program that runs as the person. `src/shares/recordings.rs` then decides:
+
+| What is asked for | What allows it |
+| --- | --- |
+| A window or a display of the person's | A share of it, given for once to a recording or as an allowance, a use share that covers it, or YOLO mode |
+| A window the thread opened | Nothing more |
+| What the desktop plays | A share of `desktop_sound`, for once or as an allowance, or YOLO mode, for any window or display |
+| A microphone | The person's yes to an ask that names it, for that one recording. No share, allowance, or YOLO mode gives it |
+| Anything while the desktop is locked, or the person has stopped the Agent | Nothing |
+
+What is allowed is a ticket: 128 random bits from the kernel, for that thread,
+target, sound, length, and microphone together. The recorder redeems it on its
+own socket (`crowbar_recorder_source_manager_v1.redeem`) within ten seconds,
+once, and Fulcrum decides again. The recorder learns what to record from the
+grant alone. A share for once is used up then. Whoever learns a ticket can
+have the recorder start that recording, for that thread and into its files,
+and nothing else.
+
+Such a recording shows no more than a capture by the thread under the same
+share. One of a window is the same picture as a capture of it, whatever covers
+it. One of a display goes through the capture's scene and leaves out what no
+recording holds too:
+
+| On the display, with its popups | A thread's capture | A thread's recording |
+| --- | --- | --- |
+| The person's windows, and another thread's on the person's workspace | Yes | Yes |
+| Minimized windows, and windows in the Agent's workspace the person is not in | No | No |
+| The Agent's surface, as a drawer or a window, and its mark | No | No |
+| Asks, the lock screen, and both Quote layers | No | No |
+| Screenshot's picker, with its frozen picture, and the card of a screenshot or a recording | No | No |
+| The person's camera | No | No |
+| The wallpaper, and the outline around what is captured | No | No |
+| Notification cards | Yes | No |
+| The recording's marks, menu, and countdown | Yes | No |
+| The bar, dock, launcher, pinned pictures, Screenshot's notice, and the shell's other layers | Yes | Yes |
+
+What a recording made for a thread shows of the shell's layers is what `LAYERS`
+in `src/model/layer.rs` keeps from neither a thread nor a recording, so it is
+never more than a capture shows. `tests/suite/thread_recordings.rs` holds each
+layer of that one table to it. The recorder asks for no
+pointer in one. The window or display
+keeps the outline of one that is watched, and `active_streams` names it, from
+the first session to the last. Fulcrum decides again at every turn of its
+loop. When a share, YOLO mode, the turn, or the thread ends, when the person
+stops the Agent, or when the object that asked goes, as it does with Lever,
+it sends `ended` with the reason and stops the sessions. A picture asked for in
+the turn its cover goes gets the same reason. It allows one request or
+recording to a thread, and none while the recorder records, which it looks at
+when it is asked, at the person's yes and at the redemption. When nothing but
+a refusal could follow a yes, because the desktop locked, the window or the
+display went, a share or YOLO mode ended or another recording began, it takes
+the ask down and gives that reason. A window's title in the ask is cut to 80 characters.
 
 ### The unlock authority's socket
 
@@ -1403,7 +1467,7 @@ alike.
 | `src/layer.rs` | The shell's layer surfaces and the room they reserve |
 | `src/agent.rs` | The summon gesture, and what Fulcrum keeps for the Agent's surface |
 | `src/agent_workspaces.rs` | A thread's own windows and its Agent's workspace: its size and place, the person's visit, and moving a window to the person's workspace and back |
-| `src/shares/` | Thread-scoped Shares and Allowances (`clipboard`, `window`, `display`, `use_window`, `use_display`) and human-input verification, which `src/model/shares.rs` keeps: `outlines.rs` holds the note of real human input on the Agent's surface, the check that a thread may use a window, the outline drawn around what is captured, and the shares that end with a window, a display, the lock, or Lever's connection |
+| `src/shares/` | Thread-scoped Shares and Allowances (`clipboard`, `desktop_sound`, `window`, `display`, `use_window`, `use_display`) and human-input verification, which `src/model/shares.rs` keeps: `outlines.rs` holds the note of real human input on the Agent's surface, the check that a thread may use a window, the outline drawn around what is captured, and the shares that end with a window, a display, the lock, or Lever's connection. `recordings.rs` decides what the recorder may record for a thread, and gives and redeems the tickets |
 | `src/cursor.rs` | The pointer's image |
 | `src/cursor_shape.rs` | Cursor shapes a client names |
 | `src/model/cursor.rs` | The separate desktop and protected cursor caches and the redraw serial |

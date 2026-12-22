@@ -11,6 +11,7 @@ use crate::{
     agent_ops::protocol_button_to_evdev,
     client::{ObjectKind, ProtocolError},
     model::ids::ClientId,
+    shares::AskedRecording,
 };
 
 impl State {
@@ -290,6 +291,31 @@ impl State {
                     return Ok(());
                 };
                 self.give_keyboard_in_order(&thread, &window_id, Some(target));
+            }
+            crowbar_agent_ops_v1::Request::Record {
+                id,
+                window_id,
+                display,
+                desktop_sound,
+                seconds,
+                microphone,
+                microphone_name,
+                microphone_description,
+            } => {
+                let (version, pid) = self.client(client_id).map_or((1, None), |client| {
+                    let version = client.objects.get(&object_id).map_or(1, |ops| ops.version);
+                    (version, client.pid)
+                });
+                let asked = AskedRecording {
+                    thread,
+                    from_lever: self.is_levers_process(pid),
+                    window: window_id,
+                    display,
+                    desktop_sound,
+                    seconds,
+                    microphone: [microphone, microphone_name, microphone_description],
+                };
+                self.thread_asks_to_record(client_id, id, version, asked)?;
             }
             crowbar_agent_ops_v1::Request::ReadTree { id, window_id } => {
                 let version = self

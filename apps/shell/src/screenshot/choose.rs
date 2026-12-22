@@ -33,6 +33,7 @@ pub(super) static SETUP: Setup = Setup {
             },
             starts_on: false,
             takes: false,
+            choice: None,
         },
         Switch {
             id: ASK,
@@ -45,6 +46,7 @@ pub(super) static SETUP: Setup = Setup {
             look: Look::Button,
             starts_on: false,
             takes: true,
+            choice: None,
         },
     ],
     one_switch: true,

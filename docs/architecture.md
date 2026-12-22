@@ -132,11 +132,13 @@ presenting each frame on the same Wayland connection. Fulcrum bounds the
 tree and makes it current with that surface's commit, before answering a
 wait for a draw. Places are logical coordinates inside the window frame.
 
-Without the protocol GPUI uses the accessibility bus. For a window whose
-app gives no tree, Fulcrum asks [Lever's bridge](../lever/README.md#the-tree-of-a-windows-controls)
-for one from the bus. The app's first committed tree ends any watch on that
-window. A thread reads one tree through `crowbar_agent_ops_v1.read_tree`.
-Fulcrum checks the same ownership, shares and lock on both paths.
+Without the protocol GPUI uses the accessibility bus. For a window whose app
+gives no tree, Fulcrum asks [Lever's
+bridge](../lever/README.md#the-tree-of-a-windows-controls) for one from the bus.
+The app's first committed tree ends any watch on that window. A thread reads one
+tree through `crowbar_agent_ops_v1.read_tree`. Fulcrum checks the same
+ownership, shares and lock on both paths. A layer of the shell's is no window,
+so no share gives a thread its controls.
 
 ### Window frames
 
@@ -289,7 +291,8 @@ again on unlock.
 The [recorder](../base/recorder/README.md) makes one recording at a time,
 as the person. It gets every picture from Fulcrum and writes the video.
 The shell chooses what to record, counts down and shows the mark. The
-`crowbar record` command starts and stops the same recorder.
+`crowbar record` command starts and stops the same recorder, and so does
+Lever [for a thread](#recording-for-a-thread).
 
 Super+Print sends the shell `record_screen`. The shell hosts the
 [picker](../apps/shell/src/picker.rs) with Region, Window and Display, counts
@@ -301,7 +304,8 @@ clears when the recorder goes away.
 Fulcrum decides what a recording holds. Its scene is what the display
 shows, less the asks and the layers that the
 [layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
-recording mark, the floating mark, its menu, the countdown, notifications, the
+recording mark, the floating mark, its menu, the countdown, the preview of the
+camera, notifications, the
 capture and its notice. Screenshot's overlay is left out because the frozen
 picture it shows can hold a notification card. A pinned screenshot stays in.
 The bar's mark is a layer of its own over a space the bar leaves free, since
@@ -326,11 +330,85 @@ frames left out take their own sound along. Each source is read by when its
 samples arrive and stretched by at most 0.4% to keep step, because a sound
 card's clock drifts from the machine's.
 
+The person's camera is the recorder's too. It reads it through an `ffmpeg` of
+its own, started and ended as `pw-record` is, and draws the bubble into each
+frame of the video itself. Fulcrum never sees the camera. To show the person
+themselves, the recorder sends small pictures to the shell, and the shell shows
+them in a layer:
+
+```text
+camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in the GPU's memory or in ordinary memory
+                              │
+                              └─► pictures of the bubble's size ─► shell ─► a layer Fulcrum
+                                  ◄── where the bubble is ────────         leaves out of the video
+```
+
+- **One connection on the shell's socket holds the camera.** The pictures go one
+  way on it and the bubble's place the other. The camera is open only as long as
+  the connection is, so a shell that goes closes it. One whose interface shows
+  no picture for a few seconds loses it, and hears so once it reads again. The
+  recorder hangs up once the camera is closed, so the end of the connection says
+  that it is. Nobody but the shell can ask for one, and a recording that anyone
+  else starts begins without a camera.
+- **The sign is up from before the camera is opened until after it is closed.**
+  `Seen` in `crowbar-protocol` states what each side does for it. The recorder
+  says `opening` before every opening, after a pause too, and opens the camera
+  only once the shell answers that it showed the sign for it, which a scene that
+  is built and not presented does not. A shell that does not within two seconds,
+  as one that stands still, loses the camera unopened. The recorder says
+  `resting` or `lost` or hangs up only once the kernel has closed the camera,
+  however slow its driver is. The shell keeps the sign up for a camera it lets
+  go of until it hears that.
+- **The camera the person chose is looked for at every opening.** Its ID says
+  where it is plugged in and which one it is, and for one with no serial number
+  also when it was plugged in: that one has to be chosen again once it was taken
+  out. Its node in `/dev` may be another's after a pause. One that is not there
+  is lost, and no other is taken for it.
+- **The shell draws the preview, and the recorder draws nothing on the
+  desktop.** A surface of the recorder's own would need layers and input on
+  Fulcrum's recorder socket, which offers it nothing to act with. It would hide
+  nothing from the shell's account, which can take a picture of the display.
+  Fulcrum leaves the preview out of recordings, of a display shared with a
+  thread, and of what other apps capture, and Screenshot's and a recording's
+  result card out of the last two, whose picture may hold it. The person's own
+  screenshot holds what they see, and a picture they pin stays. A thread with a
+  share of the display sees the recording's mark, and so that the camera is on:
+  that is no picture of the person. `LAYERS` in `compositor/src/model/layer.rs`
+  says for each of the shell's layers whom it is kept from.
+- **The pictures are copied, not shared.** Shared memory would need `unsafe`
+  code in the shell to spare a copy of a few megabytes a second.
+- **A place counts from what is recorded.** The recorder takes it through the
+  same fit as the picture, so it holds for a region, for a window that takes
+  another size, and for a video smaller than the display. The shell keeps the
+  bubble inside. For a window it asks Fulcrum to `follow_window`, which tells
+  where the window and each display are as they change. The bubble is on the
+  display its middle is on, which need not be the one with the window's corner.
+- **Before a recording the camera waits with a session.** The recorder opens the
+  recording's capture session as the countdown begins, and the recording takes
+  it over. A lock in the countdown is therefore answered as one in a recording.
+  When the count is over and the camera gave no frame, the shell waits for up to
+  five seconds before it starts the recording.
+- **A thread's recording has no camera.** The recorder refuses one while it
+  makes a thread's recording or redeems its ticket, and begins none for a thread
+  while a camera waits with a session. A camera the person chose meanwhile is
+  asked for again once their own recording runs.
+- **Only the recorder can open a camera.** Camera nodes belong to the group
+  `video`, which no login has. `recorder-run` gives it to the service, and no
+  app of the person's gains a camera by it. The group also opens the display
+  cards' own nodes. The programs the recorder starts inherit it, since only root
+  can take a group from a process. `ffmpeg` gives the frames on a socket and not
+  a pipe, which another program could open through `/proc`.
+
+The camera's picture is as late as the camera makes it, which is not evened
+out. Its frames are drawn as they come, and one that comes late or broken holds
+up neither the picture nor the sound. One that gives nothing for three seconds
+is lost.
+
 When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
 displays blank until the recorder has ended them, or for 300 ms. The recorder
-lets go of the microphone first, so a lock screen that shows says that
-nothing listens, unless the recorder was stuck for those 300 ms. A stuck
-recorder does not keep a person from the lock screen.
+lets go of the microphone and the camera first, so a lock screen that shows says
+that nothing listens or watches, unless the recorder was stuck for those 300 ms.
+A stuck recorder does not keep a person from the lock screen.
 
 The recorder allocates the buffers Fulcrum draws into. It uses the first of
 these routes that starts:
@@ -346,7 +424,48 @@ that is killed leaves a playable file. The recorder's next run gives that
 draft its name. A recording that ends in order is copied once, with its loudness
 evened out, into an MP4
 with its index at the front before it gets its name. Free disk space bounds
-a recording, since it has no time limit.
+the person's recording, since it has no time limit.
+
+#### Recording for a thread
+
+Three programs take part, and each trusts only the one that decides.
+
+1. The Agent calls Lever's `start_recording`. Lever asks the recorder whether
+   it is free and, for the microphone, which one is the default.
+2. Lever asks Fulcrum on the thread's own socket
+   (`crowbar_agent_ops_v1.record`). Fulcrum
+   [decides](../compositor/README.md#what-is-recorded-for-a-thread) from the
+   shares it holds, and asks the person about the microphone itself. What it
+   allows comes as a ticket: random, for one start, good for ten seconds.
+3. Lever gives the recorder the ticket and nothing beside it. The recorder
+   redeems it on its own socket. Fulcrum decides again, and tells the recorder
+   the thread, the target, the sound, the microphone and the time limit.
+4. The recorder checks that the microphone Fulcrum named is there, by its
+   serial, and records into the thread's private files. It keeps the grant
+   open. When Fulcrum ends that, it stops and saves.
+
+So the recorder believes nothing of what Lever says, and Lever cannot record
+more than the person allowed. A ticket that another thread learns starts the
+recording it stands for, into the files of the thread it was given to.
+The one rule is `decide_recording` in
+[`compositor/src/shares/recordings.rs`](../compositor/src/shares/recordings.rs),
+and it is asked again at every turn of Fulcrum's loop while the recording
+runs. If any part of what allowed it goes, the whole recording ends. A share
+for once pays for a recording only when it was given for one, and for a
+capture only when it was given for that.
+
+The recorder names a recording's file as it begins, and Lever keeps that name.
+So Lever's next run finds the file of the recording it left, and takes no
+other for it.
+
+A start by the person ends a thread's recording. The recorder saves that one
+first and then starts theirs. It takes no start from a thread while the
+person's own is under way.
+
+The recorder hides the person's recordings from a thread: it says that one
+runs, and no more. It tells the shell that a thread's recording runs and for
+which thread, for the mark, and nothing of its file. So no card and no
+notification says that it is finished. Its thread shows it.
 
 The recorder tells its followers when a recording has its file, with the
 file's path and size and why it ended. A shell that follows shows the [result
@@ -360,9 +479,10 @@ heard yet whether the desktop is locked.
 
 The shell cannot read the file. Open sends its full path through the launcher
 service's `OpenFile`, as for any other file. To ask whether the file is still
-there, for the Trash and for stills the shell names a recording instead, and
+there, for Trim, for the Trash and for stills the shell names a recording instead, and
 the launcher takes only the name of a file in the recordings folder, so the
-shell can move nothing else to the Trash. The launcher has Viewer make the
+shell can move nothing else to the Trash. For Trim the launcher starts
+`crowbaros-viewer --trim` with the recording's path. The launcher has Viewer make the
 stills and stops a Viewer that does not answer. `crowbaros-viewer --headless`
 runs `ffmpeg` as the person under Viewer's limits on time, memory and output,
 and answers with small PNGs and the length. The recorder does not make them,
@@ -443,7 +563,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-lever/person` | Lever, for the person's account | `crowbar-agent`, Lever Settings and `crowbar-actions` from Theme Studio or `crowbar theme artwork` | `crowbar_protocol::lever`. [Agent artwork](appearance/architecture.md#agent-artwork) checks the peer UID. Personal requests use `capability-status`, `generate-image` and `cancel-capability` without starting a thread. An Agent checks the destination for its own writable turn with `thread-image-status`. |
 | `/run/user/<uid>/crowbar-transfer/socket` | [Transfer](../base/README.md#nearby-transfers), for the person's account | `crowbar-actions`, the launcher and the [Transfer app](../apps/transfer/README.md) | `crowbar_protocol::transfer`. Both ends verify the peer UID with `SO_PEERCRED`. |
 | `/run/crowbar-recorder/surface` | The recorder, for the shell's account | The shell | `crowbar_protocol::recorder` |
-| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a process in Lever's control group | `crowbar record`, through `crowbar-actions` | `crowbar_protocol::recorder` |
+| `/run/user/<uid>/crowbar-recorder/socket` | The recorder, for the person's account. It refuses a thread's process, and takes from Lever only what a ticket of Fulcrum's stands for | `crowbar record`, through `crowbar-actions`, and Lever | `crowbar_protocol::recorder` |
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
@@ -766,12 +886,22 @@ that takes no other program's word for who is asking.
   shares, virtual input, the actions on windows, and every one of the Agent's
   globals. It is refused layer shell and session lock too, so only the shell
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
-- **Recording is the person's.** Fulcrum's recorder socket and the
-  recorder's own refuse a process anywhere in Lever's control group, a
-  thread's or a group a thread made there. The catalog names the three
-  `record` actions in `person_only`, and Lever makes no tool of them. A
-  recording spends no share and draws no outline. The shell's mark shows for
-  as long as the recorder makes one.
+- **Recording is the person's, and a thread's through Fulcrum.** Fulcrum's
+  recorder socket refuses every process in Lever's control group. The
+  recorder's own refuses a thread's, and takes from Lever's only a ticket that
+  Fulcrum gave. The catalog names the `record` actions in `person_only`, and
+  Lever makes no tool of them: `start_recording` and `stop_recording` are
+  Lever's own. The person's recording spends no share and draws no outline. A
+  thread's does both, and the shell's mark shows for as long as the recorder
+  makes either.
+- **Only the person's hand gives the Agent the microphone.** Fulcrum asks for
+  each recording that is to have it, and takes the answer from a real key or
+  button as it does for an act as root. No share names a microphone, so there
+  is none to give, keep or cover with YOLO mode.
+- **The camera is the shell's to turn on, and never in a thread's recording.**
+  The recorder takes a request for it on the shell's socket alone. It lets go of
+  it before a recording begins that someone else asked for, and gives nobody one
+  while a thread's is made or about to be.
 - **Only the recorder reaches Fulcrum's recorder socket.** Its folder is open
   to a group that runit's script gives that service and no login has, so a
   program of the person's gains no way to capture a covered window or to
@@ -914,6 +1044,12 @@ account, so the shares bound what a thread is given on its own socket and
 are no wall around a program that runs as the person. The vision keeps it
 so: the Agent acts with the person's permissions, and compartments are not
 part of the plan. See [the trade-offs](#trade-offs).
+
+PipeWire is one such place. It serves every program of the person's account, so
+a harness whose own sandbox leaves it open can listen to the microphone or to
+what the desktop plays without the recorder, and no ask or mark of ours shows
+it. [Lever's README](../lever/README.md#what-a-recording-holds-and-does-not)
+says which harnesses were found to reach it.
 
 ## The action layer
 
@@ -1352,18 +1488,20 @@ descriptor checked by `crowbar-fs`. The player and the readers reopen that
 descriptor through procfs, so renaming or replacing the path cannot redirect
 a frame capture. Viewer is the one program that starts `ffprobe` and `ffmpeg`
 to read media, for stream and chapter information, grid thumbnails, preview
-strips and full-resolution PNGs. Their command lines, their limits and the
+strips and full-resolution PNGs. It also writes video, for
+[Trim](#trim). Their command lines, their limits and the
 readers of what they print are
 [`crowbar_actions::ffmpeg`](../libs/crowbar-actions/src/ffmpeg.rs), which starts
 neither. A program that needs pictures from a video without showing it sends
 `Read::Stills` to `crowbaros-viewer --headless`. It asks for up to four, spread
 from the first frame to the last, and gets those made within 20 seconds. The
-[recorder](#screen-recording) writes video and owns that half of `ffmpeg`.
+[recorder](#screen-recording) owns the command lines that write a recording.
 Closing or replacing the grid cancels its thumbnail readers. The readers accept
 local file input and a bounded list of containers. They share the Poppler
 child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
-address space, CPU and file size limits before exec. On timeout or cancellation
-the runner kills and waits for the child.
+address space, CPU and file size limits before exec, and has the kernel end the
+child with Viewer. On timeout or cancellation the runner kills and waits for the
+child.
 
 [mpv_ffi.rs](../apps/viewer/src/mpv_ffi.rs) is the sole libmpv exception in
 `UNSAFE_FILES`. It resolves the C ABI of `libmpv.so.2` on first use. Only the
@@ -1371,7 +1509,10 @@ owner thread uses the client and render context. Both callbacks wake that
 thread through a stable pointer held until context release and synchronous
 player destruction. Events are read before the next poll invalidates their
 data. The software renderer writes into aligned four-byte pixels with a
-matching stride. Viewer keeps only the latest GPUI image. Captures use
+matching stride. The player asks FFmpeg to apply an MP4's edit list, as
+`ffprobe` does, so both leave out what the file hides and give a frame
+the same time. libmpv 0.37 turns that off unless it is asked for.
+Viewer keeps only the latest GPUI image. Captures use
 the source at the playback position, independent of display scaling.
 Explicit captures and background previews each have a bounded queue and
 a dedicated reader. Attaching a frame to Quote gives the queue, timestamp
@@ -1419,6 +1560,78 @@ signal, up to 150%. Until the audio output offers a stream level, the
 player applies the requested level in software. It assigns the two levels
 again when the output becomes available or changes. No control selects
 a system sink or another stream.
+
+### Trim
+
+Trim writes a shorter copy of a video as an MP4. Its command lines are
+[`crowbar_actions::ffmpeg::trim`](../libs/crowbar-actions/src/ffmpeg/trim.rs).
+[Viewer](../apps/viewer/src/trim/save.rs) runs them.
+
+**There is no plain stream copy.** One can begin only at a key frame, so a cut
+between two keeps the frames back to the one before and hides them behind an
+edit list. They play again in any program that ignores the list, and a person
+may be trimming to take something private out. A cut is made in one of two ways,
+and neither leaves anything of what was cut in the file, in picture or in sound:
+
+| Way | For | What it does |
+| --- | --- | --- |
+| Join | A recording that the recorder encoded on the CPU, with a key frame inside what is kept | Encodes the frames before that key frame, copies the rest and encodes the sound |
+| Encode | Every other video | Encodes picture and sound. Eight-bit color becomes H.264, deeper color ten-bit HEVC. No frame is out of order, so that the last one keeps its length. |
+
+Every frame keeps its own time, to within a millisecond, and the last one stays as
+long as it did. An MPEG file or a transport stream is entered a second before the
+key frame that a decoder needs, since a seek in it lands late. Frames that a file
+gives no time get theirs from the decoder. An AVI with frames out of order has no
+times that players agree on, so Trim is not offered for it.
+
+**A joined file has one set of H.264 parameters.** Some players take them from
+the head of the file alone and would garble one part of a file that holds two.
+The first frames are encoded with the recorder's own options, which give the
+same sets byte for byte. Viewer compares a hash of both before it joins and
+again in the finished file, and encodes in full when they differ, as they do
+for a recording made on an NVIDIA or VAAPI encoder. An option changed in the
+recorder and not in `head_args` costs the fast way and nothing else. The guest
+check fails then, since it expects a join.
+
+The sound is always encoded, because a copied AAC packet can hold 21 ms of what
+was cut. Every track keeps its language. One that `ffmpeg` knows no decoder of, as
+the spatial track of a phone, is left out, and Trim says so. Red, green and blue
+become BT.709 and are tagged so. Subtitles, chapters and the file's own
+tags are left out.
+
+**The original is only ever moved, and last.** The steps are in this order, and
+what goes wrong at one leaves what the steps before it made:
+
+1. Write into a file in the original's folder that has no name
+   (`crowbar_fs::Unfinished`). It is gone if Viewer or the machine stops. A
+   filesystem that has no such files, as FAT, gets a hidden temporary one.
+2. Read it back: its first and last frame, its length, its tracks. Sync it.
+3. Check that the original is the file that was opened. One that changed ends
+   the save. One that was moved or deleted does not.
+4. Pass the one point after which Cancel no longer stops the save, and is gone.
+5. Name the file `<name>-trimmed.mp4`, or the first free name after it. A long
+   name is cut short.
+6. To replace, move the original to the Trash, then rename the new file. If
+   another file has that name, it keeps `-trimmed`. Viewer holds the new file
+   open, and before each of the two checks that its path still leads to it and that
+   nobody wrote to it. So nothing else takes the original's name.
+
+A Trash on another disk gets a copy. The original goes only after that disk has
+written the copy and its record out (`crowbar_fs`), as for every Delete.
+
+A writer may use 6 GiB of address space, which a 4K encoder needs, and no other
+child of Viewer's may. It has no limit on time. It is stopped after 30 seconds
+in which `ffmpeg` reports nothing new, longer only while a large file's index is
+moved to its front. A file can say that it is a day long and hold two frames, so
+processor time and the size of the new file are bounded by what the original
+holds. A late start of a track and a gap inside it are filled with silence in full,
+within those bounds. A track that ends early ends early in the copy too, and one with
+no sound in what is kept has a second of silence, since a track cannot be empty.
+
+The handles stand on frames read with `ffprobe` a few seconds around them, so a long
+video opens as fast as a short one. A time given to `ffmpeg` or the player lies
+between two frames and never reaches the one before, however close they are
+(`trim::margin`).
 
 ## Inside Fulcrum and inside Lever
 
@@ -1957,6 +2170,39 @@ from what [Lever supports today](../lever/README.md#review).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **Check effects separately.** The parent can narrow its standing authority
+  for each assignment. Check file visibility, changes to the original or a
+  copy, temporary writes, command execution and network access independently.
+  A harness connection to a Model gives commands no network access. Enforce
+  the boundaries on the process and its descendants through OS isolation and
+  the adapter's verified settings. Keep ordinary thread launches separate.
+  Discovery describes what can be verified. Reject a missing requirement
+  before sending text, including after a restart or change of settings.
+  A file-only reviewer can still take work that requires only reading.
+- **Bind the tools to the child.** The adapter factory reports a
+  [reviewer's capabilities](../lever/README.md#review-tools) for the
+  checked folder. Resolve a named target once, including the tools in
+  the person's selection. Carry that choice through the queue. Record
+  the effective tools with the child in the assignment transaction.
+  A reused child keeps its tools. Older records without a selection
+  retain the adapter's original limits. Recheck the offer and verify
+  the live session separately. Discovery starts no harness.
+- **Isolate Claude Code commands.** The [Claude adapter](../lever/src/claude/sandbox.rs)
+  starts the trusted CLI through Bubblewrap with a read-only working
+  folder, private temporary storage, process and IPC namespaces and
+  a fresh environment. It exposes the CLI's account for session data.
+  The CLI retains its provider connection. Its own Linux sandbox
+  isolates Bash and its descendants, denies network access and hides
+  the account and provider variables. The adapter verifies the live
+  sandbox, settings and exact tool list before releasing a message.
+  It refuses contradictory evidence, including a change during work.
+  The outer process dies with its parent. Scratch files live only
+  for that process. Keep ordinary sessions on their existing launch path.
+- **Coordination carries no authority.** A collaborator can ask the parent
+  for context and engineering decisions. Keep independent reviews fresh.
+  Sharing context never transfers a protected decision, a credential, a share
+  or private reasoning. A parent can replace an automatic choice within the
+  same limits. Preserve a person's explicit instance, Model and effort.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -1975,7 +2221,9 @@ from what [Lever supports today](../lever/README.md#review).
   own origin. The person's queued messages go first. A stopped parent
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
-  resume it.
+  resume it. Retry only a known safe operation with bounded backoff.
+  Record the attempt and let Stop cancel it. Distinguish a lost process
+  from work still running or waiting on a decision.
 - **Recover only on the person's decision.** A lost harness or a restart
   holds an unclaimed group. Silence alone leaves a command or request
   active. The [recovery operation](../lever/README.md#recover-tasks)
@@ -2049,6 +2297,8 @@ from what [Lever supports today](../lever/README.md#review).
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working, the last act or partial answer after
   interruption, or a bounded single-line excerpt of a finished answer.
+  A failed task gives the parent a short reason and a next step from
+  Lever’s own vocabulary.
   Keep the child's brief, raw failure and full transcript out of summaries.
   List watches carry none of these excerpts. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
@@ -2331,7 +2581,7 @@ it. Where no check does, a reviewer holds it.
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
     CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd,
-    BlueZ, and reading media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
+    BlueZ, and reading and trimming media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The names of the Secret Service on the bus are
@@ -2782,7 +3032,7 @@ the programs a crate starts is
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
   `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
-  (`crowbar-actions` to read, `base/recorder` to write); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
+  (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).

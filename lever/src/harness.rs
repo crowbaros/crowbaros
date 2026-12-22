@@ -20,6 +20,8 @@ use std::time::Duration;
 
 pub use crate::departing::Departing;
 
+pub(crate) mod review_failure;
+
 /// The mode a thread starts in when the person has chosen none.
 pub const STARTING_MODE: &str = "ask-first";
 
@@ -133,6 +135,7 @@ pub struct LaunchSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {
+    pub tools: Option<crowbar_protocol::lever::ReviewTools>,
     pub cwd: String,
     pub model: String,
     pub effort: String,

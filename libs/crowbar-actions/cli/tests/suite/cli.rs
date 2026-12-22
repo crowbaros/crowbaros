@@ -7,6 +7,7 @@ mod git;
 mod history;
 mod imports;
 mod placement;
+mod profiles;
 mod record;
 mod releases;
 mod sound;
@@ -119,6 +120,54 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
             id.act()
         );
     }
+}
+
+#[test]
+fn default_apps_explains_the_choices_and_refuses_a_masked_app_from_words_and_json() {
+    let home = TempHome::new("default-apps");
+    let personal = home.root.join(crowbar_actions::apps::PERSONAL_APPLICATIONS);
+    let system = home.root.join("system");
+    fs::create_dir_all(&personal).unwrap();
+    fs::create_dir_all(system.join("applications")).unwrap();
+    fs::write(personal.join("app.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+    fs::write(
+        system.join("applications/app.desktop"),
+        "[Desktop Entry]\nName=Browser\nType=Application\nExec=browser %U\nMimeType=text/html;\n",
+    )
+    .unwrap();
+    let run = |args: &[&str], input| home.run_with_env(args, input, &[("XDG_DATA_DIRS", system.to_str().unwrap())]);
+    for act in ["get", "set"] {
+        let out = run(&["default-apps", act, "--help"], None);
+        assert!(out.status.success());
+        assert!(
+            String::from_utf8(out.stdout)
+                .unwrap()
+                .contains(&format!("crowbar default-apps {act}"))
+        );
+    }
+    for out in [
+        run(&["default-apps", "set", "browser", "app.desktop", "--json"], None),
+        run(
+            &["default-apps", "set", "--json", "--input", "-"],
+            Some(r#"{"category":"browser","id":"app.desktop"}"#),
+        ),
+    ] {
+        assert_eq!(out.status.code(), Some(i32::from(ErrorKind::Unavailable.exit_code())));
+        assert!(String::from_utf8(out.stderr).unwrap().contains("app.desktop"));
+    }
+    for args in [
+        &["default-apps", "get", "extra"][..],
+        &["default-apps", "get", "--input", "null"],
+        &["default-apps", "set", "text-editor"],
+        &["default-apps", "set", "unknown", "app.desktop"],
+    ] {
+        assert_eq!(
+            run(args, None).status.code(),
+            Some(i32::from(ErrorKind::InvalidInput.exit_code()))
+        );
+    }
+    assert!(!home.root.join(".config").exists());
+    assert!(!home.xdg_config.exists());
 }
 
 #[test]

@@ -199,6 +199,10 @@ impl AgentSurface {
                                 record =
                                     record.child(surface.viewer_offer(id, presentation, &reading.handle, p, w, cx));
                             }
+                            agent::TimelineItem::Recording(id, recording) => {
+                                record =
+                                    record.child(surface.recording_offer(id, &recording, &reading.handle, p, w, cx));
+                            }
                             agent::TimelineItem::GeneratedImage(card) => {
                                 record = record.child(surface.generated_image(
                                     surface.connected_thread(&parent),

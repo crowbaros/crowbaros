@@ -1,30 +1,171 @@
 use super::compact::{focused, resize};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
-use crate::default_apps::{AppCategory, MimeApps};
+use crowbar_actions::default_apps::AppCategory;
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, Toggled};
+use std::fmt::Write as _;
 use std::fs;
 
 fn defaults(choices: &[(AppCategory, &str)]) -> String {
-    let mut file = MimeApps::default();
+    let mut file = String::from("[Default Applications]\n");
     for (category, id) in choices {
         for kind in category.mimes() {
-            file.set_default(kind, id);
+            writeln!(file, "{kind}={id}").unwrap();
         }
     }
-    file.serialize()
+    file
+}
+
+#[gpui::test]
+fn default_apps_skips_a_browser_that_the_launcher_cannot_start(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
+    fs::write(
+        apps.join("absent.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Absent\nExec=absent %U\nTryExec=missing/program\nCategories=WebBrowser;\n",
+    )
+    .unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    click_control(cx, Role::Button, "Web Browser: Not set");
+    let choices = assert_window_tree(cx);
+    assert!(choices.find(Role::RadioButton, "Web Browser: Absent").is_none());
+    focused(cx, Role::RadioButton, "Web Browser: Firefox");
+}
+
+#[gpui::test]
+fn default_apps_rechecks_an_app_removed_while_the_list_is_open(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let path = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let firefox = backends.default_apps_paths.as_ref().unwrap().system_applications[0].join("firefox.desktop");
+    let original = "[Default Applications]\ntext/plain=editor.desktop\n";
+    fs::write(&path, original).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    click_control(cx, Role::Button, "Web Browser: Not set");
+    focused(cx, Role::RadioButton, "Web Browser: Firefox");
+    fs::remove_file(firefox).unwrap();
+    keypress(cx, "enter");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    keypress(cx, "f5");
+    focused(cx, Role::Button, "Refresh");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Web Browser: No apps available")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn a_repaired_list_recovers_from_an_initial_read_failure_without_a_manual_refresh(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let list = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    fs::write(&list, [0xff]).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    cx.read(|cx| {
+        let state = &view.read(cx).pages.default_apps.state;
+        assert!(state.categories().is_empty());
+        assert!(
+            state
+                .async_state
+                .error()
+                .is_some_and(|message| message.contains("UTF-8"))
+        );
+        assert_eq!(state.footer_status(), "Default apps unavailable");
+    });
+    assert_eq!(fs::read(&list).unwrap(), [0xff]);
+    fs::write(&list, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
+    view.update(cx, |this, cx| this.pages.default_apps.observe(cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| view.read(cx).pages.default_apps.state.async_state.error().is_none()));
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Group, "Web Browser: Firefox")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn an_external_edit_retires_open_choices_and_restores_keyboard_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let catalog = backends.default_apps_paths.as_ref().unwrap();
+    let list = catalog.personal_mimeapps();
+    let alternative = catalog.system_applications[0].join("second.desktop");
+    fs::write(
+        &alternative,
+        "[Desktop Entry]\nType=Application\nName=Second\nExec=app %U\nCategories=WebBrowser;\n",
+    )
+    .unwrap();
+    fs::write(&list, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 980., 720.);
+    click_control(cx, Role::Tab, "Default Apps");
+    let browser = "Web Browser: Firefox";
+    let second = "Web Browser: Second";
+    click_control(cx, Role::Button, browser);
+    keypress(cx, "end");
+    focused(cx, Role::RadioButton, second);
+
+    let update = dir.path().join("update");
+    fs::write(&update, defaults(&[(AppCategory::Browser, "second.desktop")])).unwrap();
+    fs::rename(&update, &list).unwrap();
+    view.update(cx, |this, cx| this.pages.default_apps.observe(cx));
+    cx.run_until_parked();
+    focused(cx, Role::Button, second);
+    assert!(
+        !assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|n| n.role == Role::RadioButton)
+    );
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, second);
+    assert_eq!(
+        assert_window_tree(cx).find(Role::RadioButton, second).unwrap().toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "home");
+    focused(cx, Role::RadioButton, browser);
+    keypress(cx, "enter");
+    focused(cx, Role::Button, browser);
+    view.update(cx, |this, cx| this.pages.default_apps.observe(cx));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| view.read(cx).pages.default_apps.state.footer_status()),
+        "Default Web Browser set to Firefox."
+    );
+    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, browser);
+    fs::remove_file(alternative).unwrap();
+    fs::write(&list, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
+    view.update(cx, |this, cx| this.pages.default_apps.observe(cx));
+    cx.run_until_parked();
+    focused(cx, Role::Button, "Refresh");
+    assert!(assert_window_tree(cx).find(Role::Group, browser).is_some());
 }
 
 #[gpui::test]
 fn browse_default_apps_by_name_without_writing_until_a_choice_is_made(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("second.desktop"),
-        "[Desktop Entry]\nName=Second browser\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=Second browser\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
     )
     .unwrap();
     let original = defaults(&[
@@ -59,12 +200,15 @@ fn browse_default_apps_by_name_without_writing_until_a_choice_is_made(cx: &mut T
     click_control(cx, Role::Button, browser);
     keypress(cx, "end");
     focused(cx, Role::RadioButton, second);
+    let external = "\n# Keep this entry\n[Added Associations]\ntext/plain = other.desktop;editor.desktop;\n";
+    fs::write(&mime, format!("{original}{external}")).unwrap();
     click_control(cx, Role::RadioButton, second);
     focused(cx, Role::Button, second);
     let saved = fs::read_to_string(&mime).unwrap();
     assert!(saved.contains("x-scheme-handler/http=second.desktop"));
     assert!(saved.contains("x-scheme-handler/https=second.desktop"));
     assert!(saved.contains("text/plain=editor.desktop"));
+    assert!(saved.ends_with(external));
     keypress(cx, "f5");
     focused(cx, Role::Button, "Refresh");
     assert!(assert_window_tree(cx).find(Role::Button, second).is_some());
@@ -74,9 +218,9 @@ fn browse_default_apps_by_name_without_writing_until_a_choice_is_made(cx: &mut T
 fn matching_app_names_stay_distinct_and_a_rescan_retires_the_old_choices(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = backends.default_apps_paths.desktop_dirs[0].clone();
-    let entry = "[Desktop Entry]\nName=Firefox\nCategories=WebBrowser;\n";
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = backends.default_apps_paths.as_ref().unwrap().system_applications[0].clone();
+    let entry = "[Desktop Entry]\nType=Application\nExec=app %U\nName=Firefox\nCategories=WebBrowser;\n";
     fs::write(apps.join("second.desktop"), entry).unwrap();
     let original = defaults(&[(AppCategory::Browser, "firefox.desktop")]);
     fs::write(&mime, &original).unwrap();
@@ -125,8 +269,8 @@ fn matching_app_names_stay_distinct_and_a_rescan_retires_the_old_choices(cx: &mu
 fn losing_the_last_app_during_a_rescan_keeps_focus_on_a_visible_control(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = backends.default_apps_paths.desktop_dirs[0].clone();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = backends.default_apps_paths.as_ref().unwrap().system_applications[0].clone();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -154,7 +298,7 @@ fn losing_the_last_app_during_a_rescan_keeps_focus_on_a_visible_control(cx: &mut
 fn a_missing_default_is_identified_but_cannot_be_chosen(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
     let original = defaults(&[
         (AppCategory::Browser, "uninstalled.desktop"),
         (AppCategory::TextEditor, "missing.desktop"),
@@ -185,13 +329,13 @@ fn a_missing_default_is_identified_but_cannot_be_chosen(cx: &mut TestAppContext)
 fn a_category_that_loses_its_alternatives_during_refresh_releases_focus(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = backends.default_apps_paths.desktop_dirs[0].clone();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = backends.default_apps_paths.as_ref().unwrap().system_applications[0].clone();
     let original = defaults(&[(AppCategory::Browser, "firefox.desktop")]);
     fs::write(&mime, &original).unwrap();
     fs::write(
         apps.join("second.desktop"),
-        "[Desktop Entry]\nName=Second\nCategories=WebBrowser;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=Second\nCategories=WebBrowser;\n",
     )
     .unwrap();
     cx.update(crate::bind_settings_keys);
@@ -225,11 +369,11 @@ fn a_category_that_loses_its_alternatives_during_refresh_releases_focus(cx: &mut
 fn a_name_that_matches_the_empty_state_is_still_a_choice(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("other.desktop"),
-        "[Desktop Entry]\nName=Not set\nCategories=WebBrowser;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=Not set\nCategories=WebBrowser;\n",
     )
     .unwrap();
     cx.update(crate::bind_settings_keys);
@@ -262,12 +406,12 @@ fn the_first_app_and_long_names_leave_room_for_the_scrollbar() {
     app.update(crate::bind_settings_keys);
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let prefs = backends.default_apps_paths.user_mimeapps.as_ref().unwrap();
+    let prefs = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
     fs::write(prefs, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("extra.desktop"),
-        "[Desktop Entry]\nName=VeryLongBrowserNameWithoutAnySpacesForTesting\nCategories=WebBrowser;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=VeryLongBrowserNameWithoutAnySpacesForTesting\nCategories=WebBrowser;\n",
     )
     .unwrap();
     let (view, cx) = app.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -366,11 +510,17 @@ fn the_only_browser_can_fill_missing_file_and_link_defaults(cx: &mut TestAppCont
 fn choose_the_only_browser(cx: &mut TestAppContext, original: &str, system_default: bool) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
     if system_default {
-        let system = &backends.default_apps_paths.system_mimeapps;
+        let system = &backends.default_apps_paths.as_ref().unwrap().system_mimeapps;
         fs::create_dir_all(system.parent().unwrap()).unwrap();
         fs::write(system, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
+        let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
+        fs::write(
+            apps.join("old.desktop"),
+            "[Desktop Entry]\nType=Application\nExec=app %U\nName=Old\nCategories=Utility;\n",
+        )
+        .unwrap();
     }
     fs::write(&mime, original).unwrap();
     cx.update(crate::bind_settings_keys);
@@ -401,14 +551,14 @@ fn choose_the_only_browser(cx: &mut TestAppContext, original: &str, system_defau
 }
 
 #[gpui::test]
-fn a_blank_application_name_uses_its_desktop_name(cx: &mut TestAppContext) {
+fn a_blank_application_name_is_unavailable_like_it_is_in_the_launcher(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("sample.desktop"),
-        "[Desktop Entry]\nName=   \nCategories=WebBrowser;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=   \nCategories=WebBrowser;\n",
     )
     .unwrap();
     let original = defaults(&[(AppCategory::Browser, "sample.desktop")]);
@@ -417,11 +567,16 @@ fn a_blank_application_name_uses_its_desktop_name(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Default Apps");
-    let field = "Web Browser: sample";
+    let field = "Web Browser: sample (unavailable)";
     assert!(assert_window_tree(cx).find(Role::Button, field).is_some());
     click_control(cx, Role::Button, field);
-    focused(cx, Role::RadioButton, field);
-    keypress(cx, "enter");
+    focused(cx, Role::RadioButton, "Web Browser: Firefox");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Web Browser: sample")
+            .is_none()
+    );
+    keypress(cx, "escape");
     focused(cx, Role::Button, field);
     assert_eq!(fs::read_to_string(mime).unwrap(), original);
 }
@@ -430,8 +585,7 @@ fn a_blank_application_name_uses_its_desktop_name(cx: &mut TestAppContext) {
 fn a_failed_default_write_leaves_the_choice_available_for_retry(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
-    fs::create_dir(&mime).unwrap();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
     resize(cx, 980., 720.);
@@ -442,6 +596,7 @@ fn a_failed_default_write_leaves_the_choice_available_for_retry(cx: &mut TestApp
     keypress(cx, "tab");
     focused(cx, Role::Button, browser);
     keypress(cx, "enter");
+    fs::create_dir(&mime).unwrap();
     keypress(cx, "space");
     focused(cx, Role::Button, browser);
     let error = "Error details";
@@ -471,13 +626,13 @@ fn a_failed_default_write_leaves_the_choice_available_for_retry(cx: &mut TestApp
 fn all_six_app_purposes_stay_with_their_values_and_only_choices_take_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("terminal.desktop"),
-        "[Desktop Entry]\nName=Foot\nCategories=TerminalEmulator;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=Foot\nCategories=TerminalEmulator;\n",
     )
     .unwrap();
-    let mime = backends.default_apps_paths.user_mimeapps.clone().unwrap();
+    let mime = backends.default_apps_paths.as_ref().unwrap().personal_mimeapps();
     fs::write(&mime, defaults(&[(AppCategory::Browser, "firefox.desktop")])).unwrap();
     cx.update(crate::bind_settings_keys);
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
@@ -495,7 +650,10 @@ fn all_six_app_purposes_stay_with_their_values_and_only_choices_take_tab(cx: &mu
             };
             let field = report.find(role, &format!("{}: {name}", category.label())).unwrap();
             let node = &tree.nodes.iter().find(|(id, _)| *id == field.id).unwrap().1;
-            assert_eq!(node.description(), Some(category.description()));
+            assert_eq!(
+                node.description(),
+                Some(crate::pages::default_apps::description(category))
+            );
         }
     }
     keypress(cx, "tab");
@@ -518,14 +676,14 @@ fn the_first_and_last_apps_keep_their_names_and_purposes_in_view() {
     app.update(crate::bind_settings_keys);
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
-    let apps = &backends.default_apps_paths.desktop_dirs[0];
+    let apps = &backends.default_apps_paths.as_ref().unwrap().system_applications[0];
     fs::write(
         apps.join("player.desktop"),
-        "[Desktop Entry]\nName=mpv Media Player\nCategories=AudioVideo;\n",
+        "[Desktop Entry]\nType=Application\nExec=app %U\nName=mpv Media Player\nCategories=AudioVideo;\n",
     )
     .unwrap();
     fs::write(
-        backends.default_apps_paths.user_mimeapps.as_ref().unwrap(),
+        backends.default_apps_paths.as_ref().unwrap().personal_mimeapps(),
         defaults(&[
             (AppCategory::Browser, "firefox.desktop"),
             (AppCategory::MediaPlayer, "player.desktop"),

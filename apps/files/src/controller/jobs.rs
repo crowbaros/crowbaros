@@ -573,10 +573,15 @@ fn copy_paths(pane_id: u64, sources: &[PathBuf], dst_dir: &Path) -> MutationResu
 fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: u64) -> MutationResult {
     let count = clips.len();
     let mut last = None;
-    for (moved, clip) in clips.iter().enumerate() {
+    let mut moves = fs_model::Moves::default();
+    let mut moved = 0;
+    let mut failed = None;
+    for clip in &clips {
         let current = fs_model::item_identity(&clip.path);
         let outcome = if current.is_some() && clip.may_paste(current) {
-            fs_model::move_entry(&clip.path, dst_dir).map_err(|failure| (failure.message, failure.copied))
+            moves
+                .add(&clip.path, dst_dir)
+                .map_err(|failure| (failure.message, failure.copied))
         } else {
             Err((
                 format!(
@@ -588,15 +593,25 @@ fn move_cuts(pane_id: u64, clips: Vec<FileClipboard>, dst_dir: &Path, revision: 
         };
         match outcome {
             Ok(dest) => last = Some(dest),
-            Err((error, spent)) => {
-                let mut failure = MutationResult::err(pane_id, format!("Moved {moved} of {count} items. {error}"));
-                if spent || moved > 0 {
-                    failure.clear_clipboard_if_matches = Some(clips);
-                    failure.spent_selection = Some(revision);
-                }
-                return failure;
+            Err(failure) => {
+                failed = Some(failure);
+                break;
             }
         }
+        moved += 1;
+    }
+    if let Err(failure) = moves.finish()
+        && failed.is_none()
+    {
+        failed = Some((failure.message, failure.copied));
+    }
+    if let Some((error, spent)) = failed {
+        let mut failure = MutationResult::err(pane_id, format!("Moved {moved} of {count} items. {error}"));
+        if spent || moved > 0 {
+            failure.clear_clipboard_if_matches = Some(clips);
+            failure.spent_selection = Some(revision);
+        }
+        return failure;
     }
     let mut result = MutationResult::ok(
         pane_id,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::harness::{ReviewStatus, ReviewTarget};
+use super::harness::{ReviewStatus, ReviewTarget, ReviewTools};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
@@ -11,6 +11,8 @@ pub const MAX_DELEGATE_NAME_BYTES: usize = 256;
 pub enum SendDelegate {
     /// Exact harness instance, Model and effort selected from `review_targets`.
     Exact {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<ReviewTools>,
         instance: String,
         model: String,
         effort: String,
@@ -23,6 +25,8 @@ pub enum SendDelegate {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TurnDelegate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<ReviewTools>,
     pub instance: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -178,6 +182,7 @@ fn push_unique(out: &mut Vec<TurnDelegate>, candidate: TurnDelegate) {
 pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate) -> Result<TurnDelegate, String> {
     match request {
         SendDelegate::Exact {
+            tools,
             instance,
             model,
             effort,
@@ -214,7 +219,12 @@ pub fn resolve_delegate_target(targets: &[ReviewTarget], request: &SendDelegate)
                     target.instance
                 ));
             }
+            let offered_tools = target.capabilities.as_ref().map(|c| c.tools);
+            if tools.is_some() && offered_tools != *tools {
+                return Err("The reviewer’s tools changed. Check the available reviewers and choose again.".into());
+            }
             Ok(TurnDelegate {
+                tools: offered_tools,
                 instance: target.instance.clone(),
                 name: target_display(target).to_string(),
                 model: offered.id.clone(),
@@ -270,6 +280,7 @@ fn resolve_named_target(targets: &[ReviewTarget], raw_name: &str) -> Result<Turn
             push_unique(
                 &mut matches,
                 TurnDelegate {
+                    tools: target.capabilities.as_ref().map(|c| c.tools),
                     instance: target.instance.clone(),
                     name: target_display(target).to_string(),
                     model: model.to_string(),
@@ -369,6 +380,7 @@ mod tests {
 
     fn target(instance: &str, name: &str, status: ReviewStatus, models: &[(&str, &[&str])]) -> ReviewTarget {
         ReviewTarget {
+            capabilities: None,
             instance: instance.into(),
             name: name.into(),
             status,
@@ -397,6 +409,7 @@ mod tests {
         let ok = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
+                tools: None,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -406,6 +419,7 @@ mod tests {
         assert_eq!(
             ok,
             TurnDelegate {
+                tools: None,
                 instance: "claude-code".into(),
                 name: "Claude Code".into(),
                 model: "claude-opus-4-6".into(),
@@ -494,6 +508,7 @@ mod tests {
         let unknown_inst = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
+                tools: None,
                 instance: "ghost".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "high".into(),
@@ -505,6 +520,7 @@ mod tests {
         let disabled = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
+                tools: None,
                 instance: "codex".into(),
                 model: "gpt-5".into(),
                 effort: "high".into(),
@@ -516,6 +532,7 @@ mod tests {
         let stale_model = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
+                tools: None,
                 instance: "claude-code".into(),
                 model: "claude-sonnet-4".into(),
                 effort: "high".into(),
@@ -527,6 +544,7 @@ mod tests {
         let stale_effort = resolve_delegate_target(
             &targets,
             &SendDelegate::Exact {
+                tools: None,
                 instance: "claude-code".into(),
                 model: "claude-opus-4-6".into(),
                 effort: "max".into(),
@@ -558,6 +576,7 @@ mod tests {
             let targets = vec![target("rev", "Reviewer", status, &[("m", &["high"])])];
             for req in [
                 SendDelegate::Exact {
+                    tools: None,
                     instance: "rev".into(),
                     model: "m".into(),
                     effort: "high".into(),
@@ -659,6 +678,7 @@ mod tests {
     #[test]
     fn wire_frames_roundtrip_delegate_and_stay_backwards_compatible() {
         let delegate = TurnDelegate {
+            tools: None,
             instance: "claude-code".into(),
             name: "Claude Code".into(),
             model: "claude-opus-4-6".into(),

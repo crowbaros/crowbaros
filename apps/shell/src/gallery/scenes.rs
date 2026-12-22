@@ -34,6 +34,76 @@ pub(super) fn scene(name: &str) -> Scene {
         ]
     };
     match name {
+        "review-picker" | "review-empty" => {
+            use crowbar_protocol::lever::{
+                ReviewCapabilities, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools,
+            };
+            let mut thread = resumed(
+                "t-review",
+                "Review the retry limit",
+                "/home/crowbar/checkouts/tide",
+                vec![turn(
+                    1,
+                    "Where is the retry limit set?",
+                    "The worker retries a failed job three times. The limit is in the queue settings.",
+                    TurnState::Done,
+                    (90, 80),
+                )],
+            );
+            thread.mode = Some("full-access".into());
+            let key = crate::agent::types::ReviewTargetsKey {
+                thread: Some(thread.thread.clone()),
+                cwd: Some(thread.cwd.clone()),
+                parent_instance: thread.instance.clone(),
+                parent_mode: thread.mode.clone(),
+            };
+            let available = name == "review-picker";
+            let targets = if available {
+                [
+                    ("claude-code", "Claude Code", "Sonnet", ReviewTools::CommandsWithScratch),
+                    ("opencode", "OpenCode", "Astra", ReviewTools::FilesOnly),
+                    ("codex", "Codex", "GPT-5.4", ReviewTools::Commands),
+                ]
+                .into_iter()
+                .map(|(instance, name, model, tools)| ReviewTarget {
+                    capabilities: Some(ReviewCapabilities {
+                        tools,
+                        file_reads: true,
+                        project_writes: false,
+                        session_in_folder: false,
+                        command_network: false,
+                        provider_network: true,
+                        free_hosted: instance == "opencode",
+                        integrations: vec![],
+                    }),
+                    instance: instance.into(),
+                    name: name.into(),
+                    status: ReviewStatus::Available,
+                    models: vec![ReviewModel {
+                        id: model.into(),
+                        efforts: Some(vec!["high".into()]),
+                    }],
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            Scene {
+                events: with(thread),
+                then: vec![
+                    Then::Draft("Check the retry tests with @"),
+                    Then::Event(Box::new(AgentEvent::ReviewTargets {
+                        key,
+                        targets,
+                        capacity: available.then_some(ReviewCapacity {
+                            limit: 3,
+                            active: 1,
+                            available: 2,
+                        }),
+                    })),
+                ],
+            }
+        }
         "thread" => Scene {
             events: with(chrome_thread()),
             then: Vec::new(),
@@ -66,6 +136,7 @@ pub(super) fn scene(name: &str) -> Scene {
             );
             wait_child.working = true;
             wait_child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                tools: None,
                 thread: "t-timeline".into(),
                 turn: 1,
                 group: "retry-council".into(),
@@ -380,6 +451,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 kind: "window".into(),
                 target: Some("0x3".into()),
                 label: Some("Terminal — ~/Code/crowbaros".into()),
+                hears: None,
+                desktop_sound: false,
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -543,6 +616,8 @@ pub(super) fn scene(name: &str) -> Scene {
                 kind: "use_window".into(),
                 target: Some("0x3".into()),
                 label: Some("Terminal — ~/Code/crowbaros".into()),
+                hears: None,
+                desktop_sound: false,
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -1819,6 +1894,7 @@ fn reviews(name: &str) -> Scene {
         (assigned_ago + 6, assigned_ago - 5),
     );
     let mut front = None;
+    let mut failure = None;
     for (position, (id, purpose, secs)) in [
         ("limit", "Check the attempt limit", 21),
         ("restart", "Trace restart recovery", 94),
@@ -1867,7 +1943,13 @@ fn reviews(name: &str) -> Scene {
         } else {
             "working"
         };
+        let tools = Some(if id == "limit" {
+            crowbar_protocol::lever::ReviewTools::CommandsWithScratch
+        } else {
+            crowbar_protocol::lever::ReviewTools::FilesOnly
+        });
         let parent = TaskParent {
+            tools,
             independent: false,
             thread: "parent".into(),
             task: id.into(),
@@ -1897,6 +1979,7 @@ fn reviews(name: &str) -> Scene {
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
+            tools,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             waiting: row.waiting,
             group_stopped: name == "reviews-stopped",
@@ -1923,7 +2006,17 @@ fn reviews(name: &str) -> Scene {
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
-            error: (failed && status == "failed").then(|| "The connection closed before the review finished.".into()),
+            error: match status {
+                "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
+                "interrupted" if recovery == Some(RecoveryState::Unsent) => Some(
+                    "The task was interrupted before its prompt was sent. No work had started for this assignment."
+                        .into(),
+                ),
+                "interrupted" => {
+                    Some("The task was interrupted. Check the child thread for saved work before continuing.".into())
+                }
+                _ => None,
+            },
             progress_turn: (blocked_repeat && id == "tests").then_some(1),
             prompt_may_have_been_sent: (blocked_repeat || status == "interrupted").then_some(blocked_repeat),
             activity: match recovery {
@@ -1945,7 +2038,23 @@ fn reviews(name: &str) -> Scene {
             at: None,
             seq: None,
         });
-        if ((name == "review-child" || evidence) && id == "restart") || (name == "review-question" && id == "tests") {
+        if failed && status == "failed" {
+            let mut work = turn(
+                1,
+                "Find gaps in the tests for interrupted retries.",
+                "I found a test for a successful retry. I was checking the restart case.",
+                TurnState::Failed("The harness exited unexpectedly.".into()),
+                (assigned_ago, assigned_ago - secs),
+            );
+            work.mode.clone_from(&row.mode);
+            let mut child = resumed(id, purpose, cwd, vec![work]);
+            child.parent = Some(Box::new(parent));
+            child.effort.clone_from(&row.effort);
+            child.mode.clone_from(&row.mode);
+            failure = Some(child);
+        } else if ((name == "review-child" || evidence) && id == "restart")
+            || (name == "review-question" && id == "tests")
+        {
             let mut work = turn(
                 1,
                 "Check how a restart affects a job with two failed attempts.",
@@ -2075,6 +2184,13 @@ fn reviews(name: &str) -> Scene {
         parent.turns.push(result);
     }
     let mut events = Vec::new();
+    let mut then = Vec::new();
+    if let Some(child) = failure {
+        then.push(Then::ReviewHistory {
+            parent: Box::new(parent.clone()),
+            child: Box::new(child),
+        });
+    }
     if let Some(child) = front {
         let thread = child.thread.clone();
         events.push(connected(Some(child)));
@@ -2136,16 +2252,13 @@ fn reviews(name: &str) -> Scene {
         }
         return Scene { events, then };
     }
-    Scene {
-        events,
-        then: if let Some(request) = repeat {
-            vec![Then::Intent(AgentIntent::Action(ThreadAction::AskRepeat(request)))]
-        } else if name == "review-question" {
-            vec![Then::Draft("Restart after the second attempt")]
-        } else {
-            Vec::new()
-        },
+    if name == "review-question" {
+        then.push(Then::Draft("Restart after the second attempt"));
     }
+    if let Some(request) = repeat {
+        then.push(Then::Intent(AgentIntent::Action(ThreadAction::AskRepeat(request))));
+    }
+    Scene { events, then }
 }
 
 fn coverage_question() -> Request {

@@ -16,6 +16,18 @@ const MAX_THREAD_ID_BYTES: usize = 128;
 /// Maximum length of an optional single-use share token.
 const MAX_SHARE_TOKEN_BYTES: usize = 128;
 
+/// Whether a share is given for a recording: what the desktop plays always is,
+/// and a window or a display where the request says so.
+fn is_for_recording(request: &BTreeMap<String, Value>, target: &ShareTarget) -> Result<bool, String> {
+    let said = match request.get("recording") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(said)) => *said,
+        Some(_) => return Err("recording must be true or false".into()),
+    };
+    let seen = matches!(target, ShareTarget::Window(_) | ShareTarget::Display(_));
+    Ok(*target == ShareTarget::DesktopSound || said && seen)
+}
+
 impl State {
     /// Shell control op `grant_share`.
     pub(crate) fn control_grant_share(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
@@ -42,12 +54,13 @@ impl State {
         if token.is_some() && scope != ShareScope::Once {
             return Err("token is only valid for \"once\" shares".into());
         }
-        // Each real human press authorizes at most one grant.
-        self.shares.spend_human_input();
         let grant = ShareGrant {
             session_id,
             workspace: self.workspace_showing_for(&target),
+            for_recording: is_for_recording(request, &target)?,
         };
+        // Each real human press authorizes at most one grant.
+        self.shares.spend_human_input();
         self.shares.grant(scope, &thread, target.clone(), token, grant);
         log::info!(
             "share granted thread={thread} kind={} scope={scope:?}",
@@ -56,8 +69,9 @@ impl State {
         Ok(())
     }
 
-    /// Shell control op `grant_shares`: atomically grants one clipboard Share
-    /// and/or one visual (window or display) Share for a single `thread` from
+    /// Shell control op `grant_shares`: atomically grants a clipboard Share, a
+    /// visual (window or display) Share, a Share of the desktop's sound, or
+    /// several of them, for a single `thread` from
     /// one real human press on the Agent's surface, consuming the input token
     /// once after validating all targets.
     pub(crate) fn control_grant_shares(&mut self, request: &BTreeMap<String, Value>) -> Result<(), String> {
@@ -102,6 +116,16 @@ impl State {
             }
             grants.push((target, scope, token));
         }
+        if let Some(val) = request.get("desktop_sound_scope")
+            && !matches!(val, Value::Null)
+        {
+            let scope = parse_share_scope(Some(val))?;
+            let token = parse_optional_token(request.get("desktop_sound_token"))?;
+            if token.is_some() && scope != ShareScope::Once {
+                return Err("desktop_sound_token is only valid for \"once\" shares".into());
+            }
+            grants.push((ShareTarget::DesktopSound, scope, token));
+        }
         let has_use = request.get("use_kind").is_some_and(|v| !matches!(v, Value::Null))
             || request.get("use_target").is_some_and(|v| !matches!(v, Value::Null))
             || request.get("use_scope").is_some_and(|v| !matches!(v, Value::Null));
@@ -122,12 +146,17 @@ impl State {
         if grants.is_empty() {
             return Err("grant_shares requires at least one share grant".into());
         }
+        let grants: Vec<_> = grants
+            .into_iter()
+            .map(|(target, scope, token)| Ok((is_for_recording(request, &target)?, target, scope, token)))
+            .collect::<Result<_, String>>()?;
         // Single real human press authorizes this single atomic batch.
         self.shares.spend_human_input();
-        for (target, scope, token) in grants {
+        for (for_recording, target, scope, token) in grants {
             let grant = ShareGrant {
                 session_id,
                 workspace: self.workspace_showing_for(&target),
+                for_recording,
             };
             self.shares.grant(scope, &thread, target.clone(), token, grant);
             log::info!(
@@ -182,7 +211,10 @@ impl State {
                 }
                 match request.get("target") {
                     None | Some(Value::Null) => {
-                        if !matches!(kind, "clipboard" | "window" | "display" | "use_window" | "use_display") {
+                        if !matches!(
+                            kind,
+                            "clipboard" | "desktop_sound" | "window" | "display" | "use_window" | "use_display"
+                        ) {
                             return Err(format!("unknown share kind {kind:?}"));
                         }
                         self.shares.revoke_kind(&thread, kind);
@@ -253,7 +285,8 @@ impl State {
             Some(Value::String(s)) => s.as_str(),
             _ => {
                 return Err(
-                    "kind must be \"clipboard\", \"window\", \"display\", \"use_window\", or \"use_display\"".into(),
+                    "kind must be \"clipboard\", \"desktop_sound\", \"window\", \"display\", \"use_window\", or \"use_display\""
+                        .into(),
                 );
             }
         };
@@ -263,6 +296,12 @@ impl State {
                     return Err("clipboard share takes no target".into());
                 }
                 Ok(ShareTarget::Clipboard)
+            }
+            "desktop_sound" => {
+                if target.is_some_and(|v| !matches!(v, Value::Null)) {
+                    return Err("desktop sound share takes no target".into());
+                }
+                Ok(ShareTarget::DesktopSound)
             }
             "window" | "use_window" => {
                 let Some(Value::String(id)) = target else {

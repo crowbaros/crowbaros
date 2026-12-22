@@ -53,7 +53,22 @@ impl Choices {
         let on = at == self.highlight;
         let modes = matches!(self.menu.kind, MenuKind::Modes | MenuKind::DefaultModes);
         let commands = self.menu.kind == MenuKind::Commands;
-        let summarize = self.summarize;
+        let targets = self.menu.kind == MenuKind::Targets;
+        let reviewer = targets && !matches!(item.take, agent::slash::Take::Run(Run::ReferenceFiles { .. }));
+        let summarize = self.summarize || targets;
+        let access = match &item.take {
+            agent::slash::Take::Run(Run::PickDelegate { delegate, .. }) => {
+                delegate.tools.map_or("Access unknown", |tools| {
+                    use crowbar_protocol::lever::ReviewTools;
+                    match tools {
+                        ReviewTools::FilesOnly => "Files only",
+                        ReviewTools::Commands => "Offline commands",
+                        ReviewTools::CommandsWithScratch => "Offline commands · Scratch space",
+                    }
+                })
+            }
+            _ => detail.as_str(),
+        };
         div()
             .id(SharedString::from(item.id.clone()))
             .role(Role::Button)
@@ -63,7 +78,25 @@ impl Choices {
             .relative()
             .flex_none()
             .w_full()
-            .when(!modes, |r| r.h(p.grow(ROW_HEIGHT)))
+            .when(!modes && !reviewer, |r| r.h(p.grow(ROW_HEIGHT)))
+            .when(reviewer, |r| {
+                r.h(p.grow(48.)).pb(p.grow(18.)).child(
+                    div()
+                        .absolute()
+                        .left(px(8.))
+                        .right(px(8.))
+                        .bottom(p.grow(4.))
+                        .text_size(p.interface.px(style::META))
+                        .line_height(p.interface.line(16.))
+                        .text_color(rgb(p.muted))
+                        .truncate()
+                        .child(style::clipped_text(
+                            access.to_string().into(),
+                            explanation.clone().into(),
+                            p,
+                        )),
+                )
+            })
             .when(modes, |r| {
                 r.min_h(p.grow(ROW_HEIGHT)).py(px(4.)).aria_toggled(if item.current {
                     Toggled::True
@@ -90,7 +123,7 @@ impl Choices {
                 )
             })
             .when(!refused, Styled::cursor_pointer)
-            .when(explanation != detail, |r| {
+            .when(explanation != detail || targets, |r| {
                 let why = explanation.clone();
                 r.tooltip(move |_, cx| cx.new(|_| style::Tip::new(why.clone(), p)).into())
             })
@@ -112,7 +145,7 @@ impl Choices {
                         |d| {
                             d.flex_shrink_1()
                                 .truncate()
-                                .when(!detail.is_empty(), |d| d.max_w(relative(0.65)))
+                                .when(!summarize && !detail.is_empty(), |d| d.max_w(relative(0.65)))
                                 .child(clipped(&item.label, p))
                         },
                     ),
@@ -363,8 +396,11 @@ impl AgentSurface {
         }
 
         body = body.child(rows.flex_1());
+        let narrow_targets = menu.kind == MenuKind::Targets && column < f32::from(p.grow(400.));
         let keys = match menu.items.get(highlight).map(|item| &item.take) {
             None if menu.empty_completion(&controller.draft) => "Esc close and keep text",
+            Some(agent::slash::Take::Run(_)) if narrow_targets => "↑↓  Enter pick  Esc close",
+            Some(agent::slash::Take::Refuse(_)) if narrow_targets => "↑↓  Enter info  Esc close",
             Some(agent::slash::Take::Refuse(_)) => "↑↓ move  Enter details  Esc close",
             Some(agent::slash::Take::Unavailable) if menu.rail.is_empty() => "↑↓ move  Esc close",
             Some(agent::slash::Take::Unavailable) => "↑↓ move  ←→ provider  Esc close",
@@ -464,7 +500,7 @@ impl AgentSurface {
                                 .truncate()
                                 .child(keys),
                         )
-                        .when(menu.items.len() > LIST_ROWS, |d| {
+                        .when(!narrow_targets && menu.items.len() > LIST_ROWS, |d| {
                             let count = count(menu);
                             d.child(
                                 div()

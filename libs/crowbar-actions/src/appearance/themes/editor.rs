@@ -22,8 +22,12 @@ pub fn theme_catalog(paths: &AppearancePaths) -> ThemeCatalog {
     ThemeCatalog { themes, shadowed }
 }
 
-pub(super) fn explicit_preset(theme: &Theme) -> bool {
+fn explicit_preset(theme: &Theme) -> bool {
     theme.builtin && theme.root_dir.is_none() && *theme == Preset::from(theme.appearance).builtin()
+}
+
+pub(super) fn previewable(store: &crowbar_theme::ThemeStore, theme: &Theme) -> bool {
+    explicit_preset(theme) || store.theme_at_origin(&theme.id, !theme.builtin).as_ref() == Some(theme)
 }
 
 /// Decode a catalog thumbnail away from the UI thread.
@@ -33,9 +37,7 @@ pub fn preview_background(
     name: &str,
 ) -> Result<BackgroundPreview, ActionError> {
     let store = paths.theme_store();
-    if !theme.backgrounds.iter().any(|entry| entry == name)
-        || (!explicit_preset(theme) && store.get_theme(&theme.id).as_ref() != Some(theme))
-    {
+    if !theme.backgrounds.iter().any(|entry| entry == name) || !previewable(&store, theme) {
         return Err(ActionError::conflict(
             "This theme changed. Review its backgrounds again.",
         ));
@@ -93,8 +95,19 @@ pub fn save_catalog_checked(
     revision::check_revision(expected.choice(), edit.expected_revision)?;
     let store = paths.theme_store();
     let preset = edit.background.is_some() && explicit_preset(edit.theme);
-    if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
-        return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
+    let follow = matches!(edit.photo, Some(super::PhotoEdit::FollowTheme { .. }))
+        && edit.background.is_some()
+        && expected.choice().wallpaper_pinned()
+        && expected.choice().matches_theme(edit.theme);
+    if !preset {
+        let edition = if follow {
+            expected.choice().selected_theme(&store)
+        } else {
+            store.get_theme(&edit.theme.id)
+        };
+        if edition.as_ref() != Some(edit.theme) {
+            return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
+        }
     }
     let pin = match edit.photo {
         Some(super::PhotoEdit::Pin(image)) => Some(image),
@@ -113,7 +126,7 @@ pub fn save_catalog_checked(
             expected.clone(),
             edit.theme.clone(),
             edit.background,
-            Selection::Theme,
+            if follow { Selection::Wallpaper } else { Selection::Theme },
         )?
     };
     if edit.photo.is_some() && pin.is_none() && prepared.theme.backgrounds.is_empty() {
@@ -143,7 +156,10 @@ pub fn save_catalog_checked(
     }
     expected.check(&current, &fields)?;
     expected.stage_edits(&mut lock, &current, edit.personalization)?;
-    if preset {
+    if !preset {
+        prepared.verify(paths, &current)?;
+    }
+    if preset || follow {
         let mut saved = current.preferences().clone();
         saved.theme = edit.theme.appearance.into();
         saved.studio = edit.studio.unwrap_or(saved.studio);
@@ -161,12 +177,15 @@ pub fn save_catalog_checked(
                 .filter(|bg| bg.matches(&store, edit.theme))
                 .ok_or_else(|| ActionError::conflict("This wallpaper changed. Review it and choose it again."))?;
             with_motion(motion, saved.skip_transitions(), || {
-                lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
+                if preset {
+                    lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
+                } else {
+                    lock.commit_background_with_preferences(&saved, &bg.name, &bg.pixels)
+                }
             })?;
         }
         return Ok(finish(paths, lock));
     }
-    prepared.verify(paths, &current)?;
     if let Some(bg) = &prepared.background
         && current.choice().matches_theme(edit.theme)
         && edit.studio.is_none()

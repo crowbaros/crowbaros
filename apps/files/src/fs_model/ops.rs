@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::paths::validate_entry_name;
-pub(crate) use crowbar_fs::placement::{copy_entry, duplicate_entry, item_identity, move_entry, place_new};
+pub(crate) use crowbar_fs::placement::{Moves, copy_entry, duplicate_entry, item_identity, place_new};
 use crowbar_fs::{
     placement::rename_noreplace,
     trash::{trash_root, trashinfo_name},
@@ -64,6 +64,12 @@ mod tests {
         trash::{move_to_trash_in, restore_from_trash_in},
     };
     use std::{os::unix::fs::PermissionsExt, time::SystemTime};
+
+    fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, crowbar_fs::placement::MoveFailure> {
+        let mut moves = Moves::default();
+        let dst = moves.add(src, dst_dir)?;
+        moves.finish().map(|()| dst)
+    }
 
     #[test]
     fn reads_sorts_and_never_overwrites_on_copy_or_rename() {
