@@ -396,7 +396,11 @@ fn a_scene_counts_once_it_was_presented() {
     let wayland = source("gpui_linux/src/linux/wayland/window.rs");
     let counted = "state.presentations += 1;";
     assert_eq!(wayland.matches(counted).count(), 1);
-    let drawn = between(&wayland, "if renderer.draw_with_before_present(scene, ", "renderer.needs_redraw()");
+    let drawn = between(
+        &wayland,
+        "if renderer.draw_with_before_present(scene, ",
+        "renderer.needs_redraw()",
+    );
     let (presented, failed) = drawn.split_once("} else {").unwrap();
     assert!(presented.contains(counted));
     assert!(failed.contains("state.presentation.failed()"));
