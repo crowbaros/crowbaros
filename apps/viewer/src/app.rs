@@ -108,6 +108,8 @@ pub(crate) struct Viewer {
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) trim: Option<trim::Trim>,
     pub(crate) opening_trim: bool,
+    /// Whether the next frame gives the focus back to the picture.
+    pub(crate) refocus: bool,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
     pub(crate) page_sizes: BTreeMap<usize, (f32, f32)>,
@@ -207,6 +209,7 @@ impl Viewer {
             markup: None,
             trim: None,
             opening_trim: false,
+            refocus: false,
             retired: Vec::new(),
             pages: BTreeMap::new(),
             page_sizes: BTreeMap::new(),

@@ -7,7 +7,10 @@ use std::{
     ffi::OsStr,
     fs::{self, File, Permissions},
     io,
-    os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -59,6 +62,13 @@ impl Unfinished {
 
     fn descriptor(&self) -> String {
         format!("/proc/self/fd/{}", self.file.as_raw_fd())
+    }
+
+    /// The device and inode of the file, to know it by once it has a name, as
+    /// [`crate::placement::item_identity`] gives them.
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let metadata = self.file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
     }
 
     /// Sync the file, give it `mode`, and then `name` or the first free name after
@@ -113,7 +123,9 @@ mod tests {
                 assert!(!during.contains(&expected.to_owned()));
                 assert_eq!(io::read_to_string(unfinished.reader().unwrap()).unwrap(), expected);
 
+                let identity = unfinished.identity().unwrap();
                 let path = unfinished.publish(OsStr::new("clip.mp4"), 0o100_644).unwrap();
+                assert_eq!(crate::placement::item_identity(&path), Some(identity));
                 assert_eq!(path, dir.path().join(expected));
                 assert_eq!(fs::read_to_string(&path).unwrap(), expected);
                 assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o644);

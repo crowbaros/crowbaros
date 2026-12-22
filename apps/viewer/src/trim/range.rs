@@ -97,9 +97,11 @@ impl Range {
     pub(super) fn new(length: u64) -> Self {
         let handle = |at| Handle {
             frame: Frame {
+                before: at,
                 start: at,
                 end: at,
                 key: false,
+                enter: 0,
             },
             near: Near::default(),
             wanted: Some(Wanted { at, steps: 0 }),

@@ -10,7 +10,7 @@ use std::{fs, path::Path, sync::atomic::AtomicBool};
 
 pub(super) const SMALL: (&str, u32, f64) = ("320x180", 60, 5.);
 
-fn frames(source: &Source) -> Vec<Frame> {
+pub(super) fn frames(source: &Source) -> Vec<Frame> {
     source
         .frames_near(0, source.info.length() + 1_000_000, &AtomicBool::new(false))
         .unwrap()
@@ -30,7 +30,7 @@ pub(super) fn job(path: &Path, first: usize, last: usize, trash: Option<&Path>) 
 }
 
 pub(super) fn run(job: &Job) -> Result<Saved, String> {
-    job.save(&Progress::default(), &AtomicBool::new(false))
+    job.save(&Course::default())
 }
 
 pub(super) fn names(dir: &Path) -> Vec<String> {
@@ -219,6 +219,30 @@ fn a_fast_video_and_one_of_an_odd_size_are_cut_exactly() {
         )),
     };
     cuts_exactly(odd, (30, 80), Way::Encoded, "", ("320x180", 30, 3.));
+}
+
+#[test]
+fn a_video_of_an_odd_size_loses_no_row_or_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("odd.mkv");
+    let edges = "color=black:s=33x21:r=30:d=1,geq=lum='if(eq(X,W-1)+eq(Y,H-1),235,16)':cb=128:cr=128,format=yuv444p";
+    footage::ffmpeg(["-f", "lavfi", "-i", edges, "-c:v", "ffv1", path.to_str().unwrap()]);
+    let saved = run(&job(&path, 5, 20, None)).unwrap();
+    let raw = footage::ffmpeg([
+        "-i",
+        saved.path.to_str().unwrap(),
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "gray",
+        "-f",
+        "rawvideo",
+        "-",
+    ]);
+    assert_eq!(raw.len(), 34 * 22);
+    let light = |x: usize, y: usize| raw[y * 34 + x];
+    assert!((0..20).all(|y| light(32, y) > 150), "the last column is there");
+    assert!((0..32).all(|x| light(x, 20) > 150), "the last row is there");
 }
 
 #[test]

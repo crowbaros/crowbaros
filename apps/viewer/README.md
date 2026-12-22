@@ -287,10 +287,12 @@ The new file begins and ends with exactly the frames at the handles, and holds
 nothing of what was cut. It keeps every track of sound with its language. It
 has no subtitles and no chapters, which Trim says when the video has some, and
 none of the original's title, date or place. A turned video is saved the way it
-is shown. Ten-bit color stays ten-bit, as HEVC, without the HDR mastering
+is shown. One with an odd width or height gets a black row or column, since H.264
+needs even ones. Ten-bit color stays ten-bit, as HEVC, without the HDR mastering
 details.
 
-Trim works on any video Viewer plays that says how long it is. How long a save
+Trim works on any video Viewer plays that says how long it is, except an AVI
+that stores its frames out of order. Such a file does not say when they are shown. How long a save
 takes depends on where the video is from. A recording that CrowbarOS encoded on
 the processor is mostly copied. Everything else is encoded again, and so is a
 recording made with an NVIDIA or VAAPI encoder. Viewer shows how much is done

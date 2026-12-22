@@ -16,6 +16,7 @@ CARD = (888, 832, 384, 72)
 CARD_PICTURE = (900, 842, 72, 50)
 ACTIONS = {'Open': (1014, 886), 'Copy': (1069, 886), 'Trim': (1125, 886), 'Ask': (1181, 886), 'Delete': (1236, 886)}
 VIEWER = 'com.crowbaros.Viewer'
+TRIM_PICTURE = (48, 72, 1000, 573)
 FILES = 'com.crowbaros.Files'
 COVERED, ABOVE, ANIMATED = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop', 'org.crowbaros.Probe'
 
@@ -714,6 +715,21 @@ def recordings_frames(session, path):
                        f'-of csv=p=0 {shlex.quote(path)}').strip().strip(',')
 
 
+def whole_picture(session, recordings, path, capture):
+    """Trim shows the recording's frame from edge to edge, as large as fits over the controls."""
+    left, top, room, height = TRIM_PICTURE
+    frame = recordings.frame(path, f'{capture}-whole')[2]
+    shown = guest.png_pixels(session.work / f'{capture}.png')[2]
+    width = height * SCREEN[0] // SCREEN[1]
+    left += (room - width) // 2
+    grid = [(x, y) for x in range(2, 99, 4) for y in range(1, 100, 2)]
+    alike = [close(pixel(shown, left + width * x // 100, top + height * y // 100),
+                   pixel(frame, SCREEN[0] * x // 100, SCREEN[1] * y // 100), 40) for x, y in grid]
+    lowest = [same for same, (_, y) in zip(alike, grid) if y > 85]
+    session.check('Trim shows the whole frame', sum(alike) > len(alike) * .7 and sum(lowest) > len(lowest) * .8,
+                  f'{sum(alike)} of {len(alike)} alike, {sum(lowest)} of {len(lowest)} at the bottom')
+
+
 def trimmed(session, recordings, theme):
     """Trim from the card cuts both ends by keyboard, saves beside the original, replaces it, and can be stopped."""
     cards_leave(session)
@@ -724,6 +740,7 @@ def trimmed(session, recordings, theme):
     digest = session.run(f'sha256sum < {shlex.quote(path)}')
     trimming(session, lambda: act(session, 'Trim'))
     session.capture(f'recording-{theme}-trim-opened')
+    whole_picture(session, recordings, path, f'recording-{theme}-trim-opened')
     presses(session, ('shift', 'right'), ('right',), ('right',), ('right',))
     session.capture(f'recording-{theme}-trim-start')
     presses(session, ('tab',), ('shift', 'left'), ('left',), ('left',))

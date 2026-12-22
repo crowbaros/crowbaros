@@ -275,10 +275,18 @@ impl Player {
         self.command(&["seek", &format!("{}.{:03}", ms / 1000, ms % 1000), "absolute+exact"])
     }
 
-    /// Shows the frame that begins `micros` after the start and lasts for `lasts`.
-    pub(crate) fn show(&self, micros: u64, lasts: u64) -> Result<(), String> {
+    /// Shows `frame`. The player shows the first one that begins no more than 5 ms
+    /// before the time it is given, so it is given one that leaves out the one before.
+    /// In a video that is `entered_late` it begins to look from before the key frame.
+    pub(crate) fn show(&self, frame: crowbar_actions::ffmpeg::trim::Frame, entered_late: bool) -> Result<(), String> {
         const EARLY: u64 = 5_000;
-        let aim = micros.saturating_add(EARLY.saturating_sub(lasts / 2));
+        const SECOND: u64 = 1_000_000;
+        let after = frame.start.saturating_sub(frame.before);
+        let aim = frame.start.saturating_add(EARLY.saturating_sub(after / 2));
+        if entered_late {
+            let back = frame.start.saturating_sub(frame.enter).saturating_add(SECOND);
+            self.command(&["set", "hr-seek-demuxer-offset", &seconds(back)])?;
+        }
         self.command(&["seek", &seconds(aim), "absolute+exact"])
     }
 

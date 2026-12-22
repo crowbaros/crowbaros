@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Edge, Leave, Move, Saving, Trim, answer, go, mark, media, save, stop, try_leave};
+use super::{Edge, Leave, Move, Saving, Trim, answer, go, holds, mark, media, save, stop, try_leave};
 use crate::{
     app::{Document, Viewer},
     media::Control,
@@ -57,8 +57,8 @@ pub(super) fn remaining(spent: Duration, written: u64, whole: u64) -> Option<Dur
 pub(super) fn left(time: Duration) -> String {
     match time.as_secs() {
         0..=9 => "a few seconds left".into(),
-        seconds @ 10..=54 => format!("about {} seconds left", seconds.div_ceil(10) * 10),
-        seconds @ 55..=5399 => match seconds.div_ceil(60) {
+        seconds @ 10..=50 => format!("about {} seconds left", seconds.div_ceil(10) * 10),
+        seconds @ 51..=5399 => match seconds.div_ceil(60) {
             1 => "about a minute left".into(),
             minutes => format!("about {minutes} minutes left"),
         },
@@ -68,17 +68,20 @@ pub(super) fn left(time: Duration) -> String {
 
 impl Saving {
     fn share(&self, whole: u64) -> f32 {
-        (self.progress.written() as f32 / whole.max(1) as f32).clamp(0., 1.)
+        (self.course.written() as f32 / whole.max(1) as f32).clamp(0., 1.)
     }
 
     fn says(&self, whole: u64) -> String {
-        if self.job.cancelled() {
+        if self.course.was_stopped() {
             return "Stopping…".into();
         }
-        if self.progress.finishing() {
+        if self.course.goes_through() {
+            return "Putting the new file in place…".into();
+        }
+        if self.course.finishing() {
             return "Finishing…".into();
         }
-        let written = self.progress.written();
+        let written = self.course.written();
         if written == 0 {
             return "Preparing…".into();
         }
@@ -140,6 +143,12 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
         return;
     }
     match (stroke.key.as_str(), held.control) {
+        ("tab", false) if asking => {
+            let other = if focused(trim, KEEP, w) { LEAVE } else { KEEP };
+            if let Some(other) = trim.focus.get(&other).cloned() {
+                other.focus(w, cx);
+            }
+        }
         ("tab", false) if held.shift => w.focus_prev(cx),
         ("tab", false) => w.focus_next(cx),
         ("escape", false) if asking => answer(view, false, w, cx),
@@ -153,6 +162,7 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
         ("o", true) => try_leave(view, Leave::Open, w, cx),
         ("s", true) => save(view, false, w, cx),
         (_, true) => return,
+        _ if trim.saving.is_some() => return,
         (direction @ ("left" | "right"), false) => {
             let sign = if direction == "left" { -1 } else { 1 };
             match edge {
@@ -343,11 +353,16 @@ fn track(view: &Viewer, trim: &Trim, focus: [&FocusHandle; 3], w: &Window, cx: &
         length as f64 / 1000.,
         1000.,
         cx,
-        |view, at, cx| media_view::control(view, Control::Seek(at.round() as u64), cx),
+        |view, at, cx| {
+            if !holds(view) {
+                media_view::control(view, Control::Seek(at.round() as u64), cx);
+            }
+        },
     )
     .track_focus(focus[0])
     .debug_selector(|| "Trim track".into())
     .aria_label(POSITION)
+    .aria_disabled(!trim.is_editable())
     .aria_value(precise(position * 1000))
     .aria_keyshortcuts("Space ArrowLeft ArrowRight")
     .relative()
@@ -516,10 +531,12 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
                 .child(div().h_full().w(relative(share)).bg(rgb(p.accent))),
         );
         words = Some((Role::Label, says, p.text));
-        buttons.push(Button {
-            enabled: !saving.job.cancelled(),
-            ..quiet(STOP, CANCEL, |view, _, cx| stop(view, cx))
-        });
+        if !saving.course.goes_through() {
+            buttons.push(Button {
+                enabled: !saving.course.was_stopped(),
+                ..quiet(STOP, CANCEL, |view, _, cx| stop(view, cx))
+            });
+        }
     } else {
         let playing = !state.paused && !state.ended;
         let play = Button {
@@ -604,13 +621,9 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             p,
         ))
         .child(
-            div()
-                .id("trim-picture")
+            render::preview_slot()
                 .debug_selector(|| "Trim picture".into())
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .children(picture.map(|picture| img(picture).size_full().object_fit(ObjectFit::Contain))),
+                .children(picture.map(|picture| render::preview_image(picture).debug_selector(|| "Trim image".into()))),
         )
         .child(
             div()

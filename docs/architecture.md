@@ -1417,7 +1417,13 @@ and neither leaves anything of what was cut in the file, in picture or in sound:
 | Way | For | What it does |
 | --- | --- | --- |
 | Join | A recording that the recorder encoded on the CPU, with a key frame inside what is kept | Encodes the frames before that key frame, copies the rest and encodes the sound |
-| Encode | Every other video | Encodes picture and sound. Eight-bit color becomes H.264, deeper color ten-bit HEVC. |
+| Encode | Every other video | Encodes picture and sound. Eight-bit color becomes H.264, deeper color ten-bit HEVC. No frame is out of order, so that the last one keeps its length. |
+
+Every frame keeps its own time, to within a millisecond, and the last one stays as
+long as it did. An MPEG file or a transport stream is entered a second before the
+key frame that a decoder needs, since a seek in it lands late. Frames that a file
+gives no time get theirs from the decoder. An AVI with frames out of order has no
+times that players agree on, so Trim is not offered for it.
 
 **A joined file has one set of H.264 parameters.** Some players take them from
 the head of the file alone and would garble one part of a file that holds two.
@@ -1441,14 +1447,23 @@ what goes wrong at one leaves what the steps before it made:
 2. Read it back: its first and last frame, its length, its tracks. Sync it.
 3. Check that the original is the file that was opened. One that changed ends
    the save. One that was moved or deleted does not.
-4. Name the file `<name>-trimmed.mp4`, or the first free name after it.
-5. To replace, move the original to the Trash, then rename the new file. If
-   another file has that name, it keeps `-trimmed`.
+4. Pass the one point after which Cancel no longer stops the save, and is gone.
+5. Name the file `<name>-trimmed.mp4`, or the first free name after it. A long
+   name is cut short.
+6. To replace, move the original to the Trash, then rename the new file. If
+   another file has that name, it keeps `-trimmed`. Viewer knows the new file by
+   its device and inode, and checks them before each of the two, so nothing that
+   someone put at its path takes the original's name.
+
+A Trash on another disk gets a copy. The original goes only after that disk has
+written the copy and its record out (`crowbar_fs`), as for every Delete.
 
 A writer may use 6 GiB of address space, which a 4K encoder needs, and no other
 child of Viewer's may. It has no limit on time. It is stopped after 30 seconds
 in which `ffmpeg` reports nothing new, longer only while a large file's index is
-moved to its front. The handles stand on frames read with `ffprobe` a few
+moved to its front. A file can say that it is a day long and hold two frames, so
+processor time and the size of the new file are bounded by what the original
+holds, and a track without sound gets at most a second of silence. The handles stand on frames read with `ffprobe` a few
 seconds around them, so a long video opens as fast as a short one.
 
 ## Inside Fulcrum and inside Lever

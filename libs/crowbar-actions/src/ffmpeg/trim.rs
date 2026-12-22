@@ -23,31 +23,71 @@ pub const MAX_FRAMES_BYTES: u64 = 4 << 20;
 pub const MAX_PARAMETER_SETS_BYTES: u64 = 1 << 10;
 /// The encoders of [`Info::head_args`] to try, by the presets that the recorder uses.
 pub const PRESETS: [&str; 2] = ["veryfast", "ultrafast"];
-/// How far past the end of what is kept the second to look for its next frame.
+/// How far past the last frame asked for to look for the one after it.
 const LOOK_AHEAD: u64 = 1_000_000;
 /// Less than the time between two frames and more than a rounded time is off by.
 const HAIR: u64 = 500;
 /// The most threads that keep a 4K encoder within [`writing`]'s memory.
 const MOST_THREADS: usize = 8;
 const FULL_HD: u64 = 1920 * 1088;
+/// Frames from one key frame to the next, so that any one of them is soon read.
+const BETWEEN_KEYS: &str = "120";
+/// The most silence, in microseconds, that a track without sound of its own gets.
+const MADE_UP: u64 = 1_000_000;
+/// How long before a key frame to enter, so that a seek does not land after it.
+const EARLY: u64 = 1_000_000;
 
-/// What a run that writes `kept` microseconds of video may use. It has no limit
-/// on time but [`STALLED`], which `wall` holds.
-pub fn writing(kept: u64) -> Limits {
+/// What a run that writes `kept` microseconds of a video of `bytes` may use. It has
+/// no limit on time but [`STALLED`], which `wall` holds. A file can say that it is
+/// a day long and hold next to nothing, so the work is bounded by what it holds too.
+pub fn writing(kept: u64, bytes: u64) -> Limits {
+    let long = kept / 1_000_000 * 300;
+    let large = bytes / 1024 * 50;
     Limits {
         memory: 6 << 30,
-        cpu_seconds: 600 + kept / 1_000_000 * 300,
+        cpu_seconds: long.min(large).saturating_add(600),
         wall: STALLED,
     }
 }
 
-/// One frame of a video: when it begins, when the next one does, and whether a
-/// decoder can begin with it.
+/// The most bytes that a shorter copy of a video of `bytes` may take.
+pub fn most_bytes(bytes: u64) -> u64 {
+    bytes.saturating_mul(40).saturating_add(256 << 20)
+}
+
+/// What reading one frame of a written video may use. It can be [`BETWEEN_KEYS`]
+/// frames past the one a decoder begins with.
+pub const CHECKING: Limits = Limits {
+    memory: 2 << 30,
+    cpu_seconds: 240,
+    wall: Duration::from_secs(120),
+};
+
+/// One frame of a video: when the one before it begins, when it does, when the next
+/// one does, whether a decoder can begin with it, and when the last one begins that a
+/// decoder of it can begin with, or 0 if that is not known.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
+    pub before: u64,
     pub start: u64,
     pub end: u64,
     pub key: bool,
+    pub enter: u64,
+}
+
+/// How to have `ffprobe` list the frames of a video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// By the times the file gives its packets.
+    Packets,
+    /// By decoding them, for a file that gives some packets no time. A decoder may
+    /// give the very last none, which is then a frame after the one before it.
+    Decoded,
+}
+
+/// Whether a list of [`Listing::Packets`] has frames without a time.
+pub fn lacks_times(printed: &[u8]) -> bool {
+    printed.starts_with(b"N/A") || printed.windows(4).any(|bytes| bytes == b"\nN/A")
 }
 
 /// What of a video is kept: from the start of its first frame to the end of its last.
@@ -61,6 +101,15 @@ impl Kept {
     pub fn length(self) -> u64 {
         self.end.saturating_sub(self.start)
     }
+}
+
+/// What a writer is to make: what is kept, when the last frame of it begins, and the
+/// key frame at or before the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub kept: Kept,
+    pub last: u64,
+    pub enter: u64,
 }
 
 fn seconds(micros: i64) -> String {
@@ -136,7 +185,23 @@ impl Stream {
 impl Info {
     /// Whether a shorter copy can be made: it has a picture that moves and a known length.
     pub fn can_trim(&self) -> bool {
-        self.video().is_some() && self.duration().is_some_and(|ms| ms > self.seek_tolerance_ms())
+        self.video().is_some()
+            && self.duration().is_some_and(|ms| ms > self.seek_tolerance_ms())
+            && !self.hides_its_times()
+    }
+
+    /// Whether nothing says when its frames are shown. An AVI has none of their times,
+    /// and with frames out of order players come to different ones.
+    pub fn hides_its_times(&self) -> bool {
+        self.demuxer() == "avi"
+            && self
+                .video()
+                .is_some_and(|video| video.has_b_frames.is_some_and(|n| n > 0))
+    }
+
+    /// Whether a seek in it lands after the key frame that comes before the time.
+    pub fn is_entered_late(&self) -> bool {
+        matches!(self.demuxer(), "mpegts" | "mpeg")
     }
 
     pub fn length(&self) -> u64 {
@@ -151,22 +216,38 @@ impl Info {
         self.origin().saturating_add(i64::try_from(time).unwrap_or(i64::MAX))
     }
 
+    /// How long a frame usually lasts, for one whose length nothing says.
+    fn usual_length(&self) -> u64 {
+        self.video()
+            .and_then(|video| video.avg_frame_rate.as_deref()?.split_once('/'))
+            .and_then(|(frames, seconds)| Some((frames.parse::<u64>().ok()?, seconds.parse::<u64>().ok()?)))
+            .and_then(|(frames, seconds)| (seconds.checked_mul(1_000_000)? + frames / 2).checked_div(frames))
+            .unwrap_or(100_000)
+            .clamp(1_000, 1_000_000)
+    }
+
     /// [`super::FFPROBE`]'s arguments to print the frames from the key frame at or
-    /// before `from` to `to`, which [`Info::frames`] reads.
-    pub fn frames_args(&self, from: u64, to: u64) -> Result<Vec<OsString>, String> {
+    /// before `from` to `to`, which [`Info::frames`] reads. From 0 it is every frame
+    /// from the first, whether a decoder can begin with it or not.
+    pub fn frames_args(&self, from: u64, to: u64, listing: Listing) -> Result<Vec<OsString>, String> {
         let video = self.video().ok_or(NO_VIDEO)?;
-        let interval = format!(
-            "{}%{}",
-            seconds(self.at(from)),
-            seconds(self.at(to).saturating_add_unsigned(LOOK_AHEAD))
-        );
+        let begin = if from == 0 {
+            String::new()
+        } else {
+            seconds(self.at(from))
+        };
+        let interval = format!("{begin}%{}", seconds(self.at(to).saturating_add_unsigned(LOOK_AHEAD)));
+        let entries = match listing {
+            Listing::Packets => "packet=pts_time,duration_time,flags",
+            Listing::Decoded => "frame=key_frame,best_effort_timestamp_time",
+        };
         Ok(reading([
             "-select_streams",
             &video.index.to_string(),
             "-read_intervals",
             &interval,
             "-show_entries",
-            "packet=pts_time,duration_time,flags",
+            entries,
             "-of",
             "csv=p=0",
             "-i",
@@ -175,40 +256,70 @@ impl Info {
     }
 
     /// The frames that begin by `to`, in order, from what [`Info::frames_args`]
-    /// printed. They begin with a key frame and leave out what the file hides.
-    pub fn frames(&self, printed: &[u8], to: u64) -> Vec<Frame> {
-        let mut found: Vec<(u64, u64, bool)> = std::str::from_utf8(printed)
+    /// printed. They leave out what the file hides. A key frame that is hidden
+    /// still lets a decoder begin.
+    pub fn frames(&self, printed: &[u8], from: u64, to: u64, listing: Listing) -> Vec<Frame> {
+        struct Listed {
+            start: i64,
+            lasts: u64,
+            key: bool,
+            hidden: bool,
+        }
+        let usual = self.usual_length();
+        let mut previous = None::<i64>;
+        let mut listed: Vec<Listed> = std::str::from_utf8(printed)
             .unwrap_or_default()
             .lines()
             .filter_map(|line| {
                 let mut fields = line.split(',');
-                let start = micros(fields.next()?)?.checked_sub(self.origin())?;
-                let lasts = fields.next().and_then(micros).unwrap_or_default();
-                let flags = fields.next()?;
-                (!flags.contains('D')).then_some(())?;
-                Some((
-                    u64::try_from(start).ok()?,
-                    u64::try_from(lasts).ok()?,
-                    flags.contains('K'),
-                ))
+                let mut next = || fields.next();
+                let (start, lasts, flags) = match listing {
+                    Listing::Packets => (next()?, next()?, next()?),
+                    Listing::Decoded => {
+                        let key = if next()? == "1" { "K" } else { "" };
+                        (next()?, "", key)
+                    }
+                };
+                let start = match (micros(start), listing) {
+                    (Some(start), _) => start.checked_sub(self.origin())?,
+                    (None, Listing::Packets) => return None,
+                    (None, Listing::Decoded) => previous?.checked_add_unsigned(usual)?,
+                };
+                previous = Some(start);
+                Some(Listed {
+                    start,
+                    lasts: micros(lasts)
+                        .and_then(|lasts| u64::try_from(lasts).ok())
+                        .unwrap_or_default(),
+                    key: flags.contains('K'),
+                    hidden: flags.contains('D'),
+                })
             })
             .collect();
-        found.sort_unstable();
-        found.dedup_by_key(|frame| frame.0);
-        let first = found.iter().position(|frame| frame.2).unwrap_or(found.len());
-        let known = found.get(first..).unwrap_or_default();
-        let usual = self.seek_tolerance_ms() * 1000;
-        known
+        listed.sort_by_key(|frame| frame.start);
+        if from > 0 && listing == Listing::Packets {
+            let first = listed.iter().position(|frame| frame.key).unwrap_or(listed.len());
+            listed.drain(..first);
+        }
+        listed.retain(|frame| !frame.hidden && frame.start >= 0);
+        listed.dedup_by_key(|frame| frame.start);
+        let start = |frame: &Listed| frame.start.unsigned_abs();
+        let mut enter = 0;
+        listed
             .iter()
             .enumerate()
-            .map(|(i, &(start, lasts, key))| Frame {
-                start,
-                end: known
-                    .get(i + 1)
-                    .map_or(start.saturating_add(if lasts > 0 { lasts } else { usual }), |next| {
-                        next.0
-                    }),
-                key,
+            .map(|(i, frame)| {
+                let lasts = if frame.lasts > 0 { frame.lasts } else { usual };
+                if frame.key {
+                    enter = start(frame);
+                }
+                Frame {
+                    before: i.checked_sub(1).and_then(|i| listed.get(i)).map_or(0, start),
+                    start: start(frame),
+                    end: listed.get(i + 1).map_or(start(frame).saturating_add(lasts), start),
+                    key: frame.key,
+                    enter,
+                }
             })
             .take_while(|frame| frame.start <= to)
             .collect()
@@ -235,7 +346,7 @@ impl Info {
     fn picture(&self, kept: Kept, format: &str) -> Result<String, String> {
         let video = self.video().ok_or(NO_VIDEO)?;
         Ok(format!(
-            "[0:{}]trim=start={}:end={},setpts=PTS-STARTPTS,crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format={format}[v]",
+            "[0:{}]trim=start={}:end={},setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2,format={format}[v]",
             video.index,
             seconds(self.at(kept.start).saturating_sub_unsigned(HAIR)),
             seconds(self.at(kept.end).saturating_sub_unsigned(HAIR)),
@@ -243,10 +354,10 @@ impl Info {
     }
 
     /// The sound of `input`, each track from the first kept frame to the end of the
-    /// last, with silence where the track has none.
+    /// last. A track with none there has a moment of silence, since it needs some.
     fn sound(&self, kept: Kept, input: usize) -> String {
         let (start, end) = (seconds(self.at(kept.start)), seconds(self.at(kept.end)));
-        let length = seconds(i64::try_from(kept.length()).unwrap_or(i64::MAX));
+        let length = seconds(i64::try_from(kept.length().min(MADE_UP)).unwrap_or(i64::MAX));
         self.audio_tracks().enumerate().fold(String::new(), |mut graph, (n, track)| {
             let _ = write!(
                 graph,
@@ -275,21 +386,32 @@ impl Info {
         args.into_iter().map(OsString::from).collect()
     }
 
-    /// From a second before what is kept, which is where a decoder is let begin.
-    fn from(&self, kept: Kept) -> [OsString; 5] {
-        let early = kept.start.saturating_sub(1_000_000);
-        [
-            "-ss".into(),
-            seconds(early as i64).into(),
-            "-copyts".into(),
-            "-i".into(),
-            INPUT.into(),
-        ]
+    /// Opens the video a little before `enter`, the key frame that a decoder of what is
+    /// kept begins with.
+    fn from(enter: u64) -> Vec<OsString> {
+        let early = enter.saturating_sub(EARLY);
+        let mut args: Vec<OsString> = Vec::new();
+        if early > 0 {
+            args.extend(["-ss".into(), seconds(i64::try_from(early).unwrap_or(i64::MAX)).into()]);
+        }
+        args.extend(["-copyts", "-i", INPUT].map(OsString::from));
+        args
+    }
+
+    /// Has the last frame last as long as it does in the original, where it may be
+    /// followed by another or stay for a while.
+    fn last_frame(kept: Kept, last: u64) -> [OsString; 2] {
+        let from = seconds(i64::try_from(last.saturating_sub(kept.start)).unwrap_or(i64::MAX) - HAIR as i64);
+        let lasts = seconds(i64::try_from(kept.end.saturating_sub(last)).unwrap_or(i64::MAX));
+        let set = format!("setts=duration=if(gte(PTS*TB\\,{from})\\,{lasts}/TB\\,DURATION)");
+        ["-bsf:v".into(), set.into()]
     }
 
     /// [`super::FFMPEG`]'s arguments to encode all of what is kept to its standard
-    /// output, reporting to the file `report`.
-    pub fn encode_args(&self, kept: Kept, threads: usize, report: &str) -> Result<Vec<OsString>, String> {
+    /// output, reporting to the file `report`. No frame is out of order in it, since
+    /// a container then takes the length of the last one from another.
+    pub fn encode_args(&self, cut: Cut, threads: usize, report: &str) -> Result<Vec<OsString>, String> {
+        let Cut { kept, last, enter } = cut;
         let video = self.video().ok_or(NO_VIDEO)?;
         let pixels = u64::from(video.width.unwrap_or_default()) * u64::from(video.height.unwrap_or_default());
         let preset = if pixels <= FULL_HD { "veryfast" } else { "ultrafast" };
@@ -297,18 +419,20 @@ impl Info {
         let threads = threads.to_string();
         let mut args = writer(report);
         args.extend(reading([]));
-        args.extend(self.from(kept));
+        args.extend(Self::from(enter));
         let format = if eight_bit { "yuv420p" } else { "yuv420p10le" };
         args.extend([
             "-filter_complex".into(),
             (self.picture(kept, format)? + &self.sound(kept, 0)).into(),
         ]);
-        args.extend(["-map", "[v]", "-fps_mode", "passthrough"].map(OsString::from));
+        args.extend(["-map", "[v]", "-fps_mode", "passthrough", "-enc_time_base:v", "filter"].map(OsString::from));
         args.extend(self.sound_options());
+        args.extend(["-g", BETWEEN_KEYS].map(OsString::from));
+        args.extend(Self::last_frame(kept, last));
         if eight_bit {
-            args.extend(["-c:v", "libx264", "-preset", preset, "-crf", "20"].map(OsString::from));
+            args.extend(["-c:v", "libx264", "-preset", preset, "-crf", "20", "-bf", "0"].map(OsString::from));
         } else {
-            let pools = format!("log-level=none:pools={threads}");
+            let pools = format!("log-level=none:bframes=0:pools={threads}");
             args.extend(["-c:v", "libx265", "-preset", "ultrafast", "-crf", "20"].map(OsString::from));
             args.extend(["-tag:v", "hvc1", "-x265-params", &pools].map(OsString::from));
         }
@@ -319,11 +443,11 @@ impl Info {
 
     /// [`super::FFMPEG`]'s arguments to encode the frames of `head` alone to its
     /// standard output, as the recorder would have with `preset`.
-    pub fn head_args(&self, head: Kept, preset: &str, threads: usize) -> Result<Vec<OsString>, String> {
+    pub fn head_args(&self, head: Kept, enter: u64, preset: &str, threads: usize) -> Result<Vec<OsString>, String> {
         let ticks = self.video().and_then(Stream::ticks).ok_or(NO_VIDEO)?.to_string();
         let mut args = writer("progress");
         args.extend(reading([]));
-        args.extend(self.from(head));
+        args.extend(Self::from(enter));
         args.extend(["-filter_complex".into(), self.picture(head, "yuv420p")?.into()]);
         args.extend(["-map", "[v]", "-fps_mode", "passthrough", "-c:v", "libx264"].map(OsString::from));
         args.extend(["-preset", preset, "-crf", "23", "-x264-params", "8x8dct=1"].map(OsString::from));
@@ -347,7 +471,8 @@ impl Info {
 
     /// [`super::FFMPEG`]'s arguments to copy the picture that `list` names and encode
     /// the sound to its standard output, reporting to the file `report`.
-    pub fn join_args(&self, kept: Kept, list: &str, report: &str) -> Vec<OsString> {
+    pub fn join_args(&self, cut: Cut, list: &str, report: &str) -> Vec<OsString> {
+        let Cut { kept, last, enter } = cut;
         let mut args = writer(report);
         args.extend(
             [
@@ -364,12 +489,13 @@ impl Info {
         let sound = self.sound(kept, 1);
         if !sound.is_empty() {
             args.extend(reading([]));
-            args.extend(self.from(kept));
+            args.extend(Self::from(enter));
             args.extend(["-filter_complex", sound.trim_start_matches(';')].map(OsString::from));
         }
         args.extend(["-map", "0:v:0"].map(OsString::from));
         args.extend(self.sound_options());
         args.extend(["-c:v", "copy"].map(OsString::from));
+        args.extend(Self::last_frame(kept, last));
         args.extend(finished());
         args
     }

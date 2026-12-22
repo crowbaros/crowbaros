@@ -4,17 +4,19 @@ use crate::{
     mpv_ffi::{Player, State},
 };
 use async_channel::{Receiver, Sender, bounded};
+use crowbar_actions::ffmpeg::trim::Frame;
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Control {
     Pause(bool),
     Seek(u64),
@@ -31,8 +33,8 @@ pub(crate) enum Control {
         ms: u64,
         serial: u64,
     },
-    /// Shows one frame, by when it begins and how long it lasts in microseconds.
-    Show(u64, u64),
+    /// Shows one frame.
+    Show(Frame),
     /// Ends playback before the frame at a time in microseconds, or with the file.
     EndBefore(Option<u64>),
 }
@@ -48,6 +50,47 @@ impl Control {
                 | Self::Show(..)
                 | Self::Pause(false)
         )
+    }
+}
+
+/// Commands on their way to the player. What makes an earlier one pointless takes its
+/// place, so that where playback is to be, whether it plays and where it ends always
+/// arrive, however long the player is held up. Of the others a few can wait.
+#[derive(Default)]
+struct Commands(Mutex<VecDeque<Control>>);
+
+impl Commands {
+    const WAITING: usize = 16;
+
+    fn push(&self, command: Control) -> Result<(), String> {
+        let places = |command: &Control| {
+            matches!(
+                command,
+                Control::Seek(_) | Control::Show(..) | Control::Relative(_) | Control::FrameStep(_)
+            )
+        };
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let always = match command {
+            Control::Seek(_) | Control::Show(..) => {
+                waiting.retain(|earlier| !places(earlier));
+                true
+            }
+            Control::Pause(_) | Control::SetLoop(_) | Control::EndBefore(_) => {
+                let kind = std::mem::discriminant(&command);
+                waiting.retain(|earlier| std::mem::discriminant(earlier) != kind);
+                true
+            }
+            _ => false,
+        };
+        if !always && waiting.len() >= Self::WAITING {
+            return Err("Playback is busy. Try again.".into());
+        }
+        waiting.push_back(command);
+        Ok(())
+    }
+
+    fn next(&self) -> Option<Control> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
     }
 }
 
@@ -175,7 +218,7 @@ impl Readers {
 }
 
 pub(crate) struct Playback {
-    control: Sender<Control>,
+    commands: Arc<Commands>,
     pub(crate) frames: Frames,
     cancel: Arc<AtomicBool>,
     owner: Option<JoinHandle<()>>,
@@ -183,7 +226,8 @@ pub(crate) struct Playback {
 
 impl Playback {
     pub(crate) fn start(path: PathBuf, muted: bool) -> Result<(Self, Updates), String> {
-        let (control, commands) = bounded(16);
+        let commands = Arc::<Commands>::default();
+        let waiting = commands.clone();
         let (frames, requests) = Frames::new();
         let (tx, rx) = bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -191,7 +235,7 @@ impl Playback {
         let owner = thread::Builder::new()
             .name("viewer-playback".into())
             .spawn(move || {
-                let result = run(&path, muted, commands, requests, &tx, &stopped);
+                let result = run(&path, muted, &waiting, requests, &tx, &stopped);
                 if let Err(error) = result {
                     let _ = tx.force_send(Err(error));
                 }
@@ -199,7 +243,7 @@ impl Playback {
             .map_err(|e| e.to_string())?;
         Ok((
             Self {
-                control,
+                commands,
                 frames,
                 cancel,
                 owner: Some(owner),
@@ -209,9 +253,7 @@ impl Playback {
     }
 
     pub(crate) fn send(&self, command: Control) -> Result<(), String> {
-        self.control
-            .try_send(command)
-            .map_err(|_| "Playback is busy. Try again.")?;
+        self.commands.push(command)?;
         if let Some(owner) = &self.owner {
             owner.thread().unpark();
         }
@@ -234,7 +276,7 @@ impl Drop for Playback {
 fn run(
     path: &Path,
     muted: bool,
-    commands: Receiver<Control>,
+    commands: &Commands,
     requests: Readers,
     tx: &ResultChannel<Update>,
     stopped: &AtomicBool,
@@ -264,7 +306,7 @@ fn run(
 fn play(
     mut player: Player,
     source: &Arc<Source>,
-    commands: Receiver<Control>,
+    commands: &Commands,
     tx: &ResultChannel<Update>,
     stopped: &AtomicBool,
 ) -> Result<(), String> {
@@ -284,7 +326,7 @@ fn play(
     while !stopped.load(Ordering::Acquire) {
         let previous = state;
         player.events(&mut state)?;
-        while let Some(cmd) = deferred.take().or_else(|| commands.try_recv().ok()) {
+        while let Some(cmd) = deferred.take().or_else(|| commands.next()) {
             if cmd.supersedes_jump() {
                 pending_jump = None;
             }
@@ -304,7 +346,7 @@ fn play(
                 Control::Pause(paused) => player.pause(paused)?,
                 Control::Seek(ms) => player.seek(ms)?,
                 Control::Relative(ms) => player.seek_relative(ms)?,
-                Control::Show(at, lasts) => player.show(at, lasts)?,
+                Control::Show(frame) => player.show(frame, source.info.is_entered_late())?,
                 Control::EndBefore(micros) => {
                     player.end_before(micros)?;
                     end = micros;

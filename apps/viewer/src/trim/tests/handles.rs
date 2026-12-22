@@ -7,17 +7,25 @@ use std::path::PathBuf;
 
 /// A video of frames that last as long as given, each fourth or so a key frame.
 fn video(lasts: &[(u64, bool)]) -> Vec<Frame> {
-    let mut at = 0;
+    let (mut at, mut previous, mut enter) = (0, 0, 0);
     lasts
         .iter()
         .enumerate()
         .map(|(n, &(lasts, key))| {
             let start = at;
             at += lasts;
+            let before = std::mem::replace(&mut previous, start);
             Frame {
+                before,
                 start,
                 end: at,
                 key: key || n == 0,
+                enter: {
+                    if key {
+                        enter = start;
+                    }
+                    enter
+                },
             }
         })
         .collect()
@@ -146,6 +154,8 @@ fn times_and_what_is_left_read_plainly() {
     for (seconds, text) in [
         (4, "a few seconds left"),
         (31, "about 40 seconds left"),
+        (50, "about 50 seconds left"),
+        (51, "about a minute left"),
         (58, "about a minute left"),
         (61, "about 2 minutes left"),
         (5399, "about 90 minutes left"),
@@ -177,6 +187,8 @@ fn what_became_of_a_save_fits_the_footer() {
         Original::Replaced,
         Original::NameTaken,
         Original::Gone,
+        Original::KeptAlone,
+        Original::InTrashAlone,
         Original::NotMoved("A reason of any length. ".repeat(20)),
     ] {
         let saved = Saved {

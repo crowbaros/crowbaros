@@ -249,12 +249,16 @@ fn run_while(
         output: output_limit,
         ..
     } = limits;
-    // SAFETY: The child hook uses only prctl, setrlimit and errno reads, with
+    let viewer = std::process::id().cast_signed();
+    // SAFETY: The child hook uses only prctl, getppid, setrlimit and errno reads, with
     // no allocations, locking, or inherited runtime access after fork.
     unsafe {
         command.pre_exec(move || {
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
                 return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != viewer {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
             }
             for (resource, value) in [
                 (libc::RLIMIT_CORE, 0),

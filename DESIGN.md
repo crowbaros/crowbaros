@@ -399,7 +399,7 @@ Give Trim the whole Viewer window: the picture, a track with small pictures of t
 
 Put **Start**, **Keeps** and **End** under the track in monospace, to the millisecond, since a frame is shorter than a tenth of a second. Let the arrows move a focused handle by one frame and Shift with them by a second.
 
-Keep **Play** and the time at the left of the row and **Cancel**, **Replace original** and **Save** at the right, with Save the one filled button. While saving, put the progress, a percentage, the time left once it is known and **Cancel** in the same row. Give an error, or what the new file will not have, a line of its own above the row, where it wraps in full. Say **Finishing…** when all of the video is written and the file is not yet whole. Ask about a trim that is not saved in that row too, starting on **Keep editing**. Return the focus to the button that was pressed when a save is stopped or fails.
+Keep **Play** and the time at the left of the row and **Cancel**, **Replace original** and **Save** at the right, with Save the one filled button. While saving, put the progress, a percentage, the time left once it is known and **Cancel** in the same row. Give an error, or what the new file will not have, a line of its own above the row, where it wraps in full. Say **Finishing…** when all of the video is written and the file is not yet whole. Take **Cancel** away once it can no longer stop the save, and say **Putting the new file in place…**. Ask about a trim that is not saved in that row too, starting on **Keep editing**. Return the focus to the button that was pressed when a save is stopped or fails.
 
 ### Theme choices
 

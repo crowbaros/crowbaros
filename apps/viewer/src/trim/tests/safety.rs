@@ -11,7 +11,6 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
 };
 
 const NAME: &str = "recording.mp4";
@@ -19,13 +18,22 @@ const TRIMMED: &str = "recording-trimmed.mp4";
 const CHILD: &str = "VIEWER_TRIM_CHILD";
 const FOLDER: &str = "VIEWER_TRIM_FOLDER";
 
-/// A program in `dir` that stands in for FFmpeg.
+/// A program in `dir` that stands in for FFmpeg. Another process writes it, since a
+/// file that this one has open to write, or a child it is just starting, cannot be run.
 pub(super) fn writer(dir: &Path, script: &str) -> Writer {
     let programs = dir.join("programs");
     fs::create_dir_all(&programs).unwrap();
     let program = programs.join("ffmpeg");
-    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let written = Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$2\" && chmod 755 \"$2\"",
+            "sh",
+            script,
+        ])
+        .arg(&program)
+        .status();
+    assert!(written.unwrap().success());
     Writer {
         programs: format!("{}:/usr/bin:/bin", programs.display()),
         ..Writer::default()
@@ -79,7 +87,11 @@ fn a_writer_that_fails_or_stands_still_leaves_only_the_original() {
     let place = Place::new();
     for (case, script, says) in [
         ("fails halfway", "head -c 300000 /dev/zero; exit 1", "Could not write"),
-        ("ends early and well", "head -c 300000 /dev/zero", "Could not read"),
+        (
+            "ends early and well",
+            "head -c 300000 /dev/zero",
+            "did not come out as chosen",
+        ),
         ("stands still", "head -c 300000 /dev/zero; exec sleep 60", "no progress"),
     ] {
         for replaces in [false, true] {
@@ -88,7 +100,7 @@ fn a_writer_that_fails_or_stands_still_leaves_only_the_original() {
             job.writer.stalled = Duration::from_millis(600);
             let began = Instant::now();
             let error = run(&job).unwrap_err();
-            assert!(error.contains(says) || case == "ends early and well", "{case}: {error}");
+            assert!(error.contains(says), "{case}: {error}");
             assert!(began.elapsed() < Duration::from_secs(20), "{case}");
             place.assert_only_the_original(case);
         }
@@ -169,15 +181,15 @@ fn stopping_a_save_leaves_only_the_original() {
     for replaces in [false, true] {
         let mut job = place.job(replaces);
         job.writer = place.writer("case \"$*\" in *faststart*) echo out_time_us=1000000 > progress; exec sleep 60;; esac; exec /usr/bin/ffmpeg \"$@\"");
-        let (progress, cancelled) = (Progress::default(), AtomicBool::new(false));
+        let course = Course::default();
         std::thread::scope(|scope| {
-            let saving = scope.spawn(|| job.save(&progress, &cancelled));
+            let saving = scope.spawn(|| job.save(&course));
             let began = Instant::now();
-            while progress.written() == 0 {
+            while course.written() == 0 {
                 assert!(began.elapsed() < Duration::from_secs(20));
                 std::thread::sleep(Duration::from_millis(5));
             }
-            cancelled.store(true, Ordering::Release);
+            assert!(course.stop() && !course.goes_through());
             assert_eq!(saving.join().unwrap().unwrap_err(), "Saving stopped.");
         });
         place.assert_only_the_original("stopped");
@@ -190,20 +202,20 @@ fn progress_only_rises_and_ends_with_all_that_is_kept() {
     for (first, last) in [(60, 239), (125, 230)] {
         let job = job(&place.path, first, last, None);
         let kept = job.last.end - job.first.start;
-        let (progress, cancelled) = (Progress::default(), AtomicBool::new(false));
+        let course = Course::default();
         std::thread::scope(|scope| {
-            let saving = scope.spawn(|| job.save(&progress, &cancelled));
+            let saving = scope.spawn(|| job.save(&course));
             let mut before = 0;
             while !saving.is_finished() {
-                let now = progress.written();
+                let now = course.written();
                 assert!(now >= before && now <= kept, "{before} then {now} of {kept}");
                 before = now;
                 std::thread::sleep(Duration::from_millis(1));
             }
             saving.join().unwrap().unwrap();
         });
-        assert_eq!(progress.written(), kept);
-        assert!(progress.finishing());
+        assert_eq!(course.written(), kept);
+        assert!(course.finishing());
     }
 }
 
@@ -321,6 +333,99 @@ fn no_file_that_has_a_name_is_ever_replaced() {
     assert!(said(&saved).contains("its name taken by another file"));
 }
 
+/// Someone moves the new file away, or puts another in its place, before the end.
+#[test]
+fn only_the_file_that_was_made_takes_the_originals_name() {
+    for (another, early) in [(false, true), (true, true), (false, false), (true, false)] {
+        let place = Place::new();
+        let job = place.job(true);
+        let course = Course::default();
+        let (whole, _) = job.write_whole(&course).unwrap();
+        let (named, standing) = job.publish(whole, &course).unwrap();
+        let new = named.path.clone();
+        let meddle = || {
+            fs::rename(&new, place.videos.join("elsewhere.mp4")).unwrap();
+            if another {
+                fs::write(&new, b"another").unwrap();
+            }
+        };
+        let (path, original) = if early {
+            meddle();
+            job.settle(named, standing)
+        } else {
+            job.discard_original(&place.trash).unwrap();
+            meddle();
+            job.take_its_name(named)
+        };
+        assert_eq!(path, new);
+        assert_eq!(
+            original,
+            if early {
+                Original::KeptAlone
+            } else {
+                Original::InTrashAlone
+            }
+        );
+        assert_eq!(
+            place.path.exists(),
+            early,
+            "the original's name is given to nothing else"
+        );
+        if early {
+            assert_eq!(fs::read(&place.path).unwrap(), place.original);
+        } else {
+            assert_eq!(place.trashed(), place.original);
+        }
+        assert_eq!(fs::read(&new).ok(), another.then(|| b"another".to_vec()));
+        assert!(place.videos.join("elsewhere.mp4").exists());
+    }
+}
+
+#[test]
+fn a_save_is_either_stopped_or_goes_through_and_never_both() {
+    for _ in 0..500 {
+        let course = Course::default();
+        let (stopped, through) = std::thread::scope(|scope| {
+            let stop = scope.spawn(|| course.stop());
+            let through = scope.spawn(|| course.go_through());
+            (stop.join().unwrap(), through.join().unwrap())
+        });
+        assert!(stopped != through);
+        assert_eq!((course.was_stopped(), course.goes_through()), (stopped, through));
+        assert_eq!(
+            (course.stop(), course.go_through()),
+            (stopped, through),
+            "it stays decided"
+        );
+    }
+}
+
+#[test]
+fn a_long_name_is_cut_short_between_letters_and_leaves_room_for_a_copy() {
+    for letter in ["a", "é", "語", "🎬"] {
+        let place = Place::new();
+        let film = place.videos.join(format!("{}.mov", letter.repeat(240 / letter.len())));
+        fs::rename(&place.path, &film).unwrap();
+        for replaces in [false, false, true] {
+            let saved = run(&job(&film, 60, 239, replaces.then_some(place.trash.as_path()))).unwrap();
+            let name = saved
+                .path
+                .file_name()
+                .unwrap()
+                .to_str()
+                .expect("whole letters")
+                .to_owned();
+            assert!(name.starts_with(&letter.repeat(200 / letter.len())), "{name}");
+            if replaces {
+                assert_eq!(saved.original, Original::Replaced);
+            } else {
+                assert!(name.contains("-trimmed"), "{name}");
+            }
+        }
+        assert_eq!(fs::read_dir(&place.videos).unwrap().count(), 3);
+    }
+}
+
 #[test]
 fn a_trash_that_refuses_the_original_leaves_both_files() {
     let place = Place::new();
@@ -364,8 +469,8 @@ fn a_crash_after_any_step_loses_neither_the_original_nor_a_whole_file() {
     if let Ok(stage) = std::env::var(CHILD) {
         let root = PathBuf::from(std::env::var_os(FOLDER).unwrap());
         let job = job(&root.join("videos").join(NAME), 60, 239, Some(&root.join("data/Trash")));
-        let going = AtomicBool::new(false);
-        let (whole, _) = job.write_whole(&Progress::default(), &going).unwrap();
+        let going = Course::default();
+        let (whole, _) = job.write_whole(&going).unwrap();
         if stage == "written" {
             killed();
         }

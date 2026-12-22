@@ -600,3 +600,67 @@ fn embedded_and_sibling_subtitles_select_once_and_can_be_disabled() {
         until(&rx, |u| u.state.subtitle.is_none());
     }
 }
+
+mod waiting {
+    use super::super::{Commands, Control, Frame};
+    use proptest::prelude::*;
+
+    fn command() -> impl Strategy<Value = Control> {
+        prop_oneof![
+            any::<bool>().prop_map(Control::Pause),
+            (0..9_u64).prop_map(Control::Seek),
+            (0..9_u64).prop_map(|start| Control::Show(Frame {
+                before: 0,
+                start,
+                end: 9,
+                key: false,
+                enter: 0
+            })),
+            (-3..3_i64).prop_map(Control::Relative),
+            any::<bool>().prop_map(Control::FrameStep),
+            any::<bool>().prop_map(Control::SetLoop),
+            proptest::option::of(0..9_u64).prop_map(Control::EndBefore),
+            (0..100_u8).prop_map(|level| Control::SetVolume(f64::from(level))),
+        ]
+    }
+
+    #[derive(Debug, Default, PartialEq)]
+    struct Left {
+        paused: Option<bool>,
+        looped: Option<bool>,
+        end: Option<Option<u64>>,
+        picture: Option<(u64, bool)>,
+    }
+
+    /// What a player that did all of these is left with.
+    fn left(commands: &[Control]) -> Left {
+        let mut left = Left::default();
+        for command in commands {
+            match command {
+                Control::Pause(paused) => left.paused = Some(*paused),
+                Control::SetLoop(looped) => left.looped = Some(*looped),
+                Control::EndBefore(end) => left.end = Some(*end),
+                Control::Seek(at) => left.picture = Some((*at, false)),
+                Control::Show(frame) => left.picture = Some((frame.start, true)),
+                _ => {}
+            }
+        }
+        left
+    }
+
+    proptest! {
+        #[test]
+        fn a_player_that_is_held_up_still_gets_the_last_range_picture_and_state(
+            sent in proptest::collection::vec(command(), 0..200),
+        ) {
+            let waiting = Commands::default();
+            for command in &sent {
+                let always = !matches!(command, Control::Relative(_) | Control::FrameStep(_) | Control::SetVolume(_));
+                prop_assert!(waiting.push(command.clone()).is_ok() || !always);
+            }
+            let arrived: Vec<_> = std::iter::from_fn(|| waiting.next()).collect();
+            prop_assert!(arrived.len() <= Commands::WAITING + 4);
+            prop_assert_eq!(left(&arrived), left(&sent));
+        }
+    }
+}

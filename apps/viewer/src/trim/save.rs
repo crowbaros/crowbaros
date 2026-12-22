@@ -9,9 +9,9 @@ use crate::{
 };
 use crowbar_actions::ffmpeg::{
     FFMPEG,
-    trim::{self, Frame, Kept},
+    trim::{self, Cut, Frame, Kept},
 };
-use crowbar_fs::{Unfinished, trash};
+use crowbar_fs::{Unfinished, placement::item_identity, trash};
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -37,17 +37,25 @@ const SOUND_TAIL: u64 = 100_000;
 const FULL: u64 = 1 << 20;
 /// The slowest disk to wait for while an index is moved to the front of a file.
 const SLOWEST_DISK: u64 = 10 << 20;
+const STOPPED_IT: &str = "Saving stopped.";
+const NOT_AS_CHOSEN: &str = "The trimmed video did not come out as chosen, so it was not saved.";
 const DISK_FULL: &str = "The disk is full. Free some space and try again.";
 const CHANGED: &str = "The video changed, so nothing was saved. Open it again.";
 
-/// How far a save has come, for a window to show.
+const RUNS: u8 = 0;
+const STOPPED: u8 = 1;
+const GOES_THROUGH: u8 = 2;
+
+/// How far a save has come, for a window to show and to stop.
 #[derive(Debug, Default)]
-pub(crate) struct Progress {
+pub(crate) struct Course {
     written: AtomicU64,
     finishing: AtomicBool,
+    stage: AtomicU8,
+    stopped: AtomicBool,
 }
 
-impl Progress {
+impl Course {
     /// Microseconds of video written.
     pub(crate) fn written(&self) -> u64 {
         self.written.load(Ordering::Relaxed)
@@ -55,6 +63,35 @@ impl Progress {
 
     pub(crate) fn finishing(&self) -> bool {
         self.finishing.load(Ordering::Relaxed)
+    }
+
+    /// Stops the save, unless it already goes through. Then this is false.
+    pub(crate) fn stop(&self) -> bool {
+        let stopped = self.settle(STOPPED);
+        if stopped {
+            self.stopped.store(true, Ordering::Release);
+        }
+        stopped
+    }
+
+    /// The one point after which nothing stops the save. False if it was stopped.
+    pub(super) fn go_through(&self) -> bool {
+        self.settle(GOES_THROUGH)
+    }
+
+    fn settle(&self, stage: u8) -> bool {
+        let settled = self
+            .stage
+            .compare_exchange(RUNS, stage, Ordering::AcqRel, Ordering::Acquire);
+        settled.is_ok() || settled == Err(stage)
+    }
+
+    pub(crate) fn was_stopped(&self) -> bool {
+        self.stage.load(Ordering::Acquire) == STOPPED
+    }
+
+    pub(crate) fn goes_through(&self) -> bool {
+        self.stage.load(Ordering::Acquire) == GOES_THROUGH
     }
 }
 
@@ -100,6 +137,10 @@ pub(crate) enum Original {
     Gone,
     /// It could not be moved, for this reason.
     NotMoved(String),
+    /// It was left alone, because the new file went elsewhere before it was moved.
+    KeptAlone,
+    /// It is in the Trash, and the new file went elsewhere before it took the name.
+    InTrashAlone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +148,18 @@ pub(crate) struct Saved {
     pub(crate) path: PathBuf,
     pub(crate) original: Original,
     pub(crate) way: Way,
+}
+
+/// The new file by its name, and by what it is wherever that name leads later.
+pub(super) struct Named {
+    pub(super) path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl Named {
+    fn is_there(&self) -> bool {
+        item_identity(&self.path) == Some(self.identity)
+    }
 }
 
 pub(super) enum Standing {
@@ -157,16 +210,16 @@ impl Job {
         }
     }
 
-    /// Runs the writer in `scratch`, telling `progress` how much of `kept` it has written.
+    /// Runs the writer in `scratch`, and shows how much of `kept` it has written if `shown`.
     fn write(
         &self,
         scratch: &Path,
         args: &[OsString],
         (output, most): (&File, u64),
-        (kept, progress): (Kept, Option<&Progress>),
-        cancelled: &AtomicBool,
+        (kept, shown): (Kept, bool),
+        course: &Course,
     ) -> Result<(), Failure> {
-        let limits = trim::writing(kept.length());
+        let limits = trim::writing(kept.length(), self.source.bytes());
         let limits = child::Limits {
             memory: limits.memory,
             cpu_seconds: limits.cpu_seconds,
@@ -178,15 +231,14 @@ impl Job {
         let mut finishing = None::<Instant>;
         let advanced = || {
             let written = tail(&report).ok().as_deref().and_then(trim::written);
-            if let (Some(progress), Some(written)) = (progress, written) {
-                progress.written.store(written.min(kept.length()), Ordering::Relaxed);
+            if let Some(written) = written.filter(|_| shown) {
+                course.written.store(written.min(kept.length()), Ordering::Relaxed);
             }
             if written.is_some_and(|written| written.saturating_add(1_000_000) >= kept.length()) {
                 let since = *finishing.get_or_insert_with(Instant::now);
-                if let Some(progress) = progress {
-                    progress
-                        .finishing
-                        .store(since.elapsed() > Duration::from_secs(1), Ordering::Relaxed);
+                if shown {
+                    let finishing = since.elapsed() > Duration::from_secs(1);
+                    course.finishing.store(finishing, Ordering::Relaxed);
                 }
                 let bytes = output.metadata().map_or(0, |file| file.len());
                 if since.elapsed() < Duration::from_secs(bytes / SLOWEST_DISK) {
@@ -202,18 +254,18 @@ impl Job {
             scratch,
             programs: &self.writer.programs,
         };
-        let ended = child::run_while_advancing(place, FFMPEG, args, limits, input, cancelled, advanced);
+        let ended = child::run_while_advancing(place, FFMPEG, args, limits, input, &course.stopped, advanced);
         let _ = fs::remove_file(report);
         ended
     }
 
-    fn explain(&self, failure: &Failure, dir: &Path, cancelled: &AtomicBool) -> String {
-        if cancelled.load(Ordering::Acquire) {
-            return "Saving stopped.".into();
+    fn explain(failure: &Failure, dir: &Path, course: &Course) -> String {
+        if course.was_stopped() {
+            return STOPPED_IT.into();
         }
         match failure {
             _ if available(dir).is_ok_and(|bytes| bytes < FULL) => DISK_FULL.into(),
-            Failure::TooLarge => DISK_FULL.into(),
+            Failure::TooLarge => "The trimmed video grew far larger than the original, so it was not saved.".into(),
             Failure::Start(error) => format!("Could not start the video encoder. {error}"),
             Failure::Timeout => "Saving stopped because it made no progress. Try again.".into(),
             Failure::Exit => "Could not write this video as an MP4.".into(),
@@ -223,8 +275,8 @@ impl Job {
 
     /// The frames before the first key frame, encoded into `scratch` so that a file
     /// has one set of parameters for them and for the original's frames after them.
-    fn head(&self, scratch: &Path, threads: usize, cancelled: &AtomicBool) -> Option<(Kept, &'static str)> {
-        let source = &self.source;
+    fn head(&self, scratch: &Path, enter: u64, threads: usize, course: &Course) -> Option<(Kept, &'static str)> {
+        let (source, cancelled) = (&self.source, &course.stopped);
         let sets = source.info.joins().then(|| source.parameter_sets(cancelled))?.ok()??;
         let near = source.frames_near(self.first.start, HEAD, cancelled).ok()?;
         let key = near
@@ -240,7 +292,7 @@ impl Job {
         };
         let name = "head.mp4";
         let encoded = |head: Kept, preset| {
-            let args = source.info.head_args(head, preset, threads).ok()?;
+            let args = source.info.head_args(head, enter, preset, threads).ok()?;
             let file = File::options()
                 .create(true)
                 .truncate(true)
@@ -248,10 +300,22 @@ impl Job {
                 .write(true)
                 .open(scratch.join(name))
                 .ok()?;
-            self.write(scratch, &args, (&file, MAX_HEAD_BYTES), (head, None), cancelled)
+            self.write(scratch, &args, (&file, MAX_HEAD_BYTES), (head, false), course)
                 .ok()?;
             let written = Source::unnamed(file, source.target.clone(), cancelled).ok()?;
-            (written.parameter_sets(cancelled).ok()?.as_ref() == Some(&sets)).then_some(())
+            let one_set = written.parameter_sets(cancelled).ok()?.as_ref() == Some(&sets);
+            let frames = written.frames_near(0, HEAD, cancelled).ok()?;
+            let chosen: Vec<_> = near
+                .iter()
+                .filter(|frame| (head.start..head.end).contains(&frame.start))
+                .map(|frame| frame.start - head.start)
+                .collect();
+            let same_times = chosen.len() == frames.len()
+                && chosen
+                    .iter()
+                    .zip(&frames)
+                    .all(|(chosen, written)| chosen.abs_diff(written.start) <= ROUNDING);
+            (one_set && same_times).then_some(())
         };
         trim::PRESETS
             .into_iter()
@@ -260,7 +324,7 @@ impl Job {
             .map(|()| (whole, name))
     }
 
-    fn fill(&self, output: &File, dir: &Path, progress: &Progress, cancelled: &AtomicBool) -> Result<Way, String> {
+    fn fill(&self, output: &File, dir: &Path, course: &Course) -> Result<Way, String> {
         let failed = |error: io::Error| format!("Could not save the trimmed video. {error}");
         let scratch = tempfile::tempdir().map_err(failed)?;
         let threads = trim::threads(std::thread::available_parallelism().map_or(1, usize::from));
@@ -269,22 +333,28 @@ impl Job {
         if most < FULL {
             return Err(DISK_FULL.into());
         }
+        let most = most.min(trim::most_bytes(self.source.bytes()));
         let kept = self.kept();
-        let (args, way) = if let Some((head, encoded)) = self.head(scratch.path(), threads, cancelled) {
+        let cut = Cut {
+            kept,
+            last: self.last.start,
+            enter: self.first.enter,
+        };
+        let (args, way) = if let Some((head, encoded)) = self.head(scratch.path(), cut.enter, threads, course) {
             let list = "list.txt";
             fs::write(
                 scratch.path().join(list),
                 crowbar_actions::ffmpeg::Info::join_list(kept, head, encoded),
             )
             .map_err(failed)?;
-            (info.join_args(kept, list, REPORT), Way::Joined)
+            (info.join_args(cut, list, REPORT), Way::Joined)
         } else {
-            (info.encode_args(kept, threads, REPORT)?, Way::Encoded)
+            (info.encode_args(cut, threads, REPORT)?, Way::Encoded)
         };
-        self.write(scratch.path(), &args, (output, most), (kept, Some(progress)), cancelled)
-            .map_err(|failure| self.explain(&failure, dir, cancelled))?;
-        progress.written.store(kept.length(), Ordering::Relaxed);
-        progress.finishing.store(true, Ordering::Relaxed);
+        self.write(scratch.path(), &args, (output, most), (kept, true), course)
+            .map_err(|failure| Self::explain(&failure, dir, course))?;
+        course.written.store(kept.length(), Ordering::Relaxed);
+        course.finishing.store(true, Ordering::Relaxed);
         Ok(way)
     }
 
@@ -302,29 +372,35 @@ impl Job {
         let one_set =
             way == Way::Encoded || written.parameter_sets(cancelled)? == self.source.parameter_sets(cancelled)?;
         if !(starts && ends && whole && heard && one_set) {
-            return Err("The trimmed video did not come out as chosen, so it was not saved.".into());
+            return Err(NOT_AS_CHOSEN.into());
         }
-        let deadline = || Instant::now() + Duration::from_secs(12);
-        for at in [0., last as f64 / 1_000_000.] {
-            written.still(at, 64, deadline(), cancelled)?;
+        let last = near.last().map_or(last, |frame| frame.start);
+        for at in [0, last] {
+            written.decodes(at as f64 / 1_000_000., cancelled)?;
         }
         Ok(())
     }
 
     /// Saves the new file. Whatever goes wrong before it has its name leaves only
     /// the original, and whatever goes wrong after leaves both.
-    pub(crate) fn save(&self, progress: &Progress, cancelled: &AtomicBool) -> Result<Saved, String> {
-        let (unfinished, way) = self.write_whole(progress, cancelled)?;
-        let (path, standing) = self.publish(unfinished, cancelled)?;
-        let (path, original) = match (standing, &self.replace) {
-            (Standing::Gone, _) => (path, Original::Gone),
-            (Standing::AsOpened, None) => (path, Original::Kept),
-            (Standing::AsOpened, Some(trash)) => match self.discard_original(trash) {
-                Ok(()) => self.take_its_name(path),
-                Err(error) => (path, Original::NotMoved(error)),
-            },
-        };
+    pub(crate) fn save(&self, course: &Course) -> Result<Saved, String> {
+        let (unfinished, way) = self.write_whole(course)?;
+        let (named, standing) = self.publish(unfinished, course)?;
+        let (path, original) = self.settle(named, standing);
         Ok(Saved { path, original, way })
+    }
+
+    /// Moves the original away if it is to be replaced, once the new file has a name.
+    pub(super) fn settle(&self, named: Named, standing: Standing) -> (PathBuf, Original) {
+        match (standing, &self.replace) {
+            (Standing::Gone, _) => (named.path, Original::Gone),
+            (Standing::AsOpened, None) => (named.path, Original::Kept),
+            (Standing::AsOpened, Some(_)) if !named.is_there() => (named.path, Original::KeptAlone),
+            (Standing::AsOpened, Some(trash)) => match self.discard_original(trash) {
+                Ok(()) => self.take_its_name(named),
+                Err(error) => (named.path, Original::NotMoved(error)),
+            },
+        }
     }
 
     fn folder(&self) -> Result<&Path, String> {
@@ -333,33 +409,50 @@ impl Job {
             .ok_or_else(|| "This video has no folder.".into())
     }
 
+    /// The original's name with `mark` and `.mp4` for its ending, cut short where a
+    /// folder takes no name that long with a number for a copy after it.
     fn named(&self, mark: &str) -> OsString {
-        let mut name = self.original().file_stem().unwrap_or(OsStr::new("Video")).to_owned();
-        name.push(mark);
-        name.push(".mp4");
+        const COPY: usize = " (copy 9999)".len();
+        let longest = self
+            .folder()
+            .ok()
+            .and_then(|dir| rustix::fs::statvfs(dir).ok())
+            .and_then(|volume| usize::try_from(volume.f_namemax).ok())
+            .unwrap_or(255);
+        let ending = format!("{mark}.mp4");
+        let stem = self.original().file_stem().unwrap_or(OsStr::new("Video"));
+        let room = longest.saturating_sub(ending.len() + COPY).max(1);
+        let mut name = shortened(stem, room);
+        name.push(ending);
         name
     }
 
     /// The new file, whole, checked and on the disk, and without a name.
-    pub(super) fn write_whole(&self, progress: &Progress, cancelled: &AtomicBool) -> Result<(Unfinished, Way), String> {
+    pub(super) fn write_whole(&self, course: &Course) -> Result<(Unfinished, Way), String> {
         let dir = self.folder()?;
         let unfinished = Unfinished::in_dir(dir).map_err(|error| no_file(&error))?;
-        let way = self.fill(unfinished.file(), dir, progress, cancelled)?;
+        let way = self.fill(unfinished.file(), dir, course)?;
         let reader = unfinished.reader().map_err(|error| no_file(&error))?;
-        let written = Source::unnamed(reader, self.source.target.clone(), cancelled)?;
-        self.check(&written, way, cancelled)?;
+        Source::unnamed(reader, self.source.target.clone(), &course.stopped)
+            .and_then(|written| self.check(&written, way, &course.stopped))
+            .map_err(|error| {
+                eprintln!("VIEWER trim=refused {error}");
+                if course.was_stopped() {
+                    STOPPED_IT
+                } else {
+                    NOT_AS_CHOSEN
+                }
+                .to_owned()
+            })?;
         unfinished.file().sync_all().map_err(|error| no_file(&error))?;
         Ok((unfinished, way))
     }
 
-    pub(super) fn publish(
-        &self,
-        unfinished: Unfinished,
-        cancelled: &AtomicBool,
-    ) -> Result<(PathBuf, Standing), String> {
+    pub(super) fn publish(&self, unfinished: Unfinished, course: &Course) -> Result<(Named, Standing), String> {
         let standing = self.standing()?;
-        if cancelled.load(Ordering::Acquire) {
-            return Err("Saving stopped.".into());
+        let identity = unfinished.identity().map_err(|error| no_file(&error))?;
+        if !course.go_through() {
+            return Err(STOPPED_IT.into());
         }
         let mode = self
             .source
@@ -369,23 +462,50 @@ impl Job {
         let path = unfinished
             .publish(&self.named("-trimmed"), mode)
             .map_err(|error| no_file(&error))?;
-        Ok((path, standing))
+        Ok((Named { path, identity }, standing))
     }
 
     pub(super) fn discard_original(&self, trash: &Path) -> Result<(), String> {
         trash::move_file_to_trash_in(&self.source.target, trash).map(drop)
     }
 
-    fn take_its_name(&self, path: PathBuf) -> (PathBuf, Original) {
-        let wanted = path.with_file_name(self.named(""));
-        match crowbar_fs::placement::rename_noreplace(&path, &wanted) {
-            Ok(()) => {
-                let _ = crowbar_fs::sync_parent_dir(&wanted);
-                (wanted, Original::Replaced)
-            }
-            Err(_) => (path, Original::NameTaken),
+    /// Gives the new file the original's name. What is at its path by then may be
+    /// another file, which keeps the name it has.
+    pub(super) fn take_its_name(&self, named: Named) -> (PathBuf, Original) {
+        if !named.is_there() {
+            return (named.path, Original::InTrashAlone);
         }
+        let wanted = named.path.with_file_name(self.named(""));
+        if crowbar_fs::placement::rename_noreplace(&named.path, &wanted).is_err() {
+            let original = if named.is_there() {
+                Original::NameTaken
+            } else {
+                Original::InTrashAlone
+            };
+            return (named.path, original);
+        }
+        if item_identity(&wanted) != Some(named.identity) {
+            let _ = crowbar_fs::placement::rename_noreplace(&wanted, &named.path);
+            return (named.path, Original::InTrashAlone);
+        }
+        let _ = crowbar_fs::sync_parent_dir(&wanted);
+        (wanted, Original::Replaced)
     }
+}
+
+/// `stem` in at most `room` bytes, ending between two letters.
+fn shortened(stem: &OsStr, room: usize) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let bytes = stem.as_bytes();
+    if bytes.len() <= room {
+        return stem.to_owned();
+    }
+    let is_inside = |at: &usize| bytes.get(*at).is_some_and(|byte| byte & 0b1100_0000 == 0b1000_0000);
+    let end = (room.saturating_sub(3)..=room)
+        .rev()
+        .find(|at| !is_inside(at))
+        .unwrap_or(room);
+    OsString::from_vec(bytes.get(..end).unwrap_or(bytes).to_vec())
 }
 
 fn tail(report: &Path) -> io::Result<String> {

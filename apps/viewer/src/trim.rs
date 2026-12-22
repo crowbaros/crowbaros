@@ -10,15 +10,15 @@ mod view;
 pub(crate) use view::render;
 
 use crate::{
-    animation,
     app::{Document, Viewer},
     media::Control,
     media_view::{self, Media},
+    media_worker::Info,
 };
 use crowbar_ui::FocusPool;
 use gpui::{Bounds, Context, Pixels, Window};
 use range::{Edge, Move, Range};
-use save::{Job, Original, Progress, Saved, Writer};
+use save::{Course, Job, Original, Saved, Writer};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -26,7 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const NO_LENGTH: &str = "This video does not say how long it is, so it cannot be trimmed.";
+const NO_LENGTH: &str = "This video does not say how long it is, so it cannot be trimmed.";
 const TICK: Duration = Duration::from_millis(250);
 
 /// Where a person goes when they leave Trim.
@@ -41,11 +41,18 @@ pub(crate) enum Leave {
 }
 
 struct Saving {
-    job: animation::Job,
-    progress: Arc<Progress>,
+    course: Arc<Course>,
     replaces: bool,
     /// When the first of the video was written, and how much that was.
     began: Option<(Instant, u64)>,
+    /// Whether the window has taken Cancel away.
+    past_stopping: bool,
+}
+
+impl Drop for Saving {
+    fn drop(&mut self) {
+        self.course.stop();
+    }
 }
 
 pub(crate) struct Trim {
@@ -70,14 +77,44 @@ fn media(view: &mut Viewer) -> Option<&mut Media> {
     }
 }
 
-/// Whether to offer Trim for the open file, and whether it can be used.
-pub(crate) fn offer(view: &Viewer) -> Option<bool> {
+pub(crate) struct Offer {
+    pub(crate) enabled: bool,
+    pub(crate) why_not: Option<&'static str>,
+}
+
+fn why_not(info: &Info) -> Option<&'static str> {
+    if info.can_trim() {
+        None
+    } else if info.video().is_none() {
+        Some("Choose a video to trim.")
+    } else if info.duration().is_none() {
+        Some(NO_LENGTH)
+    } else if info.hides_its_times() {
+        Some("This AVI does not say when its frames are shown, so it cannot be cut exactly.")
+    } else {
+        Some("This video is a single picture, so there is nothing to trim.")
+    }
+}
+
+/// Whether to offer Trim for the open file, and why it cannot be used if so.
+pub(crate) fn offer(view: &Viewer) -> Option<Offer> {
     let Some(Document::Media(media)) = &view.document else {
         return None;
     };
     let info = &media.source().info;
     info.video()?;
-    Some(info.can_trim() && view.can_change_file())
+    let why_not = why_not(info);
+    Some(Offer {
+        enabled: why_not.is_none() && view.can_change_file(),
+        why_not,
+    })
+}
+
+/// Whether playback is left as it is, while a save runs or a question is asked.
+pub(crate) fn holds(view: &Viewer) -> bool {
+    view.trim
+        .as_ref()
+        .is_some_and(|trim| trim.saving.is_some() || trim.asking.is_some())
 }
 
 fn left_out(media: &Media) -> Option<&'static str> {
@@ -99,12 +136,7 @@ pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
         return;
     };
     let info = &media.source().info;
-    if !info.can_trim() {
-        let message = if info.video().is_some() {
-            NO_LENGTH
-        } else {
-            "Choose a video to trim."
-        };
+    if let Some(message) = why_not(info) {
         view.report(message, cx);
         cx.notify();
         return;
@@ -127,7 +159,6 @@ pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
     view.inspector = false;
     view.status.clear();
     media_view::control(view, Control::Pause(true), cx);
-    media_view::previews(view, cx);
     read_next(view, cx);
     eprintln!("VIEWER trim=opened");
     cx.notify();
@@ -157,6 +188,7 @@ fn read_next(view: &mut Viewer, cx: &mut Context<Viewer>) {
             }
             let Some(trim) = &mut view.trim else { return };
             trim.reading = false;
+            let was_known = trim.range.is_known();
             let found = frames.and_then(|frames| {
                 if trim.range.take(reading, frames) {
                     Ok(())
@@ -170,10 +202,12 @@ fn read_next(view: &mut Viewer, cx: &mut Context<Viewer>) {
                     trim.error = Some(error);
                 } else {
                     leave(view, cx);
+                    view.refocus = true;
                     view.report(format!("Could not trim this video. {error}"), cx);
                 }
             } else if trim.range.is_known() {
-                show(view, reading.edge);
+                show(view, if was_known { reading.edge } else { Edge::Start });
+                media_view::previews(view, cx);
             }
             read_next(view, cx);
             cx.notify();
@@ -190,12 +224,10 @@ fn show(view: &mut Viewer, edge: Edge) {
         return;
     };
     media.keep_to(Some((first, last)));
-    let frame = match edge {
+    media.show(match edge {
         Edge::Start => first,
         Edge::End => last,
-    };
-    let _ = media.control(Control::Pause(true));
-    let _ = media.control(Control::Show(frame.start, frame.end.saturating_sub(frame.start)));
+    });
 }
 
 fn go(view: &mut Viewer, edge: Edge, to: Move, cx: &mut Context<Viewer>) {
@@ -211,11 +243,18 @@ fn go(view: &mut Viewer, edge: Edge, to: Move, cx: &mut Context<Viewer>) {
     cx.notify();
 }
 
-/// Moves a handle to the frame that is playing.
+/// Moves a handle to the frame in view, which is the last kept one once playing has
+/// ended.
 fn mark(view: &mut Viewer, edge: Edge, cx: &mut Context<Viewer>) {
-    if let Some(media) = media(view) {
-        let at = media.state().position.unwrap_or_default();
-        go(view, edge, Move::To((at.max(0.) * 1_000_000.).round() as u64), cx);
+    let last = view.trim.as_ref().map(|trim| trim.range.frame(Edge::End).start);
+    if let (Some(last), Some(media)) = (last, media(view)) {
+        let state = media.state();
+        let at = if state.ended {
+            last
+        } else {
+            (state.position.unwrap_or_default().max(0.) * 1_000_000.).round() as u64
+        };
+        go(view, edge, Move::To(at), cx);
     }
 }
 
@@ -239,6 +278,10 @@ pub(crate) fn may_leave(view: &mut Viewer, to: Leave, w: &mut Window, cx: &mut C
         return true;
     }
     trim.dragging = None;
+    if trim.saving.as_ref().is_some_and(|saving| saving.course.goes_through()) {
+        trim.leaving = Some(to);
+        return false;
+    }
     trim.asking = Some(to);
     trim.focus.handle(view::KEEP, cx).focus(w, cx);
     cx.notify();
@@ -259,7 +302,7 @@ fn answer(view: &mut Viewer, leaves: bool, w: &mut Window, cx: &mut Context<View
     if !leaves {
         trim.focus.handle(key, cx).focus(w, cx);
     } else if let Some(saving) = &trim.saving {
-        saving.job.cancel();
+        saving.course.stop();
         trim.leaving = Some(to);
         trim.focus.handle(view::STOP, cx).focus(w, cx);
     } else {
@@ -292,10 +335,10 @@ fn leave(view: &mut Viewer, cx: &mut Context<Viewer>) {
     cx.notify();
 }
 
-/// Stops a save. The original is all that is left of it.
+/// Stops a save, unless it already goes through. The original is all that is left of it.
 fn stop(view: &mut Viewer, cx: &mut Context<Viewer>) {
     if let Some(saving) = view.trim.as_ref().and_then(|trim| trim.saving.as_ref()) {
-        saving.job.cancel();
+        saving.course.stop();
         cx.notify();
     }
 }
@@ -324,13 +367,11 @@ fn save(view: &mut Viewer, replaces: bool, w: &mut Window, cx: &mut Context<View
         replace,
         writer: trim.writer.clone(),
     };
-    let progress = Arc::new(Progress::default());
-    let progress_of = progress.clone();
-    let running = animation::Job::default();
-    let cancelled = running.token();
+    let course = Arc::new(Course::default());
+    let its = course.clone();
     let (told, result) = async_channel::bounded(1);
     let writer = std::thread::Builder::new().name("viewer-trim".into()).spawn(move || {
-        let _ = told.send_blocking(job.save(&progress_of, &cancelled));
+        let _ = told.send_blocking(job.save(&its));
     });
     if let Err(error) = writer {
         trim.error = Some(format!("Could not save the trimmed video. {error}"));
@@ -338,13 +379,15 @@ fn save(view: &mut Viewer, replaces: bool, w: &mut Window, cx: &mut Context<View
         return;
     }
     trim.error = None;
+    trim.dragging = None;
     trim.saving = Some(Saving {
-        job: running,
-        progress,
+        course,
         replaces,
         began: None,
+        past_stopping: false,
     });
     trim.focus.handle(view::STOP, cx).focus(w, cx);
+    media_view::control(view, Control::Pause(true), cx);
     watch(view, cx);
     cx.spawn_in(w, async move |this, cx| {
         let result = result
@@ -364,11 +407,17 @@ fn watch(view: &Viewer, cx: &mut Context<Viewer>) {
         loop {
             cx.background_executor().timer(TICK).await;
             let goes_on = this.update(cx, |view, cx| {
-                let saving = view.trim.as_mut().and_then(|trim| trim.saving.as_mut());
-                let Some(saving) = saving.filter(|_| view.generation == generation) else {
+                let same = view.generation == generation;
+                let Some(trim) = view.trim.as_mut().filter(|_| same) else {
                     return false;
                 };
-                let written = saving.progress.written();
+                let Some(saving) = &mut trim.saving else { return false };
+                if saving.course.goes_through() && !saving.past_stopping {
+                    saving.past_stopping = true;
+                    trim.asking = None;
+                    view.refocus = true;
+                }
+                let written = saving.course.written();
                 if saving.began.is_none() && written > 0 {
                     saving.began = Some((Instant::now(), written));
                 }
@@ -394,6 +443,8 @@ fn said(saved: &Saved) -> String {
             eprintln!("VIEWER trim=original-kept {error}");
             format!("Saved as {name}. The original could not go to the Trash.")
         }
+        Original::KeptAlone => "The new file was moved or deleted at once. The original stays.".into(),
+        Original::InTrashAlone => "The original is in the Trash. The new file was moved or deleted meanwhile.".into(),
     }
 }
 
@@ -408,13 +459,16 @@ fn finish(view: &mut Viewer, result: Result<Saved, String>, w: &mut Window, cx: 
             let status = said(&saved);
             leave(view, cx);
             view.focus.focus(w, cx);
-            if matches!(saved.original, Original::Kept | Original::NotMoved(_)) {
+            if matches!(
+                saved.original,
+                Original::Kept | Original::NotMoved(_) | Original::KeptAlone | Original::InTrashAlone
+            ) {
                 view.report(status, cx);
             } else {
                 view.open_in_place(saved.path, status, cx);
             }
         }
-        Err(_) if saving.job.cancelled() => {
+        Err(_) if saving.course.was_stopped() => {
             trim.error = Some("Saving stopped. Nothing was saved.".into());
             trim.focus_next = Some(if saving.replaces { view::REPLACE } else { view::SAVE });
         }

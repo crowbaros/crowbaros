@@ -40,12 +40,17 @@ const KEPT: Kept = Kept {
     start: 2_416_667,
     end: 8_733_333,
 };
+const CUT: Cut = Cut {
+    kept: KEPT,
+    last: 8_716_667,
+    enter: 2_000_000,
+};
 
 proptest! {
     #[test]
     fn the_frames_read_follow_each_other_from_a_key_frame_and_none_is_one_the_file_hides(
         lasts in proptest::collection::vec((1_000..90_000_u64, any::<bool>(), any::<bool>()), 1..60),
-        order in any::<u64>(), to in 0..2_000_000_u64, origin in prop_oneof![Just(0_i64), 1..5_000_000_i64],
+        order in any::<u64>(), to in 0..2_000_000_u64, from in prop_oneof![Just(0_u64), Just(1)], origin in prop_oneof![Just(0_i64), 1..5_000_000_i64],
     ) {
         let start = seconds(origin);
         let info = info(recorded(), &[], &start);
@@ -55,21 +60,29 @@ proptest! {
         for &(lasts, key, hidden) in &lasts {
             let flags = format!("{}{}_", if key { "K" } else { "_" }, if hidden { "D" } else { "_" });
             lines.push(format!("{},{},{flags}", seconds(origin + at as i64), seconds(lasts as i64)));
-            if !hidden {
-                shown.push((at, key));
-            }
+            shown.push((at, key, hidden));
             at += lasts;
         }
         let turn = order as usize % lines.len();
         lines.rotate_left(turn);
         lines.push("N/A,N/A,K__".into());
-        let frames = info.frames((lines.join("\n") + "\n").as_bytes(), to);
-        let expected: Vec<_> = shown.iter().skip_while(|frame| !frame.1).take_while(|frame| frame.0 <= to).collect();
-        prop_assert_eq!(frames.iter().map(|frame| (frame.start, frame.key)).collect::<Vec<_>>(), expected.into_iter().copied().collect::<Vec<_>>());
+        let frames = info.frames((lines.join("\n") + "\n").as_bytes(), from, to, Listing::Packets);
+        let expected: Vec<_> = shown
+            .iter()
+            .skip_while(|frame| from > 0 && !frame.1)
+            .filter(|frame| !frame.2)
+            .take_while(|frame| frame.0 <= to)
+            .map(|frame| (frame.0, frame.1))
+            .collect();
+        prop_assert_eq!(frames.iter().map(|frame| (frame.start, frame.key)).collect::<Vec<_>>(), expected);
         for pair in frames.windows(2) {
-            prop_assert_eq!(pair[0].end, pair[1].start);
+            prop_assert_eq!((pair[0].end, pair[1].before), (pair[1].start, pair[0].start));
         }
         prop_assert!(frames.iter().all(|frame| frame.end > frame.start));
+        for (n, frame) in frames.iter().enumerate() {
+            let key = frames[..=n].iter().rev().find(|frame| frame.key).map_or(0, |key| key.start);
+            prop_assert_eq!(frame.enter, key);
+        }
     }
 
     #[test]
@@ -111,9 +124,9 @@ fn only_what_the_recorder_could_have_written_is_joined() {
 fn a_writer_reads_the_open_file_alone_and_writes_only_to_its_output() {
     let info = info(recorded(), &[sound(1, "eng"), sound(2, "deu;x=1")], "0");
     let head = Kept { end: 4_000_000, ..KEPT };
-    let whole = info.encode_args(KEPT, 4, "progress").unwrap();
-    let join = info.join_args(KEPT, "list.txt", "progress");
-    let start = info.head_args(head, "veryfast", 4).unwrap();
+    let whole = info.encode_args(CUT, 4, "progress").unwrap();
+    let join = info.join_args(CUT, "list.txt", "progress");
+    let start = info.head_args(head, 2_000_000, "veryfast", 4).unwrap();
     for args in [&whole, &join, &start] {
         let words = words(args);
         assert_eq!(words.last(), Some(&"file:/proc/self/fd/1"));
@@ -170,13 +183,13 @@ fn deep_color_and_large_pictures_choose_their_encoder() {
     ] {
         let mut video = recorded();
         video["pix_fmt"] = json!(format);
-        let args = info(video, &[], "0").encode_args(KEPT, 4, "progress").unwrap();
+        let args = info(video, &[], "0").encode_args(CUT, 4, "progress").unwrap();
         assert_eq!(after(&args, "-c:v"), Some(encoder), "{format}");
     }
     let mut video = recorded();
     assert_eq!(
         after(
-            &info(video.clone(), &[], "0").encode_args(KEPT, 4, "p").unwrap(),
+            &info(video.clone(), &[], "0").encode_args(CUT, 4, "p").unwrap(),
             "-preset"
         ),
         Some("veryfast")
@@ -184,7 +197,7 @@ fn deep_color_and_large_pictures_choose_their_encoder() {
     video["width"] = json!(3840);
     video["height"] = json!(2160);
     assert_eq!(
-        after(&info(video, &[], "0").encode_args(KEPT, 4, "p").unwrap(), "-preset"),
+        after(&info(video, &[], "0").encode_args(CUT, 4, "p").unwrap(), "-preset"),
         Some("ultrafast")
     );
 }
@@ -192,7 +205,7 @@ fn deep_color_and_large_pictures_choose_their_encoder() {
 #[test]
 fn times_count_from_where_the_file_begins() {
     let args = info(recorded(), &[sound(1, "eng")], "1.5")
-        .encode_args(KEPT, 4, "progress")
+        .encode_args(CUT, 4, "progress")
         .unwrap();
     let graph = after(&args, "-filter_complex").unwrap();
     assert!(graph.starts_with("[0:0]trim=start=3.916167:end=10.232833,"), "{graph}");
@@ -202,8 +215,43 @@ fn times_count_from_where_the_file_begins() {
     );
     assert_eq!(
         after(&args, "-ss"),
-        Some("1.416667"),
+        Some("1.000000"),
         "a seek counts from the start by itself"
+    );
+}
+
+#[test]
+fn work_and_size_are_bounded_by_what_the_file_holds_and_not_by_what_it_says() {
+    let day = 86_400_000_000;
+    assert!(writing(day, 100 << 10).cpu_seconds < 6_000);
+    assert!(most_bytes(100 << 10) < 300 << 20);
+    let hour_of_4k = writing(3_600_000_000, 1 << 30);
+    assert!(hour_of_4k.cpu_seconds > 3_600 * 200, "ordinary work is not cut short");
+    const { assert!(CHECKING.cpu_seconds > crate::ffmpeg::READING.cpu_seconds * 10) };
+    let args = info(recorded(), &[sound(1, "und")], "0")
+        .encode_args(CUT, 4, "p")
+        .unwrap();
+    assert!(
+        after(&args, "-filter_complex")
+            .unwrap()
+            .contains("apad=whole_dur=1.000000")
+    );
+}
+
+#[test]
+fn a_list_with_a_frame_that_has_no_time_is_known() {
+    assert!(lacks_times(b"N/A,0.033,K__\n") && lacks_times(b"0.1,0.033,K__\nN/A,0.033,___\n"));
+    assert!(!lacks_times(b"0.1,N/A,K__\n0.2,N/A,___\n") && !lacks_times(b""));
+    let info = info(recorded(), &[], "1.5");
+    let frames = info.frames(
+        b"1,1.500000\n0,1.533000\n0,N/A\n0,1.600000\n",
+        5,
+        1_000_000,
+        Listing::Decoded,
+    );
+    assert_eq!(
+        frames.iter().map(|frame| (frame.start, frame.key)).collect::<Vec<_>>(),
+        [(0, true), (33_000, false), (49_667, false), (100_000, false)]
     );
 }
 
@@ -228,4 +276,12 @@ fn a_still_picture_or_a_video_of_no_length_is_not_offered() {
     )
     .unwrap();
     assert!(!song.can_trim() && !endless.can_trim());
+    for (frames, offered) in [(0, true), (2, false)] {
+        let data = json!({
+            "streams": [{"index": 0, "codec_type": "video", "width": 4, "height": 4, "has_b_frames": frames}],
+            "format": {"format_name": "avi", "duration": "30"},
+        });
+        let old = Info::parse(data.to_string().as_bytes()).unwrap();
+        assert_eq!((old.can_trim(), old.hides_its_times()), (offered, !offered));
+    }
 }

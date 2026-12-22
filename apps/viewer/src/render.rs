@@ -10,7 +10,7 @@ pub(crate) fn preview_slot() -> gpui::Div {
     div().relative().flex_1().min_h_0().w_full().overflow_hidden()
 }
 
-pub(crate) fn preview_image(image: Arc<RenderImage>) -> impl IntoElement {
+pub(crate) fn preview_image(image: Arc<RenderImage>) -> gpui::Img {
     img(image)
         .absolute()
         .inset_0()
@@ -166,6 +166,9 @@ impl Render for Viewer {
                 || !self.layers().chrome_shown()
                 || !matches!(self.document, Some(Document::Media(_))))
         {
+            self.focus.focus(w, cx);
+        }
+        if std::mem::take(&mut self.refocus) {
             self.focus.focus(w, cx);
         }
         if let Some(confirmation) = self.fill_confirmation(w, cx) {
@@ -1224,14 +1227,13 @@ impl Render for Viewer {
                                 div()
                                     .flex()
                                     .gap(px(4.))
-                                    .when_some(trim::offer(self), |tools, enabled| {
+                                    .when_some(trim::offer(self), |tools, offer| {
                                         tools.child(
-                                            self.button("trim", "Trim", TrimVideo, enabled, w)
+                                            self.button("trim", "Trim", TrimVideo, offer.enabled, w)
                                                 .aria_keyshortcuts("Control+Shift+T")
-                                                .when(!enabled, |button| {
-                                                    button.aria_description(trim::NO_LENGTH).tooltip(|w, cx| {
-                                                        gpui_component::tooltip::Tooltip::new(trim::NO_LENGTH)
-                                                            .build(w, cx)
+                                                .when_some(offer.why_not, |button, why| {
+                                                    button.aria_description(why).tooltip(move |w, cx| {
+                                                        gpui_component::tooltip::Tooltip::new(why).build(w, cx)
                                                     })
                                                 }),
                                         )

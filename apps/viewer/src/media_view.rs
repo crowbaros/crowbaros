@@ -30,6 +30,8 @@ pub(crate) struct Media {
     audio_index: usize,
     title: String,
     kept: Option<(VideoFrame, VideoFrame)>,
+    /// Whether the recording looped before only a part of it was kept.
+    looped: bool,
 }
 
 pub(crate) struct Frame {
@@ -115,6 +117,11 @@ impl Media {
 
     pub(crate) fn image(&self) -> Option<Arc<RenderImage>> {
         self.latest.image.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loops(&self) -> bool {
+        self.loop_enabled
     }
 
     /// Small pictures along the whole of the video, once they are made.
@@ -223,10 +230,20 @@ impl Media {
             return;
         }
         if self.kept.is_none() {
+            self.looped = self.loop_enabled;
             let _ = self.control(Control::SetLoop(false));
         }
         self.kept = kept;
         let _ = self.playback.send(Control::EndBefore(kept.map(|(_, last)| last.end)));
+        if kept.is_none() {
+            let _ = self.control(Control::SetLoop(self.looped));
+        }
+    }
+
+    /// Shows one frame of what is kept, and pauses there.
+    pub(crate) fn show(&mut self, frame: VideoFrame) {
+        let _ = self.control(Control::Pause(true));
+        let _ = self.control(Control::Show(frame));
     }
 
     /// Goes back to the first kept frame when steps taken in haste went before it.
@@ -235,9 +252,7 @@ impl Media {
             && self.latest.state.paused
             && self.position() + 1 < first.start / 1000
         {
-            let _ = self
-                .playback
-                .send(Control::Show(first.start, first.end.saturating_sub(first.start)));
+            let _ = self.playback.send(Control::Show(first));
         }
     }
 
@@ -420,6 +435,9 @@ fn listen(commands: async_channel::Receiver<DesktopCommand>, cx: &mut Context<Vi
     cx.spawn(async move |this, cx| {
         while let Ok(command) = commands.recv().await {
             let _ = this.update(cx, |view, cx| {
+                if trim::holds(view) {
+                    return;
+                }
                 if let Some(Document::Media(media)) = &mut view.document
                     && media.activity.commands.same_channel(&commands)
                     && let Some(forward) = media.handle_desktop_command(command)
@@ -537,6 +555,7 @@ pub(crate) fn open(
                 title: title.to_owned(),
                 activity,
                 kept: None,
+                looped: false,
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
