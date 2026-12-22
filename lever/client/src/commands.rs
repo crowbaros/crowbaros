@@ -846,7 +846,7 @@ fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>
                     && request.invalidated_by(thread, task)
                 {
                     eprintln!(
-                        "Cancelled. The group changed. Check crowbar-agent tasks {}.",
+                        "\nCancelled. The group changed. Check crowbar-agent tasks {}.",
                         plain(thread)
                     );
                     return Ok(Some(Ended::Refused));

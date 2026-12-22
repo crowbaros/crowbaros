@@ -1250,7 +1250,10 @@ fn group_stop_closes_the_terminal_warning_without_waiting_for_a_late_yes() {
     assert!(!client.wait().unwrap().success());
     let mut message = String::new();
     output.read_line(&mut message).unwrap();
-    assert!(message.contains("Cancelled"), "{message}");
+    assert_eq!(message.trim_end(), "");
+    message.clear();
+    output.read_line(&mut message).unwrap();
+    assert!(message.starts_with("Cancelled."), "{message}");
     assert_eq!(call(&mut peer, stale.clone())["code"], "refused");
     let (_lever, mut peer) = restart(&dir.0, &mut lever);
     assert_eq!(call(&mut peer, stale)["code"], "refused");
