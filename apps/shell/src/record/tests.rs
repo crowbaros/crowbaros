@@ -80,11 +80,17 @@ pub(super) fn second_display(model: &Entity<Model>, lookups: usize, cx: &mut Tes
 }
 
 fn choosing(model: &Entity<Model>, target: Target, cx: &mut TestAppContext) -> VisualTestContext {
+    let now = cx.executor().now();
+    model.update(cx, |m, _| m.recording.flow.step(Input::Toggle, now));
+    choosing_beside(model, target, cx)
+}
+
+/// The picker, opened while a recording of the Agent's may run, which Super+Print would end.
+fn choosing_beside(model: &Entity<Model>, target: Target, cx: &mut TestAppContext) -> VisualTestContext {
+    model.update(cx, |m, _| m.recording.flow.prepare_for_tests());
     let preview = crowbar_ui::render_image_from_bgra(1200, 900, vec![90; 1200 * 900 * 4]).unwrap();
     let frozen = Arc::new(FrozenOutput::from_bgra(preview, (800., 600.)).unwrap());
     let view = cx.update(|cx| {
-        let now = cx.background_executor().now();
-        model.update(cx, |m, _| m.recording.flow.step(Input::Toggle, now));
         let view = super::pick::show(model, target, frozen, cx).unwrap();
         super::tell(model, Input::Opened, cx);
         view
@@ -126,7 +132,55 @@ fn heard(elapsed_ms: u64, paused: bool, microphone: Source) -> State {
         desktop_sound: Source::On,
         microphone,
         camera: Source::Off,
+        thread: None,
     }
+}
+
+const TITLE: &str = "Record how the export of a long report behaves";
+
+/// The same recording, for the thread that [`titled`] names.
+fn for_a_thread(state: State) -> State {
+    match state {
+        State::Recording {
+            id,
+            target,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            ..
+        } => State::Recording {
+            id,
+            target,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            thread: Some("t-1".into()),
+            camera: Source::Off,
+        },
+        State::Starting { id, target, .. } => State::Starting {
+            id,
+            target,
+            thread: Some("t-1".into()),
+        },
+        other => other,
+    }
+}
+
+fn titled(model: &Entity<Model>, title: &str, cx: &mut TestAppContext) {
+    let resumed = serde_json::json!({ "reply": "resumed", "thread": "t-1", "title": title, "turns": [] });
+    let event = crate::agent::wire::parse_agent_event(&resumed).unwrap();
+    model.update(cx, |m, _| {
+        use crate::agent::{AgentIntent, controller::ThreadAction};
+        m.agent = crate::agent::connected_controller();
+        let _ = m.agent.handle_intent(AgentIntent::DrawerOpened);
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+        let _ = m.agent.handle_event(event);
+        let _ = m.agent.handle_intent(AgentIntent::DrawerClosed);
+    });
 }
 
 fn start(target: Recorded, pointer: bool) -> Request {
@@ -564,6 +618,7 @@ fn the_bar_makes_the_room_the_mark_takes_as_soon_as_it_changes(cx: &mut TestAppC
     let starting = || State::Starting {
         id: 1,
         target: Recorded::Display { output: OUTPUT.into() },
+        thread: None,
     };
     for width in [400., 1280.] {
         let (model, _sent) = desk(cx);
@@ -620,15 +675,18 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
         });
     });
     let mut bar = bar(&model, 1280., cx);
-    let mut kept = 0;
-    for (elapsed, pixels, width) in [0, 4_000_000].into_iter().flat_map(|elapsed| {
+    titled(&model, TITLE, cx);
+    let (mut kept, mut named) = (0, 0);
+    let states = [recording(0), recording(4_000_000), for_a_thread(recording(599_000))];
+    for (state, pixels, width) in states.into_iter().flat_map(|state| {
         text_sizes::WALK.into_iter().flat_map(move |pixels| {
-            [213., 320., 400., 520., 640., 800., 940., 1280., 1920.].map(|width| (elapsed, pixels, width))
+            let state = state.clone();
+            [213., 320., 400., 520., 640., 800., 940., 1280., 1920.].map(move |width| (state.clone(), pixels, width))
         })
     }) {
-        let at = format!("{elapsed} ms, {pixels} px at {width}");
+        let at = format!("{state:?}, {pixels} px at {width}");
         hear(&model, State::Idle, cx);
-        hear(&model, recording(elapsed), cx);
+        hear(&model, state.clone(), cx);
         text_sizes::set(&model, pixels, cx);
         settle(&mut bar, width);
         let (_, mut win) = marked(&model, cx).unwrap();
@@ -639,6 +697,24 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
         text_sizes::assert_apart(&mut win, &tree, &[Role::Button]);
         let stop = bounds(&mut win, &tree, Role::Button, "Stop recording");
         assert!(stop.size.width >= px(18.) && mark.contains(&stop.center()), "{at}");
+        if let Some(title) = win.debug_bounds("Recording thread") {
+            named += 1;
+            assert!(state.thread().is_some(), "{at}: the person's own names a thread");
+            let time = win.debug_bounds("Recorded time").unwrap();
+            assert!(
+                title.size.width >= px(40.) && title.left() >= mark.left(),
+                "{at}: {title:?}"
+            );
+            assert!(
+                title.right() <= time.left() && time.right() <= stop.left(),
+                "{at}: {title:?} {time:?}"
+            );
+        } else {
+            assert!(
+                state.thread().is_none() || width < 1280.,
+                "{at}: there is room for the thread's title"
+            );
+        }
         let region = win.update(|w, cx| {
             let view = w.root::<mark::MarkView>().unwrap().unwrap();
             view.read(cx).input().to_vec()
@@ -670,7 +746,7 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
             assert!(region[0].top() >= strip, "{at}");
         }
     }
-    assert!(kept > 30, "{kept}");
+    assert!(kept > 45 && named > 10, "{kept} {named}");
 }
 
 #[gpui::test]
@@ -915,51 +991,97 @@ fn a_mark_stays_in_sight_through_a_visit_to_an_agents_workspace(cx: &mut TestApp
     assert!(model.read_with(cx, |m, _| m.recording.marks.is_empty()));
 }
 
+fn on_the_second(state: State) -> State {
+    match state {
+        State::Recording {
+            id,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            thread,
+            camera,
+            ..
+        } => State::Recording {
+            id,
+            target: Recorded::Display { output: OTHER.into() },
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            thread,
+            camera,
+        },
+        other => other,
+    }
+}
+
 #[gpui::test]
 fn a_recording_begun_elsewhere_is_marked_on_its_own_display(cx: &mut TestAppContext) {
     let (model, _sent) = desk(cx);
     let mut bar = bar(&model, 1280., cx);
-    let first = bar.update(|w, cx| w.display(cx).unwrap().bounds());
-    let other = DisplayId::new(7);
-    let place = Bounds::new(point(px(2560.), px(0.)), size(px(1280.), px(800.)));
-    cx.simulate_display_added(other, None);
-    cx.simulate_display_geometry_change(other, place, None);
-    let output = |name: &str, bounds: Bounds<Pixels>| {
-        serde_json::json!({
-            "name": name, "width": 1280, "height": 800, "refresh": 60000,
-            "x": f32::from(bounds.origin.x) as i32, "y": f32::from(bounds.origin.y) as i32, "scale": 120,
-        })
-    };
-    let reply = serde_json::json!({"reply": "outputs", "outputs": [output(OUTPUT, first), output("Virtual-2", place)]});
-    let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
-    let (adapter, peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies)]);
-    model.update(cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
-    });
-    let target = Recorded::Region {
-        output: "Virtual-2".into(),
-        x: 0,
-        y: 0,
-        width: 10,
-        height: 10,
-    };
-    let state = State::Recording {
-        id: 1,
-        target,
-        elapsed_ms: 0,
-        paused: false,
-        desktop_sound: Source::On,
-        microphone: Source::Off,
-        camera: Source::Off,
-    };
-    hear(&model, state, cx);
-    peer.join().unwrap();
+    let [_, other] = second_display(&model, 1, cx);
+    hear(&model, on_the_second(recording(0)), cx);
     cx.run_until_parked();
     let (form, mut win) = marked(&model, cx).unwrap();
     assert_eq!(form, Form::Desktop);
     assert_eq!(win.update(|w, cx| w.display(cx).unwrap().id()), other);
     assert!(bar.debug_bounds("Recording space").is_none());
     assert_eq!(model.read_with(cx, |m, _| m.recording.in_bar()), None);
+}
+
+#[gpui::test]
+fn the_mark_stays_with_the_agents_recording_until_the_persons_starts_on_their_display(cx: &mut TestAppContext) {
+    for (way, refused) in [("escape", false), ("enter", false), ("enter", true)] {
+        let (model, sent) = desk(cx);
+        let _bar = bar(&model, 1280., cx);
+        let [_, other] = second_display(&model, 2, cx);
+        let agents = |elapsed| on_the_second(for_a_thread(recording(elapsed)));
+        let place = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            model.read_with(cx, |m, _| {
+                let place = m.recording.place.as_ref().unwrap();
+                (place.output.clone(), place.display)
+            })
+        };
+        let its_own = (OTHER.to_owned(), Some(other));
+        let mut win = choosing(&model, on(&[]), cx);
+        hear(&model, agents(5_000), cx);
+        win.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        hear(&model, agents(6_000), cx);
+        let mut count = counting(&model, cx).unwrap();
+        assert_ne!(count.update(|w, cx| w.display(cx).unwrap().id()), other);
+        assert_eq!(place(cx), its_own, "the Agent's mark is on the person's display");
+        count.simulate_keystrokes(way);
+        cx.run_until_parked();
+        if way == "escape" {
+            assert_eq!(place(cx), its_own);
+            continue;
+        }
+        let request = sent.try_recv().unwrap();
+        hear(&model, agents(7_000), cx);
+        assert_eq!(place(cx).0, OUTPUT, "the person's mark is on the Agent's display");
+        if refused {
+            let why = Some((Refusal::Unavailable, "Why not.".to_owned()));
+            cx.update(|cx| super::heard(&model, Event::Answered(request, Err(why)), cx));
+            assert_eq!(place(cx), its_own, "the Agent's mark is left on the person's display");
+            continue;
+        }
+        hear(&model, State::Idle, cx);
+        let target = Recorded::Display { output: OUTPUT.into() };
+        hear(
+            &model,
+            State::Starting {
+                id: 2,
+                target,
+                thread: None,
+            },
+            cx,
+        );
+        let started = model.read_with(cx, |m, _| m.recording.started.as_ref().unwrap().place.output.clone());
+        assert_eq!((place(cx).0.as_str(), started.as_str()), (OUTPUT, OUTPUT));
+    }
 }
 
 #[gpui::test]
@@ -971,6 +1093,64 @@ fn the_picker_gives_way_to_a_recording_begun_elsewhere(cx: &mut TestAppContext) 
         assert!(m.active_popover.is_none());
         assert_eq!(m.recording.flow.mark(), Some(Mark::Recording(0)));
     });
+}
+
+#[gpui::test]
+fn a_threads_recording_leaves_the_person_picking_and_counting_and_makes_way_when_theirs_begins(
+    cx: &mut TestAppContext,
+) {
+    for (picking, refused) in [(true, false), (false, false), (true, true)] {
+        let (model, sent) = desk(cx);
+        titled(&model, "Fix the login", cx);
+        let _bar = bar(&model, 1280., cx);
+        let mut win = choosing(&model, on(&[]), cx);
+        let agents = for_a_thread(recording(5_000));
+        let named = |cx: &mut TestAppContext| {
+            let (_, mut mark) = marked(&model, cx).expect("the Agent's recording has no mark");
+            settle(&mut mark, 1280.);
+            let told = "Recording by the Agent for Fix the login, 00:05";
+            assert_window_tree(&mut mark).find(Role::Button, told).is_some()
+        };
+        if picking {
+            hear(&model, agents.clone(), cx);
+            assert!(
+                waits_for(&model, Layer::Picker, cx) && named(cx),
+                "it closed the picker"
+            );
+        }
+        win.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        let mut count = counting(&model, cx).expect("nothing counts down");
+        if !picking {
+            hear(&model, agents.clone(), cx);
+        }
+        assert!(
+            waits_for(&model, Layer::Countdown, cx) && named(cx),
+            "it ended the countdown"
+        );
+        assert!(sent.try_recv().is_err());
+        count.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let request = sent.try_recv().unwrap();
+        assert!(matches!(request, Request::Start { .. }) && sent.try_recv().is_err());
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.expect("nothing is said"));
+        let mut notice = window(notice, size(px(384.), px(72.)), cx);
+        let said = "Stopped the Agent's recording to begin yours.";
+        assert!(assert_window_tree(&mut notice).find(Role::Status, said).is_some());
+        assert!(model.read_with(cx, |m, _| m.recording.flow.thread().is_none()));
+        if refused {
+            let why = Some((Refusal::Unavailable, "Why not.".to_owned()));
+            cx.update(|cx| super::heard(&model, Event::Answered(request, Err(why)), cx));
+            cx.run_until_parked();
+            assert!(named(cx), "the Agent's recording lost its mark");
+        } else {
+            hear(&model, State::Saving, cx);
+            hear(&model, State::Idle, cx);
+            hear(&model, recording(0), cx);
+            assert!(model.read_with(cx, |m, _| m.recording.flow.thread().is_none()));
+            assert!(marked(&model, cx).is_some());
+        }
+    }
 }
 
 #[gpui::test]
@@ -1269,6 +1449,149 @@ fn the_mark_says_when_it_is_paused_and_when_the_microphone_hears(cx: &mut TestAp
         let mark = model.read_with(cx, |m, _| m.recording.flow.mark());
         assert_eq!(mark, Some(Mark::Recording(seconds)), "{name}");
     }
+}
+
+#[gpui::test]
+fn a_threads_recording_names_it_and_can_only_be_stopped_silenced_or_discarded(cx: &mut TestAppContext) {
+    let id = Some(1);
+    let (off, on) = (heard(5_000, false, Source::Off), heard(5_000, false, Source::On));
+    let lost = heard(5_000, false, Source::Lost);
+    let quiet = ["Stop and save", "Discard"].as_slice();
+    let silence = Request::Microphone { id, on: false };
+    for (state, rows, name, request, stays) in [
+        (off, quiet, "Stop and save", STOP, false),
+        (lost, quiet, "Discard", Request::Discard { id }, false),
+        (
+            on,
+            ["Stop and save", "Turn microphone off", "Discard"].as_slice(),
+            "Turn microphone off",
+            silence,
+            true,
+        ),
+    ] {
+        for (title, called) in [("Fix the login", "Fix the login"), ("", "New thread")] {
+            let (model, sent) = desk(cx);
+            titled(&model, title, cx);
+            let _bar = bar(&model, 1280., cx);
+            hear(&model, for_a_thread(state.clone()), cx);
+            let (_, mut mark) = marked(&model, cx).unwrap();
+            settle(&mut mark, 1280.);
+            let microphone = if rows.len() == 3 { ", microphone on" } else { "" };
+            let told = format!("Recording by the Agent for {called}, 00:05{microphone}");
+            assert!(
+                assert_window_tree(&mut mark).find(Role::Button, &told).is_some(),
+                "{told}"
+            );
+            cx.update(|cx| super::toggle_menu(&model, cx));
+            cx.run_until_parked();
+            let mut win = menu(&model, 1280., cx).unwrap();
+            let tree = assert_window_tree(&mut win);
+            let whose = format!("The Agent is recording for {called}");
+            assert!(tree.find(Role::Status, &whose).is_some(), "{whose}");
+            let items: Vec<_> = tree
+                .controls
+                .iter()
+                .filter(|control| matches!(control.role, Role::MenuItem | Role::MenuItemCheckBox))
+                .map(|item| (item.role, item.name.as_str()))
+                .collect();
+            let plain: Vec<_> = rows.iter().map(|row| (Role::MenuItem, *row)).collect();
+            assert_eq!(items, plain, "a row that only turns something off is no switch");
+            for row in rows.iter().take_while(|row| **row != name) {
+                assert_eq!(focused(&mut win), *row);
+                win.simulate_keystrokes("down");
+            }
+            assert_eq!(focused(&mut win), name);
+            win.simulate_keystrokes("enter");
+            cx.run_until_parked();
+            assert_eq!(sent.try_recv(), Ok(request.clone()), "{name}");
+            assert!(sent.try_recv().is_err());
+            if stays {
+                hear(&model, for_a_thread(heard(6_000, false, Source::Off)), cx);
+                let mut win = menu(&model, 1280., cx).expect("the menu closed");
+                assert_eq!(focused(&mut win), "Stop and save", "the focus went with the row");
+                hear(&model, State::Saving, cx);
+                settle(&mut mark, 1280.);
+                let told = format!("Saving the Agent's recording for {called}");
+                assert!(
+                    assert_window_tree(&mut mark).find(Role::Status, &told).is_some(),
+                    "{told}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_microphone_that_goes_leaves_the_menu_a_focused_row(cx: &mut TestAppContext) {
+    for gone in [Source::Off, Source::Lost] {
+        for (downs, kept) in [(0, "Stop and save"), (1, "Stop and save"), (2, "Discard")] {
+            let (model, sent) = desk(cx);
+            hear(&model, for_a_thread(heard(5_000, false, Source::On)), cx);
+            cx.update(|cx| super::toggle_menu(&model, cx));
+            cx.run_until_parked();
+            let mut win = menu(&model, 1280., cx).unwrap();
+            for _ in 0..downs {
+                win.simulate_keystrokes("down");
+            }
+            hear(&model, for_a_thread(heard(6_000, false, gone)), cx);
+            assert_eq!(focused(&mut win), kept, "{gone:?} after {downs}");
+            win.simulate_keystrokes("down");
+            let next = if kept == "Discard" { "Stop and save" } else { "Discard" };
+            assert_eq!(focused(&mut win), next, "{gone:?} after {downs}");
+            assert!(sent.try_recv().is_err());
+        }
+    }
+}
+
+#[gpui::test]
+fn the_mark_is_clear_of_the_drawer_and_names_the_thread_once_that_is_away(cx: &mut TestAppContext) {
+    for width in [1280., 1920.] {
+        let (model, _sent) = desk(cx);
+        titled(&model, TITLE, cx);
+        let mut bar = bar(&model, width, cx);
+        hear(&model, for_a_thread(recording(5_000)), cx);
+        for up in [true, false] {
+            model.update(cx, |m, _| {
+                use crate::agent::AgentIntent;
+                let intent = if up {
+                    AgentIntent::DrawerOpened
+                } else {
+                    AgentIntent::DrawerClosed
+                };
+                let _ = m.agent.handle_intent(intent);
+            });
+            cx.update(gpui::App::refresh_windows);
+            settle(&mut bar, width);
+            let (_, mut win) = marked(&model, cx).unwrap();
+            settle(&mut win, width);
+            let mark = win.debug_bounds("Recording mark").unwrap();
+            let space = bar.debug_bounds("Recording space").unwrap();
+            assert!(
+                (mark.right() - space.right()).abs() < px(0.6),
+                "{width}: {mark:?} {space:?}"
+            );
+            let edge = width - crate::drawer_place::drawer_width(width, None);
+            assert!(!up || mark.right() <= px(edge), "{width}: the drawer covers {mark:?}");
+            let named = win.debug_bounds("Recording thread").is_some();
+            assert_eq!(named, !up || width > 1500., "{width}, drawer {up}");
+        }
+    }
+}
+
+#[gpui::test]
+fn super_print_stops_a_threads_recording_says_so_and_then_records_for_the_person(cx: &mut TestAppContext) {
+    let (model, sent) = desk(cx);
+    hear(&model, for_a_thread(recording(5_000)), cx);
+    cx.update(|cx| super::toggle(&model, cx));
+    cx.run_until_parked();
+    assert_eq!(sent.try_recv(), Ok(STOP));
+    let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut win = window(notice, size(px(384.), px(72.)), cx);
+    let said = "Stopped the Agent's recording. Press Super+Print again to record.";
+    assert!(assert_window_tree(&mut win).find(Role::Status, said).is_some());
+    hear(&model, State::Saving, cx);
+    cx.update(|cx| super::toggle(&model, cx));
+    assert!(waits_for(&model, Layer::Preparation, cx) && sent.try_recv().is_err());
 }
 
 #[gpui::test]

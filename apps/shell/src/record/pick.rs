@@ -158,12 +158,15 @@ impl Choice {
             microphone: self.picker.is_on(MICROPHONE),
         };
         self.model.update(cx, |m, _| {
-            m.recording.target = Some(chosen.target.clone());
             m.recording.camera.window_at = None;
             m.recording.camera.spot = None;
-            m.recording.place = Some(place);
-            m.recording.area = Some(area);
-            m.recording.finding = None;
+            m.recording.chosen = Some((place.clone(), area));
+            if m.recording.flow.thread().is_none() {
+                m.recording.target = Some(chosen.target.clone());
+                m.recording.place = Some(place);
+                m.recording.area = Some(area);
+                m.recording.finding = None;
+            }
         });
         self.leave(Input::Chose(chosen), cx);
     }

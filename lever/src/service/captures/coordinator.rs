@@ -1,6 +1,7 @@
 use super::super::ops::CapturedSend;
 use super::super::shares::{AnswerShareCtx, PendingInputOp};
 use super::files::{CAPTURE_TTL, CaptureEntry, remove_volatile_capture_entry, write_volatile_capture_bytes};
+use super::recordings::Recordings;
 use crate::fulcrum;
 use crate::runtime_dir;
 use crate::wayland::{CaptureCompletion, CaptureSpec, CaptureWorker};
@@ -100,6 +101,7 @@ pub(in super::super) struct CaptureCoordinator {
     pending: HashMap<u64, PendingCapture>,
     files: HashMap<String, Vec<CaptureEntry>>,
     ttl: Duration,
+    recordings: Recordings,
     #[cfg(any(test, feature = "test-support"))]
     runtime_override: Option<PathBuf>,
 }
@@ -111,6 +113,7 @@ impl Default for CaptureCoordinator {
             pending: HashMap::new(),
             files: HashMap::new(),
             ttl: CAPTURE_TTL,
+            recordings: Recordings::default(),
             #[cfg(any(test, feature = "test-support"))]
             runtime_override: None,
         }
@@ -186,12 +189,26 @@ impl CaptureCoordinator {
         self.pending
             .values()
             .any(|p| p.cancelled_reason.is_none() && p.thread_id() == thread_id)
+            || self.recordings.has_work_for_thread(thread_id)
+    }
+
+    pub(super) fn recordings_mut(&mut self) -> &mut Recordings {
+        &mut self.recordings
+    }
+
+    pub(in super::super) fn recording_wake_fd(&self) -> Option<RawFd> {
+        self.recordings.wake_fd()
+    }
+
+    pub(in super::super) fn next_recording_timeout(&self) -> Option<Duration> {
+        self.recordings.next_timeout()
     }
 
     pub(in super::super) fn has_work_for_turn(&self, thread_id: &str, turn: u64) -> bool {
         self.pending
             .values()
             .any(|p| p.cancelled_reason.is_none() && p.thread_id() == thread_id && p.turn() == Some(turn))
+            || self.recordings.has_waiter_in(thread_id, turn)
     }
 
     pub(in super::super) fn cancel_for_thread(&mut self, thread_id: &str, reason: &str) {
@@ -203,6 +220,7 @@ impl CaptureCoordinator {
     /// `turn` is `None`, cancels every pending job for `thread_id`, including
     /// pre-send `SendAttach` captures.
     pub(in super::super) fn cancel_for_turn(&mut self, thread_id: &str, turn: Option<u64>, reason: &str) {
+        self.recordings.end_turn(thread_id, turn, reason);
         for job in self.pending.values_mut() {
             if job.cancelled_reason.is_none()
                 && job.thread_id() == thread_id
@@ -218,6 +236,7 @@ impl CaptureCoordinator {
     /// `None`) AND any pre-send `SendAttach` captures (`turn == None`) so
     /// nothing runs after the person said stop.
     pub(in super::super) fn cancel_for_stop(&mut self, thread_id: &str, requested_turn: Option<u64>, reason: &str) {
+        self.recordings.stop(thread_id, requested_turn, reason);
         for job in self.pending.values_mut() {
             if job.cancelled_reason.is_none()
                 && job.thread_id() == thread_id
@@ -233,10 +252,12 @@ impl CaptureCoordinator {
             .values()
             .filter(|p| p.cancelled_reason.is_none())
             .map(|p| p.thread_id().to_string())
+            .chain(self.recordings.thread_ids())
             .collect()
     }
 
     pub(in super::super) fn cancel_for_peer(&mut self, peer_id: u64, reason: &str) {
+        self.recordings.peer_gone(peer_id, reason);
         for job in self.pending.values_mut() {
             if job.cancelled_reason.is_none() && job.owns_peer(peer_id) {
                 job.cancelled_reason = Some(reason.to_string());

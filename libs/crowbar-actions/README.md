@@ -697,9 +697,13 @@ What the desktop plays is recorded unless `--no-sound` is given. The default
 microphone is recorded only with `--microphone`. `record pause` answers once no
 source is heard, and `record resume` once they are again. Both say what the
 recorder is doing, as `record status` does. `record discard` ends the recording
-and moves its file to the Trash.
+and moves its file to the Trash. When the recording is
+[the Agent's](../../lever/README.md#recording), `record status` names its
+thread. `record stop` and `record discard` end it. It cannot be paused.
 
-A second start, or a stop with nothing recording, is `conflict`. A display or
+A start while the Agent records ends that recording, saves it and then begins.
+A second start of the person's own, or a stop with nothing recording, is
+`conflict`. So is a start that the person stopped before it began. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog has no mark for an
 action only the person may take, so Lever lists these six to the Agent. The

@@ -158,7 +158,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     read.insert("error.reply.json");
     let (compositor, peer) = scripted(script);
     let copied = vec!["copied text".to_string(), "earlier text".to_string()];
-    let (clipboard, visual, used) = (token("clip"), token("vis"), token("use"));
+    let (clipboard, visual, sound, used) = (token("clip"), token("vis"), token("sound"), token("use"));
 
     assert_eq!(compositor.snapshot().unwrap(), the_desk());
     assert_eq!(
@@ -211,6 +211,9 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
                 visual_target: Some(DISPLAY),
                 visual_scope: Some(ShareScope::Once),
                 visual_token: Some(&visual),
+                for_recording: true,
+                desktop_sound_scope: Some(ShareScope::Once),
+                desktop_sound_token: Some(&sound),
                 use_kind: Some(ShareKind::UseDisplay),
                 use_target: Some(DISPLAY),
                 use_scope: Some(ShareScope::Once),

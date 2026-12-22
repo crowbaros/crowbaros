@@ -2549,6 +2549,8 @@ fn sending_a_share_decision_names_the_choice_without_claiming_it_succeeded() {
             kind: kind.into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -3448,5 +3450,210 @@ fn opening_a_slash_menu_over_a_permission_cannot_answer_it_even_before_repaint(c
             assert_eq!(m.agent.current_draft(), "/");
             assert!(m.agent.state().turns()[0].requests[0].sending.is_none(), "{activation}");
         });
+    }
+}
+
+#[gpui::test]
+fn a_recordings_card_says_every_sound_it_is_to_have_whatever_is_shared_already(cx: &mut TestAppContext) {
+    let desktop = "everything the desktop plays, calls included";
+    let microphone = "your microphone, which is asked for next";
+    let sounds = [
+        ((false, false), "ithout sound.".to_owned()),
+        ((true, false), format!("ith {desktop}.")),
+        ((false, true), format!("ith {microphone}.")),
+        ((true, true), format!("ith {desktop}, and {microphone}.")),
+    ];
+    let cards = [
+        ("record_window", "0x00ab", "Record window?", "Terminal — Workspace 2"),
+        ("record_display", "DP-1", "Record display?", "DP-1"),
+        ("record_sound", "DP-1", "Record desktop sound?", "DP-1"),
+    ];
+    for (((hears_desktop, hears_microphone), sound), (kind, target, heading, what)) in sounds
+        .iter()
+        .flat_map(|sound| cards.iter().map(move |card| (sound, card)))
+    {
+        for missing in [false, true] {
+            let asks_for_sound = *kind == "record_sound";
+            if (missing && !hears_desktop) || (asks_for_sound && !missing) {
+                continue;
+            }
+            let model = review_drawer(cx);
+            model.update(cx, |m, _| {
+                window_request(m, "window", true, "waiting", None);
+                m.agent.handle_event(
+                    parse_agent_event(&json!({
+                        "event":"share-request","thread":"parent","turn":1,"request":"read","kind":kind,"target":target,
+                        "label":target,"hears":{"desktop":hears_desktop,"microphone":hears_microphone},
+                        "desktop_sound":missing,"state":"waiting"
+                    }))
+                    .unwrap(),
+                );
+            });
+            for (width, height) in [(340., 320.), (427., 936.)] {
+                let (view, win) = cx
+                    .add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+                win.simulate_resize(size(px(width), px(height)));
+                win.run_until_parked();
+                let at = format!("{kind}, {sound}, missing {missing}, {width}x{height}");
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                let names: Vec<_> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+                let told = format!("The Agent wants to record {what}, w{sound}");
+                let heard = format!("W{sound}");
+                assert!(names.contains(&heard.as_str()), "{at}: no {heard:?} in {names:?}");
+                for name in [*heading, &told, "Record once", "Allow in thread", "Not now"] {
+                    assert!(
+                        names.iter().any(|label| label.contains(name)),
+                        "{at}: no {name:?} in {names:?}"
+                    );
+                }
+                let choices = view.read_with(win, |v, _| {
+                    let frame = v.frame.borrow();
+                    let answers = frame
+                        .controls
+                        .iter()
+                        .filter(|(id, _, _)| id.starts_with("share-answer:read:"));
+                    answers.map(|(_, bounds, _)| *bounds).collect::<Vec<_>>()
+                });
+                assert_eq!(choices.len(), 3, "{at}");
+                for choice in &choices {
+                    assert!(
+                        choice.bottom() <= px(height) && choice.right() <= px(width),
+                        "{at}: {choice:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A launcher service that opens what it is given, and tells what that was.
+fn launcher_that_opens() -> (
+    crate::launcher_client::LauncherClient,
+    std::sync::mpsc::Receiver<serde_json::Value>,
+) {
+    use std::io::{BufRead, Write};
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("launcher");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (told, given) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _folder = folder;
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            std::io::BufReader::new(&stream).read_line(&mut line).unwrap();
+            let _ = told.send(serde_json::from_str(&line).unwrap());
+            let _ = writeln!(&stream, r#"{{"ok":true}}"#);
+        }
+    });
+    (crate::launcher_client::LauncherClient::with_socket(socket), given)
+}
+
+#[gpui::test]
+fn a_threads_recording_opens_from_its_turn_and_its_sound_can_be_taken_back(cx: &mut TestAppContext) {
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let act = |state: &str, detail: serde_json::Value| {
+        parse_agent_event(&json!({
+            "event":"act","thread":"parent","turn":1,"act":"rec","kind":crowbar_protocol::lever::RECORDING_ACT,
+            "title":"Recording Files","state":state,"at":0,"detail":detail.to_string()
+        }))
+        .unwrap()
+    };
+    let heard = json!({ "heard_ms": 42_900, "silent": false, "lost": false });
+    let path = "/home/p/recording.mp4";
+    for (state, detail, button) in [
+        ("working", json!({ "what": "Files" }), None),
+        ("done", json!({ "what": "Files" }), None),
+        (
+            "done",
+            json!({ "what": "Files", "path": path, "length_ms": 42_900, "desktop_sound": heard }),
+            Some("Open recording, Recorded Files · 0:42 · desktop sound"),
+        ),
+        (
+            "done",
+            json!({ "what": "Files", "path": path, "length_ms": 42_900 }),
+            Some("Open recording, Recorded Files · 0:42 · no sound"),
+        ),
+        (
+            "done",
+            json!({ "what": "Files", "path": path }),
+            Some("Open recording, Recorded Files"),
+        ),
+    ] {
+        let model = review_drawer(cx);
+        let (launcher, given) = launcher_that_opens();
+        model.update(cx, |m, _| {
+            m.launcher_client = launcher;
+            window_request(m, "window", true, "answered", Some("once"));
+            m.agent.handle_event(act(state, detail.clone()));
+        });
+        let (view, win) =
+            cx.add_window_view(|_, cx| AgentSurface::new(model.clone(), "Virtual-1".into(), 0., 427., false, cx));
+        win.simulate_resize(size(px(427.), px(936.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let offers = tree.nodes.iter().filter(|(_, node)| {
+            node.role() == gpui::Role::Button && node.label().is_some_and(|label| label.starts_with("Open recording"))
+        });
+        let offers: Vec<_> = offers.filter_map(|(_, node)| node.label()).collect();
+        assert_eq!(offers, button.into_iter().collect::<Vec<_>>(), "{state} {detail}");
+        let Some(button) = button else {
+            continue;
+        };
+        win.update(|w, cx| w.focus(&gpui::Focusable::focus_handle(&view.read(cx).input, cx), cx));
+        for by_key in [false, true] {
+            if by_key {
+                super::focus_button(win, button);
+                win.simulate_keystrokes("space");
+            } else {
+                super::click_drawer_control(&view, win, "viewer-inspect:rec");
+            }
+            win.run_until_parked();
+            let request = given.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(
+                request,
+                json!({"op": "inspect_viewer", "presentation": {"open": {"paths": [path], "page": null, "at": null}}}),
+                "by key {by_key}"
+            );
+            win.run_until_parked();
+        }
+        assert!(given.try_recv().is_err(), "it opens twice");
+        let holds = |held: bool, win: &mut gpui::VisualTestContext| {
+            model.update(win, |m, _| {
+                let allowances = held.then(|| crate::compositor::ShareAllowance {
+                    thread: "parent".into(),
+                    kind: "desktop_sound".into(),
+                    target: None,
+                    turn_only: false,
+                });
+                m.agent
+                    .handle_intent(AgentIntent::SharesChanged(allowances.into_iter().collect()));
+            });
+            view.update(win, |_, cx| cx.notify());
+            win.run_until_parked();
+            view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .any(|(id, _, _)| id == "share-sound-off")
+            })
+        };
+        assert!(!holds(false, win) && holds(true, win), "the allowance is not shown");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
+                && node.label() == Some("Stop sharing: Record desktop sound")),
+            "what ends the share has no name"
+        );
+        let effects = model.update(win, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(crate::drawer::ThreadAction::ClearDesktopSoundShare))
+        });
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            crate::agent::AgentEffect::RevokeShare { thread, kind: Some(crate::compositor::ShareKind::DesktopSound), target: None, token: None }
+                if thread == "parent"
+        )));
     }
 }

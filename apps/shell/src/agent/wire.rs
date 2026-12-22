@@ -643,6 +643,8 @@ fn share_request_from_wire(r: ShareRequestWire) -> ShareRequest {
         kind: r.kind,
         target: r.target,
         label: r.label,
+        hears: r.hears,
+        desktop_sound: r.desktop_sound,
         state,
         answer: r.answer,
         sending: None,

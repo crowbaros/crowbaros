@@ -1199,6 +1199,11 @@ impl AgentSurface {
         }
     }
 
+    /// Where what a turn offers is asked for.
+    pub(super) fn launcher_socket(&self, cx: &App) -> std::path::PathBuf {
+        self.model.read(cx).launcher_client.socket()
+    }
+
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {

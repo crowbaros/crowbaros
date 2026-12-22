@@ -76,6 +76,20 @@ const PW_METADATA: &str = r#"name=$(cat "$(dirname "$0")/default" 2>/dev/null ||
 echo "update: id:0 key:'default.audio.source' value:'{\"name\":\"$name\"}' type:'Spa:String:JSON'"
 "#;
 
+/// A stand-in that lists the microphones in a file, one to a line, each by its
+/// serial, its name and its description.
+const PW_DUMP: &str = r#"list=$(dirname "$0")/microphones
+[ -e "$list" ] || printf '58 first First Microphone\n89 second Second Microphone\n' > "$list"
+printf '['
+separator=
+while read -r serial name description; do
+  printf '%s{"id":%s,"info":{"props":{"object.serial":%s,"media.class":"Audio/Source","node.name":"%s","node.description":"%s"}}}' \
+    "$separator" "$serial" "$serial" "$name" "$description"
+  separator=,
+done < "$list"
+printf ']'
+"#;
+
 impl Recorder {
     /// Starts the service with `script` as its FFmpeg and devices that make it
     /// try NVENC and VA-API, or with the real FFmpeg and devices.
@@ -131,6 +145,8 @@ impl Recorder {
             .arg(folder.join("udev"))
             .arg("--home")
             .arg(folder)
+            .arg("--thread-files")
+            .arg(folder.join("threads"))
             .env("HOME", "/nonexistent")
             .env("PATH", path)
             .env(SOCKET_ENV, folder.join("person/socket"))
@@ -162,7 +178,11 @@ impl Recorder {
         for source in sources {
             std::fs::write(tools.join(source), "").unwrap();
         }
-        for (name, script) in [("pw-record", PW_RECORD), ("pw-metadata", PW_METADATA)] {
+        for (name, script) in [
+            ("pw-record", PW_RECORD),
+            ("pw-metadata", PW_METADATA),
+            ("pw-dump", PW_DUMP),
+        ] {
             let program = tools.join(name);
             if !program.exists() {
                 std::fs::write(&program, format!("#!/bin/sh\n{script}")).unwrap();

@@ -1,6 +1,7 @@
 //! What an ask shows, in fixed slots: the root helper's act as it
 //! words it, which Fulcrum reads strictly and echoes with its answer, and
-//! the words of Fulcrum's own two asks, for YOLO mode and a root allowance.
+//! the words of Fulcrum's own three asks: for YOLO mode, for a root allowance,
+//! and for the person's microphone in a recording.
 //!
 //! Fulcrum knows nothing of packages or services. It takes a title, a
 //! sentence, and rows of label and value, and never splits text to find
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     json::{Value, quote},
-    model::yolo::YoloDuration,
+    model::{shares::recordings::WantedRecording, yolo::YoloDuration},
 };
 
 /// Most rows in one act.
@@ -96,6 +97,9 @@ pub(crate) enum AskAct {
     Sent(Sent),
     /// An ask of Fulcrum's own, whose answer goes to no connection.
     Own(OwnWords),
+    /// An ask of Fulcrum's own for one act, set in rows as the root helper's
+    /// are.
+    Rows(Act),
 }
 
 impl AskAct {
@@ -104,6 +108,7 @@ impl AskAct {
             Self::Sent(Sent::One(act)) => &act.title,
             Self::Sent(Sent::Batch { title, .. }) => title,
             Self::Own(own) => &own.title,
+            Self::Rows(act) => &act.title,
         }
     }
 
@@ -111,7 +116,7 @@ impl AskAct {
     pub(crate) fn sent(&self) -> Option<&Sent> {
         match self {
             Self::Sent(sent) => Some(sent),
-            Self::Own(_) => None,
+            Self::Own(_) | Self::Rows(_) => None,
         }
     }
 }
@@ -264,14 +269,14 @@ pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
     };
     OwnWords {
         title,
-        sentence: "For the whole machine. While it is on, nothing asks.".into(),
+        sentence: "For the whole machine. While it is on, nothing asks but the Agent for your microphone.".into(),
         sections: vec![
             Section {
                 heading: "Opens",
                 lines: vec![
                     "Every thread and every program of yours may act as root.".into(),
                     "sudo takes no password, at a console and over SSH. Anything running as you has full root.".into(),
-                    "The Agent may take the clipboard and captures, and use any app's window, with no share.".into(),
+                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share.".into(),
                 ],
             },
             Section {
@@ -286,6 +291,58 @@ pub(crate) fn yolo_words(duration: YoloDuration) -> OwnWords {
                 heading: "Ends",
                 lines: vec![ends],
             },
+        ],
+    }
+}
+
+/// How long `seconds` is, in words.
+fn length_words(seconds: u32) -> String {
+    let counted = |count: u32, unit: &str| match count {
+        1 => format!("1 {unit}"),
+        _ => format!("{count} {unit}s"),
+    };
+    match (seconds / 60, seconds % 60) {
+        (0, seconds) => counted(seconds, "second"),
+        (minutes, 0) => counted(minutes, "minute"),
+        (minutes, seconds) => format!("{} and {}", counted(minutes, "minute"), counted(seconds, "second")),
+    }
+}
+
+/// The most of a window's title or a microphone's name that an ask shows, in
+/// characters. Whoever chose it must not push the rest of the ask away.
+const MAX_NAME: usize = 80;
+
+/// A name a program chose, on one line and no longer than [`MAX_NAME`].
+pub(crate) fn shortened(name: &str) -> String {
+    let line = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(MAX_NAME) {
+        Some((end, _)) => format!("{}\u{2026}", line[..end].trim_end()),
+        None => line,
+    }
+}
+
+/// What a yes to a microphone in the recording `wanted` lets it hear.
+/// `picture` says what the recording shows.
+pub(crate) fn microphone_act(wanted: &WantedRecording, picture: &str) -> Act {
+    let row = |label: &str, value: String| Row {
+        label: label.into(),
+        value,
+        machine: false,
+    };
+    let microphone = wanted.microphone.as_ref().map_or("", |named| &named.description);
+    let desktop_sound = if wanted.desktop_sound {
+        "Recorded too, calls included"
+    } else {
+        "Not recorded"
+    };
+    Act {
+        title: "Record with your microphone".into(),
+        sentence: Some("The Agent records what this microphone hears, in this one recording.".into()),
+        rows: vec![
+            row("Microphone", shortened(microphone)),
+            row("Desktop sound", desktop_sound.into()),
+            row("Longest", length_words(wanted.seconds)),
+            row("Picture", picture.into()),
         ],
     }
 }
@@ -419,6 +476,21 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_length_is_said_in_minutes_and_seconds() {
+        for (seconds, words) in [
+            (1, "1 second"),
+            (59, "59 seconds"),
+            (60, "1 minute"),
+            (61, "1 minute and 1 second"),
+            (120, "2 minutes"),
+            (599, "9 minutes and 59 seconds"),
+            (600, "10 minutes"),
+        ] {
+            assert_eq!(length_words(seconds), words);
+        }
     }
 
     #[test]

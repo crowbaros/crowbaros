@@ -1,7 +1,9 @@
 # The recorder
 
 `crowbar-recorder` records one display, window or region at a time, with
-desktop sound, the microphone and the camera, as the person. [Base's guide](../README.md#screen-recording) covers
+desktop sound, the microphone and the camera, as the person, for the person or
+for a thread. A thread's recording never has the camera.
+[Base's guide](../README.md#screen-recording) covers
 the service, the files and how a recording ends. The
 [architecture guide](../../docs/architecture.md#screen-recording) covers who
 draws the picture and what is left out of it. The messages are
@@ -24,6 +26,16 @@ draws the picture and what is left out of it. The messages are
 | `ffmpeg.rs` | Every command line of `ffmpeg` |
 | `footage.rs` | What of a file plays, and giving it a name |
 | `desktop.rs` | Notifications for what no card of the shell's shows, held until the desktop is unlocked |
+
+For a thread, `service.rs` redeems the ticket through `capture.rs` and records
+what the grant says, whatever the request said. It holds the grant until the
+end, and its other connections to Fulcrum present the grant's key. While it
+redeems, no other start is taken, and a redemption that fails leaves the
+recorder free. The person's start ends a thread's recording and waits for its
+file.
+`sound/listen.rs` reads what microphones there are with `pw-dump` and listens
+to the one with the granted serial, which PipeWire gives to no other device
+while it runs.
 
 A recording tries its routes in order: NVENC, reading back from the GPU, then
 ordinary memory. The first that takes Fulcrum's offer makes the buffers. With

@@ -28,7 +28,9 @@ pub(crate) struct Notice {
 
 fn reason(ending: Ending) -> Option<&'static str> {
     Some(match ending {
-        Ending::Stopped => return None,
+        Ending::Stopped | Ending::PersonStopped | Ending::TimeLimit | Ending::ShareEnded | Ending::TurnEnded => {
+            return None;
+        }
         Ending::Locked => "The recording stopped when the desktop locked.",
         Ending::WindowClosed => "The recording stopped when its window closed.",
         Ending::DisplayRemoved => "The recording stopped when its display went away.",
@@ -78,12 +80,17 @@ impl Notice {
         }
     }
 
-    /// What to tell the person of the sources of sound that were just lost.
-    pub(crate) fn of_sources(before: Sources, now: Sources) -> impl Iterator<Item = Self> {
+    /// What to tell the person of the sources of sound that were just lost, in
+    /// their own recording or one `for_thread`.
+    pub(crate) fn of_sources(before: Sources, now: Sources, for_thread: bool) -> impl Iterator<Item = Self> {
         let lost = |before: Source, now: Source| now == Source::Lost && before != Source::Lost;
         let microphone = lost(before.microphone, now.microphone).then(|| Self {
             summary: "Microphone lost",
-            body: "The recording goes on without the microphone. Turn it on again from the recording mark.".into(),
+            body: if for_thread {
+                "The Agent's recording goes on without it.".into()
+            } else {
+                "The recording goes on without the microphone. Turn it on again from the recording mark.".into()
+            },
         });
         let desktop = lost(before.desktop, now.desktop).then(|| Self {
             summary: "Desktop sound lost",

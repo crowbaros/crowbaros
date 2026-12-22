@@ -139,7 +139,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
 }
 
 /// The threads a bar scene knows of, so each chip shows its thread's title.
-fn bar_threads() -> AgentEvent {
+pub(super) fn bar_threads() -> AgentEvent {
     AgentEvent::Threads {
         threads: vec![
             summary("t-build", "Fix the build", HOME, "working", 20, 0),

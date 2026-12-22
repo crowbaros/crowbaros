@@ -28,14 +28,15 @@
     on the recorder's own socket alone, beside the ext_image_copy_capture_v1
     family, and never to the shell, the person's apps, Lever or a thread.
 
-    Every capture session on that socket records for the person. Its scene is
+    A capture session on that socket records for the person, unless its source
+    comes from a crowbar_recorder_grant_v1. Its scene is
     what the display shows, less the asks and the layers Fulcrum leaves out of
     a recording by name: the recording marks, their menu, the countdown, the
     preview of the camera, notification cards, and Screenshot's overlay and result card. While the desktop is locked no source can be captured, and the lock
     stops every session.
   </description>
 
-  <interface name="crowbar_recorder_source_manager_v1" version="1">
+  <interface name="crowbar_recorder_source_manager_v1" version="2">
     <description summary="capture sources for a region of a display">
       Makes an ext_image_capture_source_v1 for part of a display, for use with
       ext_image_copy_capture_manager_v1 as any other source.
@@ -81,6 +82,75 @@
     <request name="destroy" type="destructor">
       <description summary="delete this object">
         The sources this manager made stay valid.
+      </description>
+    </request>
+
+    <request name="redeem" since="2">
+      <description summary="take up a thread's recording">
+        ticket is one Fulcrum gave a thread, which this uses up, or the key of
+        a grant this recorder already holds, to go on with it on another
+        connection. Fulcrum decides again under the shares as they are.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_recorder_grant_v1"/>
+      <arg name="ticket" type="string"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_recorder_grant_v1" version="2">
+    <description summary="what the recorder may record for one thread">
+      Fulcrum sends granted or refused once. All of what is recorded for a
+      thread comes from granted, and nothing of it from whoever brought the
+      ticket. A source made here shows what a capture of the thread's would,
+      less what no recording holds. Its session stops when what allowed the
+      recording ends, and ended says why before that. A grant with no session
+      for ten seconds ends.
+    </description>
+
+    <enum name="ending">
+      <entry name="share_ended" value="0" summary="a share or YOLO mode that allowed it ended"/>
+      <entry name="turn_ended" value="1" summary="the thread's turn, or the thread, ended"/>
+      <entry name="stopped" value="2" summary="it was stopped, or Lever went away"/>
+    </enum>
+
+    <event name="granted">
+      <description summary="the recording is allowed">
+        window_id or display is what to record, and the other is null.
+        microphone is the PipeWire serial of the one the person said yes to,
+        or null for none. No other may be heard. key goes on with this grant
+        on another connection.
+      </description>
+      <arg name="key" type="string"/>
+      <arg name="thread" type="string"/>
+      <arg name="window_id" type="string" allow-null="true"/>
+      <arg name="display" type="string" allow-null="true"/>
+      <arg name="desktop_sound" type="uint"/>
+      <arg name="seconds" type="uint"/>
+      <arg name="microphone" type="string" allow-null="true"/>
+      <arg name="microphone_name" type="string" allow-null="true"/>
+      <arg name="microphone_description" type="string" allow-null="true"/>
+    </event>
+
+    <event name="refused">
+      <description summary="nothing may be recorded under that ticket or key"/>
+    </event>
+
+    <event name="ended">
+      <description summary="what allowed the recording ended">
+        Its sessions stop, and nothing more is recorded under it.
+      </description>
+      <arg name="ending" type="uint" enum="ending"/>
+    </event>
+
+    <request name="create_source">
+      <description summary="create a source for what was granted">
+        Sessions of a source made before granted, or after ended, stop at once.
+      </description>
+      <arg name="source" type="new_id" interface="ext_image_capture_source_v1"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="delete this object">
+        The grant itself stays while a session uses it.
       </description>
     </request>
   </interface>

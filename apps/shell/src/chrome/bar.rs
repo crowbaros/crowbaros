@@ -25,7 +25,7 @@ const CLOCK_EMS: f32 = 3.4;
 const CLOCK_WITH_PERIOD_EMS: f32 = 5.2;
 const TIMER_EMS: f32 = 3.2;
 
-pub(crate) use layout::recording_width;
+pub(crate) use layout::{MarkRoom, recording_width};
 
 /// The space a bar keeps for the recording mark.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,7 +33,7 @@ pub(crate) struct Slot {
     pub(crate) left: f32,
     pub(crate) width: f32,
     pub(crate) height: Pixels,
-    pub(crate) small: bool,
+    pub(crate) room: MarkRoom,
 }
 
 /// Whether a numbered workspace has visible windows, only minimized windows, or none.
@@ -438,10 +438,10 @@ impl Bar {
         let fit = Workspaces::read(m).layout(m, f32::from(width));
         let p = display_palette(m.palette(), width.into());
         (fit.record > 0.).then(|| Slot {
-            left: fit.pad + fit.left + fit.gap + fit.clock + fit.gap,
+            left: fit.mark_left(),
             width: fit.record,
             height: p.grow(f32::from(m.surface_style().bar_height)),
-            small: fit.small_record,
+            room: fit.mark_room,
         })
     }
 

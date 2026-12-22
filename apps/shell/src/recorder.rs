@@ -136,6 +136,8 @@ pub(crate) struct Recording {
     pub(crate) client: Client,
     /// Where the mark is, which follows a recorded window.
     pub(crate) place: Option<Place>,
+    /// Where the person chose what is to be recorded, until the shell asks for it.
+    pub(crate) chosen: Option<(Place, Area)>,
     /// What the shell last asked to record, and where the person chose it.
     pub(crate) asking: Option<(Target, Place)>,
     /// Kept by its ID until its file is saved, also while no connection follows the recorder.
@@ -145,8 +147,9 @@ pub(crate) struct Recording {
     pub(crate) marks: Vec<Shown>,
     /// Whether the display recorded is the one with the bar.
     pub(crate) by_bar: bool,
-    /// How wide the mark is, whole and small, in the space the bar last drew for it.
-    pub(crate) room: Option<[f32; 2]>,
+    /// How wide the mark is for each room it may have, in the space the bar last drew for it, and
+    /// whether it names a thread.
+    pub(crate) room: Option<([f32; 2], bool)>,
     /// What is recorded, for the bubble to stay in it.
     pub(crate) target: Option<Target>,
     pub(crate) camera: CameraShown,
@@ -170,6 +173,7 @@ impl Recording {
             flow: Flow::default(),
             client,
             place: None,
+            chosen: None,
             asking: None,
             started: None,
             area: None,

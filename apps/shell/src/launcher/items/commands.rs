@@ -322,6 +322,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
     let yolo = model.agent.state().yolo_mode();
     let mark = model.recording.flow.mark();
     let recording = model.recording.flow.stops();
+    let thread = model.recorded_thread();
     items.extend([
         Command::Lock.item("Require your password to return"),
         Command::Screensaver.item("Play The Fjord once · Press any key to return"),
@@ -330,12 +331,11 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::Power(PowerAct::Off).item("Power off this machine after confirmation"),
         Command::Screenshot.item("Capture and edit a region, window, or display"),
         Command::EditLastScreenshot.item("Reopen the latest capture from this session"),
-        Command::Record(recording).item(if recording {
-            "Save it to Videos/Recordings"
-        } else if mark.is_some() {
-            "The last recording is still being saved"
-        } else {
-            "Record a region, window, or display"
+        Command::Record(recording).item(match (recording, thread, mark) {
+            (true, Some(thread), _) => format!("The Agent's for {thread}. It stays with that thread"),
+            (true, None, _) => "Save it to Videos/Recordings".to_owned(),
+            (false, None, Some(_)) => "The last recording is still being saved".to_owned(),
+            (false, ..) => "Record a region, window, or display".to_owned(),
         }),
         Command::Clipboard.item("Choose a recent copy to paste"),
         Command::Characters.item("Insert emoji, symbols and other characters"),

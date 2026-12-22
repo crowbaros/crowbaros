@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 
+/// What Fulcrum is to share for a card's yes. `selection` is part of `clipboard` there, and a
+/// recording needs a look at what it shows and, for its sound, what the desktop plays.
+fn shares_asked(asked: &ShareRequest) -> Vec<(ShareKind, Option<String>)> {
+    let target = asked.target.clone();
+    let shown = match asked.kind.as_str() {
+        SHARE_KIND_RECORD_WINDOW => Some((ShareKind::Window, target)),
+        SHARE_KIND_RECORD_DISPLAY => Some((ShareKind::Display, target)),
+        SHARE_KIND_RECORD_SOUND => None,
+        word => match ShareKind::from_word(word) {
+            Some(kind) if kind != ShareKind::Clipboard => Some((kind, target)),
+            _ => Some((ShareKind::Clipboard, None)),
+        },
+    };
+    let sound = asked.is_recording() && asked.desktop_sound;
+    shown
+        .into_iter()
+        .chain(sound.then_some((ShareKind::DesktopSound, None)))
+        .collect()
+}
+
 impl Shares {
     pub(super) fn add_allowance_holder(&mut self, key: AllowanceKey, holder: AllowanceHolder) {
         self.allowance_holders.entry(key).or_default().insert(holder);
@@ -30,6 +50,7 @@ impl Shares {
                 .pending_use_allowance
                 .get(&key.thread)
                 .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+            ShareKind::DesktopSound => false,
         }
     }
 
@@ -87,21 +108,23 @@ impl Shares {
         effects: &mut Vec<AgentEffect>,
     ) {
         if let Some((req_id, withdrawn)) = resolved_share_request
-            && let Some((key, is_allowance)) = self.pending_share_answers.remove(&req_id)
+            && let Some((keys, is_allowance)) = self.pending_share_answers.remove(&req_id)
         {
-            if withdrawn {
-                self.release_failed_share_card(&key, &req_id, is_allowance, true, effects);
-            } else if is_allowance {
-                // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
-                self.orphaned_allowances.remove(&key);
-            } else if !key.kind.is_use() {
-                // Revoke one-time card grants on resolution (even if unused); `use_*` grants last the turn.
-                effects.push(AgentEffect::RevokeShare {
-                    thread: key.thread,
-                    kind: Some(key.kind),
-                    target: key.target,
-                    token: Some(req_id),
-                });
+            for key in keys {
+                if withdrawn {
+                    self.release_failed_share_card(&key, &req_id, is_allowance, true, effects);
+                } else if is_allowance {
+                    // Card succeeded with an Allowance: any prior deferred orphan is now owned by this card.
+                    self.orphaned_allowances.remove(&key);
+                } else if !key.kind.is_use() {
+                    // Revoke one-time card grants on resolution (even if unused); `use_*` grants last the turn.
+                    effects.push(AgentEffect::RevokeShare {
+                        thread: key.thread,
+                        kind: Some(key.kind),
+                        target: key.target,
+                        token: Some(req_id.clone()),
+                    });
+                }
             }
         }
     }
@@ -117,14 +140,18 @@ impl Shares {
     ) -> bool {
         if let Some(req_id) = request {
             let removed = self.pending_share_answers.remove(req_id);
-            let card_key = removed.map(|(k, _)| k).or_else(|| {
-                thread.map(|tid| AllowanceKey {
-                    thread: tid.to_owned(),
-                    kind: kind.unwrap_or(ShareKind::Clipboard),
-                    target: target.map(str::to_owned),
-                })
-            });
-            if let Some(key) = card_key {
+            let card_keys = match removed {
+                Some((keys, _)) => keys,
+                None => thread
+                    .map(|tid| AllowanceKey {
+                        thread: tid.to_owned(),
+                        kind: kind.unwrap_or(ShareKind::Clipboard),
+                        target: target.map(str::to_owned),
+                    })
+                    .into_iter()
+                    .collect(),
+            };
+            for key in card_keys {
                 self.remove_allowance_holder(&key, &AllowanceHolder::Card(req_id.to_string()));
                 if !self.has_allowance_holder(&key) && self.orphaned_allowances.remove(&key) {
                     effects.push(AgentEffect::RevokeShare {
@@ -224,39 +251,44 @@ impl Shares {
         answer: String,
         effects: &mut Vec<AgentEffect>,
     ) {
-        if let Some((thread, req_kind, req_target)) = state.begin_answer_share(&request, &answer)
+        if let Some((thread, asked)) = state.begin_answer_share(&request, &answer)
             && state.configured()
         {
             effects.push(AgentEffect::LogRequestAnswer(format!("share:{answer}")));
-            // Both `clipboard` and `selection` map to Fulcrum `clipboard` grants.
-            let (fulcrum_kind, fulcrum_target) = match ShareKind::from_word(&req_kind) {
-                Some(kind) if kind != ShareKind::Clipboard => (kind, req_target),
-                _ => (ShareKind::Clipboard, None),
-            };
-            let grant = match ShareScope::from_word(&answer) {
+            let grants: Vec<ShareGrant> = match ShareScope::from_word(&answer) {
                 Some(scope) => {
                     let is_allowance = scope == ShareScope::Allowance;
-                    let key = AllowanceKey {
-                        thread: thread.clone(),
-                        kind: fulcrum_kind,
-                        target: fulcrum_target.clone(),
-                    };
+                    let keys: Vec<AllowanceKey> = shares_asked(&asked)
+                        .into_iter()
+                        .map(|(kind, target)| AllowanceKey {
+                            thread: thread.clone(),
+                            kind,
+                            target,
+                        })
+                        .collect();
                     if is_allowance {
-                        self.add_allowance_holder(key.clone(), AllowanceHolder::Card(request.clone()));
+                        for key in &keys {
+                            self.add_allowance_holder(key.clone(), AllowanceHolder::Card(request.clone()));
+                        }
                     }
-                    self.pending_share_answers.insert(request.clone(), (key, is_allowance));
-                    Some(ShareGrant {
-                        thread: thread.clone(),
-                        kind: fulcrum_kind,
-                        target: fulcrum_target,
-                        scope,
-                        token: (!is_allowance).then(|| request.clone()),
-                    })
+                    let grants = keys
+                        .iter()
+                        .map(|key| ShareGrant {
+                            thread: thread.clone(),
+                            kind: key.kind,
+                            target: key.target.clone(),
+                            scope,
+                            token: (!is_allowance).then(|| request.clone()),
+                            for_recording: asked.is_recording(),
+                        })
+                        .collect();
+                    self.pending_share_answers.insert(request.clone(), (keys, is_allowance));
+                    grants
                 }
-                None => None,
+                None => Vec::new(),
             };
             effects.push(AgentEffect::AnswerShareWithGrant {
-                grant,
+                grants,
                 thread,
                 request,
                 answer,
@@ -343,6 +375,7 @@ impl Shares {
                     ShareKind::UseWindow | ShareKind::UseDisplay => pending_use
                         .get(&key.thread)
                         .is_some_and(|t| t.use_kind() == key.kind && Some(t.target()) == key.target.as_deref()),
+                    ShareKind::DesktopSound => false,
                 };
                 holders.retain(|h| match h {
                     AllowanceHolder::Composer => composer_pending,

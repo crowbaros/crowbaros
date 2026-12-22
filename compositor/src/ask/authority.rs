@@ -4,7 +4,16 @@ use std::{
 };
 
 use super::*;
-use crate::{State, event_loop::TimerKey, json::Value, log};
+use crate::{
+    State,
+    event_loop::TimerKey,
+    json::Value,
+    log,
+    model::{
+        ask_act::{microphone_act, shortened},
+        shares::recordings::{RecordedTarget, RecordingRefusal, Stage, WantedRecording},
+    },
+};
 
 /// The longest Fulcrum waits before it looks at the wall clock again for a
 /// timed YOLO mode's deadline, so a suspend or a clock change cannot hold
@@ -114,7 +123,7 @@ impl State {
             || self
                 .asks
                 .active()
-                .is_some_and(|active| active.own.is_none() && active.caller == AskCaller::Thread(thread.to_string()));
+                .is_some_and(|active| active.caller == AskCaller::Thread(thread.to_string()));
         if names_thread {
             self.reset_active_ask_dwell();
             self.rebuild_active_ask_layout_and_render();
@@ -154,6 +163,7 @@ impl State {
     /// on, and every waiting act it now lets through is answered `yes`.
     pub(super) fn own_ask_granted(&mut self, own: OwnAsk) {
         match own {
+            OwnAsk::Microphone { recording } => self.recording_microphone_answered(recording, true),
             OwnAsk::YoloMode(duration) => self.yolo_mode_granted(duration),
             OwnAsk::RootAllowance { thread, session } => {
                 if self.active_agent_session_id() != Some(session) {
@@ -281,6 +291,13 @@ impl State {
         self.yolo_word(if enabled { Yolo::On { until: None } } else { Yolo::Off });
     }
 
+    /// Turns YOLO mode on until the Unix time `until`.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn set_yolo_mode_until_for_tests(&mut self, until: i64) {
+        self.yolo_word(Yolo::On { until: Some(until) });
+    }
+
     /// Holds the wall clock YOLO mode's deadline is read against at the
     /// Unix time `now`, or lets it run with `None`.
     #[cfg(any(test, feature = "test-support"))]
@@ -397,6 +414,61 @@ impl State {
             self.yolo_word(Yolo::Off);
         } else {
             self.arm_yolo_deadline();
+        }
+    }
+
+    /// Raises the asks for a microphone that threads' recordings wait for, and
+    /// withdraws those none waits for any more. The person's own chord or press
+    /// alone answers one: YOLO mode and a root allowance let through what the
+    /// root helper asks, and never this.
+    pub(crate) fn reconcile_microphone_asks(&mut self) {
+        self.refuse_moot_recordings();
+        let waiting: Vec<(u64, WantedRecording)> = self
+            .shares
+            .recordings()
+            .iter()
+            .filter(|recording| recording.stage == Stage::Asking)
+            .map(|recording| (recording.id, recording.wanted.clone()))
+            .collect();
+        self.withdraw_own_asks(
+            |own| matches!(own, OwnAsk::Microphone { recording } if waiting.iter().all(|(id, _)| id != recording)),
+        );
+        for (recording, wanted) in waiting {
+            if self.own_ask_open(|own| *own == OwnAsk::Microphone { recording }) {
+                continue;
+            }
+            if !self.asks.fonts().has_fonts() || self.asks.thread_asks_waiting() >= MAX_QUEUED_THREAD_ASKS {
+                let refused = Stage::Refused(RecordingRefusal::Unavailable);
+                self.shares.recordings_mut().set_stage(recording, refused);
+                continue;
+            }
+            log::info!("a recording's microphone asks for the person's yes");
+            let act = AskAct::Rows(microphone_act(&wanted, &self.recorded_picture(&wanted.target)));
+            self.asks.thread_ask_waits(PendingAsk {
+                tone: None,
+                conn_id: OWN_ASK_CONN,
+                id: format!("{OWN_MICROPHONE_ID}-{recording}"),
+                act,
+                caller: AskCaller::Thread(wanted.thread),
+                own: Some(OwnAsk::Microphone { recording }),
+            });
+            self.ask_pick_next();
+        }
+    }
+
+    fn recorded_picture(&self, target: &RecordedTarget) -> String {
+        match target {
+            RecordedTarget::Window(surface) => {
+                let title = self
+                    .xdg_surface(*surface)
+                    .map(|xdg| xdg.toplevel.title.trim())
+                    .filter(|title| !title.is_empty());
+                title.map_or_else(
+                    || "One window".into(),
+                    |title| format!("The window \u{201c}{}\u{201d}", shortened(title)),
+                )
+            }
+            RecordedTarget::Display(name) => format!("The whole display {name}"),
         }
     }
 }

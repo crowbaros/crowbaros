@@ -10,6 +10,7 @@ mod drafts;
 mod forks;
 mod history;
 mod idle_windows;
+mod recordings;
 mod review_returns;
 mod secrets;
 mod thread_actions;
@@ -2209,6 +2210,7 @@ struct ShareFulcrumState {
     /// When true, every tree commit is refused; each is counted.
     refuse_tree_commits: bool,
     tree_commits: usize,
+    recording: recordings::FakeRecordings,
 }
 
 #[derive(Clone, Debug)]
@@ -2412,7 +2414,9 @@ fn serve_fake_share_thread_client(
     let pending_trees: std::rc::Rc<std::cell::RefCell<Vec<(u32, String)>>> = std::rc::Rc::default();
     let tree_state = std::sync::Arc::clone(&state);
     let waiting_trees = std::rc::Rc::clone(&pending_trees);
+    let recording_state = std::sync::Arc::clone(&state);
     let mut answer_trees = move |c: &mut Connection| {
+        recordings::answer_later(c, &recording_state);
         waiting_trees.borrow_mut().retain(|(obj, window)| {
             let tree = tree_state.lock().unwrap().trees.get(window).cloned();
             match tree {
@@ -2425,9 +2429,13 @@ fn serve_fake_share_thread_client(
         });
     };
 
+    let mut recording = recordings::Held::new(std::sync::Arc::clone(&state));
     while let Some(msg) = fake_wl_next_idle(&mut conn, &stop, &mut answer_trees) {
         let mut reader = ArgReader::new(&msg.body, conn.fds());
         let obj = msg.header.object;
+        if recording.is_let_go(obj) {
+            continue;
+        }
         if obj == 1 {
             if let Ok(req) = wl_display::Request::decode(msg.header.opcode, &mut reader) {
                 match req {
@@ -3137,6 +3145,7 @@ fn serve_fake_share_thread_client(
                         pending_trees.borrow_mut().push((id.0, window_id));
                     }
                 }
+                request @ crowbar_agent_ops_v1::Request::Record { .. } => recording.ask(&mut conn, thread_id, request),
                 crowbar_agent_ops_v1::Request::ReadClipboard { id, kind, source, .. } => {
                     let is_agent = source == crowbar_agent_ops_v1::clipboard_source::AGENT;
                     let is_sel_only = kind == crowbar_agent_ops_v1::clipboard_kind::PRIMARY_SELECTION;
@@ -3379,6 +3388,7 @@ impl FakeShareFulcrum {
             tree_reads: 0,
             refuse_tree_commits: false,
             tree_commits: 0,
+            recording: Default::default(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let st_wl = Arc::clone(&state);

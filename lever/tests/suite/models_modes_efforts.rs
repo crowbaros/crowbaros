@@ -919,6 +919,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
         "crowbar_key",
         "crowbar_wait",
         "crowbar_zoom",
+        "crowbar_start_recording",
+        "crowbar_stop_recording",
         "crowbar_read_terminal",
         "crowbar_read_tree",
         "crowbar_list_waits",

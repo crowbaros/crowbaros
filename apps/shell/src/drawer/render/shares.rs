@@ -3,8 +3,10 @@ use super::controls::control_id;
 use super::picker::{SettingsLine, settings_line};
 use super::turn::field_fill;
 use super::*;
+use crate::compositor::ShareKind;
 use crowbar_protocol::lever::{
-    SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, normalize_window_id,
+    SHARE_KIND_DISPLAY, SHARE_KIND_RECORD_DISPLAY, SHARE_KIND_RECORD_SOUND, SHARE_KIND_RECORD_WINDOW,
+    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, normalize_window_id,
 };
 
 /// Picks the initial highlighted row when opening the Window/Display Share
@@ -59,7 +61,10 @@ pub(super) fn requested_window<'a>(
     controller: &'a AgentRenderSnapshot,
     req: &agent::ShareRequest,
 ) -> Option<&'a agent::controller::ShareableWindow> {
-    if !matches!(req.kind.as_str(), SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW) {
+    if !matches!(
+        req.kind.as_str(),
+        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW | SHARE_KIND_RECORD_WINDOW | SHARE_KIND_RECORD_SOUND
+    ) {
         return None;
     }
     let id = normalize_window_id(req.target.as_deref()?);
@@ -81,7 +86,7 @@ pub(super) fn trusted_share_request_label(
         return None;
     }
     match req.kind.as_str() {
-        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW => {
+        SHARE_KIND_WINDOW | SHARE_KIND_USE_WINDOW | SHARE_KIND_RECORD_WINDOW | SHARE_KIND_RECORD_SOUND => {
             let w = requested_window(controller, req)?;
             let short = w.short_label();
             if let Some(detail) = w.detail_label() {
@@ -92,7 +97,7 @@ pub(super) fn trusted_share_request_label(
                 Some(short)
             }
         }
-        SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY => controller
+        SHARE_KIND_DISPLAY | SHARE_KIND_USE_DISPLAY | SHARE_KIND_RECORD_DISPLAY => controller
             .shareable_displays
             .iter()
             .find(|d| d.as_str() == target)
@@ -109,7 +114,8 @@ struct ShareChipSpec {
     accent: bool,
     scope_text: &'static str,
     live: bool,
-    open_action: ThreadAction,
+    /// The menu it opens, if it has one.
+    open_action: Option<ThreadAction>,
     clear_action: ThreadAction,
     open_control: String,
     clear_control: String,
@@ -162,10 +168,12 @@ impl AgentSurface {
             p.line
         };
         let allowance = accent;
+        let opens = live && open_action.is_some();
         let open_click = open_action.clone();
-        let open_enter = open_action;
+        let open_enter = open_action.clone();
         let clear_click = clear_action.clone();
         let clear_enter = clear_action;
+        let clear_name = format!("Stop sharing: {label}");
 
         div()
             .flex_none()
@@ -189,9 +197,13 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .tab_index(0)
-                    .when(live, gpui::Styled::cursor_pointer)
-                    .hover(|s| s.opacity(0.88))
+                    .when(open_action.is_some(), |d| {
+                        d.tab_index(0)
+                            .role(Role::Button)
+                            .aria_label(format!("{label}, {scope_text}"))
+                            .hover(|s| s.opacity(0.88))
+                    })
+                    .when(opens, gpui::Styled::cursor_pointer)
                     .child(
                         div()
                             .flex_none()
@@ -225,22 +237,24 @@ impl AgentSurface {
                     )
                     .child(tracked(&self.frame, open_control, false))
                     .on_click(cx.listener(move |this, _, w, cx| {
-                        if live {
+                        if live && let Some(open) = &open_click {
                             this.close_picker(true, w, cx);
-                            this.action(open_click.clone(), w, cx);
+                            this.action(open.clone(), w, cx);
                         }
                     }))
                     .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                         cx.stop_propagation();
-                        if live {
+                        if live && let Some(open) = &open_enter {
                             this.close_picker(true, w, cx);
-                            this.action(open_enter.clone(), w, cx);
+                            this.action(open.clone(), w, cx);
                         }
                     })),
             )
             .child(
                 div()
                     .id(clear_id)
+                    .role(Role::Button)
+                    .aria_label(clear_name)
                     .relative()
                     .flex_none()
                     .w(px(26.))
@@ -295,7 +309,7 @@ impl AgentSurface {
                         accent: allowance,
                         scope_text: ShareChipSpec::allowance_or_once(allowance),
                         live,
-                        open_action: ThreadAction::ToggleShareMenu,
+                        open_action: Some(ThreadAction::ToggleShareMenu),
                         clear_action: ThreadAction::ClearClipboardShare,
                         open_control: "share-clipboard-active".into(),
                         clear_control: "share-clipboard-off".into(),
@@ -321,7 +335,7 @@ impl AgentSurface {
                     accent: true,
                     scope_text: "Allowed",
                     live,
-                    open_action: ThreadAction::ToggleVisualShareMenu,
+                    open_action: Some(ThreadAction::ToggleVisualShareMenu),
                     clear_action: ThreadAction::ClearVisualShare,
                     open_control: "share-window-active".into(),
                     clear_control: "share-window-off".into(),
@@ -351,7 +365,7 @@ impl AgentSurface {
                         accent: true,
                         scope_text: "Allowed",
                         live,
-                        open_action: ThreadAction::ToggleVisualShareMenu,
+                        open_action: Some(ThreadAction::ToggleVisualShareMenu),
                         clear_action: revoke,
                         open_control: if idx == 0 {
                             "share-window-active".into()
@@ -380,7 +394,7 @@ impl AgentSurface {
                     accent: allowance,
                     scope_text: ShareChipSpec::allowance_or_once(allowance),
                     live,
-                    open_action: ThreadAction::ToggleVisualShareMenu,
+                    open_action: Some(ThreadAction::ToggleVisualShareMenu),
                     clear_action: ThreadAction::ClearVisualShare,
                     open_control: "share-window-active".into(),
                     clear_control: "share-window-off".into(),
@@ -407,10 +421,31 @@ impl AgentSurface {
                     accent: false,
                     scope_text: "Once",
                     live,
-                    open_action: ThreadAction::ToggleVisualShareMenu,
+                    open_action: Some(ThreadAction::ToggleVisualShareMenu),
                     clear_action: ThreadAction::ClearVisualShare,
                     open_control: "share-window-once-active".into(),
                     clear_control: "share-window-off".into(),
+                },
+                p,
+                cx,
+            ));
+        }
+
+        let records_sound = |thread: &str| state.has_allowance(thread, ShareKind::DesktopSound, None);
+        if state.thread().is_some_and(records_sound) {
+            chips.push(self.active_share_chip(
+                ShareChipSpec {
+                    chip_id: "agent-share-sound-active".into(),
+                    clear_id: "agent-share-sound-clear".into(),
+                    kind_icon: "video",
+                    label: "Record desktop sound".into(),
+                    accent: true,
+                    scope_text: "Allowed",
+                    live,
+                    open_action: None,
+                    clear_action: ThreadAction::ClearDesktopSoundShare,
+                    open_control: "share-sound-active".into(),
+                    clear_control: "share-sound-off".into(),
                 },
                 p,
                 cx,
@@ -436,7 +471,7 @@ impl AgentSurface {
                     accent: true,
                     scope_text: "Allowed",
                     live,
-                    open_action: ThreadAction::ToggleUseShareMenu,
+                    open_action: Some(ThreadAction::ToggleUseShareMenu),
                     clear_action: ThreadAction::ClearUseShare,
                     open_control: "share-use-active".into(),
                     clear_control: "share-use-off".into(),
@@ -465,7 +500,7 @@ impl AgentSurface {
                         accent: true,
                         scope_text: "Allowed",
                         live,
-                        open_action: ThreadAction::ToggleUseShareMenu,
+                        open_action: Some(ThreadAction::ToggleUseShareMenu),
                         clear_action: revoke,
                         open_control: if idx == 0 {
                             "share-use-active".into()
@@ -499,7 +534,7 @@ impl AgentSurface {
                     accent: true,
                     scope_text: "This turn",
                     live,
-                    open_action: ThreadAction::ToggleUseShareMenu,
+                    open_action: Some(ThreadAction::ToggleUseShareMenu),
                     clear_action: revoke,
                     open_control: if controller.use_allowances.is_empty() && idx == 0 {
                         "share-use-active".into()
@@ -532,7 +567,7 @@ impl AgentSurface {
                     accent: false,
                     scope_text: "Once",
                     live,
-                    open_action: ThreadAction::ToggleUseShareMenu,
+                    open_action: Some(ThreadAction::ToggleUseShareMenu),
                     clear_action: ThreadAction::RevokeUseShare(target.clone()),
                     open_control: "share-use-once-active".into(),
                     clear_control,
