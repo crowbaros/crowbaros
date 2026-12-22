@@ -347,6 +347,11 @@ impl ActionId {
         }
     }
 
+    /// Whether a thread is always refused this action.
+    pub fn is_the_persons_alone(self) -> bool {
+        matches!(self, Self::RecordStart | Self::RecordStop | Self::RecordStatus)
+    }
+
     pub const fn thing(self) -> &'static str {
         match self {
             Self::AppearanceGet
@@ -662,5 +667,10 @@ pub fn describe() -> CatalogDescription {
     CatalogDescription {
         schema_version: DESCRIPTION_SCHEMA_VERSION,
         actions: ActionId::ALL.iter().copied().map(descriptor_for).collect(),
+        person_only: ActionId::ALL
+            .iter()
+            .filter(|id| id.is_the_persons_alone())
+            .map(|id| format!("{} {}", id.thing(), id.act()))
+            .collect(),
     }
 }

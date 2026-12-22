@@ -740,3 +740,11 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
         assert_eq!(shortest_match(pattern, "a test"), shortest, "{pattern}");
     }
 }
+
+#[test]
+fn the_catalog_keeps_recording_for_the_person() {
+    assert_eq!(
+        super::describe().person_only,
+        ["record start", "record stop", "record status"]
+    );
+}

@@ -657,7 +657,8 @@ that takes no other program's word for who is asking.
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
 - **Recording is the person's.** Fulcrum's recorder socket and the
   recorder's own refuse a process in a thread's control group, so a thread
-  has no way to record around its shares. The socket gives an app of the
+  has no way to record around its shares. The catalog names the three
+  `record` actions in `person_only`, and Lever makes no tool of them. The socket gives an app of the
   person's nothing it lacks as a program of that account
   ([what is not separated](#what-is-not-separated)). A recording spends no
   share and draws no outline. The shell's mark shows for as long as one runs.

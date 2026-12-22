@@ -47,14 +47,14 @@ fn target() -> Value {
 pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     let (summary, description, mutates, input_schema, output_schema) = match action {
         Action::Start => (
-            "Start recording the screen to a video. Only the person can: a thread is refused.",
+            "Start recording the screen to a video.",
             "Record a display, a window or part of a display, without sound, until record stop. Give one of display, window and region. With none it records the display when there is exactly one. It also stops when the desktop locks, the window closes, the display goes away or the disk is almost full, and saves what it has. One recording runs at a time.",
             true,
             start_input(),
             json!({"type":"object","additionalProperties":false,"required":["target"],"properties":{"target":target()}}),
         ),
         Action::Stop => (
-            "Stop the screen recording and save it. Only the person can: a thread is refused.",
+            "Stop the screen recording and save it.",
             "End the recording and answer with its file in Videos/Recordings once it is saved, which takes longer for a long recording.",
             true,
             empty_input_schema(),
@@ -67,7 +67,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             }),
         ),
         Action::Status => (
-            "Read whether the screen is being recorded. Only the person can: a thread is refused.",
+            "Read whether the screen is being recorded.",
             "Read what the recorder is doing: idle, starting, recording with its target and length, or saving.",
             false,
             empty_input_schema(),
