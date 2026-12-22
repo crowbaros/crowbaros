@@ -543,6 +543,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
     ensure_column(
         &migration,
+        "promotions",
+        "discussion_profile",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        &migration,
         "task_groups",
         "kind",
         "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'))",

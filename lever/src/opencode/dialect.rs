@@ -83,7 +83,7 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
-    fn review_read(&self, update: &Value) -> bool {
+    fn review_tool(&self, update: &Value, expected: &str) -> bool {
         let meta = &update["_meta"];
         [
             &meta["toolName"],
@@ -91,7 +91,7 @@ impl AcpDialect for OpenCodeAcpDialect {
             &meta["opencode"]["toolName"],
         ]
         .iter()
-        .all(|name| name.is_null() || *name == "read")
+        .all(|name| name.is_null() || *name == expected)
             && !self.is_launcher_placeholder_title(update["title"].as_str().unwrap_or_default().trim())
     }
 

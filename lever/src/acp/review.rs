@@ -1,8 +1,8 @@
 use super::{AcpDialect, AcpTransport, PendingRpc};
 use crate::harness::{HarnessEvent, ReviewSession};
-use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, ResumeSessionRequest, SessionId};
+use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, McpServer, ResumeSessionRequest, SessionId};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -67,7 +67,8 @@ pub(crate) struct AcpReview {
     check: Option<Check>,
     probe: Option<ReviewProbe>,
     state: ProbeState,
-    reads: HashSet<String>,
+    tools: HashMap<String, String>,
+    servers: Vec<McpServer>,
 }
 
 pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
@@ -109,7 +110,8 @@ impl AcpReview {
             check: None,
             probe: None,
             state: ProbeState::default(),
-            reads: HashSet::new(),
+            tools: HashMap::new(),
+            servers: Vec::new(),
         })
     }
 
@@ -129,23 +131,40 @@ impl AcpReview {
         self.state.pending_turn = None;
     }
 
-    pub(super) fn accept_read(&mut self, dialect: &dyn AcpDialect, update: &Value) -> bool {
+    pub(super) fn accept_tool(&mut self, dialect: &dyn AcpDialect, update: &Value) -> bool {
         let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
             return false;
         };
-        if !dialect.review_read(update) {
+        let start = update["sessionUpdate"] == "tool_call";
+        let Some(name) = (if start {
+            update["name"].as_str()
+        } else {
+            self.tools.get(id).map(String::as_str)
+        }) else {
+            return false;
+        };
+        if !dialect.review_tool(update, name) {
             return false;
         }
         let read = self.probe.as_ref().map_or("read", |probe| probe.read_tool);
-        let allowed = if update["sessionUpdate"] == "tool_call" {
-            update["kind"] == "read" && update["name"] == read && self.reads.insert(id.to_owned())
+        let kind = if name == read {
+            "read"
+        } else if self.target.collaborate
+            && crate::mcp::DISCUSSION_TOOLS
+                .iter()
+                .any(|tool| crowbar_protocol::lever::prefixed_tool_name(tool) == name)
+        {
+            "other"
         } else {
-            self.reads.contains(id)
-                && (update["kind"].is_null() || update["kind"] == "read")
-                && (update["name"].is_null() || update["name"] == read)
+            return false;
+        };
+        let allowed = if start {
+            update["kind"] == kind && self.tools.insert(id.into(), name.into()).is_none()
+        } else {
+            (update["kind"].is_null() || update["kind"] == kind) && (update["name"].is_null() || update["name"] == name)
         };
         if matches!(update["status"].as_str(), Some("completed" | "failed")) {
-            self.reads.remove(id);
+            self.tools.remove(id);
         }
         allowed
     }
@@ -160,11 +179,19 @@ impl AcpReview {
         Some(self.check.as_ref()?.wake.as_raw_fd())
     }
 
-    pub(super) fn begin(&mut self, thread: &str, turn: u64, cwd: &str, existing: Option<&str>) -> bool {
+    pub(super) fn begin(
+        &mut self,
+        thread: &str,
+        turn: u64,
+        cwd: &str,
+        existing: Option<&str>,
+        servers: Vec<McpServer>,
+    ) -> bool {
         if thread != self.thread || cwd != self.target.cwd || existing == Some("") || (turn > 1 && existing.is_none()) {
             return false;
         }
         let existing = existing.map(str::to_owned);
+        self.servers = servers;
         if let Some(probe) = &self.probe {
             self.state.pending_turn = Some(turn);
             let workspace = probe.workspace;
@@ -366,7 +393,8 @@ impl AcpReview {
                         selections,
                     }));
                 }
-                let req = ResumeSessionRequest::new(SessionId::new(session_id.clone()), &self.target.cwd);
+                let req = ResumeSessionRequest::new(SessionId::new(session_id.clone()), &self.target.cwd)
+                    .mcp_servers(std::mem::take(&mut self.servers));
                 let id = transport.send_request(AGENT_METHOD_NAMES.session_resume, &req);
                 pending.insert(
                     id,

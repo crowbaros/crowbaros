@@ -1,5 +1,6 @@
 use super::{Model, Value, json};
 use crate::harness::ReviewSession;
+use crate::mcp::{self, McpServerSpec};
 use std::collections::BTreeSet;
 
 const DISABLED: &[&str] = &[
@@ -80,11 +81,17 @@ impl Review {
         let servers = config["mcp_servers"]
             .as_object()
             .ok_or("Codex did not report its tool servers.")?;
+        if self.session.collaborate && servers.contains_key(mcp::MCP_SERVER_NAME) {
+            return Err("The task message server name is already in use.".into());
+        }
         self.servers = servers.keys().cloned().collect();
         Ok(())
     }
 
-    pub(super) fn apply(&self, params: &mut Value, fresh: bool) {
+    pub(super) fn apply(&self, params: &mut Value, fresh: bool, servers: &[McpServerSpec]) -> Result<(), String> {
+        if !self.session.accepts_servers(servers) {
+            return Err("The tool servers do not match this read-only assignment.".into());
+        }
         let mut config = json!({"agents.enabled":false,"web_search":"disabled","mcp_servers":{},
             "model_reasoning_effort":self.session.effort});
         for flag in DISABLED {
@@ -93,11 +100,17 @@ impl Review {
         for name in &self.servers {
             config["mcp_servers"][name] = json!({"enabled":false});
         }
+        if let [server] = servers {
+            let mut bridge = super::events::server_config(server);
+            bridge["enabled_tools"] = json!(mcp::DISCUSSION_TOOLS);
+            config["mcp_servers"][mcp::MCP_SERVER_NAME] = bridge;
+        }
         params["model"] = json!(self.session.model);
         params["config"] = config;
         if fresh {
             params["allowProviderModelFallback"] = json!(false);
         }
+        Ok(())
     }
 
     pub(super) fn verify(&self, result: &Value) -> Result<(), String> {
@@ -115,14 +128,27 @@ impl Review {
     }
 
     pub(super) fn check_tools(&self, result: &Value) -> Result<(), String> {
-        let error = "Codex did not confirm that every tool server is disabled.";
+        let error = "Codex did not confirm the permitted tools for this read-only session.";
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
+        if self.session.collaborate {
+            expected.insert(mcp::MCP_SERVER_NAME.into());
+        }
         if !result.get("nextCursor").is_some_and(Value::is_null)
             || rows.iter().any(|row| {
+                let permitted = if self.session.collaborate && row["name"] == mcp::MCP_SERVER_NAME {
+                    row["runtimeStatus"] == "ready"
+                        && row["tools"].as_object().is_some_and(|tools| {
+                            tools.len() == mcp::DISCUSSION_TOOLS.len()
+                                && mcp::DISCUSSION_TOOLS
+                                    .iter()
+                                    .all(|&name| tools.get(name).is_some_and(|tool| tool["name"] == name))
+                        })
+                } else {
+                    row["runtimeStatus"] == "disabled" && row["tools"] == json!({})
+                };
                 !row["name"].as_str().is_some_and(|name| expected.remove(name))
-                    || row["runtimeStatus"] != "disabled"
-                    || row["tools"] != json!({})
+                    || !permitted
                     || row["resources"] != json!([])
                     || row["resourceTemplates"] != json!([])
             })

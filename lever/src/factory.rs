@@ -200,6 +200,10 @@ pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:") || key.starts_with("antigravity:")
 }
 
+pub(crate) fn can_collaborate(kind: HarnessKind) -> bool {
+    matches!(kind, HarnessKind::Codex | HarnessKind::OpenCode)
+}
+
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     match kind {
         HarnessKind::OpenCode => opencode::review::free_model(model),
@@ -287,11 +291,10 @@ impl HarnessFactory for ProductionHarnessFactory {
                 ));
             }
         }
-        if options
-            .review
-            .as_ref()
-            .is_some_and(|review| !spec.review_efforts.contains(&review.effort.as_str()))
-        {
+        if options.review.as_ref().is_some_and(|review| {
+            !spec.review_efforts.contains(&review.effort.as_str())
+                || review.collaborate && !can_collaborate(config.kind)
+        }) {
             return Err(HarnessSpawnError::Harness(
                 "This harness cannot verify a read-only session.".into(),
             ));

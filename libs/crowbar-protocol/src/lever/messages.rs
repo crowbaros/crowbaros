@@ -855,6 +855,8 @@ pub enum Reply {
     McpTools {
         #[serde(default)]
         tools: Vec<Value>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        restricted: bool,
     },
     Waits {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]

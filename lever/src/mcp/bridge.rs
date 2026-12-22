@@ -50,7 +50,14 @@ impl Operation {
     fn response(self, id: &Value, result: Result<Reply, String>) -> Value {
         if let Self::List = self {
             let tools = match result {
-                Ok(Reply::McpTools { tools }) => tools,
+                Ok(Reply::McpTools {
+                    tools,
+                    restricted: false,
+                }) => return list_response(id, &tools),
+                Ok(Reply::McpTools {
+                    tools,
+                    restricted: true,
+                }) => tools,
                 Ok(_) => {
                     eprintln!("crowbar-mcp: unexpected reply while listing OS actions");
                     Vec::new()
@@ -60,7 +67,7 @@ impl Operation {
                     Vec::new()
                 }
             };
-            return list_response(id, &tools);
+            return serde_json::json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}});
         }
         let outcome = match result {
             Ok(Reply::McpResult { ok, text, image }) => ToolCallOutcome { ok, text, image },
@@ -174,7 +181,7 @@ fn dispatch(pending: &mut Vec<Pending>, path: &Path, auth: &str, session: &str, 
             id,
             Operation::Call {
                 timeout: call_timeout(tool),
-                wait: tool == TOOL_WAIT_THREAD,
+                wait: matches!(tool, TOOL_WAIT_THREAD | super::TOOL_TASK_MESSAGES),
                 image: tool == TOOL_GENERATE_IMAGE,
             },
             ClientRequest::McpCall {

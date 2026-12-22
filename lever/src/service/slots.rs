@@ -643,9 +643,22 @@ impl Service {
         (slot.review.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
     }
 
+    pub(super) fn mcp_servers_for_thread(&mut self, thread_id: &str) -> Vec<crate::mcp::McpServerSpec> {
+        let permissions = match self.review_slot(thread_id) {
+            Some((_, session, false)) if session.collaborate => Vec::new(),
+            Some(_) => return Vec::new(),
+            None => self.actions.permission_specs(),
+        };
+        self.mcp.servers_for_thread(thread_id, permissions)
+    }
+
     pub(super) fn review_slot(&self, thread: &str) -> Option<(&str, &ReviewSession, bool)> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
-        Some((&slot.instance_id, slot.review.as_ref()?, slot.env_stale))
+        Some((
+            &slot.instance_id,
+            slot.review.as_ref()?,
+            slot.env_stale || slot.kill_wanted.is_some(),
+        ))
     }
 
     pub(super) fn session_store_key(&self, key: &HarnessKey) -> Option<&str> {
@@ -1668,6 +1681,9 @@ impl Service {
         let mcp_server = if review.is_none() {
             self.mcp.register_harness(&key, self.actions.permission_specs())
         } else {
+            if review.as_ref().is_some_and(|session| session.collaborate) {
+                self.mcp.register_harness(&key, Vec::new());
+            }
             None
         };
 
@@ -2433,6 +2449,7 @@ mod tests {
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, review: bool) -> ManagedHarness {
         ManagedHarness {
             review: review.then(|| ReviewSession {
+                collaborate: false,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

@@ -133,9 +133,32 @@ pub struct LaunchSession {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {
+    pub collaborate: bool,
     pub cwd: String,
     pub model: String,
     pub effort: String,
+}
+
+impl ReviewSession {
+    pub(crate) fn accepts_servers(&self, servers: &[McpServerSpec]) -> bool {
+        if !self.collaborate {
+            return servers.is_empty();
+        }
+        let [server] = servers else { return false };
+        let [socket, auth, session] = server.env.as_slice() else {
+            return false;
+        };
+        server.name == crate::mcp::MCP_SERVER_NAME
+            && server.command.is_absolute()
+            && server.args == ["mcp-bridge"]
+            && server.action_permissions.is_empty()
+            && socket.0 == crate::mcp::ENV_MCP_SOCKET
+            && !socket.1.is_empty()
+            && auth.0 == crate::mcp::ENV_MCP_AUTH
+            && !auth.1.is_empty()
+            && session.0 == crate::mcp::ENV_MCP_SESSION
+            && !session.1.is_empty()
+    }
 }
 
 /// Ephemeral, headless, unsaved image-generation session configuration passed

@@ -20,6 +20,7 @@ struct DiscoveryReply<'a> {
     #[serde(flatten)]
     choices: &'a WireReply,
     capacity: ReviewCapacity,
+    collaborators: Vec<&'a str>,
 }
 
 #[derive(serde::Deserialize)]
@@ -66,7 +67,7 @@ pub(in super::super) fn stale_review_caller() -> RequestOutcome {
     )
 }
 
-fn tool_json(value: &impl Serialize) -> ReplyFrame {
+pub(super) fn tool_json(value: &impl Serialize) -> ReplyFrame {
     match serde_json::to_string(value) {
         Ok(text) => mcp_result(true, text, None),
         Err(_) => mcp_result(false, "Could not encode the review reply.".into(), None),
@@ -113,7 +114,20 @@ impl Service {
             return outcome;
         }
         outcome.reply = Some(match self.review_capacity(thread) {
-            Ok(capacity) => tool_json(&DiscoveryReply { choices, capacity }),
+            Ok(capacity) => tool_json(&DiscoveryReply {
+                choices,
+                capacity,
+                collaborators: targets
+                    .iter()
+                    .filter(|t| {
+                        t.status == ReviewStatus::Available
+                            && self
+                                .instance_config(&t.instance)
+                                .is_some_and(|config| crate::factory::can_collaborate(config.kind))
+                    })
+                    .map(|t| t.instance.as_str())
+                    .collect(),
+            }),
             Err(_) => mcp_result(false, "Could not check this thread’s task capacity.".into(), None),
         });
         outcome

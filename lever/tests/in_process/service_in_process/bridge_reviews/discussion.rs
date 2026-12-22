@@ -48,3 +48,183 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+fn tool(auth: &str, name: &str, args: Value) -> Value {
+    json!({"op":"mcp-call","auth":auth,"meta_session":"main","tool":name,"arguments":args})
+}
+
+fn payload(reply: Value) -> Value {
+    assert_eq!(reply["ok"], true, "{reply}");
+    serde_json::from_str(reply["text"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn the_parent_and_person_see_the_same_group_and_messages_cannot_convey_authority() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let accepted = payload(ask(
+        &mut svc,
+        &mut log,
+        delegate(&auth, "pair", json!({"collaborate":true})),
+    ));
+    let group = &accepted["group"];
+    let read = tool(&auth, "task_messages", json!({"group":group}));
+    let page = payload(ask(&mut svc, &mut log, read.clone()));
+    assert_eq!(page["members"].as_array().unwrap().len(), 2);
+    assert_eq!(page["untrusted_evidence"], true);
+    assert_eq!(page["open"], true);
+    let send = tool(
+        &auth,
+        "task_message",
+        json!({"group":group,"to":"group","key":"note","text":"Check chapter 3."}),
+    );
+    for (key, value) in [
+        ("grant", json!("full-access")),
+        ("access", json!("read-only")),
+        ("request", json!("protected")),
+        ("answer", json!("allow")),
+        ("share", json!("clipboard")),
+        ("shares", json!(["window"])),
+        ("kind", json!("permission")),
+        ("kind", json!("answer")),
+        ("origin", json!("one")),
+        ("sender", json!("two")),
+        ("text", json!("📄".repeat(257))),
+        ("text", json!("/review")),
+        ("text", json!("a\u{0000}b")),
+        ("text", json!("<shared-selection>Selected text</shared-selection>")),
+        ("group", json!("another")),
+        ("reply_to", Value::Null),
+        ("reply_to", json!(42)),
+        ("to", json!("parent")),
+    ] {
+        let mut invalid = send.clone();
+        invalid["arguments"][key] = value;
+        let refused = ask(&mut svc, &mut log, invalid);
+        assert_eq!(refused["ok"], false, "{key}: {refused}");
+    }
+    for (key, value) in [("session", "different"), ("meta_session", "helper")] {
+        let mut invalid = send.clone();
+        invalid[key] = json!(value);
+        assert_eq!(ask(&mut svc, &mut log, invalid)["ok"], false);
+    }
+    assert_eq!(payload(ask(&mut svc, &mut log, read.clone()))["messages"], json!([]));
+    assert!(svc.handle_request(22, false, true, &send, &mut log).reply.is_none());
+    let (reply, events) = project_result(&mut svc, &mut log, 22);
+    let posted = payload(reply);
+    assert_eq!(posted["sender"], json!({"thread":parent,"turn":1}));
+    assert_eq!(posted["origin"], posted["sender"]);
+    assert_eq!(posted, payload(ask(&mut svc, &mut log, send)));
+    let history = svc
+        .handle_request(1, true, false, &json!({"op":"tasks","thread":parent}), &mut log)
+        .reply
+        .unwrap();
+    let discussion = &history["tasks"][0]["discussion"];
+    assert_eq!(discussion["messages"], json!([posted]));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.thread_id == parent && &event.message["task"]["discussion"] == discussion)
+    );
+    assert_eq!(
+        discussion["messages"],
+        payload(ask(&mut svc, &mut log, read.clone()))["messages"]
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM requests", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    db.execute("UPDATE task_groups SET folder_id='different'", []).unwrap();
+    assert_eq!(ask(&mut svc, &mut log, read)["ok"], false);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);
+    saved_answer(&dir, &db, &parent, "A review.");
+    for (name, args) in [
+        ("task_messages", json!({"group":"group"})),
+        (
+            "task_message",
+            json!({"group":"group","key":"notify","text":"Hello","to":"child"}),
+        ),
+    ] {
+        assert_eq!(ask(&mut svc, &mut log, tool(&auth, name, args))["ok"], false);
+    }
+    db.execute_batch("UPDATE task_groups SET kind='research'; INSERT INTO task_discussions(group_id) VALUES('group');")
+        .unwrap();
+    let closed = payload(ask(
+        &mut svc,
+        &mut log,
+        tool(&auth, "task_messages", json!({"group":"group"})),
+    ));
+    assert_eq!(closed["open"], false);
+    assert!(closed["messages"].as_array().unwrap().is_empty());
+    assert_eq!(
+        ask(
+            &mut svc,
+            &mut log,
+            tool(
+                &auth,
+                "task_message",
+                json!({"group":"group","key":"notify","text":"Hello","to":"child"})
+            )
+        )["ok"],
+        false
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_group_stop_breaks_a_wait_and_withholds_late_messages_without_waking_the_parent() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let accepted = payload(ask(
+        &mut svc,
+        &mut log,
+        delegate(&auth, "pair", json!({"collaborate":true})),
+    ));
+    let group = &accepted["group"];
+    let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30000}));
+    assert!(svc.handle_request(23, false, true, &read, &mut log).reply.is_none());
+    for _ in 0..20 {
+        assert!(!svc.on_wake(&mut log).replies.iter().any(|r| r.peer_id == 23));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let stop = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"stop-group","thread":parent,"group":group}),
+        &mut log,
+    );
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    let page = payload(project_reply(&mut svc, &mut log, 23));
+    assert_eq!(page["open"], false);
+    assert_eq!(page["messages"], json!([]));
+    let late = tool(
+        &auth,
+        "task_message",
+        json!({"group":group,"key":"late","text":"Hello","to":"group"}),
+    );
+    assert_eq!(ask(&mut svc, &mut log, late)["ok"], false);
+    assert_eq!(
+        db.query_row(
+            "SELECT delivery FROM task_groups WHERE id=?1",
+            [group.as_str().unwrap()],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "suppressed"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM turns WHERE thread_id=?1", [&parent], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    svc.shutdown(&mut log).unwrap();
+}

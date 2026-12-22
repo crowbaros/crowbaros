@@ -441,14 +441,16 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access FROM reviews WHERE child_thread=?1
-                      UNION ALL SELECT instance,model,effort,cwd,access FROM thread_sides WHERE child=?1"
+                    "{REVIEW_THREADS} SELECT instance,model,effort,cwd,access,discussion_profile
+                      FROM reviews WHERE child_thread=?1
+                      UNION ALL SELECT instance,model,effort,cwd,access,0 FROM thread_sides WHERE child=?1"
                 ),
                 [thread],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         ReviewSession {
+                            collaborate: row.get(5)?,
                             model: row.get(1)?,
                             effort: row.get(2)?,
                             cwd: row.get(3)?,

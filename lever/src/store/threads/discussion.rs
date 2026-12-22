@@ -4,34 +4,48 @@ use rusqlite::{OptionalExtension, params};
 
 const MESSAGE_LIMIT: i64 = 12;
 const REPLY_LIMIT: i64 = 4;
+const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
 
 fn failed(e: rusqlite::Error) -> String {
     format!("Could not read the task discussion: {e}")
 }
 
-fn visible(message: &TaskMessage, scope: &DiscussionScope) -> bool {
-    scope.sender.thread == scope.parent
-        || message.sender.thread == scope.sender.thread
-        || message.to.as_ref().is_none_or(|to| *to == scope.sender.thread)
-}
-
 impl Store {
+    pub(crate) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
+        self.conn
+            .prepare_cached(&format!(
+                "SELECT EXISTS (
+               SELECT 1 FROM task_discussions d JOIN task_groups g ON g.id=d.group_id
+               WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='collecting' AND NOT g.stopped AND NOT d.limited
+               AND EXISTS (SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.ended_at IS NULL AND t.stop_scope IS NULL
+                 AND (?2=?3 OR t.child_thread=?3) AND t.child_thread NOT IN (SELECT child_thread FROM promotions))
+               AND NOT EXISTS (SELECT 1 FROM task_messages m WHERE m.group_id=g.id AND m.number>?4 AND {VISIBLE}))"
+            ))
+            .and_then(|mut statement| {
+                statement.query_row(
+                    params![scope.group, scope.parent, scope.sender.thread, after as i64],
+                    |r| r.get(0),
+                )
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn discussion(
         &self,
         scope: &DiscussionScope,
         folder: &ReviewFolder,
     ) -> Result<Option<DiscussionPage>, String> {
-        let Some(open) = self
+        let Some((open, limited)) = self
             .conn
             .query_row(
-                "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped
+                "SELECT g.delivery='collecting' AND NOT g.stopped AND NOT p.waits_stopped,d.limited
              FROM task_groups g JOIN task_discussions d ON d.group_id=g.id
              JOIN threads p ON p.id=g.parent_thread
              WHERE g.id=?1 AND g.kind='research' AND g.parent_thread=?2 AND g.folder_id=?3
                AND NOT p.archived AND p.cwd=?4 AND NOT EXISTS(
                  SELECT 1 FROM tasks t WHERE t.group_id=g.id AND t.cwd<>p.cwd)",
                 params![scope.group, scope.parent, folder.identity, folder.cwd],
-                |r| r.get::<_, bool>(0),
+                |r| Ok((r.get::<_, bool>(0)?, r.get::<_, bool>(1)?)),
             )
             .optional()
             .map_err(failed)?
@@ -64,22 +78,25 @@ impl Store {
         if scope.sender.thread != scope.parent && (!open || !members.contains(&scope.sender)) {
             return Ok(None);
         }
-        let Some(discussion) = self
-            .group_tasks(&scope.parent, &scope.group)?
-            .into_iter()
-            .next()
-            .and_then(|task| task.discussion)
-        else {
-            return Ok(None);
-        };
+        let entries: String = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT json_group_array(json(m.entry) ORDER BY m.number)
+                      FROM task_messages m WHERE m.group_id=?1 AND {VISIBLE}"
+                ),
+                params![scope.group, scope.parent, scope.sender.thread],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
         Ok(Some(DiscussionPage {
             group: scope.group.clone(),
             parent: scope.parent.clone(),
-            open: open && !members.is_empty() && !discussion.limited,
+            open: open && !members.is_empty() && !limited,
             members,
-            limited: discussion.limited,
+            limited,
             untrusted_evidence: true,
-            messages: discussion.messages.into_iter().filter(|m| visible(m, scope)).collect(),
+            messages: serde_json::from_str(&entries).map_err(|e| e.to_string())?,
         }))
     }
 

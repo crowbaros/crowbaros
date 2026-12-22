@@ -454,6 +454,8 @@ fn review_tools_require_a_verified_adapter_owner_and_live_main_turn() {
             "delegate",
             "cancel_task",
             "task_result",
+            "task_message",
+            "task_messages",
             "review_targets",
             "launch_thread",
             "send_thread",

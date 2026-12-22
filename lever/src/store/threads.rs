@@ -117,10 +117,12 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
-    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,folder_id,access,1 AS independent
+    SELECT child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,folder_id,access,1 AS independent,
+           discussion_profile
       FROM promotions
     UNION ALL
-    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0
+    SELECT t.child_thread,g.parent_thread,g.parent_turn,t.group_id,t.id,g.kind,t.instance,t.model,t.effort,t.cwd,g.folder_id,t.access,0,
+           EXISTS(SELECT 1 FROM task_discussions d WHERE d.group_id=g.id)
       FROM tasks t JOIN task_groups g ON g.id=t.group_id
      WHERE t.child_thread IS NOT NULL AND t.child_thread NOT IN (SELECT child_thread FROM promotions)
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
@@ -387,9 +389,9 @@ impl Store {
             let changed = self.conn.execute(
                 &format!("{REVIEW_THREADS}
                  INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access,
-                                         child_turn,folder_id)
+                                         child_turn,folder_id,discussion_profile)
                  SELECT r.child_thread,r.parent_thread,r.parent_turn,r.group_id,r.task_id,r.kind,r.instance,r.model,r.effort,r.cwd,r.access,
-                        t.child_turn,g.folder_id
+                        t.child_turn,g.folder_id,r.discussion_profile
                  FROM reviews r JOIN threads c ON c.id=r.child_thread JOIN tasks t ON t.id=r.task_id
                  JOIN task_groups g ON g.id=t.group_id
                  WHERE r.child_thread=?1 AND r.task_id=?2 AND r.independent=0 AND c.archived=0

@@ -16,10 +16,10 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, CommitThreadMove, CopyLaunch, GroupStop, NewQueuedTurn, NewRequest, NewThread, NewThreadMove,
-    PendingMoveUpdate, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn,
-    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage,
-    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, CommitThreadMove, CopyLaunch, DiscussionPage, DiscussionScope, GroupStop, NewQueuedTurn, NewRequest,
+    NewTaskMessage, NewThread, NewThreadMove, PendingMoveUpdate, PostResult, QueuedRecord, ReviewFolder, ReviewGroup,
+    ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord,
+    TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -770,6 +770,18 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
         self.store.task_result(parent, page)
+    }
+
+    pub(super) fn discussion(
+        &self,
+        scope: &DiscussionScope,
+        folder: &ReviewFolder,
+    ) -> Result<Option<DiscussionPage>, String> {
+        self.store.discussion(scope, folder)
+    }
+
+    pub(super) fn waiting_for_message(&self, scope: &DiscussionScope, after: u64) -> bool {
+        self.store.waiting_for_message(scope, after)
     }
 
     pub(super) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
@@ -1567,6 +1579,22 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn cancel_task(&mut self, child: &TaskChild) -> Result<(), String> {
         self.store.cancel_task(child)
+    }
+
+    pub(super) fn post_message(
+        &mut self,
+        scope: &DiscussionScope,
+        folder: &ReviewFolder,
+        post: &NewTaskMessage,
+    ) -> Result<(PostResult, Vec<Broadcast>), String> {
+        let (result, update) = self.store.post_message(scope, folder, post)?;
+        Ok((
+            result,
+            update
+                .into_iter()
+                .map(|task| task_event(scope.parent.clone(), task))
+                .collect(),
+        ))
     }
 
     pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {

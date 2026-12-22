@@ -757,6 +757,13 @@ impl Service {
         let mut targets = std::collections::BTreeSet::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
+            if request.collaborating()
+                && !self
+                    .instance_config(&choice.instance)
+                    .is_some_and(|config| factory::can_collaborate(config.kind))
+            {
+                return Err(requester.unavailable("Choose a harness that supports task messages."));
+            }
             let plan = match self
                 .review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)
                 .map_err(|status| requester.unavailable(status.label()))?

@@ -562,7 +562,7 @@ impl AcpHarness {
                     .session_modes
                     .review
                     .as_mut()
-                    .is_some_and(|review| review.accept_read(self.dialect.as_ref(), u)),
+                    .is_some_and(|review| review.accept_tool(self.dialect.as_ref(), u)),
                 _ => false,
             };
         if !allowed {
@@ -1029,7 +1029,11 @@ impl Harness for AcpHarness {
         mcp_servers: &[McpServerSpec],
     ) {
         if let Some(review) = self.session_modes.review.as_mut() {
-            if !mcp_servers.is_empty() || !review.begin(thread_id, turn, cwd, existing_session_id) {
+            let servers = to_acp_mcp_servers(mcp_servers, self.dialect.as_ref());
+            if !review.target.accepts_servers(mcp_servers)
+                || servers.len() != mcp_servers.len()
+                || !review.begin(thread_id, turn, cwd, existing_session_id, servers)
+            {
                 self.session_modes.failures.push(review::failed(thread_id, turn));
             }
             return;

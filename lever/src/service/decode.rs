@@ -59,6 +59,17 @@ pub(super) struct MainCaller {
     pub(super) session: String,
 }
 
+pub(super) struct DiscussionCall {
+    pub(super) caller: Box<MainCaller>,
+    pub(super) scope: crate::store::DiscussionScope,
+    pub(super) action: DiscussionAction,
+}
+
+pub(super) enum DiscussionAction {
+    Post(crate::store::NewTaskMessage),
+    Read { after: u64, until: std::time::Instant },
+}
+
 /// A message for a thread, or one that begins a thread, that passed the
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]

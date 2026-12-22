@@ -1602,6 +1602,7 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     let options = HarnessLaunchOptions {
         thread_id: Some("review".into()),
         review: Some(ReviewSession {
+            collaborate: false,
             cwd: "/tmp".into(),
             model: "sonnet".into(),
             effort: "high".into(),
@@ -1931,6 +1932,7 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
                 session_continuation_key: Some(saved.clone()),
                 sensitive_env: instance.sensitive_env.clone(),
                 review: Some(crate::harness::ReviewSession {
+                    collaborate: false,
                     cwd: "/tmp".into(),
                     model: "sonnet".into(),
                     effort: "high".into(),

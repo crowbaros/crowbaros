@@ -266,3 +266,24 @@ fn inheritance_selects_only_completed_person_and_agent_text() {
         ])
     );
 }
+
+#[test]
+fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membership() {
+    let store = group();
+    let session = store.review_session("one", "one").unwrap().unwrap();
+    assert!(session.collaborate);
+    let post = post(1, "two");
+    send(&store, "one", &post);
+    assert!(store.promote("one", "first").unwrap().pop().unwrap().1.independent);
+    for deleted in [false, true] {
+        if deleted {
+            store.delete_thread("parent", 20).unwrap();
+        }
+        assert_eq!(store.review_session("one", "one").unwrap().as_ref(), Some(&session));
+        assert!(store.discussion(&member("one"), &folder()).unwrap().is_none());
+        assert!(matches!(
+            store.post_message(&member("one"), &folder(), &post).unwrap(),
+            (PostResult::Refused(_), None)
+        ));
+    }
+}

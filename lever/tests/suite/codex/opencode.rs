@@ -2,13 +2,18 @@ use super::*;
 use crate::common::{alive, link_fixture, read_pid_file, wait_until};
 use std::fs;
 
+mod discussion;
+
 const MODEL: &str = "opencode/example-free";
+
+fn instance(dir: &Path) -> Value {
+    json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
+        "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}})
+}
 
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     link_fixture(dir, "fixture-opencode", "codex/opencode_stub.py");
-    let instance = json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
-        "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}});
-    let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![instance]);
+    let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![instance(dir)]);
     let catalog = call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
     assert_eq!(catalog["models"][0]["id"], MODEL, "{catalog}");
     for model in [MODEL, "opencode/paid", "other/example-free"] {

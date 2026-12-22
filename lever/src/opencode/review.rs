@@ -29,12 +29,18 @@ pub(crate) fn free_model(model: &str) -> bool {
         })
 }
 
-fn rules() -> Value {
-    json!([{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"}])
+fn permissions(collaborate: bool) -> serde_json::Map<String, Value> {
+    let mut permissions = serde_json::Map::from_iter([("*".into(), json!("deny")), ("read".into(), json!("allow"))]);
+    if collaborate {
+        for tool in crate::mcp::DISCUSSION_TOOLS {
+            permissions.insert(crowbar_protocol::lever::prefixed_tool_name(tool), json!("allow"));
+        }
+    }
+    permissions
 }
 
-fn settings() -> Value {
-    let permission = json!({"*":"deny","read":"allow"});
+fn settings(collaborate: bool) -> Value {
+    let permission = permissions(collaborate);
     json!({
         "permission":permission,
         "agent":{(AGENT):{"mode":"primary","description":DESCRIPTION,"permission":permission}},
@@ -59,7 +65,7 @@ impl Review {
             .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
             .env("OPENCODE_DISABLE_CLAUDE_CODE", "1")
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
-            .env("OPENCODE_CONFIG_CONTENT", settings().to_string());
+            .env("OPENCODE_CONFIG_CONTENT", settings(self.target.collaborate).to_string());
         cmd
     }
 
@@ -74,15 +80,19 @@ impl Review {
     }
 
     fn prepare(&self, existing: Option<String>, cancel: &UnixStream) -> Option<String> {
+        let rules: Vec<_> = permissions(self.target.collaborate)
+            .into_iter()
+            .map(|(action, effect)| json!({"action":action,"resource":"*","effect":effect}))
+            .collect();
         let expected = json!([
             {"type":"directory","path":self.home.join(".config/opencode")},
             {"type":"document","info":{
-                "default_agent":AGENT,"update":"disable","share":"disabled","permissions":rules(),
+                "default_agent":AGENT,"update":"disable","share":"disabled","permissions":rules,
                 "policies":[
                     {"action":"provider.use","resource":"*","effect":"deny"},
                     {"action":"provider.use","resource":"opencode","effect":"allow"}
                 ],
-                "agents":{(AGENT):{"description":DESCRIPTION,"mode":"primary","permissions":rules()}},
+                "agents":{(AGENT):{"description":DESCRIPTION,"mode":"primary","permissions":rules}},
                 "snapshots":false
             }}
         ]);
@@ -100,7 +110,7 @@ impl Review {
         let reply = if let Some(id) = &existing {
             self.api(&["session.get", "--param", &format!("sessionID={id}")], cancel)?
         } else {
-            let body = json!({"title":"Review","agent":AGENT,"model":model,"permissions":rules()});
+            let body = json!({"title":"Review","agent":AGENT,"model":model,"permissions":rules});
             self.api(&["session.create", "-d", &body.to_string()], cancel)?
         };
         let session = &reply["data"];
@@ -110,7 +120,7 @@ impl Review {
             || session["location"] != location
             || session["agent"] != AGENT
             || session["model"] != model
-            || session["permissions"] != rules()
+            || session["permissions"] != json!(rules)
             || ["parentID", "fork", "revert", "metadata"]
                 .iter()
                 .any(|key| !session[key].is_null())

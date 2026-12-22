@@ -8,7 +8,7 @@ pub(in crate::service) use capabilities::ImageScope;
 pub(super) use copies::PendingCopy;
 pub(in crate::service) use copies::{CancelledCopy, CopyCompletion, LaunchCopyJoin};
 
-use super::super::decode::{MainCaller, SendRequest};
+use super::super::decode::{DiscussionCall, MainCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crate::observation::Observation;
@@ -305,6 +305,10 @@ pub(in super::super) enum ProjectCheck {
         page: TaskResultPage,
         cwd: String,
     },
+    Discussion {
+        call: Box<DiscussionCall>,
+        folders: ReviewFolders,
+    },
     Prompt {
         child: String,
         turn: u64,
@@ -371,6 +375,7 @@ impl ProjectCheck {
             Self::Recover { request, .. } => Some(&request.thread),
             Self::Assign(check) => Some(&check.request.thread),
             Self::Prompt { child, .. } => Some(child),
+            Self::Discussion { call, .. } => Some(&call.scope.sender.thread),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
         }
@@ -396,6 +401,7 @@ impl ProjectCheck {
             | Self::Recover { folders, .. }
             | Self::Assign(AssignmentCheck { folders, .. })
             | Self::Prompt { folders, .. }
+            | Self::Discussion { folders, .. }
             | Self::Steer { folders, .. }
             | Self::SendDelegate { folders, .. }
             | Self::DrainDelegate { folders, .. } => (
@@ -1128,10 +1134,15 @@ impl Service {
                 ids.insert(parent.session_instance.clone()?);
                 ids.extend(self.recorded().recovery_instances(request).ok()?);
             }
-            ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => {
+            ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. } | ProjectCheck::Discussion { .. } => {
                 let child = check.destination_thread()?;
                 let instance = self.review_slot(child)?.0;
-                if let Some(parent) = self.recovery_parent_instance(child, *turn) {
+                let turn = match check {
+                    ProjectCheck::Discussion { call, .. } => call.caller.turn,
+                    ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => *turn,
+                    _ => return None,
+                };
+                if let Some(parent) = self.recovery_parent_instance(child, turn) {
                     ids.insert(parent.into());
                 } else if self.review_verification(instance) != Some(crate::factory::ReviewVerification::Store) {
                     return None;
@@ -1212,7 +1223,8 @@ impl Service {
             | ProjectCheck::Result { thread: child, .. } => self
                 .thread_harness(child)
                 .and_then(crate::harness::Harness::review_process_cwd),
-            ProjectCheck::Capability(_)
+            ProjectCheck::Discussion { .. }
+            | ProjectCheck::Capability(_)
             | ProjectCheck::ThreadImage { .. }
             | ProjectCheck::Image(_)
             | ProjectCheck::ImagePrompt { .. } => check
@@ -1327,6 +1339,10 @@ impl Service {
                 folders: ReviewFolders { cwd, .. },
                 ..
             }
+            | ProjectCheck::Discussion {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            }
             | ProjectCheck::Steer {
                 folders: ReviewFolders { cwd, .. },
                 ..
@@ -1415,6 +1431,7 @@ impl Service {
                 | ProjectCheck::Recover { .. }
                 | ProjectCheck::Assign(_)
                 | ProjectCheck::Prompt { .. }
+                | ProjectCheck::Discussion { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
