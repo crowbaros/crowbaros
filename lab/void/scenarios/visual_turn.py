@@ -82,14 +82,15 @@ def show(source):
     win = Writing('Writing') if personal else Picture()
     win.setWindowTitle('Writing' if personal else 'Landscape')
     win.setWindowFlag(Qt.WindowType.FramelessWindowHint)
-    win.setFixedSize(WIDTH * 20, HEIGHT * 20)
     win.setAlignment(Qt.AlignmentFlag.AlignCenter)
     win.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
     if personal:
         win.setMouseTracking(True)
+        win.showMaximized()
     else:
+        win.setFixedSize(WIDTH * 20, HEIGHT * 20)
         win.refresh()
-    win.show()
+        win.show()
     app.exec()
 
 
