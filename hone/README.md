@@ -1,5 +1,10 @@
 # Hone
 
+[H0a](h0a/README.md) reconstructs a historical shell review from a
+pinned revision. Its synthetic preparation tests need only Python and
+Git. CI runs them with `python3 -m unittest hone.h0a.test_cases`. The
+historical builds and the check of the isolated inputs run locally.
+
 [H0b](../docs/development/hone-issues.md#h0-qualify-the-backend) checks
 whether Inspect AI can grade a saved review twice with one execution.
 The experiment uses a synthetic tab counter and scripted replies in the
