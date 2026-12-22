@@ -187,7 +187,7 @@ impl Service {
             return false;
         };
         let format = TimeFormatPaths::for_user().and_then(|paths| time_format::get(&paths));
-        let format = format.map(|saved| saved.format).unwrap_or_default();
+        let format = format.map_or_default(|saved| saved.format);
         match self.notices.offer(&words::offer(offer, at, there, here, format)) {
             Ok(()) => true,
             Err(error) => {
