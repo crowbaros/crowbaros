@@ -1,6 +1,6 @@
 //! SQLite schema definition, incremental migrations, and startup crash recovery.
 
-use super::threads::ATTACHED_BRANCH;
+use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 
@@ -939,23 +939,13 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "WITH pending AS (
-             SELECT thread_id,turn_number FROM subagents WHERE state='working'
-             UNION ALL SELECT thread_id,turn_number FROM requests WHERE state='waiting'
-             UNION ALL SELECT thread_id,turn_number FROM turns WHERE state='working' AND origin='harness'
-         )
-         UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
-         FROM turns c
-         WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-           AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM pending p WHERE p.thread_id=t.child_thread AND p.turn_number>=t.child_turn
-                 AND NOT EXISTS (
-                     SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
-                       AND later.turn_number>t.child_turn AND later.turn_number<=p.turn_number
-                       AND later.origin IS NOT 'harness'
-                 )
-           )",
+        &format!(
+            "UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
+             FROM turns c
+             WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+               AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
+               AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+        ),
         [],
     )
     .map_err(failed)?;

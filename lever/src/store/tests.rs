@@ -2942,7 +2942,17 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     let store = store_in_temp("task-recovery");
     let path = store.path().to_owned();
     for id in [
-        "parent", "done", "failed", "stopped", "running", "worker", "question", "removed", "again",
+        "parent",
+        "done",
+        "failed",
+        "stopped",
+        "running",
+        "worker",
+        "question",
+        "removed",
+        "again",
+        "lost-helper",
+        "lost-turn",
     ] {
         begin_thread(&store, id, "Review");
         if id != "running" {
@@ -2958,12 +2968,16 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     }
     store.create_turn("done", "Follow up", None, None, 16).unwrap();
     store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
+    for id in ["again", "lost-turn"] {
+        store.create_turn(id, "", None, Some(TurnOrigin::Harness), 16).unwrap();
+    }
     store
-        .create_turn("again", "", None, Some(TurnOrigin::Harness), 16)
+        .finish_turn("lost-turn", 2, &TurnState::Interrupted, None, 18)
         .unwrap();
     store.conn.execute_batch(
         "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-           VALUES ('helper','worker',1,'session','Check','working',12,1);
+           VALUES ('helper','worker',1,'session','Check','working',12,1),
+                  ('lost','lost-helper',1,'lost-session','Check','interrupted',12,2);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
            VALUES ('ask','question',1,'command','Check','[]','waiting',1),
                   ('later','done',2,'command','Check','[]','waiting',2);
@@ -2972,7 +2986,8 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('second','parent',1,'b','hash','manual',NULL,10),
            ('third','parent',1,'c','hash','suppressed',NULL,10),
            ('fourth','parent',1,'d','hash','ready',NULL,10),
-           ('fifth','parent',1,'e','hash','delivered',1,10);
+           ('fifth','parent',1,'e','hash','delivered',1,10),
+           ('sixth','parent',1,'f','hash','collecting',NULL,10);
          INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
            ('done','first',0,'one','example','/tmp','read-only','working',10,NULL,'done',1),
            ('failed','first',1,'one','example','/tmp','read-only','starting',10,NULL,'failed',1),
@@ -2982,6 +2997,8 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('question','second',2,'one','example','/tmp','read-only','working',10,NULL,'question',1),
            ('removed','third',0,'one','example','/tmp','read-only','working',10,NULL,'removed',1),
            ('again','third',1,'one','example','/tmp','read-only','working',10,NULL,'again',1),
+           ('lost-helper','sixth',0,'one','example','/tmp','read-only','working',10,NULL,'lost-helper',1),
+           ('lost-turn','sixth',1,'one','example','/tmp','read-only','working',10,NULL,'lost-turn',1),
            ('saved','fourth',0,'one','example','/tmp','read-only','done',10,18,NULL,NULL),
            ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
@@ -2997,13 +3014,13 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(pending, 8);
+    assert_eq!(pending, 10);
     db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
     drop(db);
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
         let history = store.task_history("parent", None).unwrap();
-        assert_eq!(history.tasks.len(), 10);
+        assert_eq!(history.tasks.len(), 12);
         for task in history.tasks {
             let (state, ended) = match task.id.as_str() {
                 "done" | "failed" | "stopped" => (task.id.as_str(), 15),
@@ -3024,7 +3041,7 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered"]);
+        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered", "held"]);
         drop(statement);
         assert_eq!(store.get_thread("parent").unwrap().unwrap().turns.len(), 1);
         store.close().unwrap();

@@ -124,6 +124,23 @@ pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
 )";
 
+pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
+    SELECT 1 FROM (
+        SELECT turn_number FROM subagents WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state IN ('working','interrupted')
+        UNION ALL
+        SELECT turn_number FROM requests WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state='waiting'
+        UNION ALL
+        SELECT turn_number FROM turns WHERE thread_id=t.child_thread
+          AND turn_number>t.child_turn AND origin='harness' AND state IN ('working','interrupted')
+    ) related WHERE NOT EXISTS (
+        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+          AND later.turn_number>t.child_turn AND later.turn_number<=related.turn_number
+          AND later.origin IS NOT 'harness'
+    )
+)";
+
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
@@ -452,11 +469,16 @@ impl Store {
             let count = self
                 .conn
                 .execute(
-                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_scope IS NOT NULL THEN 'stopped' ELSE c.state END,ended_at=?3
+                    &format!(
+                        "UPDATE tasks AS t SET state=CASE
+                     WHEN t.stop_scope IS NOT NULL THEN 'stopped'
+                     WHEN {UNSETTLED_ASSIGNMENT_WORK} THEN 'interrupted'
+                     ELSE c.state END,ended_at=?3
                  FROM turns c
                  WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
                    AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL",
+                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL"
+                    ),
                     params![thread, turn as i64, now],
                 )
                 .map_err(|e| format!("could not finish the task: {e}"))?;
@@ -466,7 +488,10 @@ impl Store {
                 }
                 return Ok(None);
             }
-            let read = || self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.".to_string());
+            let read = || {
+                self.child_assignment(thread, Some(turn))?
+                    .ok_or("The finished task has no parent.".to_string())
+            };
             let mut assignment = read()?;
             let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
             if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
