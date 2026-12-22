@@ -911,7 +911,8 @@ could be opened through `/proc` with no tracing. The recorder lists what
 `/sys/class/video4linux` and udev call a camera and opens none to do so. It asks
 for compressed frames of 1280 by 720 at 30 a second, and of a camera that has
 none for plain ones near 640 by 480. A camera that MIPI and not USB connects
-gives frames only through `libcamera`, which the recorder does not use. One that
+gives frames only through `libcamera`, which the recorder does not use. A camera
+with no serial number counts as another one each time it is plugged in. One that
 another program has, that ends, or that gives nothing for three seconds, or for
 eight when it is opened, is lost. A notification says which, and the recording
 goes on. It is not tried again unasked.

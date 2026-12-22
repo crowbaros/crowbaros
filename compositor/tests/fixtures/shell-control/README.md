@@ -41,10 +41,11 @@ opens the menu of the recording that runs, or does nothing.
 
 `follow_window` asks where a window is, on this connection, until another is
 followed or `id` is null. Fulcrum answers with a `window_bounds` event at once
-and on each change: the window's display, and its left, top, width and height
-in that display's logical pixels, also while something hides it. The last one
-for a window that closed has null `bounds` and an empty `output`. The shell
-places the camera of a window's recording by it.
+and on each change: the window's display, and its left, top, width and height in
+that display's logical pixels, also while something hides it. `displays` has
+every display with its place on the desktop, since a window may lie across
+several. The last one for a window that closed has null `bounds` and an empty
+`output`. The shell places the camera of a window's recording by it.
 
 `thread` names the thread that opened a window, and decides what may be done
 with it. `agent` says that Fulcrum frames the window as the Agent's, which is

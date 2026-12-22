@@ -947,6 +947,65 @@ def camera_that_is_slow(session, recordings):
     recordings.new_file(before, 'a recording whose camera was slow is saved')
 
 
+def camera_and_a_shell_that_stands_still(session, recordings):
+    """A shell that draws nothing more loses the camera, and a pause that ends meanwhile opens none."""
+    def times_on():
+        return int(session.run("grep -c ' on$' /tmp/camera-0.log || true"))
+
+    def shell(signal):
+        session.run(f'pkill -{signal} -x crowbaros-shell')
+
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    time.sleep(.5)
+    shell('STOP')
+    try:
+        session.wait('the camera is let go of', lambda: not is_on(session), 10)
+        session.check('and the recording goes on', recordings.is_in('recording'))
+    finally:
+        shell('CONT')
+    session.wait('the recording says so', lambda: recordings.status()['camera'] == 'off')
+    session.wait('nobody sees themselves', lambda: not bubble_on_display(session, 'recording-camera-shell-stood').box)
+    menu(session, 'down', 'down', 'down', 'ret', 'esc')
+    session.wait('the menu turns the camera on again', lambda: is_on(session))
+    recordings.crowbar('pause')
+    session.wait('a pause lets go of it', lambda: not is_on(session))
+    opened = times_on()
+    shell('STOP')
+    try:
+        recordings.crowbar('resume')
+        session.wait('the camera is lost', lambda: recordings.status()['camera'] == 'lost', 6)
+        session.check('it was not opened with no sign', times_on() == opened, f'{times_on()} times, and {opened} before')
+    finally:
+        shell('CONT')
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording whose shell stood still is saved')
+
+
+def camera_under_the_mark(session, recordings, mark):
+    """The bubble may be dragged onto the mark, which stays in sight and takes its clicks."""
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    seen, _ = steady(session, recordings, 'recording-camera-before-the-mark')
+    left, top, right, bottom = seen.box
+    stop = (mark[0] + mark[2] - 24, mark[1] + mark[3] // 2)
+    session.qmp.pointer((left + right) / 2 / 1280, (top + bottom) / 2 / 960)
+    session.button(True)
+    for step in range(1, 9):
+        session.qmp.pointer(((left + right) / 2 * (8 - step) + stop[0] * step) / 8 / 1280,
+                            ((top + bottom) / 2 * (8 - step) + 60 * step) / 8 / 960)
+        time.sleep(.05)
+    session.button(False)
+    session.qmp.pointer(.02, .5)
+    time.sleep(.5)
+    under = bubble_on_display(session, 'recording-camera-under-the-mark')
+    session.check('the bubble is where the mark is', under.box[1] <= 24 and under.box[0] < mark[0] + mark[2] / 2 < under.box[2], str(under.box))
+    session.click(*stop)
+    recordings.new_file(before, 'Stop works through the bubble')
+
+
 def camera_kept_from_a_thread(session, recordings):
     """A thread the display is shared with is given the desktop and not the camera's preview."""
     look = 'Look at the display'
@@ -1364,6 +1423,8 @@ def endings(session, mark):
     cost(session, recordings, camera=True)
     camera_in_use(session, recordings)
     camera_that_is_slow(session, recordings)
+    camera_and_a_shell_that_stands_still(session, recordings)
+    camera_under_the_mark(session, recordings, mark)
     camera_kept_from_a_thread(session, recordings)
     camera_let_go(session, recordings)
     unplug(session, CAMERA)

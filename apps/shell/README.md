@@ -2648,9 +2648,11 @@ the countdown. If the count ends before the camera is ready, the card says
 **Waiting for the camera** for up to five seconds. `Enter` starts at once. A
 pause, the lock, the switch in the menu and the end of the recording each turn
 the camera off. A camera that is unplugged takes the bubble along, and **Camera
-lost. Try again** in the menu looks for the same one again. The shell holds the
-camera through a connection to the recorder, so the recorder closes it if the
-shell goes.
+lost. Try again** in the menu looks for the same one again. If that one is gone,
+the next press takes a camera that is there. If the bubble cannot be shown, the
+shell turns the camera off and says so. The mark stays over a bubble that is
+dragged onto it. The shell holds the camera through a connection to the
+recorder, so the recorder closes it if the shell goes.
 
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the

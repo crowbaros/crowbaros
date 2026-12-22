@@ -14,10 +14,13 @@ A recording of a display does not hold `recording_mark`,
 popups. The last two show a picture of the display with the others in it. The
 recorder draws the camera into the video itself, so a preview in it would be
 there twice. A display shared with a thread and what other apps capture leave
-the preview out too. `capture_pins` and `capture_status` stay in a recording.
-Fulcrum draws `mark` and `recording_floating_mark`, and gives them the pointer,
-only while their display shows a fullscreen window. `recording_mark` is an
-ordinary layer in the top band.
+the preview out too, and `capture_notice`, whose thumbnail may hold it.
+`recording_camera` is drawn over the bar and the windows and right under
+`recording_mark` and `recording_floating_mark`, so it never hides Stop.
+`capture_pins` and `capture_status` stay in a recording. Fulcrum draws `mark`
+and `recording_floating_mark`, and gives them the pointer, only while their
+display shows a fullscreen window. `recording_mark` is an ordinary layer in the
+top band.
 
 Only the shell can open a layer. Apps' and threads' captures leave out the
 screenshot capture layer and its menus, since its picture shows which windows

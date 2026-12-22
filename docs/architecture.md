@@ -342,35 +342,42 @@ camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in th
 
 - **One connection on the shell's socket holds the camera.** The pictures go one
   way on it and the bubble's place the other. The camera is open only as long as
-  the connection is, so a shell that goes, or takes no picture for two seconds,
-  closes it. The recorder hangs up once the camera is closed, so the end of the
-  connection says that it is. Nobody but the shell can ask for one, and a
-  recording that anyone else starts begins without a camera.
+  the connection is, so a shell that goes, or whose interface shows no picture
+  for a few seconds, closes it. The recorder hangs up once the camera is closed,
+  so the end of the connection says that it is. Nobody but the shell can ask for
+  one, and a recording that anyone else starts begins without a camera.
 - **The sign is up from before the camera is opened until after it is closed.**
   `Seen` in `crowbar-protocol` states what each side does for it. The recorder
-  says `opening` before every opening, after a pause too, and says `resting` or
-  `lost` or hangs up only once the kernel has closed the camera, however slow
-  its driver is. The shell keeps the sign up for a camera it lets go of until it
-  hears that.
+  says `opening` before every opening, after a pause too, and opens the camera
+  only once the shell answers that it drew the sign for it. A shell that does
+  not within two seconds, as one that stands still, loses the camera unopened.
+  The recorder says `resting` or `lost` or hangs up only once the kernel has
+  closed the camera, however slow its driver is. The shell keeps the sign up for
+  a camera it lets go of until it hears that.
 - **The camera the person chose is looked for at every opening.** Its ID says
-  where it is plugged in and which one it is. Its node in `/dev` may be
-  another's after a pause. One that is not there is lost, and no other is taken
-  for it.
+  where it is plugged in and which one it is, and for one with no serial number
+  also when it was plugged in: that one has to be chosen again once it was taken
+  out. Its node in `/dev` may be another's after a pause. One that is not there
+  is lost, and no other is taken for it.
 - **The shell draws the preview, and the recorder draws nothing on the
   desktop.** A surface of the recorder's own would need layers and input on
   Fulcrum's recorder socket, which offers it nothing to act with. It would hide
   nothing from the shell's account, which can take a picture of the display.
   Fulcrum leaves the preview out of recordings, of a display shared with a
-  thread, and of what other apps capture. `LAYERS` in
-  `compositor/src/model/layer.rs` says for each of the shell's layers whom it is
-  kept from.
+  thread, and of what other apps capture, and Screenshot's and a recording's
+  result card out of the last two, whose picture may hold it. The person's own
+  screenshot holds what they see, and a picture they pin stays. A thread with a
+  share of the display sees the recording's mark, and so that the camera is on:
+  that is no picture of the person. `LAYERS` in `compositor/src/model/layer.rs`
+  says for each of the shell's layers whom it is kept from.
 - **The pictures are copied, not shared.** Shared memory would need `unsafe`
   code in the shell to spare a copy of a few megabytes a second.
 - **A place counts from what is recorded.** The recorder takes it through the
   same fit as the picture, so it holds for a region, for a window that takes
   another size, and for a video smaller than the display. The shell keeps the
   bubble inside. For a window it asks Fulcrum to `follow_window`, which tells
-  where the window is as it moves.
+  where the window and each display are as they change. The bubble is on the
+  display its middle is on, which need not be the one with the window's corner.
 - **Before a recording the camera waits with a session.** The recorder opens the
   recording's capture session as the countdown begins, and the recording takes
   it over. A lock in the countdown is therefore answered as one in a recording.

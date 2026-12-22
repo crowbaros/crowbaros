@@ -199,11 +199,12 @@ links none of what is here (`xtask` checks it,
   shell alone may ask for `cameras` and `camera`. The second keeps its
   connection: the recorder sends the camera's frames on it, each a line and then
   its pixels, and the shell sends where the bubble is. The camera is open only
-  as long as the connection is. `opening` comes before every opening, and
-  `resting`, `lost` and the end of the connection once the camera is closed. A
-  request for a recording that runs may give its `id`, so that it never reaches
-  the one after. Each message is one JSON line of at most 16 KiB. The shell
-  connects at `/run/crowbar-recorder/surface` and the person's account at
+  as long as the connection is. `opening` comes before every opening, which
+  waits until the shell says `signed`, and `resting`, `lost` and the end of the
+  connection once the camera is closed. A request for a recording that runs may
+  give its `id`, so that it never reaches the one after. Each message is one
+  JSON line of at most 16 KiB. The shell connects at
+  `/run/crowbar-recorder/surface` and the person's account at
   `/run/user/<uid>/crowbar-recorder/socket`, where a thread is refused.
   `started` comes once the first frame is in and `saved` once the file has its
   name, with its path, its size and why it ended. A subscriber gets the current
