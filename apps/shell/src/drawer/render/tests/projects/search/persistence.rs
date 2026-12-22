@@ -1185,17 +1185,28 @@ fn search_returns_to_the_same_decision_before_enter_acts(cx: &mut TestAppContext
 
 #[gpui::test]
 fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut TestAppContext) {
-    for gone in [false, true] {
+    for (control, change) in [
+        ("Allow once", "gone"),
+        ("Allow once", "changed"),
+        ("Collapse Allow this command?", "changed"),
+        ("Review request", "changed"),
+        ("Review request", "short"),
+    ] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 360.);
         let mut parent = set_waiting_on_parent(&view, win, permission_on_parent());
-        crate::drawer::render::tests::focus_button(win, "Allow once");
+        crate::drawer::render::tests::focus_button(win, control);
+        assert_eq!(focused(win), control);
         assert!(request_choices(&commands).is_empty());
         visit_old_reply(&view, win, &commands);
+        let gone = change == "gone";
         if gone {
             deliver(&view, win, threads());
             parent["working"] = json!(false);
             parent["turns"] = json!(turns(1, 1));
+        } else if change == "short" {
+            win.simulate_resize(size(px(360.), px(490.)));
+            win.run_until_parked();
         } else {
             parent["turns"][0]["requests"][0]["detail"] = json!("Run a different check");
         }
@@ -1205,7 +1216,7 @@ fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut T
             if gone {
                 assert!(v.input.focus_handle(cx).is_focused(w));
             } else {
-                assert!(v.decision_focus().unwrap().heading.is_focused(w));
+                assert!(v.decision_focus().unwrap().heading.is_focused(w), "{control} {change}");
             }
             assert_eq!(v.input.read(cx).text(), DRAFT);
         });
@@ -1214,9 +1225,10 @@ fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut T
             win.run_until_parked();
             view.read_with(win, |v, cx| {
                 assert!(v.model.read(cx).agent.pending_ask().unwrap().collapsed);
+                assert_eq!(v.input.read(cx).text(), DRAFT);
             });
         }
-        assert!(request_choices(&commands).is_empty());
+        assert!(request_choices(&commands).is_empty(), "{control} {change}");
     }
 }
 

@@ -126,21 +126,21 @@ impl SearchFocus {
             .decision_focus()
             .filter(|focus| state.configured() && state.connected() && state.request_waits(&focus.shown.link));
         let current = |saved: &agent::PendingAskSnapshot| waiting.filter(|focus| focus.shown.same_request(saved));
-        match self {
-            Self::Control(handle) => Some(handle.clone()),
-            Self::Heading(ask) => Some(current(ask)?.heading.clone()),
-            Self::Review(ask) => Some(current(ask)?.review.clone()),
-            Self::Private(ask, index) => Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx)),
-            Self::Button(ask, key) => {
-                let focus = waiting.filter(|focus| focus.shown.link.thread == ask.link.thread)?;
-                Some(
-                    current(ask)
-                        .map(|same| same.button(*key, cx))
-                        .filter(|button| button.is_rendered(w))
-                        .unwrap_or_else(|| focus.heading.clone()),
-                )
+        let (ask, target) = match self {
+            Self::Control(handle) => return Some(handle.clone()),
+            Self::Private(ask, index) => {
+                return Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx));
             }
-        }
+            Self::Heading(ask) => (ask, current(ask).map(|focus| focus.heading.clone())),
+            Self::Review(ask) => (ask, current(ask).map(|focus| focus.review.clone())),
+            Self::Button(ask, key) => (ask, current(ask).map(|focus| focus.button(*key, cx))),
+        };
+        target.filter(|handle| handle.is_rendered(w)).or_else(|| {
+            waiting
+                .filter(|focus| focus.shown.link.thread == ask.link.thread)
+                .filter(|focus| !matches!(focus.shown.kind, agent::PendingAskKind::QuestionPrompt { .. }))
+                .map(|focus| focus.heading.clone())
+        })
     }
 }
 
