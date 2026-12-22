@@ -34,6 +34,12 @@ nothing in the file plays, a route or an encoder that fails gives way to the
 next of the plan, with a capture session of its own, whether or not the start
 was answered.
 
+On shutdown the recorder gives saving and the last writes to followers
+one shared deadline of 5.5 seconds. It waits for each connected follower's
+queued events to reach its socket, including the file name and the return
+to idle. It needs no reply. A follower that stops reading can miss the
+result when the deadline expires.
+
 A sound card's clock drifts from the machine's. `sound/track.rs` learns when
 each sample was heard from when the samples arrive, and reads them by the
 recording's clock. When the picture has frames cut, as many samples are left

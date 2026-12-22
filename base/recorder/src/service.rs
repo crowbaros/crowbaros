@@ -57,6 +57,7 @@ struct Subscriber {
     id: u64,
     door: Door,
     events: SyncSender<Event>,
+    pending: usize,
 }
 
 #[derive(Default)]
@@ -99,8 +100,13 @@ impl Inner {
 
     /// Tell everyone who follows. Returns the shell's followers among them.
     fn tell(&mut self, event: &Event) -> Vec<u64> {
-        self.subscribers
-            .retain(|subscriber| subscriber.events.try_send(event.clone()).is_ok());
+        self.subscribers.retain_mut(|subscriber| {
+            if subscriber.events.try_send(event.clone()).is_err() {
+                return false;
+            }
+            subscriber.pending += 1;
+            true
+        });
         self.subscribers
             .iter()
             .filter(|subscriber| matches!(subscriber.door, Door::Shell(_)))
@@ -497,8 +503,23 @@ impl Service {
         let (events, told) = sync_channel(WAITING_EVENTS);
         inner.last_subscriber += 1;
         let id = inner.last_subscriber;
-        inner.subscribers.push(Subscriber { id, door, events });
+        inner.subscribers.push(Subscriber {
+            id,
+            door,
+            events,
+            pending: 0,
+        });
         Some((id, inner.state(), told))
+    }
+
+    fn written(&self, id: u64) {
+        let mut inner = self.lock();
+        if let Some(subscriber) = inner.subscribers.iter_mut().find(|s| s.id == id) {
+            subscriber.pending -= 1;
+            if subscriber.pending == 0 && inner.leaving {
+                self.changed.notify_all();
+            }
+        }
     }
 
     fn unsubscribe(&self, id: u64, door: Door) {
@@ -506,6 +527,9 @@ impl Service {
         inner.subscribers.retain(|subscriber| subscriber.id != id);
         if matches!(door, Door::Shell(_)) {
             let _ = self.words.try_send(Word::Left(id));
+        }
+        if inner.leaving {
+            self.changed.notify_all();
         }
     }
 
@@ -525,6 +549,9 @@ impl Service {
                 && let Ok(event) = events.recv()
             {
                 told = write_json_line(&mut stream, &event);
+                if told.is_ok() {
+                    self.written(id);
+                }
             }
             let _ = stream.shutdown(Shutdown::Both);
             told.map_err(io::Error::other)
@@ -589,7 +616,9 @@ impl Service {
         inner.controls.hurry();
         let _saved = self
             .changed
-            .wait_timeout_while(inner, most, |inner| !matches!(inner.phase, Phase::Idle))
+            .wait_timeout_while(inner, most, |inner| {
+                !matches!(inner.phase, Phase::Idle) || inner.subscribers.iter().any(|s| s.pending > 0)
+            })
             .unwrap_or_else(PoisonError::into_inner);
     }
 }
@@ -996,6 +1025,58 @@ mod tests {
                 assert_eq!(told, Some(Event::Saved(saved)), "{case}");
             }
         }
+    }
+
+    #[test]
+    fn leaving_waits_for_the_last_write_but_a_blocked_follower_has_a_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let saved = Saved {
+            path: "/recording.mp4".into(),
+            bytes: 7,
+            ending: Ending::Interrupted,
+        };
+        thread::scope(|scope| {
+            let (mut reader, writer) = UnixStream::pair().unwrap();
+            reader.set_read_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            writer.set_write_timeout(Some(CLIENT_TIMEOUT)).unwrap();
+            let publisher = Arc::clone(&service);
+            let stream = writer.try_clone().unwrap();
+            let task = scope.spawn(move || publisher.publish(&stream, Door::Shell(0)));
+            let initial = read_bounded_line(&reader, MAX_LINE).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Event>(&initial).unwrap(),
+                Event::State { status: State::Idle }
+            );
+            writer.set_nonblocking(true).unwrap();
+            let mut queued = 0;
+            loop {
+                match (&writer).write(&[0; 4096]) {
+                    Ok(0) => panic!("the subscriber closed"),
+                    Ok(n) => queued += n,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(error) => panic!("{error}"),
+                }
+            }
+            writer.set_nonblocking(false).unwrap();
+            service.settle(Outcome::Saved(saved.clone()), &sync_channel(1).0);
+            let budget = Duration::from_millis(50);
+            let start = Instant::now();
+            service.leave(budget);
+            let elapsed = start.elapsed();
+            assert!(elapsed >= budget && elapsed < CLIENT_TIMEOUT, "{elapsed:?}");
+            reader.read_exact(&mut vec![0; queued]).unwrap();
+            let mut events = BufReader::new(&reader);
+            for expected in [Event::Saved(saved), Event::State { status: State::Idle }] {
+                let line = read_buffered_bounded_bytes(&mut events, MAX_LINE, false).unwrap();
+                assert_eq!(serde_json::from_slice::<Event>(&line).unwrap(), expected);
+            }
+            let start = Instant::now();
+            service.leave(CLIENT_TIMEOUT);
+            assert!(start.elapsed() < CLIENT_TIMEOUT);
+            drop(reader);
+            task.join().unwrap().unwrap();
+        });
     }
 
     #[test]
