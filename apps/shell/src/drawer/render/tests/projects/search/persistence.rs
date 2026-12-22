@@ -110,6 +110,84 @@ fn check_reconnect(cx: &mut TestAppContext, same_frame: bool) {
 }
 
 #[gpui::test]
+fn back_after_reconnect_follows_the_selected_passage_across_new_pages(cx: &mut TestAppContext) {
+    for added in [1, 33] {
+        let model = model(cx);
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_keystrokes("end shift-left ctrl-k tab");
+        win.simulate_input("blue heron");
+        let first = query(&commands);
+        let page = |request, last: u64| {
+            let hits: Vec<_> = (2.max(last.saturating_sub(31))..=last)
+                .rev()
+                .map(|n| {
+                    let mut hit = if n == 2 {
+                        old()
+                    } else {
+                        hit("old", "one", n, &format!("The blue heron {n}"))
+                    };
+                    hit["link"]["position"] = json!({"offset":4,"text":"blue heron"});
+                    hit
+                })
+                .collect();
+            let mut result = results(request, &hits);
+            if last > 33 {
+                result["page"]["next"] = json!({"record":last-32,"part":1});
+            }
+            result
+        };
+        deliver(&view, win, page(first.request, 33));
+        for _ in 0..31 {
+            win.simulate_keystrokes("down");
+        }
+        win.run_until_parked();
+        let saved = selected(win);
+        assert!(saved.contains(EXCERPT));
+        win.simulate_keystrokes("enter");
+        let (request, link) = open(&commands);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,
+            "passage":{"offset":0,"text":EXCERPT,"bytes":EXCERPT.len()},
+            "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
+        );
+        reconnect_before_render(&view, win);
+        deliver(&view, win, threads());
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let mut last = 33 + added;
+        let mut next = query(&commands);
+        assert_eq!(next.cursor, first.cursor);
+        while last > 33 {
+            deliver(&view, win, page(next.request, last));
+            assert!(!has(win, Role::Status, "That result is no longer available."));
+            assert!(has(win, Role::Status, "Searching saved messages…"));
+            last -= 32;
+            next = query(&commands);
+            assert_eq!(next.text, first.text);
+            assert_eq!(next.project, first.project);
+            assert_eq!(
+                serde_json::to_value(next.cursor).unwrap(),
+                json!({"record":last,"part":1})
+            );
+        }
+        deliver(&view, win, page(next.request, last));
+        assert_eq!(focused(win), "Find work or a command");
+        assert_eq!(selected(win), saved);
+        assert!(control_bounds(&view, win, "search-newer").is_some());
+        win.simulate_keystrokes("enter");
+        assert_eq!(open(&commands).1, link);
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+            assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+        });
+    }
+}
+
+#[gpui::test]
 fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext) {
     let model = model(cx);
     let (view, win, commands) = setup(cx, model, 360.);

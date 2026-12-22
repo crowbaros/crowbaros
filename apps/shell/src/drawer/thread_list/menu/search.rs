@@ -149,6 +149,23 @@ impl Search {
             && state.threads().iter().any(|row| link.matches(row))
     }
 
+    fn next_scan(&self, state: &agent::AgentState) -> Option<HistoryCursor> {
+        let next = self.page.next?;
+        if let Some(Some(current)) = self.cursors.last()
+            && (current.record < next.record || (current.record == next.record && current.part >= next.part))
+        {
+            return None;
+        }
+        if self.page.matches.is_empty() {
+            return Some(next);
+        }
+        let Target::Work(link) = self.selected.as_ref()? else {
+            return None;
+        };
+        (link.point.is_some() && self.accepts(link, state) && !self.page.matches.iter().any(|hit| hit.link == *link))
+            .then_some(next)
+    }
+
     fn names<'a>(&'a self, agent: &'a agent::AgentController, query: &'a str) -> impl Iterator<Item = Target> + 'a {
         let scope = self.scope();
         let projects = agent
@@ -591,9 +608,7 @@ impl Navigation {
             }
         }
         let waiting = matches!(key, Target::Work(HistoryLink { point: Some(_), .. }))
-            && (search.needs_scan
-                || search.pending.is_some()
-                || (search.page.matches.is_empty() && search.page.next.is_some()));
+            && (search.needs_scan || search.pending.is_some() || search.next_scan(state).is_some());
         if index.is_none() && !waiting {
             search.selected = None;
             search.stale = true;
@@ -618,15 +633,13 @@ impl Navigation {
             if text.is_empty() {
                 return None;
             }
-        } else if search.page.matches.is_empty() {
-            let next = search.page.next.take()?;
-            let current = search.cursors.last_mut()?;
-            if current.is_some_and(|c| c.record < next.record || (c.record == next.record && c.part >= next.part)) {
-                return None;
-            }
-            *current = Some(next);
         } else {
-            return None;
+            let next = search.next_scan(agent.state())?;
+            if search.page.matches.is_empty() {
+                *search.cursors.last_mut()? = Some(next);
+            } else {
+                search.cursors.push(Some(next));
+            }
         }
         Some(AgentEffect::SendLeverCommand(search.scan(text.to_owned())))
     }
