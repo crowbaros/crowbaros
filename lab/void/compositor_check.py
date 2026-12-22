@@ -181,10 +181,10 @@ def exactly(ev, who, seen, wanted):
 
 
 def any_running(status):
-    """Whether `sv status` shows any of its services running. A service's
+    """Whether `sv status` shows a service or its finish script running. Its
     log service runs on after the service is down, and is reported after it
     on the same line, so only each line's first word counts."""
-    return any(line.startswith("run:") for line in status.splitlines())
+    return any(line.startswith(("run:", "finish:")) for line in status.splitlines())
 
 
 def stop_desktop_services(ev):

@@ -98,6 +98,13 @@ class CompositorOnBase(unittest.TestCase):
             'down: crowbar-shell: 1s, normally up; run: log: (pid 611) 120s\n'
             'run: crowbar-launcher: (pid 700) 3s; run: log: (pid 612) 120s\n'))
 
+    def test_the_lab_waits_for_the_boot_compositors_finish_script(self):
+        self.assertTrue(compositor_check.any_running(
+            'down: crowbar-shell: 1s, normally up; run: log: (pid 611) 120s\n'
+            'finish: crowbar-compositor: (pid 700) 0s, want down; run: log: (pid 612) 120s\n'))
+        self.assertFalse(compositor_check.any_running(
+            'down: crowbar-compositor: 0s, normally up; finish: log: (pid 612) 0s\n'))
+
     def test_pgrep_and_pkill_exact_names_fit_kernel_15_char_comm_limit(self):
         void_dir = Path(compositor_check.__file__).parent
         files = [*sorted(void_dir.glob('*.py')), *sorted((void_dir / 'scenarios').glob('*.py'))]
