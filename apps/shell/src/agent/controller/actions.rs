@@ -647,8 +647,11 @@ impl AgentController {
             }
             ThreadAction::DiscardDraft(draft_id) => {
                 let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
-                if let Some(draft) = self.composer.discard_for_undo(&draft_id) {
-                    self.in_hand.organization.remember(Undo::Discard(Box::new(draft)));
+                let saved = self.composer.discard_for_undo(&draft_id);
+                if saved.is_some() || self.composer.discard_unsent(&draft_id) {
+                    if let Some(draft) = saved {
+                        self.in_hand.organization.remember(Undo::Discard(Box::new(draft)));
+                    }
                     if was_active && self.state.thread().is_none() {
                         self.shares.clear_new_thread_shares();
                         self.composer.set_composer_text_only("", effects);

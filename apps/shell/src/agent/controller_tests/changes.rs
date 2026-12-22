@@ -292,7 +292,7 @@ fn moving_a_thread_or_losing_its_project_choice_removes_the_old_summary_and_diff
         assert!(ctrl.render_snapshot().changes.is_some());
         assert!(ctrl.state().turns()[0].changes.is_some());
         ctrl.handle_event(event(moved.clone()));
-        assert!(ctrl.state().turns()[0].changes.is_none(), "{moved}");
+        assert!(ctrl.state().turns().iter().all(|t| t.changes.is_none()), "{moved}");
         assert!(ctrl.render_snapshot().changes.is_none());
         assert!(!reads(&act(&mut ctrl, read(None)), None));
     }
