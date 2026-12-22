@@ -668,8 +668,9 @@ that takes no other program's word for who is asking.
   program of the person's gains no way to capture a covered window or to
   record with no mark. Such a program can ask the recorder for a recording,
   as `crowbar record` does, and the mark shows. That includes one an app's
-  launcher entry starts, whoever wrote the entry
-  ([what is not separated](#what-is-not-separated)).
+  launcher entry starts, whoever wrote the entry. The recorder still runs as
+  the person, so the group stops no program that the kernel lets trace the
+  recorder's process ([what is not separated](#what-is-not-separated)).
 - **Lever's tool socket tells one thread from another** by a secret Lever
   gives each harness in its environment, never on a command line
   ([`lever/src/mcp.rs`](../lever/src/mcp.rs)).
