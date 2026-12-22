@@ -9,7 +9,7 @@ import time
 import guest
 import void_base
 from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, service_log
-from scenarios import notifications, screenshot
+from scenarios import compact_notifications, notifications, screenshot
 from scenarios.agent_threads import StubModelSession
 
 SCREEN = (1280, 960)
@@ -966,7 +966,7 @@ def camera_and_a_shell_that_stands_still(session, recordings):
         session.check('and the recording goes on', recordings.is_in('recording'))
     finally:
         shell('CONT')
-    session.wait('the recording says so', lambda: recordings.status()['camera'] == 'off')
+    session.wait('the recording says that it is lost', lambda: recordings.status()['camera'] == 'lost')
     session.wait('nobody sees themselves', lambda: not bubble_on_display(session, 'recording-camera-shell-stood').box)
     menu(session, 'down', 'down', 'down', 'ret', 'esc')
     session.wait('the menu turns the camera on again', lambda: is_on(session))
@@ -1005,6 +1005,91 @@ def camera_under_the_mark(session, recordings, mark):
     session.check('the bubble is where the mark is', under.box[1] <= 24 and under.box[0] < mark[0] + mark[2] / 2 < under.box[2], str(under.box))
     session.click(*stop)
     recordings.new_file(before, 'Stop works through the bubble')
+
+
+def camera_on_a_display_that_changes(session, recordings):
+    """The display's scale goes up while it is recorded, and the bubble stays on it and in its place in the video."""
+    cards_leave(session)
+    before = recordings.files()
+    display = compact_notifications.output(session)
+    settings = {name: display[name] for name in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
+    recording_with_the_camera(session, recordings)
+    seen = {'recording-camera-at-100': steady(session, recordings, 'recording-camera-at-100')}
+    compact_notifications.configure(session, {**settings, 'scale': 180})
+    try:
+        session.wait('the bubble is larger with all else', lambda: Bubble(
+            pixels(session, 'recording-camera-scales')).area > 1.8 * seen['recording-camera-at-100'][0].area)
+        seen['recording-camera-at-150'] = steady(session, recordings, 'recording-camera-at-150')
+        session.key('meta_l', 'sysrq')
+        path = recordings.new_file(before, 'a recording whose display changed is saved', timeout=60)
+    finally:
+        compact_notifications.configure(session, settings)
+    compare(session, recordings, path, seen)
+    time.sleep(1)
+
+
+def camera_on_a_narrow_display(session, recordings):
+    """The countdown on a display too narrow for its words, for a person to look at."""
+    cards_leave(session)
+    display = compact_notifications.output(session)
+    settings = {name: display[name] for name in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
+    small = next(mode for mode in display['modes'] if (mode['width'], mode['height']) == (640, 480))
+    compact_notifications.configure(session, {**settings, **small, 'scale': 240})
+    time.sleep(1.5)
+    try:
+        picker(session)
+        session.key('b')
+        session.run(f"pkill -STOP -f '[u]sb_camera.py {CAMERA}'")
+        session.key('ctrl', 'a')
+        time.sleep(1.2)
+        session.capture('recording-camera-narrow-count')
+        time.sleep(2.4)
+        session.check('it waits for the camera', recordings.is_in('idle'))
+        session.capture('recording-camera-narrow-waits')
+        session.key('esc')
+    finally:
+        session.run(f"pkill -CONT -f '[u]sb_camera.py {CAMERA}'")
+        compact_notifications.configure(session, settings)
+    time.sleep(1.5)
+
+
+# A root helper that holds one ask of a thread's open for ten seconds.
+THREADS_ASK = r"""
+import json, socket, struct, time
+s = socket.socket(socket.AF_UNIX); s.connect('/run/crowbar-trusted/root-helper/compositor')
+def send(message):
+    words = json.dumps(message).encode(); s.sendall(struct.pack('>I', len(words)) + words)
+send({'version': 2})
+s.recv(struct.unpack('>I', s.recv(4, socket.MSG_WAITALL))[0], socket.MSG_WAITALL)
+send({'op': 'ask', 'id': 'beside-the-camera', 'caller': 'thread', 'thread': 't-0123456789ab', 'act': {
+    'title': 'Install software', 'rows': [{'label': 'Packages', 'value': 'ripgrep', 'machine': True}]}})
+time.sleep(10)
+"""
+
+
+def camera_beside_a_threads_ask(session, recordings):
+    """With the drawer open over the bubble, an ask of a thread's shows on it."""
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    seen, _ = steady(session, recordings, 'recording-camera-before-an-ask')
+    session.key(*AGENT_SUMMON)
+    session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
+    time.sleep(1)
+    drawer = pixels(session, 'recording-camera-drawer')
+    session.check('the drawer is where the bubble was', not Bubble(drawer).box and seen.box[0] > 854)
+    session.run(f'nohup python3 -c {shlex.quote(THREADS_ASK)} > /tmp/threads-ask.log 2>&1 < /dev/null &')
+
+    def ask_shows():
+        changed = differing(drawer, pixels(session, 'recording-camera-ask'), (860, 40, 410, 900))
+        return changed is not None and changed[2] > 250 and changed[3] > 120
+
+    session.wait('the ask shows on the drawer', ask_shows, 6)
+    session.wait('the ask goes with who asked', lambda: not ask_shows(), 15)
+    session.key(*AGENT_SUMMON)
+    session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording with an ask beside it is saved')
 
 
 def camera_kept_from_a_thread(session, recordings):
@@ -1426,6 +1511,9 @@ def endings(session, mark):
     camera_that_is_slow(session, recordings)
     camera_and_a_shell_that_stands_still(session, recordings)
     camera_under_the_mark(session, recordings, mark)
+    camera_on_a_display_that_changes(session, recordings)
+    camera_on_a_narrow_display(session, recordings)
+    camera_beside_a_threads_ask(session, recordings)
     camera_kept_from_a_thread(session, recordings)
     camera_let_go(session, recordings)
     unplug(session, CAMERA)

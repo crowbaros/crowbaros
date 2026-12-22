@@ -736,6 +736,9 @@ ends in `frame` comes from the video. The others show the display.
 | A camera that answers nobody for a while | `camera-slow-waits`, `camera-slow-begun`, `camera-slow-joins` | The countdown says that it waits, and the mark that the camera is on. Enter starts the recording, and the bubble joins it |
 | A shell that is stopped while the camera is on, and while a pause ends | `camera-shell-stood` | The camera's own log says that it was let go of, and that it was not opened again |
 | The bubble dragged onto the mark, and Stop | `camera-under-the-mark` | The mark is over the bubble, and Stop saves |
+| The display's scale from 100% to 150% while it is recorded | `camera-at-100`, `camera-at-150` | The bubble stays on the display, and each `-frame` has it at the same place |
+| The countdown on a display of 320 by 240 | `camera-narrow-count`, `camera-narrow-waits` | The words fit, and the second says that it waits for the camera |
+| The drawer over the bubble, and a thread's ask | `camera-drawer`, `camera-ask` | The ask is drawn on the drawer |
 | A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
 | A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
 | Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
