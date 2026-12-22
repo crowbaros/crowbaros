@@ -956,7 +956,7 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
     }
 }
 
-fn question_during_draft(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> Value {
+fn waiting_question_on_parent() -> (Value, Value) {
     let mut rows = threads();
     let mut parent = request_source("parent")["source"].take();
     let mut waiting = parent["turns"][0].take();
@@ -970,12 +970,84 @@ fn question_during_draft(view: &Entity<AgentSurface>, win: &mut VisualTestContex
     row["pending"] = json!([
         {"link":{"thread":"parent","turn":3,"request":"same"},"title":"Which part?"}
     ]);
+    parent["cwd"] = json!("/studio/Books");
+    (rows, parent)
+}
+
+fn question_during_draft(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> Value {
+    let (rows, mut parent) = waiting_question_on_parent();
     deliver(view, win, rows);
     parent["reply"] = json!("resumed");
-    parent["cwd"] = json!("/studio/Books");
     deliver(view, win, parent.clone());
     parent.as_object_mut().unwrap().remove("reply");
     parent
+}
+
+fn return_to_waiting_parent(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    commands: &Receiver<AgentCommand>,
+    parent: Value,
+) {
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    let (request, link) = open(commands);
+    assert_eq!(link.thread, "parent");
+    deliver(
+        view,
+        win,
+        json!({"reply":"history-source","request":request,"source":parent}),
+    );
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(selected(win).contains(EXCERPT));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn a_question_arriving_during_a_visit_leaves_an_existing_follow_up_in_front(cx: &mut TestAppContext) {
+    for cleared in [false, true] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let (text, selection) = if cleared {
+            win.simulate_keystrokes("ctrl-a backspace");
+            ("", (0, 0))
+        } else {
+            win.simulate_keystrokes("end shift-left");
+            (DRAFT, (DRAFT.len(), DRAFT.len() - 1))
+        };
+        win.run_until_parked();
+        visit_old_reply(&view, win, &commands);
+        let (rows, parent) = waiting_question_on_parent();
+        deliver(&view, win, rows);
+        return_to_waiting_parent(&view, win, &commands, parent);
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("parent"));
+            assert_eq!(v.input.read(cx).text(), text);
+            assert_eq!(v.input.read(cx).selection(), selection);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(agent.pending_question().is_some(), cleared);
+            assert_eq!(agent.pending_ask().unwrap().collapsed, !cleared);
+        });
+        let mut sent: Vec<_> = commands.try_iter().collect();
+        no_harness(&sent);
+        if !cleared {
+            win.simulate_input("hs");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            assert_eq!(focused(win), "Answer question");
+            view.read_with(win, |v, cx| {
+                assert_eq!(v.input.read(cx).text(), "Keep the last paragraphs");
+            });
+        }
+        sent.extend(commands.try_iter());
+        assert!(!sent.iter().any(|cmd| matches!(
+            cmd,
+            AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
+        )));
+    }
 }
 
 #[gpui::test]
@@ -995,18 +1067,7 @@ fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAp
         } else if state == "changed" {
             parent["turns"][2]["requests"][0]["questions"][0]["prompt"] = json!("Which page?");
         }
-        win.simulate_keystrokes("alt-left");
-        win.run_until_parked();
-        let (request, link) = open(&commands);
-        assert_eq!(link.thread, "parent");
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,"source":parent}),
-        );
-        assert_eq!(focused(win), "Find work or a command");
-        win.simulate_keystrokes("escape");
-        win.run_until_parked();
+        return_to_waiting_parent(&view, win, &commands, parent);
         if state == "waiting" {
             assert_eq!(focused(win), "Answer question");
             win.simulate_keystrokes("enter");
@@ -1064,16 +1125,7 @@ fn back_restores_the_current_request_control_without_restoring_private_input(cx:
             parent["working"] = json!(false);
             parent["turns"] = json!(turns(1, 1));
         }
-        win.simulate_keystrokes("alt-left");
-        win.run_until_parked();
-        let (request, _) = open(&commands);
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,"source":parent}),
-        );
-        win.simulate_keystrokes("escape");
-        win.run_until_parked();
+        return_to_waiting_parent(&view, win, &commands, parent);
         if withdrawn {
             win.simulate_keystrokes("1 2 3 enter");
             win.run_until_parked();
@@ -1143,18 +1195,7 @@ fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &
         } else {
             visit_old_reply(&view, win, &commands);
         }
-        win.simulate_keystrokes("alt-left");
-        win.run_until_parked();
-        let (request, link) = open(&commands);
-        assert_eq!(link.thread, "parent");
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,"source":parent}),
-        );
-        assert!(selected(win).contains(EXCERPT));
-        win.simulate_keystrokes("escape");
-        win.run_until_parked();
+        return_to_waiting_parent(&view, win, &commands, parent);
         check(win);
         let mut sent: Vec<_> = commands.try_iter().collect();
         no_harness(&sent);
