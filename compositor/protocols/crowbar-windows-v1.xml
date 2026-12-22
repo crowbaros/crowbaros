@@ -132,8 +132,9 @@
         that maps while the person types does not take their keyboard: it
         opens beneath the window their keys go to and wants attention. Once
         the person has stopped typing, such a window takes the keyboard as
-        any new window does. A window on a thread's socket never takes the
-        person's keyboard in any case. Fulcrum answers done, locked or not:
+        any new window does. A window on a thread's socket opens in its
+        Agent's workspace, even from an app the person is using, unless it
+        answers the person's launch. Fulcrum answers done, locked or not:
         this changes no window.
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>

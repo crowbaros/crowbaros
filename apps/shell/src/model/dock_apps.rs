@@ -130,10 +130,11 @@ pub(crate) fn close_window(
 
 #[cfg(test)]
 mod tests {
-    use super::{close_window, is_agent_window};
+    use super::{close_window, is_agent_window, quit_app, reconcile_dock};
     use crate::{
         agent::{AgentController, AgentViewSnapshot, WINDOW_APP_ID},
-        compositor::{Client, CompositorClient, Workspace},
+        catalog::AppEntry,
+        compositor::{AGENT_WORKSPACE, Client, CompositorClient, Workspace, test_support::scripted},
         events,
         launcher_client::LauncherClient,
         model::{Model, ModelInit},
@@ -170,29 +171,73 @@ mod tests {
         assert!(!is_agent_window(&clients, "0xmissing"));
     }
 
-    #[gpui::test]
-    fn close_window_routes_popped_out_agent_window_to_put_agent_away(cx: &mut gpui::TestAppContext) {
+    fn model(cx: &mut gpui::TestAppContext, compositor: CompositorClient) -> gpui::Entity<Model> {
         let (tx, _rx) = events::channel();
         let controller = AgentController::new(true);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
             state: controller.state().clone(),
             ..Default::default()
         }));
-        let model = cx.new(|_| {
+        cx.new(|_| {
             Model::new(ModelInit {
                 preferences: before_any_is_read(),
                 agent: controller,
                 agent_tx: None,
                 agent_view,
                 tx,
-                compositor: CompositorClient::disconnected(),
+                compositor,
                 launcher_client: LauncherClient::default(),
                 unlock_client: UnlockClient::from_env(),
                 notify_link: None,
                 agent_surface_moved: |_, _| {},
                 person: "crowbar".into(),
             })
+        })
+    }
+
+    #[gpui::test]
+    fn a_threads_window_on_the_persons_workspace_ends_the_pulse_and_quits_with_its_app(cx: &mut gpui::TestAppContext) {
+        const OK: &[&str] = &[r#"{"reply":"ok"}"#];
+        let (compositor, fulcrum) = scripted(vec![
+            (r#"{"op":"close_window","id":"0x1"}"#, OK),
+            (r#"{"op":"close_window","id":"0x2"}"#, OK),
+        ]);
+        let model = model(cx, CompositorClient::from_adapter(Arc::new(compositor)));
+        let owned = |address: &str, workspace: i32, thread: Option<&str>| Client {
+            address: address.into(),
+            class: "editor".into(),
+            workspace: Workspace { id: workspace },
+            thread: thread.map(Into::into),
+            ..Default::default()
+        };
+        model.update(cx, |m, _| {
+            m.apps = vec![AppEntry {
+                id: "editor.desktop".into(),
+                name: "Editor".into(),
+                description: String::new(),
+                path: "/usr/share/applications/editor.desktop".into(),
+                wm_class: "editor".into(),
+                keywords: String::new(),
+                icon_name: String::new(),
+                actions: Vec::new(),
+            }];
+            m.snapshot.workspace = 1;
+            m.snapshot.clients = vec![owned("0x3", AGENT_WORKSPACE, Some("t-1")), owned("0x1", 1, None)];
+            m.dock_launching
+                .insert("editor.desktop".into(), (std::time::Instant::now(), 1));
+            reconcile_dock(m);
+            assert!(m.dock_launching.contains_key("editor.desktop"));
+            m.snapshot.clients.push(owned("0x2", 1, Some("t-1")));
+            reconcile_dock(m);
+            assert!(m.dock_launching.is_empty());
         });
+        cx.update(|cx| quit_app(&model, "editor.desktop", cx));
+        fulcrum.join().unwrap();
+    }
+
+    #[gpui::test]
+    fn close_window_routes_popped_out_agent_window_to_put_agent_away(cx: &mut gpui::TestAppContext) {
+        let model = model(cx, CompositorClient::disconnected());
         model.update(cx, |m, _| {
             m.snapshot.clients = vec![
                 Client {

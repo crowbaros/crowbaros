@@ -11,7 +11,7 @@
 //!
 //! - **Called by a thread**, it starts the app as the thread's own: `gio
 //!   launch` on the thread's Wayland socket, in the thread's control group,
-//!   so its windows open in the thread's Agent's workspace and never take the
+//!   so its windows open in the thread's Agent's workspace and do not take the
 //!   person's keyboard.
 //! - **Called by a thread with `for: "person"`**, or **called by the person**,
 //!   it starts the person's app through Base's launcher service

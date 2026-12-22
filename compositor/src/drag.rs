@@ -345,6 +345,9 @@ impl State {
         let Some(drag) = self.agent_input.take_thread_drag(thread) else {
             return;
         };
+        if let Some(client) = self.surface(drag.window).map(|surface| surface.client) {
+            self.note_agent_press(client);
+        }
         self.finish_taken_drag(drag.source, drag.target);
         if self.window_is_shown(drag.window) {
             self.queue_redraw_all();
