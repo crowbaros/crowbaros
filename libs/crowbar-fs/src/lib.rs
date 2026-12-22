@@ -31,6 +31,6 @@ pub use read::{
 };
 pub use trash::{move_to_trash, move_to_trash_in, restore_from_trash, restore_from_trash_in};
 pub use uri::{
-    FileUriError, parse_file_uri, parse_file_uri_lenient, parse_open_path, percent_decode_lenient,
-    percent_decode_strict, percent_encode_path,
+    FileUriError, GNOME_FILES_MIME, KDE_CUT_MIME, URI_LIST_MIME, file_selection, parse_file_uri,
+    parse_file_uri_lenient, parse_open_path, percent_decode_lenient, percent_decode_strict, percent_encode_path,
 };

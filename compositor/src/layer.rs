@@ -76,30 +76,39 @@ impl State {
                 format!("wl_surface#{} already has a buffer", surface.0),
             ));
         }
-        let output = match output {
-            Some(output) => match self.connected_client(client_id).objects[&output.0].kind {
+        let named = output.map(
+            |output| match self.connected_client(client_id).objects[&output.0].kind {
                 ObjectKind::Output(number) => number,
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
+        );
+        let is_card = namespace == CAPTURE_NOTICE_NAMESPACE;
+        let pinned = self.screenshot_output.and_then(ScreenshotOutput::for_card);
+        let overlay_is_up = self.layers.iter().any(|layer| layer.namespace == CAPTURE_NAMESPACE);
+        if is_card
+            && (named.is_none() || !overlay_is_up)
+            && matches!(self.screenshot_output, Some(ScreenshotOutput::Preview(..)))
+        {
+            self.screenshot_output = None;
+        }
+        let there = |number: &u64| self.outputs().iter().any(|output| output.number == *number);
+        let output = match named {
+            Some(number) if there(&number) => number,
+            Some(_) if is_card => self.output_for_new_window().unwrap_or(0),
+            Some(_) => 0,
             // Default `None` output to the summon/first output; close immediately if none exist.
             None if namespace == CAPTURE_NAMESPACE => match self.screenshot_output {
-                Some(ScreenshotOutput::Capture(number, since))
-                    if self.outputs().iter().any(|output| output.number == number) =>
-                {
+                Some(ScreenshotOutput::Capture(number, since)) if there(&number) => {
                     self.screenshot_output = Some(ScreenshotOutput::Preview(number, Some(since)));
                     number
                 }
                 _ => 0,
             },
             None if namespace == CAPTURE_STATUS_NAMESPACE => self.output_for_new_window().unwrap_or(0),
-            None if namespace == CAPTURE_NOTICE_NAMESPACE => match self.screenshot_output.take() {
-                Some(ScreenshotOutput::Preview(number, _) | ScreenshotOutput::Capture(number, _)) => self
-                    .outputs()
-                    .iter()
-                    .find(|output| output.number == number)
-                    .map_or(0, |output| output.number),
-                None => self.output_for_new_window().unwrap_or(0),
-            },
+            None if is_card => pinned
+                .filter(there)
+                .or_else(|| self.output_for_new_window())
+                .unwrap_or(0),
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if floats_over_fullscreen(&namespace) => self.output_for_mark_overlay().unwrap_or(0),
             None if namespace == crate::clipboard::QUOTE_NAMESPACE

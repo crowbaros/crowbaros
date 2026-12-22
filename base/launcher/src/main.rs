@@ -29,6 +29,7 @@ mod gtk_text;
 mod idle;
 mod person_state;
 mod quick_controls;
+mod recordings;
 mod session_bus;
 mod spelling;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
@@ -469,6 +470,11 @@ fn dispatch(
             )?;
             Ok(done())
         }
+        Request::FindRecording { name } => Ok(Reply::Accepted(recordings::find(person, &name)?).to_value()),
+        Request::RecordingStills { name, count, edge } => {
+            Ok(Reply::Accepted(recordings::stills(person, &name, count, edge)?).to_value())
+        }
+        Request::TrashRecording { name } => recordings::move_to_trash(person, &name).map(|()| done()),
         Request::OpenUrl { url } => {
             crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;
             runner.launch_with_output(

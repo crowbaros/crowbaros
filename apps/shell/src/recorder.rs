@@ -4,6 +4,7 @@
 mod flow;
 mod link;
 
+use crowbar_protocol::recorder::Saved;
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
 
 pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run};
@@ -16,6 +17,23 @@ pub(crate) struct Place {
     pub(crate) output: String,
     /// `None` when it is not known, for the display Fulcrum gives a layer that names none.
     pub(crate) display: Option<DisplayId>,
+}
+
+/// How far a move of a recording's file to the Trash is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Removal {
+    #[default]
+    None,
+    Moving,
+    Failed,
+}
+
+/// A recording that has its file, and where it was started.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Finished {
+    pub(crate) saved: Saved,
+    pub(crate) place: Option<Place>,
+    pub(crate) removal: Removal,
 }
 
 /// Where a recording's countdown keeps out of.
@@ -61,6 +79,10 @@ pub(crate) struct Recording {
     pub(crate) finding: Option<Task<()>>,
     /// Moves the mark's time on.
     pub(crate) ticking: Option<Task<()>>,
+    /// Its card is shown once an unlocked desktop has a display for it.
+    pub(crate) waiting: Option<Finished>,
+    /// Finds the display for that card.
+    pub(crate) placing: Option<Task<()>>,
 }
 
 impl Recording {
@@ -76,6 +98,8 @@ impl Recording {
             preparing: None,
             finding: None,
             ticking: None,
+            waiting: None,
+            placing: None,
         }
     }
 

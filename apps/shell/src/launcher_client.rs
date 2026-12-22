@@ -7,6 +7,7 @@
 
 mod feed;
 pub(crate) mod git;
+mod recordings;
 pub(crate) mod spelling;
 pub(crate) mod switcher;
 pub(crate) mod time_format;
@@ -43,6 +44,16 @@ use crate::quick_status::{
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
 use crate::theme::Appearance;
+
+/// How long a request is given to answer. A move to the Trash takes as long as it needs, since it
+/// copies the file when the Trash is on another disk.
+fn patience(request: &Request) -> Option<Duration> {
+    match request {
+        Request::RecordingStills { .. } => Some(recordings::STILLS_WAIT),
+        Request::TrashRecording { .. } => None,
+        _ => Some(Duration::from_secs(10)),
+    }
+}
 
 fn activation_token(compositor: &CompositorClient) -> Option<ActivationToken> {
     compositor
@@ -191,19 +202,15 @@ impl LauncherClient {
 
     fn exchange<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<Reply<T>> {
         let path = self.socket.as_deref().context("No launcher service")?;
-        let reply: Value = line_exchange_with_timeouts(
-            path,
-            request,
-            max_bytes,
-            Duration::from_secs(10),
-            Duration::from_secs(2),
-        )
-        .map_err(|err| match err {
-            LineError::Oversized { .. } | LineError::Incomplete => {
-                anyhow::anyhow!("Invalid launcher service response")
-            }
-            other => other.into(),
-        })?;
+        let reply: Value =
+            line_exchange_with_timeouts(path, request, max_bytes, patience(request), Duration::from_secs(2)).map_err(
+                |err| match err {
+                    LineError::Oversized { .. } | LineError::Incomplete => {
+                        anyhow::anyhow!("Invalid launcher service response")
+                    }
+                    other => other.into(),
+                },
+            )?;
         Ok(serde_json::from_value(reply)?)
     }
 

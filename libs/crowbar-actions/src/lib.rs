@@ -16,6 +16,7 @@ pub mod diagnostics;
 pub mod dispatch;
 pub mod displays;
 pub mod error;
+pub mod ffmpeg;
 pub mod fulcrum;
 pub mod git;
 pub mod gsettings;

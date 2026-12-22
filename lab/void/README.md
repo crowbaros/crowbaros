@@ -655,16 +655,21 @@ ends in `frame` comes from the video. The others show the display.
 | --- | --- | --- |
 | Super+Print, W, D | `region`, `window`, `display` | The picker offers Region, Window and Display with Show pointer |
 | Enter, then Escape | `countdown` | A small card counts down. Escape records nothing. |
-| Super+Print, Ctrl+A, wait, a notification, Super+Print | `mark`, `frame`, `saved` | The display shows the mark and the card. The frame has neither. A notice says where the file is. |
+| Super+Print, Ctrl+A, wait, a notification, Super+Print | `mark`, `frame`, `card`, `saved` | The display shows the mark and the notification. The frame has neither. The recording's card has a frame, the length and the size. |
 | `crowbar record start` twice, Stop on the mark | `from-a-terminal` | The same mark shows. The second start is refused. |
 | Drag a region, Enter, Enter | `region-drawn` | The second Enter skips the countdown |
 | Record a covered window, then close it | `window-covered`, `window-frame` | The frame holds that window alone |
 | Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
 | Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
 | Sound, the menu, a pause and Discard | `sound-*`, `discarded` | Each beep comes with its flash, the pause is absent, a lost microphone is said, and the menu is readable |
-| Lock while recording | `locked`, `lock-last-frame` | The last frame is the desktop |
+| Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
-| Open a file in Viewer and Chromium | `in-viewer`, `in-chromium` | Both play it |
+| Copy on the card, Ctrl+V in Files and Chromium | `card-copied`, `pasted-in-files` | The app keeps the keyboard and gets the file |
+| Delete on the card | `card-deleted` | The card says **Moved to Trash** and has no actions |
+| Ask on the card, Ctrl+Enter, a question, Enter | `ask`, `ask-draft` | Quote shows the file, its length and four stills. The scripted Model gets them only after the last Enter. |
+| Open on the card, then the file in Chromium | `in-viewer`, `in-chromium` | Both play it |
+| Record, lock, kill the shell, unlock | `shell-gone` | A notification says where the file is, and no card does |
+| Record a second display 360 pixels wide | `narrow-card`, `wide-without` | The card fits the narrow display and is not on the pointer's |
 
 The guest has no GPU encoder, so it records through the CPU.
 

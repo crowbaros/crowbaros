@@ -159,6 +159,8 @@ pub enum Ending {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
     pub path: String,
+    /// The size of the finished file.
+    pub bytes: u64,
     pub ending: Ending,
 }
 
@@ -260,11 +262,12 @@ mod tests {
     fn replies_and_events_have_these_words() {
         let saved = Saved {
             path: "/home/p/Videos/Recordings/recording-20261221-120000.mp4".into(),
+            bytes: 1_500_000,
             ending: Ending::WindowClosed,
         };
         assert_eq!(
             there_and_back(&Reply::Saved(saved.clone())),
-            r#"{"reply":"saved","path":"/home/p/Videos/Recordings/recording-20261221-120000.mp4","ending":"window_closed"}"#
+            r#"{"reply":"saved","path":"/home/p/Videos/Recordings/recording-20261221-120000.mp4","bytes":1500000,"ending":"window_closed"}"#
         );
         there_and_back(&Event::Saved(saved));
         assert_eq!(

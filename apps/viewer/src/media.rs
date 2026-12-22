@@ -138,7 +138,7 @@ impl Readers {
                 continue;
             }
             let result = match request.deadline {
-                Some(end) => source.quote_frame(request.at, end, stopped),
+                Some(end) => source.still(request.at, crowbar_ui::quote::MAX_EDGE, end, stopped),
                 None => source.frame(request.at, stopped),
             };
             let _ = request.reply.try_send(result);

@@ -901,8 +901,9 @@ track, or a silent one if the recorder was interrupted.
 A recording ends when it is stopped, the desktop locks, its window closes, its
 display goes away, the disk runs low or something fails. The frames still owed
 get four seconds, and the rest are cut. An encoder that stopped reading gets
-four more to close the file. Each ending saves what there is, and a
-notification says where and why. Recording needs 1 GiB free to start and stops
+four more to close the file. Each ending saves what there is. The shell's card
+says why it ended and offers the file. A notification says where the file is
+when no shell follows the recorder, and why when nothing was saved. Recording needs 1 GiB free to start and stops
 below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so the file
 plays up to its last half second or so if the recorder is killed. A recording
 that ends in the ordinary way is rewritten with its index first, without

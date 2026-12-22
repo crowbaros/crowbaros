@@ -107,7 +107,7 @@ impl Entry {
         if self.is_dir {
             format!("Folder · {}", format_item_count(self.child_count))
         } else {
-            format!("{} · {}", self.kind_label, format_size(self.size))
+            format!("{} · {}", self.kind_label, crowbar_ui::file_size(self.size))
         }
     }
 }
@@ -183,26 +183,6 @@ pub(crate) fn classify(path: &Path, is_dir: bool) -> (FileCategory, String) {
                 (FileCategory::Binary, "File".into())
             }
         }
-    }
-}
-
-pub(crate) fn format_size(bytes: u64) -> String {
-    const KB: f64 = 1_000.0;
-    const MB: f64 = 1_000_000.0;
-    const GB: f64 = 1_000_000_000.0;
-    const TB: f64 = 1_000_000_000_000.0;
-
-    let b = bytes as f64;
-    if bytes < 1_000 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else if b < TB {
-        format!("{:.1} GB", b / GB)
-    } else {
-        format!("{:.1} TB", b / TB)
     }
 }
 
@@ -301,10 +281,6 @@ mod tests {
 
     #[test]
     fn formats_sizes_and_counts() {
-        assert_eq!(format_size(63), "63 B");
-        assert_eq!(format_size(11_800), "11.8 KB");
-        assert_eq!(format_size(342_800), "342.8 KB");
-        assert_eq!(format_size(3_000_000), "3.0 MB");
         assert_eq!(format_item_count(Some(0)), "No items");
         assert_eq!(format_item_count(Some(1)), "1 item");
         assert_eq!(format_item_count(Some(20)), "20 items");

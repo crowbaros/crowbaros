@@ -42,7 +42,7 @@ impl Notice {
     pub(crate) fn of(event: &Event) -> Option<Self> {
         match event {
             Event::State { .. } => None,
-            Event::Saved(Saved { path, ending }) => {
+            Event::Saved(Saved { path, ending, .. }) => {
                 let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy();
                 let place = format!("Saved as {name} in Videos/Recordings.");
                 Some(Self {
@@ -77,6 +77,12 @@ impl Notice {
 /// What the notifying thread is told.
 pub(crate) enum Word {
     Notice(Notice),
+    /// These followers of the shell's were told, and show a card in its place.
+    Carded(Vec<u64>, Notice),
+    /// A follower of the shell's went, by its ID.
+    Left(u64),
+    /// A recording has its first frame, which none gets while the desktop is locked.
+    Began,
     /// A card went, by its ID, for a reason.
     Closed(u32, u32),
     /// Send what is waiting and end.
@@ -85,15 +91,53 @@ pub(crate) enum Word {
 
 /// Notices on their way to being seen. A card the desktop never drew is
 /// offered again, [`OFFERS`] times at the most.
+///
+/// A shell told of a recording while the desktop is locked shows its card on
+/// unlock. Until then the notice is kept, and it is sent if every follower
+/// that was told goes first.
 #[derive(Default)]
 struct Outbox {
     waiting: Vec<(Notice, u32)>,
     out: Vec<(u32, Notice, u32)>,
+    carded: Vec<(Vec<u64>, Notice)>,
 }
 
 impl Outbox {
     fn add(&mut self, notice: Notice) {
         self.waiting.push((notice, 0));
+    }
+
+    /// Whether nothing here changes with time.
+    fn rests(&self) -> bool {
+        self.waiting.is_empty() && self.carded.is_empty()
+    }
+
+    fn card(&mut self, shells: Vec<u64>, notice: Notice, unlocked: bool) {
+        if !unlocked {
+            self.carded.push((shells, notice));
+        }
+    }
+
+    /// The desktop is unlocked, so every card is up or was.
+    fn shown(&mut self) {
+        self.carded.clear();
+    }
+
+    fn left(&mut self, shell: u64, unlocked: impl FnOnce() -> bool) {
+        if !self.carded.iter().any(|(shells, _)| shells.contains(&shell)) {
+            return;
+        }
+        if unlocked() {
+            return self.shown();
+        }
+        for (mut shells, notice) in std::mem::take(&mut self.carded) {
+            shells.retain(|other| *other != shell);
+            if shells.is_empty() {
+                self.add(notice);
+            } else {
+                self.carded.push((shells, notice));
+            }
+        }
     }
 
     fn closed(&mut self, id: u32, reason: u32) {
@@ -211,13 +255,14 @@ impl Notifier {
             .spawn(move || {
                 let mut outbox = Outbox::default();
                 loop {
-                    let word = if outbox.waiting.is_empty() {
+                    let word = if outbox.rests() {
                         told.recv().ok()
                     } else {
                         match told.recv_timeout(OFFER_INTERVAL) {
                             Ok(word) => Some(word),
                             Err(RecvTimeoutError::Timeout) => {
                                 if unlocked() {
+                                    outbox.shown();
                                     outbox.offer(|notice| bus.show(notice));
                                 }
                                 continue;
@@ -232,6 +277,9 @@ impl Notifier {
                                 outbox.offer(|notice| bus.show(notice));
                             }
                         }
+                        Some(Word::Carded(shells, notice)) => outbox.card(shells, notice, unlocked()),
+                        Some(Word::Left(shell)) => outbox.left(shell, &unlocked),
+                        Some(Word::Began) => outbox.shown(),
                         Some(Word::Closed(id, reason)) => outbox.closed(id, reason),
                         Some(Word::Last) | None => {
                             outbox.offer(|notice| bus.show(notice));
@@ -296,6 +344,61 @@ mod tests {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Lock(bool),
+        Wait,
+        Leave(u64),
+        Begin,
+    }
+
+    proptest! {
+        #[test]
+        fn a_carded_recording_is_notified_of_only_when_every_shell_told_goes_before_the_unlock(
+            shells in 1..4_u64,
+            starts_locked in any::<bool>(),
+            steps in vec(prop_oneof![
+                any::<bool>().prop_map(Step::Lock), Just(Step::Wait), (0..5_u64).prop_map(Step::Leave), Just(Step::Begin),
+            ], 0..16),
+        ) {
+            let mut locked = starts_locked;
+            let mut outbox = Outbox::default();
+            let notice = Notice { summary: "", body: String::new() };
+            outbox.card((0..shells).collect(), notice, !locked);
+            let mut here: std::collections::BTreeSet<_> = (0..shells).collect();
+            let (mut carded, mut notified) = (!locked, false);
+            for step in steps {
+                match step {
+                    Step::Lock(now) => locked = now,
+                    Step::Wait => {
+                        if !locked {
+                            outbox.shown();
+                            carded |= !notified;
+                        }
+                    }
+                    Step::Leave(shell) => {
+                        outbox.left(shell, || !locked);
+                        if here.remove(&shell) && !carded {
+                            carded = !locked;
+                            notified |= locked && here.is_empty();
+                        }
+                    }
+                    Step::Begin if locked => {}
+                    Step::Begin => {
+                        outbox.shown();
+                        carded |= !notified;
+                    }
+                }
+                prop_assert_eq!(outbox.waiting.len(), usize::from(notified));
+                prop_assert_eq!(outbox.rests(), carded, "{:?}", step);
+                carded |= notified;
+                if notified {
+                    break;
+                }
+            }
+        }
+    }
+
     #[test]
     fn every_ending_says_where_the_file_is_and_all_but_a_stop_say_why() {
         let endings = [
@@ -312,6 +415,7 @@ mod tests {
         for ending in endings {
             let notice = Notice::of(&Event::Saved(Saved {
                 path: "/home/p/Videos/Recordings/recording-20261221-120000.mp4".into(),
+                bytes: 7,
                 ending,
             }))
             .unwrap();

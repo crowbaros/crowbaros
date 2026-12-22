@@ -14,17 +14,16 @@ use std::{
 };
 
 pub fn trash_root() -> Result<PathBuf, String> {
-    env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| {
-            env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|p| p.join(".local/share"))
-        })
-        .map(|p| p.join("Trash"))
+    let folder = |name| env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+    folder("XDG_DATA_HOME")
+        .map(|data| data.join("Trash"))
+        .or_else(|| folder("HOME").map(|home| home_trash(&home)))
         .ok_or_else(|| "Cannot locate the home Trash.".into())
+}
+
+/// The Trash of the person whose home directory is `home`, when nothing moves their data folder.
+pub fn home_trash(home: &Path) -> PathBuf {
+    home.join(".local/share/Trash")
 }
 
 pub fn trashinfo_name(name: &OsStr) -> OsString {

@@ -55,6 +55,16 @@ pub(crate) enum ScreenshotOutput {
 }
 
 impl ScreenshotOutput {
+    /// The output a result card that names none belongs on. One that is still
+    /// reserved for Screenshot's overlay places a card only for as long as
+    /// Screenshot takes to prepare.
+    pub(crate) fn for_card(self) -> Option<u64> {
+        match self {
+            Self::Preview(number, _) => Some(number),
+            Self::Capture(number, _) => self.preparing().then_some(number),
+        }
+    }
+
     pub(crate) fn preparing(self) -> bool {
         matches!(self, Self::Capture(_, since) | Self::Preview(_, Some(since)) if since.elapsed() < Duration::from_secs(5))
     }

@@ -208,6 +208,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
                 drawer::preload_drawer(model, cx);
+                record::displays_changed(model, cx);
             }
             Event::DisplayScale(change) => {
                 let (percent, detail) = model.update(cx, |m, _| {

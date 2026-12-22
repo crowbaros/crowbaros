@@ -97,9 +97,15 @@ impl Inner {
         }
     }
 
-    fn tell(&mut self, event: &Event) {
+    /// Tell everyone who follows. Returns the shell's followers among them.
+    fn tell(&mut self, event: &Event) -> Vec<u64> {
         self.subscribers
             .retain(|subscriber| subscriber.events.try_send(event.clone()).is_ok());
+        self.subscribers
+            .iter()
+            .filter(|subscriber| matches!(subscriber.door, Door::Shell(_)))
+            .map(|subscriber| subscriber.id)
+            .collect()
     }
 
     fn enter(&mut self, phase: Phase) {
@@ -315,6 +321,7 @@ impl Service {
                 if !matches!(inner.phase, Phase::Saving) {
                     inner.enter(Phase::Recording(target.clone(), clock));
                 }
+                let _ = self.words.try_send(Word::Began);
                 let _ = first.try_send(Reply::Started);
             }
             Progress::Turned(clock) => {
@@ -371,10 +378,17 @@ impl Service {
             Outcome::Saved(saved) => Event::Saved(saved),
             Outcome::Lost(message) => Event::Lost { message },
         };
+        let mut inner = self.lock();
+        let shells = inner.tell(&event);
         if let Some(notice) = Notice::of(&event) {
-            let _ = self.words.try_send(Word::Notice(notice));
+            let _ = self
+                .words
+                .try_send(if shells.is_empty() || matches!(event, Event::Lost { .. }) {
+                    Word::Notice(notice)
+                } else {
+                    Word::Carded(shells, notice)
+                });
         }
-        self.lock().tell(&event);
     }
 
     fn stop(&self, id: Option<u64>) -> Reply {
@@ -496,8 +510,12 @@ impl Service {
         Some((id, inner.state(), told))
     }
 
-    fn unsubscribe(&self, id: u64) {
-        self.lock().subscribers.retain(|subscriber| subscriber.id != id);
+    fn unsubscribe(&self, id: u64, door: Door) {
+        let mut inner = self.lock();
+        inner.subscribers.retain(|subscriber| subscriber.id != id);
+        if matches!(door, Door::Shell(_)) {
+            let _ = self.words.try_send(Word::Left(id));
+        }
     }
 
     fn publish(&self, mut stream: &UnixStream, door: Door) -> io::Result<()> {
@@ -509,7 +527,7 @@ impl Service {
         thread::scope(|scope| {
             scope.spawn(|| {
                 let _hung_up = (&*stream).read(&mut [0]);
-                self.unsubscribe(id);
+                self.unsubscribe(id, door);
             });
             let mut told = write_json_line(&mut stream, &Event::State { status });
             while told.is_ok()
@@ -620,7 +638,7 @@ mod tests {
     use crate::footage::Disk;
     use crate::pace::By;
     use crate::tests::SCENE;
-    use crate::tests::fulcrum::{DISPLAY, Fulcrum};
+    use crate::tests::fulcrum::{DISPLAY, Fulcrum, Scene};
     use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
     use crowbar_ipc::line::{line_exchange_stream, read_bounded_line};
     use std::io::{BufRead, Write};
@@ -655,16 +673,18 @@ mod tests {
     }
     /// A service whose threads are in the control group `lever`.
     fn served(folder: &Path, lever: &str, disk: Disk) -> Arc<Service> {
-        let (words, _) = sync_channel(1);
-        let options = Options {
+        Service::new(options(folder, disk), sync_channel(1).0, lever.to_owned())
+    }
+
+    fn options(folder: &Path, disk: Disk) -> Options {
+        Options {
             fulcrum: Arc::new(crate::capture::Fulcrum::new(folder.join("fulcrum"))),
             home: folder.to_owned(),
             disk,
             devices: folder.join("dev"),
             routes: |_, _, _| Box::new(Deaf(None)),
             start_limit: Duration::from_millis(500),
-        };
-        Service::new(options, words, lever.to_owned())
+        }
     }
 
     /// Such a service with both doors open.
@@ -868,6 +888,113 @@ mod tests {
             assert!(again.iter().all(|line| line.contains("idle")), "{again:?}");
         }
     }
+
+    #[test]
+    fn the_person_is_told_once_by_the_shells_card_or_by_a_notification() {
+        let folder = tempfile::tempdir().unwrap();
+        let saved = |ending| {
+            Outcome::Saved(Saved {
+                path: "/home/p/Videos/Recordings/recording-20261221-120000.mp4".into(),
+                bytes: 7,
+                ending,
+            })
+        };
+        for (follows, outcome, notified) in [
+            (Some(Door::Shell(0)), saved(Ending::Stopped), false),
+            (Some(Door::Shell(0)), saved(Ending::LowDisk), false),
+            (Some(Door::Shell(0)), Outcome::Lost("Why.".into()), true),
+            (Some(Door::Person(0)), saved(Ending::Stopped), true),
+            (None, saved(Ending::Interrupted), true),
+        ] {
+            let (words, told) = sync_channel(4);
+            let service = Service::new(options(folder.path(), Disk::PERSONS), words, String::new());
+            let follower = follows.map(|door| service.subscribe(door).unwrap());
+            let case = format!("{follows:?} {outcome:?}");
+            service.announce(outcome);
+            let word = told.try_recv().unwrap();
+            assert_eq!(matches!(word, Word::Notice(_)), notified, "{case}");
+            if let Some((id, _, events)) = follower {
+                assert_eq!(events.try_iter().count(), 1, "{case}");
+                if let Word::Carded(shells, _) = word {
+                    assert_eq!(shells, [id]);
+                }
+            }
+            assert!(told.try_recv().is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn only_a_recording_that_started_is_said_to_have_begun() {
+        let folder = tempfile::tempdir().unwrap();
+        let (words, told) = sync_channel(8);
+        let service = Service::new(options(folder.path(), Disk::PERSONS), words, String::new());
+        let target = Target::Display { output: DISPLAY.into() };
+        let locked = Scene { locked: true, ..SCENE };
+        let _fulcrum = Fulcrum::start(folder.path(), locked);
+        let refused = service.start(target.clone(), true, Wanted::default());
+        assert!(
+            matches!(
+                refused,
+                Reply::Refused {
+                    refusal: Refusal::Locked,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(told.try_recv().is_err(), "a refused start says nothing");
+        service.advance(Progress::Started(Clock::default()), &target, &sync_channel(1).0);
+        assert!(matches!(told.try_recv(), Ok(Word::Began)));
+    }
+
+    #[test]
+    fn a_discarded_recording_is_told_of_by_no_card_and_a_lost_source_by_a_notification() {
+        let folder = tempfile::tempdir().unwrap();
+        let (words, told) = sync_channel(8);
+        let service = Service::new(options(folder.path(), Disk::PERSONS), words, String::new());
+        let (_, _, events) = service.subscribe(Door::Shell(0)).unwrap();
+        let target = Target::Display { output: DISPLAY.into() };
+        let lost = Sources {
+            microphone: Source::Lost,
+            ..Sources::default()
+        };
+        service.advance(Progress::Sound(lost), &target, &sync_channel(1).0);
+        assert!(matches!(told.try_recv(), Ok(Word::Notice(_))));
+        service.settle(Outcome::Discarded, &sync_channel(1).0);
+        assert!(told.try_recv().is_err());
+        assert!(events.try_iter().all(|event| matches!(event, Event::State { .. })));
+    }
+
+    #[test]
+    fn a_shell_that_hangs_up_is_said_to_have_left_after_what_it_was_told() {
+        let folder = tempfile::tempdir().unwrap();
+        let (words, told) = sync_channel(8);
+        let service = Service::new(options(folder.path(), Disk::PERSONS), words, "/another-group".into());
+        let uid = crowbar_ipc::current_euid();
+        for (name, door, leaves) in [("shell", Door::Shell(uid), true), ("person", Door::Person(uid), false)] {
+            let socket = folder.path().join(name);
+            service.listen(UnixListener::bind(&socket).unwrap(), door).unwrap();
+            let (follower, _) = follow(&socket);
+            service.announce(Outcome::Saved(Saved {
+                path: "/v.mp4".into(),
+                bytes: 7,
+                ending: Ending::Locked,
+            }));
+            let word = told.recv_timeout(CLIENT_TIMEOUT).unwrap();
+            drop(follower);
+            match word {
+                Word::Carded(shells, _) if leaves => {
+                    let left = told.recv_timeout(CLIENT_TIMEOUT).unwrap();
+                    assert!(matches!(left, Word::Left(id) if shells == [id]));
+                }
+                Word::Notice(_) if !leaves => {
+                    assert!(told.recv_timeout(Duration::from_millis(200)).is_err());
+                }
+                _ => panic!("{name}"),
+            }
+        }
+    }
+
     #[test]
     fn a_recording_lost_before_it_started_answers_the_start_with_why() {
         let folder = tempfile::tempdir().unwrap();

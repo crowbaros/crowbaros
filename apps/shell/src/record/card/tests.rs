@@ -1,0 +1,817 @@
+// SPDX-License-Identifier: MIT
+use std::{
+    io::{BufRead as _, BufReader, Write as _},
+    os::unix::net::UnixListener,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use crowbar_protocol::recorder::{Ending, Saved, Source, State, Target};
+use crowbar_ui::{TreeReport, assert_window_tree};
+use gpui::{Bounds, ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, point, px, size};
+use serde_json::{Value, json};
+
+use super::{Fate, GONE, RETRY, RecordingCard};
+use crate::{
+    compositor::{CompositorClient, Snapshot, test_support::scripted},
+    events::Event,
+    launcher_client::LauncherClient,
+    model::Model,
+    recorder::{self, Place},
+    result_card::IDLE,
+    tests::test_model,
+};
+
+const PATH: &str = "/home/p/Videos/Recordings/recording-20261221-120000.mp4";
+const NAME: &str = "recording-20261221-120000.mp4";
+const LATER: &str = "/home/p/Videos/Recordings/recording-20261221-130000.mp4";
+const DETAILS: &str = "Recording saved · 01:23 · 12.3 MB";
+
+type Asked = Arc<Mutex<Vec<Value>>>;
+
+/// A launcher service that keeps what it is asked and answers with `answer`.
+fn launcher(answer: impl Fn(&Value) -> Value + Send + 'static) -> (LauncherClient, Asked) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let asked = Asked::default();
+    let kept = asked.clone();
+    std::thread::spawn(move || {
+        let _dir = dir;
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            let reply = answer(&request);
+            kept.lock().unwrap().push(request);
+            let _ = writeln!(&stream, "{reply}");
+        }
+    });
+    (LauncherClient::with_socket(socket), asked)
+}
+
+fn stills(request: &Value) -> Value {
+    let picture = image::RgbaImage::from_pixel(32, 18, image::Rgba([40, 120, 200, 255]));
+    let png = crowbar_ui::quote::png(&picture, "").unwrap().data_base64;
+    let stills: Vec<_> = (0..request["count"].as_u64().unwrap())
+        .map(|n| json!({"at_ms": n * 27_000, "png_base64": png}))
+        .collect();
+    json!({"ok": true, "missing": false, "duration_ms": 83_400, "stills": stills})
+}
+
+fn works(request: &Value) -> Value {
+    match request["op"].as_str() {
+        Some("recording_stills") => stills(request),
+        Some("find_recording") => json!({"ok": true, "missing": false}),
+        _ => json!({"ok": true}),
+    }
+}
+
+/// What a launcher says of a recording whose file is gone.
+fn missing(request: &Value) -> Value {
+    match request["op"].as_str() {
+        Some("recording_stills") => json!({"ok": true, "missing": true, "stills": []}),
+        Some("find_recording") => json!({"ok": true, "missing": true}),
+        _ => fails(request),
+    }
+}
+
+fn fails(_: &Value) -> Value {
+    json!({"ok": false, "error": "No."})
+}
+
+fn saved(ending: Ending) -> Saved {
+    Saved {
+        path: PATH.into(),
+        bytes: 12_345_678,
+        ending,
+    }
+}
+
+fn desk(launcher: LauncherClient, cx: &mut TestAppContext) -> Entity<Model> {
+    cx.update(crowbar_ui::load_fonts);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let model = test_model(launcher, cx);
+    model.update(cx, |m, _| m.snapshot.connected = true);
+    model
+}
+
+fn happens(model: &Entity<Model>, event: Event, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::handle_events(model, vec![event], cx);
+    });
+    cx.run_until_parked();
+}
+
+fn finish(model: &Entity<Model>, ending: Ending, cx: &mut TestAppContext) {
+    happens(model, Event::Recorder(recorder::Event::Saved(saved(ending))), cx);
+}
+
+fn card(model: &Entity<Model>, cx: &TestAppContext) -> Option<VisualTestContext> {
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice)?;
+    handle.downcast::<RecordingCard>()?;
+    let win = VisualTestContext::from_window(handle, cx);
+    win.simulate_resize(size(px(384.), px(72.)));
+    win.run_until_parked();
+    Some(win)
+}
+
+fn view(model: &Entity<Model>, cx: &TestAppContext) -> gpui::WindowHandle<RecordingCard> {
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    handle.downcast::<RecordingCard>().unwrap()
+}
+
+fn says(win: &mut VisualTestContext, words: &str) -> TreeReport {
+    let tree = assert_window_tree(win);
+    assert!(tree.find(Role::Status, words).is_some(), "{words}: {:?}", tree.controls);
+    tree
+}
+
+fn click(win: &mut VisualTestContext, label: &'static str) {
+    let at = win.debug_bounds(label).unwrap().center();
+    win.simulate_click(at, Default::default());
+    win.run_until_parked();
+}
+
+fn asked(asked: &Asked, op: &str) -> Vec<Value> {
+    let asked = asked.lock().unwrap();
+    asked.iter().filter(|request| request["op"] == op).cloned().collect()
+}
+
+#[gpui::test]
+fn a_saved_recording_shows_its_picture_length_size_and_actions(cx: &mut TestAppContext) {
+    let (client, heard) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let mut win = card(&model, cx).unwrap();
+    for width in [384., 312., 205.] {
+        win.simulate_resize(size(px(width), px(72.)));
+        win.run_until_parked();
+        assert!(win.debug_bounds("Recording thumbnail").is_some());
+        let tree = says(&mut win, DETAILS);
+        for action in ["Open", "Copy", "Ask", "Delete", "Close"] {
+            assert!(
+                !tree.find(Role::Button, action).unwrap().disabled,
+                "{action} at {width}"
+            );
+        }
+    }
+    assert!(win.update(|w, cx| w.focused(cx).is_none()));
+    let view = win.windows()[0].downcast::<RecordingCard>().unwrap();
+    assert!(view.read_with(cx, |s, _| s.picture.is_some()).unwrap());
+    let read = json!({"op": "recording_stills", "name": NAME, "count": 1, "edge": 240});
+    assert_eq!(asked(&heard, "recording_stills"), [read]);
+}
+
+#[gpui::test]
+fn a_recording_that_cannot_be_read_keeps_its_card_and_actions(cx: &mut TestAppContext) {
+    let pictureless = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") => json!({"ok": true, "missing": false, "duration_ms": 83_400, "stills": []}),
+        _ => json!({"ok": true}),
+    };
+    let unreadable = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") => json!({"ok": true, "missing": false, "stills": []}),
+        _ => json!({"ok": true}),
+    };
+    let busy = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") => json!({"ok": false, "error": "The launcher service is busy"}),
+        _ => works(request),
+    };
+    let garbled = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") => {
+            json!({"ok": true, "missing": false, "duration_ms": 83_400, "stills": [{"at_ms": 0, "png_base64": "bm90IGEgcG5n"}]})
+        }
+        _ => json!({"ok": true}),
+    };
+    let short = "Recording saved · 12.3 MB";
+    for ((client, heard), words) in [
+        (launcher(pictureless), DETAILS),
+        (launcher(unreadable), short),
+        (launcher(busy), short),
+        (launcher(garbled), DETAILS),
+        ((LauncherClient::default(), Asked::default()), short),
+    ] {
+        let there = client.is_configured();
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        let mut win = card(&model, cx).unwrap();
+        assert!(win.debug_bounds("Recording thumbnail").is_some());
+        says(&mut win, words);
+        if there {
+            click(&mut win, "Open");
+            assert_eq!(asked(&heard, "open_file"), [json!({"op": "open_file", "path": PATH})]);
+            assert!(card(&model, cx).is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn each_way_a_recording_ends_is_said_in_words_of_its_own(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    let mut said = std::collections::BTreeSet::new();
+    for ending in [
+        Ending::Stopped,
+        Ending::Locked,
+        Ending::WindowClosed,
+        Ending::DisplayRemoved,
+        Ending::LowDisk,
+        Ending::Failed,
+        Ending::Interrupted,
+    ] {
+        finish(&model, ending, cx);
+        let words = super::ending(ending);
+        says(&mut card(&model, cx).unwrap(), &format!("{words} · 01:23 · 12.3 MB"));
+        assert!(said.insert(words), "{words}");
+    }
+}
+
+#[gpui::test]
+fn a_recording_the_lock_ended_has_its_card_on_unlock(cx: &mut TestAppContext) {
+    let (client, heard) = launcher(works);
+    let model = desk(client, cx);
+    happens(&model, Event::Lock(true), cx);
+    finish(&model, Ending::Locked, cx);
+    assert!(card(&model, cx).is_none());
+    assert!(heard.lock().unwrap().is_empty(), "nothing is read while locked");
+    happens(&model, Event::Lock(false), cx);
+    says(&mut card(&model, cx).unwrap(), "Desktop locked · 01:23 · 12.3 MB");
+    assert!(model.read_with(cx, |m, _| m.recording.waiting.is_none()));
+}
+
+#[gpui::test]
+fn a_card_that_is_up_when_the_desktop_locks_comes_back_unless_its_file_went(cx: &mut TestAppContext) {
+    for deleted in [false, true] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        let mut win = card(&model, cx).unwrap();
+        if deleted {
+            click(&mut win, "Delete");
+        }
+        happens(&model, Event::Lock(true), cx);
+        assert!(card(&model, cx).is_none());
+        happens(&model, Event::Lock(false), cx);
+        assert_eq!(card(&model, cx).is_some(), !deleted);
+        cx.executor().advance_clock(IDLE);
+        cx.run_until_parked();
+        assert!(card(&model, cx).is_none());
+        happens(&model, Event::Lock(true), cx);
+        happens(&model, Event::Lock(false), cx);
+        assert!(card(&model, cx).is_none(), "a card that had its time stays away");
+    }
+}
+
+#[gpui::test]
+fn copy_offers_the_file_itself(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let mut win = card(&model, cx).unwrap();
+    click(&mut win, "Copy");
+    says(&mut win, "Recording copied");
+    let item = cx.read_from_clipboard().unwrap();
+    let offered: Vec<_> = item
+        .entries()
+        .iter()
+        .map(|entry| match entry {
+            ClipboardEntry::Mime(kind, bytes) => (*kind, bytes.clone()),
+            _ => panic!("Expected files"),
+        })
+        .collect();
+    assert_eq!(offered, crowbar_fs::file_selection([Path::new(PATH)], false));
+}
+
+#[gpui::test]
+fn delete_moves_the_file_to_trash_and_says_so_or_leaves_everything(cx: &mut TestAppContext) {
+    let stuck = |request: &Value| match request["op"].as_str() {
+        Some("trash_recording") => fails(request),
+        _ => works(request),
+    };
+    for ((client, heard), works) in [(launcher(works), true), (launcher(stuck), false)] {
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        let mut win = card(&model, cx).unwrap();
+        click(&mut win, "Delete");
+        let request = json!({"op": "trash_recording", "name": NAME});
+        assert_eq!(asked(&heard, "trash_recording"), [request]);
+        let tree = says(
+            &mut win,
+            if works {
+                "Moved to Trash"
+            } else {
+                "Could not move to Trash"
+            },
+        );
+        for action in ["Open", "Copy", "Ask", "Delete"] {
+            assert_eq!(tree.find(Role::Button, action).is_some(), !works, "{action}");
+        }
+        assert!(tree.find(Role::Button, "Close").is_some());
+    }
+}
+
+#[gpui::test]
+fn ask_opens_a_quote_to_review_and_stages_nothing_before_a_yes(cx: &mut TestAppContext) {
+    let pictureless = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") if request["count"] != 1 => json!({"ok": true, "missing": false, "stills": []}),
+        _ => works(request),
+    };
+    for ((client, heard), pictures) in [(launcher(works), 4), (launcher(pictureless), 0)] {
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        click(&mut card(&model, cx).unwrap(), "Ask");
+        assert!(card(&model, cx).is_none());
+        let read = json!({"op": "recording_stills", "name": NAME, "count": 4, "edge": 1920});
+        assert_eq!(asked(&heard, "recording_stills").last(), Some(&read));
+        let handle = *cx.windows().last().unwrap();
+        let mut quote = VisualTestContext::from_window(handle, cx);
+        quote.simulate_resize(size(px(1280.), px(800.)));
+        quote.run_until_parked();
+        let tree = assert_window_tree(&mut quote);
+        assert!(!tree.find(Role::Button, "Stage").unwrap().disabled);
+        let shown = format!("{:?}", tree.controls);
+        assert!(shown.contains(NAME), "{shown}");
+        for at in ["At 00:00", "At 00:27", "At 00:54", "At 01:21"] {
+            assert_eq!(shown.contains(at), pictures > 0, "{at}: {shown}");
+        }
+        let staged = |cx: &TestAppContext| model.read_with(cx, |m, _| m.agent.total_staged_quotes());
+        assert_eq!(staged(cx), 0);
+        if pictures == 0 {
+            quote.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert_eq!(staged(cx), 0);
+            continue;
+        }
+        quote.simulate_keystrokes("ctrl-enter");
+        cx.run_until_parked();
+        let staged = model.read_with(cx, |m, _| {
+            assert!(!m.agent.state().sending());
+            m.agent.render_snapshot().staged_quotes
+        });
+        assert_eq!(staged.len(), 1);
+        assert_eq!(staged[0].images.len(), pictures);
+        let message = crate::agent::controller::compose_message_with_quotes(&staged, "What happens here?");
+        assert!(message.contains(&format!("file: {PATH}")), "{message}");
+        assert!(
+            message.contains("Screen recording, 01:23 long. Stills from 00:00, 00:27, 00:54, 01:21."),
+            "{message}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_card_waits_for_its_first_reading_and_then_has_its_whole_time(cx: &mut TestAppContext) {
+    for ((client, _), read) in [
+        (launcher(works), true),
+        ((LauncherClient::default(), Asked::default()), false),
+    ] {
+        let model = desk(client, cx);
+        cx.update(|cx| {
+            let told = Event::Recorder(recorder::Event::Saved(saved(Ending::Stopped)));
+            crate::handle_events(&model, vec![told], cx);
+        });
+        let view = view(&model, cx);
+        assert!(view.read_with(cx, |s, _| s.card.is_held()).unwrap());
+        cx.run_until_parked();
+        view.read_with(cx, |s, _| {
+            assert!(!s.card.is_held());
+            assert_eq!(s.picture.is_some(), read);
+        })
+        .unwrap();
+        cx.executor().advance_clock(Duration::from_secs(IDLE.as_secs() - 1));
+        cx.run_until_parked();
+        assert!(card(&model, cx).is_some());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(card(&model, cx).is_none());
+    }
+}
+
+#[gpui::test]
+fn a_reading_that_comes_after_delete_changes_nothing(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let mut win = card(&model, cx).unwrap();
+    let view = view(&model, cx);
+    view.update(cx, |s, _, _| (s.length_ms, s.picture) = (None, None))
+        .unwrap();
+    click(&mut win, "Delete");
+    cx.executor().advance_clock(Duration::from_secs(IDLE.as_secs() - 1));
+    let picture = crowbar_ui::render_image_from_rgba(1, 1, vec![255; 4]);
+    view.update(cx, |s, w, cx| {
+        s.take_reading(
+            Ok(Some(super::Reading {
+                length_ms: Some(83_400),
+                picture,
+            })),
+            w,
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    says(&mut win, "Moved to Trash");
+    view.read_with(cx, |s, _| assert!(s.picture.is_none() && s.length_ms.is_none()))
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(card(&model, cx).is_none());
+}
+
+/// The card says that the file is gone, offers nothing more, and closes in its time.
+fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
+    let mut win = card(model, cx).unwrap();
+    let tree = says(&mut win, GONE);
+    for action in ["Open", "Copy", "Ask", "Delete"] {
+        assert!(tree.find(Role::Button, action).is_none(), "{action}");
+    }
+    cx.executor().advance_clock(IDLE);
+    cx.run_until_parked();
+    assert!(card(model, cx).is_none(), "it closes");
+}
+
+#[gpui::test]
+fn a_file_that_went_is_said_to_be_gone_by_whatever_finds_out(cx: &mut TestAppContext) {
+    for action in [None, Some("Open"), Some("Copy"), Some("Ask"), Some("Delete")] {
+        let gone = Arc::new(Mutex::new(action.is_none()));
+        let now = gone.clone();
+        let (client, _) = launcher(move |request| {
+            if *now.lock().unwrap() {
+                missing(request)
+            } else {
+                works(request)
+            }
+        });
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        if let Some(action) = action {
+            let before = gpui::ClipboardItem::new_string("Kept".into());
+            cx.write_to_clipboard(before.clone());
+            *gone.lock().unwrap() = true;
+            let windows = cx.windows().len();
+            click(&mut card(&model, cx).unwrap(), action);
+            assert_eq!(cx.windows().len(), windows, "{action} opens nothing");
+            assert_eq!(cx.read_from_clipboard(), Some(before), "{action} leaves the clipboard");
+        }
+        is_gone(&model, cx);
+    }
+}
+
+#[gpui::test]
+fn a_first_reading_that_finds_nothing_has_the_last_word_over_an_action(cx: &mut TestAppContext) {
+    let failing = |request: &Value| match request["op"].as_str() {
+        Some("recording_stills") if request["count"] == 1 => stills(request),
+        _ => fails(request),
+    };
+    for (action, (client, _)) in [("Copy", launcher(works)), ("Open", launcher(failing))] {
+        for reading_first in [false, true] {
+            let model = desk(client.clone(), cx);
+            finish(&model, Ending::Stopped, cx);
+            let mut win = card(&model, cx).unwrap();
+            let view = view(&model, cx);
+            view.update(cx, |s, _, _| s.card = crate::result_card::Card::new(None).held())
+                .unwrap();
+            let read = |cx: &mut TestAppContext| view.update(cx, |s, w, cx| s.take_reading(Ok(None), w, cx)).unwrap();
+            if reading_first {
+                view.update(cx, |s, w, cx| {
+                    let action = if action == "Copy" {
+                        super::Action::Copy
+                    } else {
+                        super::Action::Open
+                    };
+                    s.perform(action, w, cx);
+                    s.take_reading(Ok(None), w, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            } else {
+                click(&mut win, action);
+                read(cx);
+            }
+            is_gone(&model, cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn an_action_that_finds_nothing_lets_a_held_card_go(cx: &mut TestAppContext) {
+    let (client, _) = launcher(missing);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    view(&model, cx)
+        .update(cx, |s, w, cx| {
+            s.fate = Fate::There;
+            s.card = crate::result_card::Card::new(None).held();
+            s.perform(super::Action::Ask, w, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    is_gone(&model, cx);
+}
+
+#[gpui::test]
+fn one_card_is_up_at_a_time_whatever_it_is_for(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    cx.update(|cx| crate::screenshot::status(&model, "Words", cx));
+    cx.run_until_parked();
+    assert!(card(&model, cx).is_none());
+    assert_eq!(cx.windows().len(), 1);
+    finish(&model, Ending::Stopped, cx);
+    finish(&model, Ending::Stopped, cx);
+    assert!(card(&model, cx).is_some());
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn a_shell_that_has_not_heard_of_the_desktop_keeps_the_card_until_it_is_unlocked(cx: &mut TestAppContext) {
+    for locked_first in [true, false] {
+        let (client, heard) = launcher(works);
+        let model = desk(client, cx);
+        model.update(cx, |m, _| m.snapshot = Snapshot::default());
+        finish(&model, Ending::Locked, cx);
+        assert!(card(&model, cx).is_none());
+        let desktop = |locked| {
+            Event::Snapshot(Snapshot {
+                connected: true,
+                locked,
+                ..Snapshot::default()
+            })
+        };
+        if locked_first {
+            happens(&model, desktop(true), cx);
+            assert!(card(&model, cx).is_none());
+        }
+        assert!(asked(&heard, "recording_stills").is_empty());
+        happens(&model, desktop(false), cx);
+        assert!(card(&model, cx).is_some(), "locked first {locked_first}");
+    }
+}
+
+const OTHER: &str = "Virtual-2";
+
+/// Adds a second display and gives it to Fulcrum as [`OTHER`], for `lookups` questions.
+fn second_display(model: &Entity<Model>, lookups: usize, cx: &mut TestAppContext) -> [DisplayId; 2] {
+    let first = cx.update(|cx| cx.primary_display().unwrap());
+    let other = DisplayId::new(7);
+    let place = Bounds::new(point(px(2560.), px(0.)), size(px(1280.), px(800.)));
+    cx.simulate_display_added(other, None);
+    cx.simulate_display_geometry_change(other, place, None);
+    let output = |name: &str, bounds: Bounds<gpui::Pixels>| {
+        json!({
+            "name": name, "width": 1280, "height": 800, "refresh": 60000,
+            "x": f32::from(bounds.origin.x) as i32, "y": f32::from(bounds.origin.y) as i32, "scale": 120,
+        })
+    };
+    let reply = json!({"reply": "outputs", "outputs": [output("Virtual-1", first.bounds()), output(OTHER, place)]});
+    let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
+    let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies); lookups]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    [first.id(), other]
+}
+
+fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
+    let state = State::Recording {
+        id: 1,
+        target: Target::Display { output: OTHER.into() },
+        elapsed_ms: 0,
+        paused: false,
+        desktop_sound: Source::On,
+        microphone: Source::Off,
+    };
+    happens(model, Event::Recorder(recorder::Event::State(state)), cx);
+}
+
+fn shown_on(model: &Entity<Model>, cx: &mut TestAppContext) -> DisplayId {
+    card(model, cx).unwrap().update(|w, cx| w.display(cx).unwrap().id())
+}
+
+#[gpui::test]
+fn the_card_opens_on_the_display_that_was_recorded_and_elsewhere_once_that_is_gone(cx: &mut TestAppContext) {
+    for unplugged in [false, true] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        let [first, other] = second_display(&model, 2, cx);
+        record_on_the_other(&model, cx);
+        if unplugged {
+            cx.simulate_display_removed(other);
+        }
+        finish(&model, Ending::DisplayRemoved, cx);
+        assert_eq!(shown_on(&model, cx), if unplugged { first } else { other });
+        cx.simulate_display_removed(other);
+    }
+}
+
+#[gpui::test]
+fn a_card_whose_window_fulcrum_closes_comes_back_and_one_the_shell_closed_does_not(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    let [first, other] = second_display(&model, 2, cx);
+    record_on_the_other(&model, cx);
+    finish(&model, Ending::Stopped, cx);
+    assert_eq!(shown_on(&model, cx), other);
+    cx.simulate_display_removed(other);
+    view(&model, cx).update(cx, |_, w, _| w.remove_window()).unwrap();
+    cx.run_until_parked();
+    assert!(card(&model, cx).is_none());
+    cx.executor().advance_clock(RETRY);
+    cx.run_until_parked();
+    assert_eq!(shown_on(&model, cx), first);
+    click(&mut card(&model, cx).unwrap(), "Close");
+    cx.executor().advance_clock(RETRY * 2);
+    cx.run_until_parked();
+    assert!(card(&model, cx).is_none());
+}
+
+#[gpui::test]
+fn a_card_with_no_display_waits_for_one(cx: &mut TestAppContext) {
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    let only = cx.update(|cx| cx.primary_display().unwrap().id());
+    cx.simulate_display_removed(only);
+    finish(&model, Ending::DisplayRemoved, cx);
+    assert!(card(&model, cx).is_none());
+    cx.simulate_display_added(only, None);
+    happens(&model, Event::Displays(vec!["Virtual-1".into()]), cx);
+    says(&mut card(&model, cx).unwrap(), "Display removed · 01:23 · 12.3 MB");
+}
+
+#[gpui::test(iterations = 24)]
+fn the_newest_recording_has_the_card_however_long_each_display_takes_to_find(cx: &mut TestAppContext) {
+    for newest_is_looked_up in [true, false] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        let [first, other] = second_display(&model, 2, cx);
+        cx.update(|cx| {
+            for (path, looked_up) in [(PATH, true), (LATER, newest_is_looked_up)] {
+                model.update(cx, |m, _| {
+                    m.recording.place = Some(Place {
+                        output: if looked_up { OTHER } else { "Virtual-1" }.into(),
+                        display: (!looked_up).then_some(first),
+                    });
+                });
+                let told = recorder::Event::Saved(Saved {
+                    path: path.into(),
+                    ..saved(Ending::Stopped)
+                });
+                crate::handle_events(&model, vec![Event::Recorder(told)], cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(shown_on(&model, cx), if newest_is_looked_up { other } else { first });
+        let path = view(&model, cx)
+            .read_with(cx, |s, _| s.finished.saved.path.clone())
+            .unwrap();
+        assert_eq!(path, LATER);
+        assert!(model.read_with(cx, |m, _| m.recording.waiting.is_none()));
+        cx.simulate_display_removed(other);
+    }
+}
+
+/// What the desktop does while a file is on its way to the Trash.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Interruption {
+    /// It locks, and is unlocked before the reply comes.
+    Unlocked,
+    /// It locks, and is unlocked after the reply came.
+    Locked,
+    /// Fulcrum closes the card's window, and another is open before the reply comes.
+    Reopened,
+    /// Fulcrum closes the card's window, and the reply comes before another is open.
+    Closed,
+}
+
+#[gpui::test]
+fn what_comes_of_a_delete_is_said_though_the_card_lost_its_window_meanwhile(cx: &mut TestAppContext) {
+    use Interruption::*;
+    for interruption in [Unlocked, Locked, Reopened, Closed] {
+        for works_out in [true, false] {
+            let (client, _) = launcher(works);
+            let model = desk(client, cx);
+            finish(&model, Ending::Stopped, cx);
+            view(&model, cx)
+                .update(cx, |s, w, cx| {
+                    s.fate = Fate::Leaving;
+                    s.card.start(super::MOVING, cx);
+                    if matches!(interruption, Reopened | Closed) {
+                        w.remove_window();
+                    }
+                })
+                .unwrap();
+            cx.run_until_parked();
+            if matches!(interruption, Unlocked | Locked) {
+                happens(&model, Event::Lock(true), cx);
+            }
+            assert!(card(&model, cx).is_none(), "{interruption:?}");
+            let returns = |cx: &mut TestAppContext| {
+                if matches!(interruption, Unlocked | Locked) {
+                    happens(&model, Event::Lock(false), cx);
+                } else {
+                    cx.executor().advance_clock(RETRY);
+                    cx.run_until_parked();
+                }
+            };
+            let replies = |cx: &mut TestAppContext| {
+                let result = if works_out {
+                    Ok(super::Outcome::Deleted)
+                } else {
+                    Err(anyhow::anyhow!("No."))
+                };
+                cx.update(|cx| super::settle_removal(&model, PATH, result, cx));
+                cx.run_until_parked();
+            };
+            let before_reply = matches!(interruption, Unlocked | Reopened);
+            if before_reply {
+                returns(cx);
+                let tree = says(&mut card(&model, cx).unwrap(), super::MOVING);
+                assert!(tree.find(Role::Button, "Delete").unwrap().disabled);
+                replies(cx);
+            } else {
+                replies(cx);
+                returns(cx);
+            }
+            if works_out && !before_reply {
+                assert!(card(&model, cx).is_none(), "{interruption:?}");
+                assert!(model.read_with(cx, |m, _| m.recording.waiting.is_none()));
+                continue;
+            }
+            let words = if works_out { "Moved to Trash" } else { super::NOT_MOVED };
+            let tree = says(&mut card(&model, cx).unwrap(), words);
+            assert_eq!(
+                tree.find(Role::Button, "Delete").is_some(),
+                !works_out,
+                "{interruption:?}"
+            );
+            cx.executor().advance_clock(IDLE);
+            cx.run_until_parked();
+            assert!(card(&model, cx).is_none(), "it closes in its time");
+        }
+    }
+}
+
+#[gpui::test]
+fn a_delete_that_fails_while_the_desktop_is_locked_is_said_on_unlock(cx: &mut TestAppContext) {
+    let stuck = |request: &Value| match request["op"].as_str() {
+        Some("trash_recording") => fails(request),
+        _ => works(request),
+    };
+    let (client, heard) = launcher(stuck);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let view = view(&model, cx);
+    cx.update(|cx| {
+        view.update(cx, |s, w, cx| s.perform(super::Action::Delete, w, cx))
+            .unwrap();
+        crate::handle_events(&model, vec![Event::Lock(true)], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(asked(&heard, "trash_recording").len(), 1);
+    assert!(card(&model, cx).is_none());
+    happens(&model, Event::Lock(false), cx);
+    let tree = says(&mut card(&model, cx).unwrap(), super::NOT_MOVED);
+    assert!(!tree.find(Role::Button, "Delete").unwrap().disabled);
+}
+
+#[gpui::test]
+fn a_file_on_its_way_to_the_trash_is_read_only_once_it_is_known_to_stay(cx: &mut TestAppContext) {
+    for stays in [true, false] {
+        let (client, heard) = launcher(works);
+        let model = desk(client, cx);
+        cx.update(|cx| {
+            model.update(cx, |m, _| {
+                m.recording.waiting = Some(recorder::Finished {
+                    saved: saved(Ending::Stopped),
+                    place: None,
+                    removal: recorder::Removal::Moving,
+                });
+            });
+            super::show_waiting(&model, cx);
+        });
+        cx.run_until_parked();
+        let reads = || asked(&heard, "recording_stills").len();
+        says(&mut card(&model, cx).unwrap(), super::MOVING);
+        assert_eq!(reads(), 0);
+        let result = if stays {
+            Err(anyhow::anyhow!("No."))
+        } else {
+            Ok(super::Outcome::Deleted)
+        };
+        cx.update(|cx| super::settle_removal(&model, PATH, result, cx));
+        if stays {
+            assert!(view(&model, cx).read_with(cx, |s, _| s.card.is_held()).unwrap());
+        }
+        cx.run_until_parked();
+        assert_eq!(reads(), usize::from(stays));
+        let read = view(&model, cx).read_with(cx, |s, _| s.picture.is_some()).unwrap();
+        assert_eq!(read, stays);
+        cx.executor().advance_clock(IDLE);
+        cx.run_until_parked();
+        assert!(card(&model, cx).is_none(), "it closes in its time");
+    }
+}

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::child::{Failure, Limits, Output, run_bounded_in};
+use crowbar_actions::ffmpeg::{FFMPEG, picture_args};
 
-const FFMPEG: &str = "ffmpeg";
 const HEIF_DEC: &str = "heif-dec";
 const HEIF_CONVERT: &str = "heif-convert";
 const DJXL: &str = "djxl";
@@ -86,50 +86,6 @@ pub(crate) fn is_modern_extension(ext: &str) -> bool {
     matches!(ext, "heic" | "heif" | "avif" | "jxl")
 }
 
-fn ffmpeg_arguments(input: &Path, output: &Path) -> Vec<OsString> {
-    let mut args: Vec<OsString> = [
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-threads",
-        "2",
-        "-protocol_whitelist",
-        "file",
-        "-i",
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
-    args.push(input.as_os_str().to_owned());
-    args.extend(
-        [
-            "-map",
-            "0:v:0",
-            "-frames:v",
-            "1",
-            "-an",
-            "-sn",
-            "-dn",
-            "-map_metadata",
-            "-1",
-            "-pix_fmt",
-            "rgba",
-            "-f",
-            "image2",
-            "-update",
-            "1",
-            "-c:v",
-            "png",
-            "-y",
-        ]
-        .into_iter()
-        .map(OsString::from),
-    );
-    args.push(output.as_os_str().to_owned());
-    args
-}
-
 fn heif_arguments(decoder: Decoder, input: &Path, output: &Path) -> Vec<OsString> {
     let mut args = vec!["--quiet".into()];
     if decoder == Decoder::HeifDec {
@@ -174,7 +130,7 @@ fn attempt_in(
     }
     let into = Output::File(&output);
     let result = match decoder {
-        Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &ffmpeg_arguments(&input, &output), limits, into, cancelled),
+        Decoder::Ffmpeg => run_bounded_in(dir, FFMPEG, &picture_args(&input, &output), limits, into, cancelled),
         Decoder::HeifDec => run_bounded_in(
             dir,
             HEIF_DEC,
@@ -226,7 +182,7 @@ fn decode_with(decoders: &[Decoder], bytes: &[u8], format: Format, cancelled: &A
         Some(()) => {
             format!("Cannot decode this {name} picture. It may be damaged or use a feature no installed decoder reads.")
         }
-        None => format!("Viewer opens {name} pictures with ffmpeg, libheif or libjxl, and none is installed."),
+        None => format!("Viewer opens {name} pictures with {FFMPEG}, libheif or libjxl, and none is installed."),
     })
 }
 
@@ -293,7 +249,7 @@ mod tests {
     fn the_file_only_ever_follows_the_input_flag() {
         let input = Path::new("-f lavfi -i /tmp/evil");
         let output = Path::new("/scratch/decoded.png");
-        let args = ffmpeg_arguments(input, output);
+        let args = picture_args(input, output);
         let at = args.iter().position(|arg| arg == "-i").unwrap();
         assert_eq!(args[at + 1], input.as_os_str());
         assert_eq!(args.iter().filter(|arg| *arg == "-i").count(), 1);

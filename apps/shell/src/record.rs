@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Recording the screen: the picker in Record mode, the countdown and the mark. What happens when
 //! is [`recorder::Flow`]'s to say. This module does what it asks and shows where it stands.
+mod card;
 mod choose;
 mod countdown;
 mod mark;
 mod menu;
 mod pick;
+mod quote;
 
 #[cfg(test)]
 mod tests;
@@ -42,7 +44,13 @@ fn menu_is_open(m: &Model) -> bool {
 }
 
 pub(crate) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
+    card::lock(model, locked, cx);
     tell(model, Input::Lock(locked), cx);
+}
+
+/// Shows a finished recording's card that had no display to be on.
+pub(crate) fn displays_changed(model: &Entity<Model>, cx: &mut App) {
+    card::show_waiting(model, cx);
 }
 
 /// Takes what the link to the recorder says.
@@ -54,6 +62,7 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
             }
             Input::Heard(state)
         }
+        recorder::Event::Saved(saved) => return card::saved(model, saved, cx),
         recorder::Event::Lost => Input::Lost,
         recorder::Event::Discarded => Input::Discarded,
         recorder::Event::Answered(request, answer) => {
@@ -151,18 +160,19 @@ fn find(model: &Entity<Model>, target: &Target, cx: &mut App) {
         cx.spawn(async move |cx| {
             let outputs = work.await;
             cx.update(|cx| {
-                let displays = cx.displays();
+                let output = owner
+                    .read(cx)
+                    .recording
+                    .place
+                    .as_ref()
+                    .map(|place| place.output.clone());
+                let display = output
+                    .zip(outputs.ok())
+                    .and_then(|(output, outputs)| named(&outputs, &output, cx));
                 owner.update(cx, |m, _| {
                     m.recording.finding = None;
-                    if let (Some(place), Ok(outputs)) = (&mut m.recording.place, outputs) {
-                        place.display = displays
-                            .iter()
-                            .find(|display| {
-                                outputs
-                                    .iter()
-                                    .any(|output| output.name == place.output && is_at(output, display.as_ref()))
-                            })
-                            .map(|display| display.id());
+                    if let Some(place) = &mut m.recording.place {
+                        place.display = display;
                     }
                 });
                 sync(&owner, cx);
@@ -173,6 +183,14 @@ fn find(model: &Entity<Model>, target: &Target, cx: &mut App) {
         m.recording.place = Some(Place { output, display: only });
         m.recording.finding = task;
     });
+}
+
+/// GPUI's display for the output Fulcrum calls `name`.
+fn named(outputs: &[OutputInfo], name: &str, cx: &App) -> Option<DisplayId> {
+    let output = outputs.iter().find(|output| output.name == name)?;
+    let displays = cx.displays();
+    let display = displays.iter().find(|display| is_at(output, display.as_ref()))?;
+    Some(display.id())
 }
 
 /// Whether Fulcrum's `output` is GPUI's `display`. Both give its place on the desktop, and GPUI
@@ -200,6 +218,7 @@ fn bar_display(cx: &mut App) -> Option<DisplayId> {
 /// Shows the mark as the recording and the windows on its display now want it.
 pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     menu::sync(model, cx);
+    card::show_waiting(model, cx);
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
     if !marked && recording.marks.is_empty() && !recording.by_bar {

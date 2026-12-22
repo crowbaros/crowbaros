@@ -201,8 +201,8 @@ links none of what is here (`xtask` checks it,
   line of at most 16 KiB. The shell connects at `/run/crowbar-recorder/surface`
   and the person's account at `/run/user/<uid>/crowbar-recorder/socket`,
   where a thread is refused. `started` comes once the first frame is in and
-  `saved` once the file has its name. A subscriber gets the current state
-  first and then each change.
+  `saved` once the file has its name, with its path, its size and why it
+  ended. A subscriber gets the current state first and then each change.
 - **`transfer`** carries requests, replies and events for the person's
   [Transfer service](../../base/README.md#nearby-transfers). Both ends check
   the peer UID with `SO_PEERCRED` on `/run/user/<uid>/crowbar-transfer/socket`.
