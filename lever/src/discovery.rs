@@ -497,7 +497,7 @@ impl DiscoverySchedule {
                 let changed_after = changed_after || continuing;
                 if self.observe_listing(fingerprint, progressed) {
                     true
-                } else if changed_after && self.unchanged_followups < MAX_UNCHANGED_FOLLOWUPS {
+                } else if changed_after && self.missed.is_some() && self.unchanged_followups < MAX_UNCHANGED_FOLLOWUPS {
                     self.unchanged_followups += 1;
                     true
                 } else {
@@ -821,6 +821,38 @@ mod tests {
             },
         );
         assert!(s2.wait(now + RECONCILE_AFTER + ms(20)).is_some());
+    }
+
+    #[test]
+    fn idle_writes_between_live_listings_leave_the_first_overlapping_write_a_follow_up() {
+        let live = PassEnd::Listed {
+            fingerprint: 1,
+            changed_after: true,
+            progressed: false,
+        };
+        for quiet_passes in 0..=MAX_UNCHANGED_FOLLOWUPS + 2 {
+            let (mut s, mut now) = schedule();
+            s.request(now);
+            assert!(s.take_due(now));
+            s.classification_pending = true;
+            s.pass_finished(now, live);
+            for _ in 0..quiet_passes {
+                s.store_changed(now, false);
+                now += Duration::from_millis(400);
+                assert!(s.take_due(now));
+                s.pass_finished(now, live);
+                assert_eq!(s.wait(now), None);
+            }
+            s.store_changed(now, false);
+            now += Duration::from_millis(400);
+            assert!(s.take_due(now));
+            s.store_changed(now, true);
+            s.pass_finished(now, live);
+            assert!(
+                s.take_due(now + Duration::from_millis(400)),
+                "after {quiet_passes} quiet passes"
+            );
+        }
     }
 
     #[test]
