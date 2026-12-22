@@ -4,7 +4,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use super::tell;
 use crate::{
     chrome::{Bar, recording_width},
-    compositor::Snapshot,
+    compositor::{AGENT_WORKSPACE, Snapshot},
     model::Model,
     recorder::{Form, Input, Mark, Shown},
     theme::Palette,
@@ -22,7 +22,6 @@ const EDGE: f32 = 8.;
 pub(crate) struct MarkView {
     model: Entity<Model>,
     form: Form,
-    focus: FocusHandle,
     input: Vec<Bounds<Pixels>>,
 }
 
@@ -35,64 +34,84 @@ pub(super) fn clock(seconds: u64) -> String {
     }
 }
 
-fn is_covered(snapshot: &Snapshot, output: &str) -> bool {
-    snapshot.clients.iter().any(|client| {
-        client.fullscreen
-            && !client.minimized
-            && client.workspace.id == snapshot.workspace
-            && (output.is_empty() || client.output == output)
-    })
+/// The forms that keep a mark in sight on `output`, or on whichever display it is on when that is
+/// not known. Fulcrum shows the floating mark only over a fullscreen window of the workspace its
+/// display shows, which is an Agent's while the person visits it there. The snapshot places a visit
+/// by the windows in it, so an empty one leaves the display unknown.
+fn forms(snapshot: &Snapshot, output: Option<&str>) -> &'static [Form] {
+    let visited = snapshot
+        .clients
+        .iter()
+        .find(|client| client.workspace.id == AGENT_WORKSPACE && !client.output.is_empty())
+        .map(|client| client.output.as_str());
+    let covered = |workspace| {
+        snapshot.clients.iter().any(|client| {
+            client.fullscreen
+                && !client.minimized
+                && client.workspace.id == workspace
+                && output.map_or(!client.output.is_empty(), |output| client.output == output)
+        })
+    };
+    let (certain, covered) = match (output, visited) {
+        (None, _) => (false, covered(snapshot.workspace) || covered(AGENT_WORKSPACE)),
+        (Some(output), Some(visited)) if output == visited => (true, covered(AGENT_WORKSPACE)),
+        (Some(_), Some(_)) => (true, covered(snapshot.workspace)),
+        (Some(_), None) => (snapshot.visiting.is_none(), covered(snapshot.workspace)),
+    };
+    match (covered, certain) {
+        (false, _) => &[Form::Desktop],
+        (true, true) => &[Form::Floating],
+        (true, false) => &[Form::Desktop, Form::Floating],
+    }
 }
 
 fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
     size(width + px(2. * CARD.0 + 2.), p.grow(CHIP) + px(2. * CARD.1 + 2.))
 }
 
-/// Opens, replaces or closes the mark's window, and draws it again.
+/// Opens, replaces or closes the mark's windows, and draws them again.
 pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
     let recording = &m.recording;
-    let shown = recording.mark;
-    let wanted = recording
+    let place = recording.place.as_ref();
+    let display = place.and_then(|place| place.display);
+    let mark = recording
         .flow
         .mark()
-        .filter(|_| recording.finding.is_none() && !recording.flow.is_locked())
-        .map(|mark| {
-            let place = recording.place.as_ref();
-            let output = place.map_or("", |place| place.output.as_str());
-            let form = if is_covered(&m.snapshot, output) {
-                Form::Floating
-            } else {
-                Form::Desktop
-            };
-            (mark, form, place.and_then(|place| place.display))
-        });
-    if let (Some(shown), Some((_, form, display))) = (shown, wanted)
-        && shown.form == form
-        && shown.display == display
-        && shown.window.update(cx, |_, w, _| w.refresh()).is_ok()
-    {
-        return;
-    }
-    if let Some(shown) = model.update(cx, |m, _| m.recording.mark.take()) {
+        .filter(|_| recording.finding.is_none() && !recording.flow.is_locked());
+    let wanted = if mark.is_some() {
+        let output = place.filter(|place| place.display.is_some() && !place.output.is_empty());
+        forms(&m.snapshot, output.map(|place| place.output.as_str()))
+    } else {
+        &[]
+    };
+    let shown = model.update(cx, |m, _| std::mem::take(&mut m.recording.marks));
+    let (mut marks, gone): (Vec<_>, Vec<_>) = shown.into_iter().partition(|shown| {
+        wanted.contains(&shown.form)
+            && shown.display == display
+            && shown.window.update(cx, |_, w, _| w.refresh()).is_ok()
+    });
+    for shown in gone {
         let _ = shown.window.update(cx, |_, w, _| w.remove_window());
-        log::info!("SHELL recording mark=false");
+        log::info!("SHELL recording mark=false form={:?}", shown.form);
     }
-    if let Some((mark, form, display)) = wanted {
+    for &form in wanted {
+        let Some(mark) = mark.filter(|_| marks.iter().all(|shown| shown.form != form)) else {
+            continue;
+        };
         match open(model, mark, form, display, cx) {
             Ok(window) => {
                 log::info!("SHELL recording mark=true form={form:?}");
-                model.update(cx, |m, _| {
-                    m.recording.mark = Some(Shown {
-                        window: window.into(),
-                        form,
-                        display,
-                    });
+                marks.push(Shown {
+                    window: window.into(),
+                    form,
+                    display,
                 });
             }
             Err(error) => log::error!("Opening the recording mark: {error}"),
         }
     }
+    model.update(cx, |m, _| m.recording.marks = marks);
 }
 
 /// Draws the mark's new time, and the bar's space again when the time takes more room.
@@ -100,7 +119,9 @@ pub(super) fn ticked(model: &Entity<Model>, cx: &mut App) {
     let recording = &model.read(cx).recording;
     if recording.flow.mark() == Some(Mark::Recording(3600)) {
         cx.refresh_windows();
-    } else if let Some(shown) = recording.mark {
+        return;
+    }
+    for shown in recording.marks.clone() {
         let _ = shown.window.update(cx, |_, w, _| w.refresh());
     }
 }
@@ -147,21 +168,15 @@ fn open(
             w.set_input_region(Some(&[]));
         }
         w.observe_window_display(|w, _| w.refresh()).detach();
-        cx.new(|cx| MarkView {
+        cx.new(|_| MarkView {
             model: owner,
             form,
-            focus: cx.focus_handle().tab_stop(true),
             input: Vec::new(),
         })
     })
 }
 
 impl MarkView {
-    #[cfg(feature = "gallery")]
-    pub(crate) fn focus_stop(&self, w: &mut Window, cx: &mut App) {
-        w.focus(&self.focus, cx);
-    }
-
     #[cfg(test)]
     pub(super) fn input(&self) -> &[Bounds<Pixels>] {
         &self.input
@@ -174,7 +189,7 @@ impl MarkView {
         }
     }
 
-    fn stop(&self, small: bool, ink: u32, fill: u32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn stop(small: bool, ink: u32, fill: u32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover = crowbar_theme::mix(fill, ink, 0.16);
         div()
             .id("recording-stop")
@@ -182,21 +197,17 @@ impl MarkView {
             .role(Role::Button)
             .aria_label("Stop recording")
             .aria_keyshortcuts("Meta+Print")
-            .track_focus(&self.focus)
             .flex_none()
             .h_full()
             .when(small, |d| d.w(p.grow(22.)))
-            .when(!small, |d| d.px(px(6.)))
+            .when(!small, |d| d.px(px(7.)))
             .flex()
             .items_center()
             .justify_center()
             .gap(px(4.))
             .rounded(px(4.))
-            .border_1()
-            .border_color(transparent_black())
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(hover)))
-            .focus(move |s| s.border_dashed().border_color(rgb(ink)))
             .child(div().flex_none().size(px(7.)).rounded(px(1.5)).bg(rgb(ink)))
             .when(!small, |d| d.child("Stop"))
             .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
@@ -259,7 +270,7 @@ impl MarkView {
             .line_height(p.interface.line(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(state)
-            .when(stops, |d| d.child(self.stop(small, ink, fill, p, cx)))
+            .when(stops, |d| d.child(Self::stop(small, ink, fill, p, cx)))
     }
 
     fn card(&self, mark: Mark, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {

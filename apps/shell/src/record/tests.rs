@@ -14,7 +14,9 @@ use crate::{
     capture::{FrozenOutput, Selection},
     channel::Receiver,
     chrome::Bar,
-    compositor::{Client as WindowClient, CompositorClient, Target, Workspace, test_support::scripted},
+    compositor::{
+        AGENT_WORKSPACE, Client as WindowClient, CompositorClient, Target, Workspace, test_support::scripted,
+    },
     launcher_client::LauncherClient,
     model::{Model, close_active_popover},
     recorder::{Area, Client, Event, Form, Input, Layer, Mark},
@@ -97,7 +99,7 @@ fn bar(model: &Entity<Model>, width: f32, cx: &mut TestAppContext) -> VisualTest
 }
 
 fn marked(model: &Entity<Model>, cx: &TestAppContext) -> Option<(Form, VisualTestContext)> {
-    let shown = model.read_with(cx, |m, _| m.recording.mark)?;
+    let shown = model.read_with(cx, |m, _| m.recording.marks.first().copied())?;
     Some((shown.form, VisualTestContext::from_window(shown.window, cx)))
 }
 
@@ -204,7 +206,14 @@ fn a_countdown_starts_or_ends_by_each_way_out_of_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
-    for (width, height) in [(213., 160.), (320., 240.), (480., 320.), (800., 600.), (1920., 1080.)] {
+    for (width, height) in [
+        (0., 0.),
+        (213., 160.),
+        (320., 240.),
+        (480., 320.),
+        (800., 600.),
+        (1920., 1080.),
+    ] {
         for pixels in text_sizes::WALK {
             let (model, _sent) = desk(cx);
             text_sizes::set(&model, pixels, cx);
@@ -216,6 +225,10 @@ fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
             let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
             let mut win = VisualTestContext::from_window(*view, cx);
             let card = win.update(|w, _| w.bounds().size);
+            assert!(card.width >= px(1.) && card.height >= px(1.), "{card:?}");
+            if width < 1. {
+                continue;
+            }
             assert!(card.width <= px(width) && card.height <= px(height), "{card:?}");
             settle(&mut win, card.width.into());
             let tree = assert_window_tree(&mut win);
@@ -319,7 +332,7 @@ fn what_stops_a_recording_from_starting_is_said_in_the_notice(cx: &mut TestAppCo
         cx.run_until_parked();
         let notice = model.read_with(cx, |m, _| {
             assert_eq!(m.recording.flow.mark(), None);
-            assert!(m.recording.mark.is_none());
+            assert!(m.recording.marks.is_empty());
             m.screenshot_notice.unwrap()
         });
         let mut win = window(notice, size(px(384.), px(72.)), cx);
@@ -329,7 +342,7 @@ fn what_stops_a_recording_from_starting_is_said_in_the_notice(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn the_mark_counts_and_stops_from_the_keyboard_and_the_pointer(cx: &mut TestAppContext) {
+fn the_mark_counts_and_stops_from_super_print_and_the_pointer(cx: &mut TestAppContext) {
     for keyboard in [true, false] {
         let (model, sent) = desk(cx);
         let _bar = bar(&model, 1280., cx);
@@ -340,6 +353,14 @@ fn the_mark_counts_and_stops_from_the_keyboard_and_the_pointer(cx: &mut TestAppC
         let tree = assert_window_tree(&mut win);
         assert!(tree.find(Role::Group, "Screen recording").is_some());
         assert!(tree.find(Role::Timer, "Recording, 00:01").is_some());
+        assert!(tree.find(Role::Button, "Stop recording").is_some());
+        let update = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let keys: Vec<_> = update
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| node.keyboard_shortcut())
+            .collect();
+        assert_eq!(keys, ["Meta+Print"]);
         cx.executor().advance_clock(Duration::from_millis(500));
         cx.run_until_parked();
         assert!(
@@ -348,13 +369,9 @@ fn the_mark_counts_and_stops_from_the_keyboard_and_the_pointer(cx: &mut TestAppC
                 .is_some()
         );
         if keyboard {
-            win.update(|w, cx| {
-                w.focus_next(cx);
+            cx.update(|cx| {
+                crate::handle_events(&model, vec![crate::events::Event::RecordScreen], cx);
             });
-            win.run_until_parked();
-            let keystroke = gpui::Keystroke::parse("enter").unwrap();
-            win.simulate_keystrokes("enter");
-            win.simulate_event(gpui::KeyUpEvent { keystroke });
         } else {
             let at = win.debug_bounds("Stop recording").unwrap().center();
             win.simulate_click(at, Modifiers::default());
@@ -366,6 +383,15 @@ fn the_mark_counts_and_stops_from_the_keyboard_and_the_pointer(cx: &mut TestAppC
         assert!(tree.find(Role::Button, "Stop recording").is_none());
         hear(&model, State::Saving, cx);
         assert!(marked(&model, cx).is_some());
+        assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+        cx.update(|cx| {
+            crate::handle_events(&model, vec![crate::events::Event::RecordScreen], cx);
+        });
+        cx.run_until_parked();
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+        let mut said = window(notice, size(px(384.), px(72.)), cx);
+        let saving = "The last recording is still being saved.";
+        assert!(assert_window_tree(&mut said).find(Role::Status, saving).is_some());
         hear(&model, State::Idle, cx);
         assert!(marked(&model, cx).is_none() && sent.try_recv().is_err());
         model.read_with(cx, |m, _| {
@@ -524,6 +550,64 @@ fn the_mark_floats_only_while_a_fullscreen_window_is_on_its_display(cx: &mut Tes
     cx.update(|cx| super::lock(&model, false, cx));
     cx.run_until_parked();
     assert_eq!(form(cx), Some(Form::Floating));
+}
+
+#[gpui::test]
+fn a_mark_stays_in_sight_through_a_visit_to_an_agents_workspace(cx: &mut TestAppContext) {
+    let (model, _sent) = desk(cx);
+    let _bar = bar(&model, 1280., cx);
+    hear(&model, recording(0), cx);
+    let other = "Virtual-2";
+    let window = |workspace: i32, fullscreen: bool, output: &str| WindowClient {
+        address: format!("0x{workspace}"),
+        fullscreen,
+        output: output.into(),
+        workspace: Workspace { id: workspace },
+        thread: (workspace == AGENT_WORKSPACE).then(|| "t-1".into()),
+        ..Default::default()
+    };
+    let desktop: &[Form] = &[Form::Desktop];
+    let floating: &[Form] = &[Form::Floating];
+    let both: &[Form] = &[Form::Desktop, Form::Floating];
+    for (mine, agents, visit, wanted) in [
+        (false, false, None, desktop),
+        (true, false, None, floating),
+        (false, true, None, desktop),
+        (true, true, None, floating),
+        (false, false, Some(OUTPUT), desktop),
+        (true, false, Some(OUTPUT), desktop),
+        (false, true, Some(OUTPUT), floating),
+        (true, true, Some(OUTPUT), floating),
+        (false, false, Some(other), desktop),
+        (true, false, Some(other), floating),
+        (false, true, Some(other), desktop),
+        (true, true, Some(other), floating),
+    ] {
+        model.update(cx, |m, _| {
+            m.snapshot.visiting = visit.map(|_| "t-1".into());
+            m.snapshot.clients = vec![
+                window(1, mine, OUTPUT),
+                window(AGENT_WORKSPACE, agents, visit.unwrap_or_default()),
+            ];
+        });
+        cx.update(|cx| super::sync(&model, cx));
+        cx.run_until_parked();
+        let shown = model.read_with(cx, |m, _| {
+            m.recording.marks.iter().map(|mark| mark.form).collect::<Vec<_>>()
+        });
+        assert_eq!(shown, wanted, "mine {mine}, the Agent's {agents}, visiting {visit:?}");
+    }
+    for (mine, wanted) in [(false, desktop), (true, both)] {
+        model.update(cx, |m, _| m.snapshot.clients = vec![window(1, mine, OUTPUT)]);
+        cx.update(|cx| super::sync(&model, cx));
+        cx.run_until_parked();
+        let shown = model.read_with(cx, |m, _| {
+            m.recording.marks.iter().map(|mark| mark.form).collect::<Vec<_>>()
+        });
+        assert_eq!(shown, wanted, "an empty workspace visited, mine {mine}");
+    }
+    hear(&model, State::Idle, cx);
+    assert!(model.read_with(cx, |m, _| m.recording.marks.is_empty()));
 }
 
 #[gpui::test]

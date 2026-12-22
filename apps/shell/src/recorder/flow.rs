@@ -7,6 +7,7 @@ use crowbar_protocol::recorder::{Refusal, Request, State, Target};
 
 /// What is said when a request reaches no recorder.
 const UNREACHABLE: &str = "Screen recording is unavailable. Try again.";
+const SAVING: &str = "The last recording is still being saved.";
 const UNREADABLE: &str = "The display could not be read. Try again.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -185,6 +186,7 @@ impl Flow {
                 vec![Effect::Pick]
             }
             Input::Toggle if matches!(self.phase, Phase::Picking | Phase::Counting) => self.abandon(),
+            Input::Toggle if self.mark() == Some(Mark::Saving) => self.say(SAVING),
             Input::Toggle | Input::Stop => self.stop(),
             Input::Opened if self.phase == Phase::Preparing => {
                 self.phase = Phase::Picking;
@@ -245,6 +247,9 @@ impl Flow {
             return Vec::new();
         }
         let mut effects = self.abandon();
+        if self.stop == Stop::Sent {
+            self.stop = Stop::No;
+        }
         match state {
             State::Recording { elapsed_ms, .. } => {
                 let elapsed = Duration::from_millis(elapsed_ms);
@@ -351,6 +356,8 @@ mod tests {
         locked: bool,
         chosen: Option<(Target, bool)>,
         unanswered: bool,
+        /// The recorder was last heard recording, and no stop was sent since.
+        recording: bool,
     }
 
     impl Desktop {
@@ -386,6 +393,11 @@ mod tests {
                     Effect::Pick | Effect::CountDown | Effect::Say(_) | Effect::Send(Request::Start { .. })
                 )));
             }
+            match input {
+                Input::Heard(state) => self.recording = matches!(state, State::Recording { .. }),
+                Input::Lost => self.recording = false,
+                _ => {}
+            }
             for request in requests(effects) {
                 match request {
                     Request::Start { target, pointer } => {
@@ -393,7 +405,10 @@ mod tests {
                         assert_eq!(self.chosen, Some((target.clone(), *pointer)));
                         self.unanswered = true;
                     }
-                    Request::Stop => assert_eq!(flow.mark(), Some(Mark::Saving)),
+                    Request::Stop => {
+                        assert_eq!(flow.mark(), Some(Mark::Saving));
+                        self.recording = false;
+                    }
                     other => panic!("{other:?}"),
                 }
             }
@@ -425,17 +440,26 @@ mod tests {
                 let effects = flow.step(input.clone(), now);
                 desktop.follow(&flow, &input, &effects);
 
+                let mark = flow.mark();
+                if desktop.recording {
+                    prop_assert!(matches!(mark, Some(Mark::Recording(_))), "{mark:?}");
+                }
                 let mut pressed = flow.clone();
                 let effects = pressed.step(Input::Toggle, now);
                 if desktop.locked {
                     prop_assert_eq!(effects, vec![]);
                 } else if flow.stops() {
                     let sent = requests(&effects).len();
+                    prop_assert_eq!(sent, usize::from(mark != Some(Mark::Starting)));
                     prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
-                    let later = [Input::Toggle, recording(0), Input::Stop, recording(0)].map(|input| {
+                    let begun = if sent == 0 { recording(0) } else { Input::Toggle };
+                    let later = [Input::Toggle, begun, Input::Toggle, Input::Stop].map(|input| {
                         requests(&pressed.step(input, now)).len()
                     });
                     prop_assert_eq!(sent + later.iter().sum::<usize>(), 1);
+                } else if mark == Some(Mark::Saving) {
+                    prop_assert_eq!(effects, vec![Effect::Say(SAVING.to_owned())]);
+                    prop_assert_eq!(pressed.mark(), mark);
                 } else {
                     match desktop.open {
                         None if flow.mark().is_none() => prop_assert_eq!(effects, vec![Effect::Pick]),

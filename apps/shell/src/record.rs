@@ -17,11 +17,11 @@ use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 
 use crate::{
     model::{Model, close_active_popover},
-    recorder::{self, Asked, Effect, Input, Layer, Place},
+    recorder::{self, Asked, Effect, Input, Layer, Mark, Place},
     screenshot,
 };
 #[cfg(feature = "gallery")]
-pub(crate) use {countdown::Countdown, mark::MarkView, pick::show as show_picker};
+pub(crate) use {countdown::Countdown, pick::show as show_picker};
 
 /// Opens the picker, cancels the countdown or stops the recording.
 pub(crate) fn toggle(model: &Entity<Model>, cx: &mut App) {
@@ -64,13 +64,14 @@ fn asked(request: &Request) -> Asked {
 /// Moves the recording on and does what follows.
 pub(crate) fn tell(model: &Entity<Model>, input: Input, cx: &mut App) {
     let now = cx.background_executor().now();
-    let stopped = model.read(cx).recording.flow.stops();
+    let marked = |model: &Entity<Model>, cx: &App| model.read(cx).recording.flow.mark().map(Mark::can_stop);
+    let before = marked(model, cx);
     let effects = model.update(cx, |m, _| m.recording.flow.step(input, now));
     for effect in effects {
         run(model, effect, cx);
     }
     sync(model, cx);
-    if model.read(cx).recording.flow.stops() != stopped {
+    if marked(model, cx) != before {
         crate::launcher::refresh_entries(model, cx);
     }
 }
@@ -185,7 +186,7 @@ fn bar_display(cx: &mut App) -> Option<DisplayId> {
 pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
-    if !marked && recording.mark.is_none() && !recording.by_bar {
+    if !marked && recording.marks.is_empty() && !recording.by_bar {
         if !recording.flow.waits_for(Layer::Countdown) && recording.place.is_some() {
             forget(model, cx);
         }

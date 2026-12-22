@@ -49,7 +49,8 @@ pub(crate) struct Recording {
     pub(crate) client: Client,
     pub(crate) place: Option<Place>,
     pub(crate) area: Option<Area>,
-    pub(crate) mark: Option<Shown>,
+    /// The mark's windows: one, or one of each form while it is not known which Fulcrum shows.
+    pub(crate) marks: Vec<Shown>,
     /// Whether the display recorded is the one with the bar.
     pub(crate) by_bar: bool,
     /// Reads the display for the picker.
@@ -67,7 +68,7 @@ impl Recording {
             client,
             place: None,
             area: None,
-            mark: None,
+            marks: Vec::new(),
             by_bar: false,
             preparing: None,
             finding: None,

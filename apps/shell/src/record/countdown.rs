@@ -35,7 +35,9 @@ fn is_narrow(display: Size<Pixels>, p: Palette) -> bool {
 
 fn card_size(display: Size<Pixels>, p: Palette) -> Size<Pixels> {
     let width = if is_narrow(display, p) { NARROW } else { WIDTH };
-    size(p.grow(width), p.grow(HEIGHT)).min(&display)
+    size(p.grow(width), p.grow(HEIGHT))
+        .min(&display)
+        .max(&size(px(1.), px(1.)))
 }
 
 /// Where a card goes: below, above or beside what is recorded where there is room, and otherwise

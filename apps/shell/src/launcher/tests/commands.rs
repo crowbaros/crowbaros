@@ -1032,20 +1032,29 @@ fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContex
         handle
             .read_with(win, |v, _| {
                 let item = v.selected_item().unwrap();
-                (item.title.clone(), item.kind.clone())
+                (item.title.clone(), item.subtitle.clone(), item.kind.clone())
             })
             .unwrap()
     };
-    for (state, title, on) in [
-        (State::Idle, "Record Screen", false),
-        (State::Recording { target, elapsed_ms: 0 }, "Stop Recording", true),
-        (State::Saving, "Record Screen", false),
+    let idle = "Record a region, window, or display";
+    let saving = "The last recording is still being saved";
+    for (state, title, subtitle, on) in [
+        (State::Idle, "Record Screen", idle, false),
+        (
+            State::Recording { target, elapsed_ms: 0 },
+            "Stop Recording",
+            "Save it to Videos/Recordings",
+            true,
+        ),
+        (State::Saving, "Record Screen", saving, false),
+        (State::Idle, "Record Screen", idle, false),
     ] {
         cx.update(|cx| {
             let event = crate::recorder::Event::State(state);
             crate::handle_events(&model, vec![Event::Recorder(event)], cx);
         });
         win.run_until_parked();
-        assert_eq!(shown(&mut win), (title.into(), ItemKind::Command(Command::Record(on))));
+        let item = (title.into(), subtitle.into(), ItemKind::Command(Command::Record(on)));
+        assert_eq!(shown(&mut win), item);
     }
 }

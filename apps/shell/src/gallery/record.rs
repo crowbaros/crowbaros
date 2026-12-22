@@ -24,14 +24,13 @@ use crate::{
 };
 
 /// The recording gallery's scenes, by name.
-pub(crate) const RECORD_SCENES: [&str; 9] = [
+pub(crate) const RECORD_SCENES: [&str; 8] = [
     "picker",
     "picker-window",
     "picker-modes",
     "countdown",
     "starting",
     "recording",
-    "focused",
     "saving",
     "floating",
 ];
@@ -110,7 +109,7 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
     let state = match scene {
         "starting" => State::Starting { target: recorded },
         "saving" => State::Saving,
-        "recording" | "focused" | "floating" => State::Recording {
+        "recording" | "floating" => State::Recording {
             target: recorded,
             elapsed_ms: 754_000,
         },
@@ -145,12 +144,6 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         }
     };
     record::heard(model, recorder::Event::State(state), cx);
-    if scene == "focused"
-        && let Some(mark) = model.read(cx).recording.mark
-        && let Some(mark) = mark.window.downcast::<record::MarkView>()
-    {
-        mark.update(cx, |view, w, cx| view.focus_stop(w, cx))?;
-    }
     Ok(())
 }
 
@@ -278,8 +271,9 @@ mod tests {
                 assert_eq!(flow.mark().is_some(), marked, "{name}");
                 let floats = m
                     .recording
-                    .mark
-                    .is_some_and(|mark| mark.form == recorder::Form::Floating);
+                    .marks
+                    .iter()
+                    .any(|mark| mark.form == recorder::Form::Floating);
                 assert_eq!(floats, name == "floating", "{name}");
             });
         }

@@ -312,6 +312,7 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         }
     }
     let yolo = model.agent.state().yolo_mode();
+    let mark = model.recording.flow.mark();
     let recording = model.recording.flow.stops();
     items.extend([
         Command::Lock.item("Require your password to return"),
@@ -323,6 +324,8 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         Command::EditLastScreenshot.item("Reopen the latest capture from this session"),
         Command::Record(recording).item(if recording {
             "Save it to Videos/Recordings"
+        } else if mark.is_some() {
+            "The last recording is still being saved"
         } else {
             "Record a region, window, or display"
         }),

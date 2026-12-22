@@ -2518,10 +2518,13 @@ layer of its own (`crowbaros-recording-mark`) over a space the bar keeps to
 the right of the clock, because Fulcrum leaves that layer out of the video.
 A bar with no room for it has the mark just below. A recorded display with
 no bar shows it at the top. Over a fullscreen window it becomes a small
-floating mark (`crowbaros-recording-floating-mark`). Neither takes the
+floating mark (`crowbaros-recording-floating-mark`), on an Agent's workspace
+too while you visit it. Neither takes the
 keyboard, as the bar does not: Super+Print stops the recording from any
 window, and the launcher's command reads **Stop Recording**. The mark says
 **Starting…** and **Saving…** in words, on a plain ground with a red edge.
+While the last recording is saved, Super+Print and **Record Screen** say so
+in the notice above the dock.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
@@ -2539,7 +2542,7 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `focused`, `saving` and `floating`.
+`starting`, `recording`, `saving` and `floating`.
 
 ## Clipboard history and characters
 
