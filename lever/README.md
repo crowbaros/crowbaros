@@ -2471,10 +2471,14 @@ For Claude Code, Lever saves the reviewer’s session folder when the
 assignment begins. It checks the folder again when you choose to
 continue and before sending the brief. Changing the folder or pointing
 a link to a different one blocks the review. Restore the original folder
-to continue. If Lever never recorded it, return the saved results or
-start a new assignment. Claude Code does not provide a stable account
-ID for this check. If you change sign-ins within the same folder, verify
-the sign-in yourself before continuing.
+to continue. Claude Code does not provide a stable account ID for this
+check. If you change sign-ins within the same folder, verify the sign-in
+yourself before continuing.
+
+For some older Claude Code reviews, Lever recorded the instance but
+could not identify the session folder supplied by the keyring. You can
+still read the answer and return saved results. Start a new assignment
+to ask a follow-up when Lever cannot identify the original folder.
 
 If a link pointed to the wrong session folder when Lever started, restore
 the link. If recovery is still blocked, reload the settings or restart Lever

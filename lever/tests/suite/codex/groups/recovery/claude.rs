@@ -148,6 +148,47 @@ fn changed_store(relocate: bool, sent: bool) {
 }
 
 #[test]
+fn a_followup_in_an_older_review_explains_when_the_original_folder_cannot_be_restored() {
+    for (key, advice) in [
+        (None, "Start a new assignment"),
+        (Some(""), "Start a new assignment"),
+        (Some("claude:private-instance:checker"), "Start a new assignment"),
+        (
+            Some("claude:home:other"),
+            "Restore the original Claude Code account folder",
+        ),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent, held) = interrupted(&dir.0, true);
+        let child = held["child"]["thread"].as_str().unwrap();
+        let db = store(&lever);
+        assert_eq!(
+            db.execute(
+                "UPDATE threads SET session_continuation_key=?1 WHERE id=?2 AND harness_session_id IS NOT NULL",
+                rusqlite::params![key, child]
+            )
+            .unwrap(),
+            1
+        );
+        let follow = call(
+            &mut peer,
+            json!({"op":"send","thread":child,"text":"Check one more line"}),
+        );
+        assert_eq!(follow["reply"], "sent");
+        let events = turn_events(&mut peer, child, 2);
+        let failed = events.last().unwrap();
+        assert_eq!(failed["event"], "failed");
+        let message = failed["message"].as_str().unwrap();
+        assert!(message.contains(advice), "{message}");
+        assert!(!message.contains("checker") && !message.contains(dir.0.to_str().unwrap()));
+        assert_eq!(count(&dir.0, "Check one more line"), 0);
+        assert_eq!(count(&dir.0, BRIEF), 1);
+        assert_eq!(tasks(&mut peer, &parent)[0]["child"], held["child"]);
+        expect_delivery(&db, "held");
+    }
+}
+
+#[test]
 fn a_missing_or_unresolved_store_never_authorizes_a_recovered_brief() {
     let dir = TempDir::new();
     let (lever, mut peer, parent, held) = interrupted(&dir.0, false);

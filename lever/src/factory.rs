@@ -193,7 +193,7 @@ pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str
 }
 
 pub(crate) fn review_key_known(key: &str) -> bool {
-    !key.is_empty() && !key.starts_with("claude:private-instance:")
+    !key.is_empty() && !claude::instance_only_key(key)
 }
 
 pub(crate) fn private_review_store(key: &str) -> bool {
