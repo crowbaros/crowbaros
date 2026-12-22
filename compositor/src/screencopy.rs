@@ -13,7 +13,12 @@ use crate::{
     geometry::Rect,
     image::format,
     limits::{CLIENT_PIXEL_BYTES, CLIENT_SCREENCOPY_FRAMES},
-    model::{ids::ClientId, output::Output, scene::Element, screencopy::Frame},
+    model::{
+        ids::ClientId,
+        output::Output,
+        scene::{Audience, Element},
+        screencopy::Frame,
+    },
     scene::scale_rect,
 };
 
@@ -171,7 +176,7 @@ impl State {
             });
         }
         let received = self
-            .screencopy_image(offer)
+            .screencopy_image(client_id, offer)
             .is_some_and(|image| self.write_capture_buffer(buffer_id, &image).is_ok());
         let client = self.dispatching_client(client_id);
         if received {
@@ -191,7 +196,7 @@ impl State {
         Ok(())
     }
 
-    fn screencopy_image(&mut self, offer: Frame) -> Option<crate::image::Image> {
+    fn screencopy_image(&mut self, client: ClientId, offer: Frame) -> Option<crate::image::Image> {
         if self.locked()
             || self.showing_idle_art()
             || !self
@@ -201,11 +206,12 @@ impl State {
         {
             return None;
         }
-        let mut scene = if offer.cursor {
-            self.scene_with_cursor(offer.output)?
+        let audience = if self.client(client)?.identity.is_shell() {
+            Audience::Person
         } else {
-            self.scene(offer.output)?
+            Audience::App
         };
+        let mut scene = self.screencopy_scene(offer.output, offer.cursor, audience)?;
         // Asks are trusted compositor surfaces and are excluded from every capture.
         scene
             .elements
@@ -223,7 +229,7 @@ impl State {
             | Element::Ask { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }) = element;
             *rect = rect.translated(-crop.x, -crop.y);
         }

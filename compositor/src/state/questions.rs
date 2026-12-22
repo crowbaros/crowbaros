@@ -363,6 +363,12 @@ impl State {
             .and_then(|window| window.thread.as_deref())
     }
 
+    /// Whether a window is some thread's: one a thread opened, or a dialog
+    /// of one, as a portal's picker is.
+    pub(crate) fn is_threads_window(&self, surface: SurfaceId) -> bool {
+        self.lineage(surface).any(|at| self.window_thread(at).is_some())
+    }
+
     /// Whether `thread` opened the window `surface`, which it then sees and
     /// uses with no share.
     pub(crate) fn thread_owns_window(&self, thread: &str, surface: SurfaceId) -> bool {

@@ -320,6 +320,7 @@ mod tests {
                     workspace: None,
                     minimized: false,
                     focused: true,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x2".into(),
@@ -327,6 +328,7 @@ mod tests {
                     workspace: Some(2),
                     minimized: false,
                     focused: false,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x3".into(),
@@ -334,6 +336,7 @@ mod tests {
                     workspace: Some(3),
                     minimized: true,
                     focused: false,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x4".into(),
@@ -341,6 +344,7 @@ mod tests {
                     workspace: None,
                     minimized: true,
                     focused: false,
+                    agent: false,
                 },
             ]
         );

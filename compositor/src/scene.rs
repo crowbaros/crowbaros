@@ -8,6 +8,7 @@
 
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
+pub use crate::model::frame::{FRAME_AGENT, FRAME_AGENT_ON_LIGHT};
 pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
@@ -19,7 +20,7 @@ use crate::{
         ids::SurfaceId,
         layer::{LayerSurface, kept_out_of_recordings},
         modes::Mode,
-        scene::{Element, FrameTheme, OutputView, Scene},
+        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -62,6 +63,17 @@ enum View {
     /// The desktop as a recording holds it: less the asks, and the layers
     /// `kept_out_of_recordings` names.
     Recording,
+    /// All of it, as an app may picture it: less what tells whose a window is.
+    App,
+}
+
+impl View {
+    fn audience(self) -> Audience {
+        match self {
+            Self::Live | Self::Desktop | Self::Recording => Audience::Person,
+            Self::App => Audience::App,
+        }
+    }
 }
 
 impl State {
@@ -166,7 +178,7 @@ impl State {
                 elements,
             });
         }
-        if view == View::Live && self.showing_idle_art() {
+        if matches!(view, View::Live | View::App) && self.showing_idle_art() {
             if let Some(surface) = self.idle_view(number) {
                 self.push_tree(surface, (0, 0), &mut elements, 0);
             }
@@ -207,7 +219,7 @@ impl State {
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, output_bounds, true, elements);
+                self.push_window(window, focused, origin, output_bounds, view.audience(), elements);
             }
         };
         layers(
@@ -412,7 +424,7 @@ impl State {
             | Element::Frame { .. }
             | Element::Cursor { .. }
             | Element::Icon { .. }
-            | Element::CloseGlyph { .. }
+            | Element::Glyph { .. }
             | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
@@ -467,7 +479,7 @@ impl State {
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, output_bounds, false, elements);
+                self.push_window(window, focused, origin, output_bounds, Audience::Thread, elements);
             }
         };
         // Omit BACKGROUND wallpaper layers so display captures show the flat canvas background.
@@ -645,7 +657,7 @@ impl State {
                 | Element::Frame { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
                 | Element::Icon { rect: r, .. }
-                | Element::CloseGlyph { rect: r, .. }
+                | Element::Glyph { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
@@ -660,7 +672,7 @@ impl State {
                 | Element::Frame { rect, .. }
                 | Element::Cursor { rect, .. }
                 | Element::Icon { rect, .. }
-                | Element::CloseGlyph { rect, .. }
+                | Element::Glyph { rect, .. }
                 | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
@@ -696,7 +708,7 @@ impl State {
                     | Element::Frame { rect, .. }
                     | Element::Cursor { rect, .. }
                     | Element::Icon { rect, .. }
-                    | Element::CloseGlyph { rect, .. }
+                    | Element::Glyph { rect, .. }
                     | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
@@ -708,16 +720,16 @@ impl State {
         scene
     }
 
-    /// A window, its frame, its popups, and (on live output scenes) its
-    /// standing Agent use outline and Agent pointer when an Agent thread is
-    /// working in it.
+    /// A window, its frame and its popups, with what `audience` is told of
+    /// the Agent: the ring and mark of a thread's window, and the standing
+    /// outline of one a thread is using.
     fn push_window(
         &self,
         window: &Window,
         focused: Option<SurfaceId>,
         origin: (i32, i32),
         output_bounds: Rect,
-        include_agent_overlays: bool,
+        audience: Audience,
         elements: &mut Vec<Element>,
     ) {
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
@@ -733,7 +745,10 @@ impl State {
         let (x, y) = to_output((rect.x, rect.y));
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
-        let agent_owner = include_agent_overlays
+        let palette = self.frame_palette();
+        let agent = (audience == Audience::Person && self.is_threads_window(window.surface))
+            .then(|| palette.agent(self.theme_colors.agent()));
+        let agent_owner = (audience != Audience::Thread)
             .then(|| self.window_owner(window.surface))
             .flatten();
         let first = elements.len();
@@ -749,10 +764,9 @@ impl State {
             let height = self.bar_height(window.surface);
             let outer = crate::model::frame::outer(rect, height);
             if height == 0 {
-                push_border(elements, outer, FRAME_WIDTH, colour);
+                push_rings(elements, outer, FRAME_WIDTH, colour, agent);
             } else {
                 let bar = Rect::new(outer.x, outer.y, outer.width, height);
-                let palette = self.frame_palette();
                 let mut style = self.theme_colors.style();
                 if bar.width < crate::model::frame::MIN_TILE_WIDTH {
                     style.radius = 0;
@@ -765,9 +779,22 @@ impl State {
                     }
                 }
                 if style.radius > 0 || style.shadow > 0 {
+                    if let Some(agent) = agent {
+                        let own = style.border.min(FRAME_WIDTH - AGENT_RING);
+                        let ring = FrameStyle {
+                            border: own + AGENT_RING,
+                            ..style
+                        };
+                        ring.decorate(outer, height, agent, palette.surface, elements);
+                        style = FrameStyle {
+                            border: own,
+                            shadow: 0,
+                            ..style
+                        };
+                    }
                     style.decorate(outer, height, colour, palette.surface, elements);
                 } else {
-                    push_border(elements, outer, style.border, colour);
+                    push_rings(elements, outer, style.border, colour, agent);
                     elements.push(Element::Solid {
                         rect: bar,
                         colour: palette.surface,
@@ -780,14 +807,15 @@ impl State {
                     });
                 }
                 let (px, py) = self.pointer_at();
-                let hover = if include_agent_overlays && bar.contains(px as i32 - origin.0, py as i32 - origin.1) {
+                let hover = if audience != Audience::Thread && bar.contains(px as i32 - origin.0, py as i32 - origin.1)
+                {
                     self.frame_under_pointer()
                         .filter(|(id, _)| *id == window.surface)
                         .map(|(_, part)| part)
                 } else {
                     None
                 };
-                push_titlebar(elements, window, bar, hover, palette);
+                push_titlebar(elements, window, bar, hover, palette, agent);
             }
         }
         for popup in &self.popups {
@@ -806,8 +834,14 @@ impl State {
         }
         if fullscreen {
             // Keep focus frame on fullscreen edges even during agent ownership so keyboard focus stays visible.
-            for side in frame_inside(rect) {
-                elements.push(Element::Solid { rect: side, colour });
+            match agent {
+                Some(agent) => {
+                    let inside = push_ring_inside(rect, AGENT_RING, agent, elements);
+                    push_ring_inside(inside, FRAME_WIDTH - AGENT_RING, colour, elements);
+                }
+                None => {
+                    push_ring_inside(rect, FRAME_WIDTH, colour, elements);
+                }
             }
         }
         if agent_owner.is_some() {
@@ -844,6 +878,21 @@ impl State {
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
         let scene = self.logical_scene(number, View::Live)?;
         Some(self.with_output_cursor_in_pixels(number, scene))
+    }
+
+    /// What a client's own picture of an output shows, with or without the
+    /// pointer's image.
+    pub(crate) fn screencopy_scene(&self, number: u64, cursor: bool, audience: Audience) -> Option<Scene> {
+        let view = match audience {
+            Audience::Person => View::Live,
+            Audience::App | Audience::Thread => View::App,
+        };
+        let scene = self.logical_scene(number, view)?;
+        Some(if cursor {
+            self.with_output_cursor_in_pixels(number, scene)
+        } else {
+            self.in_pixels(number, scene)
+        })
     }
 
     fn with_output_cursor_in_pixels(&self, number: u64, mut scene: Scene) -> Scene {
@@ -897,7 +946,7 @@ impl State {
     pub(crate) fn draw_scene(&self, scene: &Scene) -> Image {
         let mut image = Image::new(scene.size.0, scene.size.1);
         let mut frames = std::collections::HashMap::new();
-        let mut close_glyphs = std::collections::HashMap::new();
+        let mut glyphs = std::collections::HashMap::new();
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
@@ -922,14 +971,14 @@ impl State {
                         image.draw_scaled(w.icon.image(), *rect);
                     }
                 }
-                Element::CloseGlyph { rect, colour } => {
+                Element::Glyph { rect, colour, glyph } => {
                     if rect.width > 0 && rect.height > 0 {
-                        let glyph = close_glyphs
-                            .entry((rect.width, rect.height, *colour))
+                        let piece = glyphs
+                            .entry((rect.width, rect.height, *colour, *glyph))
                             .or_insert_with(|| {
-                                crate::model::frame::close_glyph_image(rect.width, rect.height, *colour)
+                                crate::model::frame::glyph_image(*glyph, rect.width, rect.height, *colour)
                             });
-                        image.draw(glyph, (rect.x, rect.y));
+                        image.draw(piece, (rect.x, rect.y));
                     }
                 }
                 Element::AgentPointer { rect, accent } => {
@@ -1080,7 +1129,7 @@ impl State {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
@@ -1345,15 +1394,30 @@ fn push_titlebar(
     bar: Rect,
     hover: Option<crate::model::frame::Part>,
     palette: crate::model::frame::Palette,
+    agent: Option<u32>,
 ) {
     use crate::model::frame::{Part, buttons};
-    if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
+    let slot = |index: i32| {
+        let rect = Rect::new(bar.x + 10 + index * 24, bar.y + 7, 16, 16);
+        let end = rect.x + rect.width;
+        (bar.x + bar.width >= end + 10 && buttons(bar, window.mode).all(|(_, r)| r.x >= end + 6)).then_some(rect)
+    };
+    let mark = agent.and_then(|colour| {
+        let rect = slot(1).or_else(|| slot(0))?;
+        Some(Element::Glyph {
+            rect,
+            colour,
+            glyph: Glyph::Agent,
+        })
+    });
+    if let Some(rect) = slot(0).filter(|_| mark.is_none() || slot(1).is_some()) {
         elements.push(Element::Icon {
-            rect: Rect::new(bar.x + 10, bar.y + 7, 16, 16),
+            rect,
             surface: window.surface,
             serial: window.icon_serial,
         });
     }
+    elements.extend(mark);
     for (part, rect) in buttons(bar, window.mode) {
         let (fill, ink) = palette.control(part, hover == Some(part));
         if fill != palette.surface {
@@ -1381,10 +1445,28 @@ fn push_titlebar(
                     line(x + 1, y + 1, 7, 7, fill);
                 }
             }
-            Part::Close => elements.push(Element::CloseGlyph { rect, colour: ink }),
+            Part::Close => elements.push(Element::Glyph {
+                rect,
+                colour: ink,
+                glyph: Glyph::Close,
+            }),
             Part::Move | Part::Resize(_) => {}
         }
     }
+}
+
+/// Pushes a frame's border outside `rect`, with the Agent's ring outside it
+/// on a thread's window. Together they stay within [`FRAME_WIDTH`].
+fn push_rings(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32, agent: Option<u32>) {
+    let own = match agent {
+        Some(agent) => {
+            let own = width.min(FRAME_WIDTH - AGENT_RING);
+            push_border(elements, rect, own + AGENT_RING, agent);
+            own
+        }
+        None => width,
+    };
+    push_border(elements, rect, own, colour);
 }
 
 fn push_border(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32) {
@@ -1399,10 +1481,6 @@ fn push_border(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32)
     ] {
         elements.push(Element::Solid { rect, colour });
     }
-}
-
-fn frame_inside(rect: Rect) -> [Rect; 4] {
-    frame_inside_width(rect, FRAME_WIDTH)
 }
 
 /// Four sides of thickness `width` just inside a rectangle, clamped safely for

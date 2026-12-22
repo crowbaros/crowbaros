@@ -115,6 +115,23 @@ fn the_agents_google_chrome_has_a_name_and_does_not_answer_for_the_persons(cx: &
 }
 
 #[gpui::test]
+fn a_threads_window_beside_the_persons_still_says_it_is_the_agents(cx: &mut TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    install(&model, cx);
+    let mut snapshot = desktop();
+    snapshot.clients[2].workspace.id = 1;
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    search(&mut win, "#parser editor");
+    handle
+        .read_with(cx, |v, _| {
+            let item = v.selected_item().unwrap();
+            assert_eq!(item.title, "Parser");
+            assert_eq!(item.subtitle, "Editor · Workspace 1 · Agent · Fix parser");
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn enter_targets_the_selected_window_or_workspace_and_apps_follow_recent_personal_focus(cx: &mut TestAppContext) {
     let (model, _, mut win) = opened(cx);
     install(&model, cx);

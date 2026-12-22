@@ -215,6 +215,9 @@ historical behavior evidence, not a current Fedora workflow.
   away the popped-out Agent window. After five icons, `+N` opens a scrollable
   list of the remaining windows. Hover or focus a row to reveal Close.
   A double-click on a shelf icon restores just that window.
+- The dock's menus and shelf name a thread's window to a screen reader with
+  "Agent" after its title. The launcher adds "Agent" and the thread's title
+  to its row when it is on one of the person's workspaces.
 - When the dock fills up, use the arrows to page through the apps and
   minimized windows, or scroll the wheel over the dock to move by whole
   icons. Applications stays on the left and the minimized count stays on

@@ -317,6 +317,7 @@ mod tests {
                 let before = image.clone();
                 state.set_frames(crate::model::scene::FrameTheme::new(
                     [0xffaa_bbee, 0xffbb_3377, !canvas | 0xff00_0000],
+                    None,
                     crate::model::scene::FrameStyle {
                         border: 0,
                         radius: 14,

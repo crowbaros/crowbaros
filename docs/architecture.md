@@ -138,10 +138,21 @@ from the desktop canvas. On its control channel the shell asks for
 and remembers the reply for that connection. It sends the three colors
 and bounded frame measurements together in `set_frame_style`. If Fulcrum
 also advertises `icons`, the same message names the resolved symbol
-treatment. A peer without that field uses Outline. A missing frame
+treatment. A peer without that field uses Outline. If it advertises
+`agent`, the message carries the palette's
+[Agent color](../DESIGN.md#the-agents-color) too. A missing frame
 capability or rejected update leaves the color-only `set_theme` path
 available. The border, top corners and shadow affect drawing only.
 Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
+
+Fulcrum alone says whose a window is. It draws the Agent's ring and sign
+from the thread it recorded when the window opened, or the thread of the
+window a dialog belongs to. Neither the app nor the shell can set or clear
+them. Without a color from the shell, or with one that would be lost on
+the titlebar, it uses a built-in color for a dark or light bar. They
+appear on the person's display and in the shell's own screencopy. Other
+apps' screencopy and every capture under a thread's shares show the plain
+frame.
 
 The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
 holds the shell and Fulcrum to the same names. The shell draws the

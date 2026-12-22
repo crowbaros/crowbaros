@@ -726,6 +726,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor
             .set_frame_style(
                 &glass.colors,
+                Some(glass.colors.agent()),
                 glass.visuals.resolve(false),
                 Some(crowbar_theme::icons::Treatment::Outline),
                 Some(glass.cursor.selection()),
@@ -833,7 +834,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r##"{"op":"set_theme","focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c"}"##,
             r#"{"op":"frame_capabilities"}"#,
             concat!(
-                r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
+                r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","agent":"#e781d2","##,
                 r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline","cursor_family":"outline","cursor_size":24}"#,
             ),
             r#"{"op":"start_screensaver"}"#,
@@ -1283,7 +1284,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         }),
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None, None)
+            c.set_frame_style(&theme.colors, None, theme.visuals.resolve(false), None, None)
                 .map(|()| String::new())
         }),
         ("window_icon.reply.json", |c| {

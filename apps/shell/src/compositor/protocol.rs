@@ -990,6 +990,8 @@ pub(super) enum ControlRequest<'a> {
         version: u8,
         #[serde(flatten)]
         colors: FrameColors,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         border: u8,
         radius: u8,
         shadow: u8,

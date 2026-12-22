@@ -225,6 +225,13 @@ pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snap
     windows.first().map(|client| client.address.clone())
 }
 
+/// A window's name for assistive technology: its title, that it is the
+/// Agent's where a thread opened it, and then `detail`.
+pub(crate) fn spoken(title: &str, agent: bool, detail: Option<&str>) -> String {
+    let parts = [Some(title), agent.then_some("Agent"), detail];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 /// Which icon a minimized shelf entry draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShelfIcon {
@@ -242,11 +249,18 @@ pub(crate) struct ShelfEntry {
     pub(crate) workspace: i32,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
+    /// A thread opened the window.
+    pub(crate) agent: bool,
 }
 
 impl ShelfEntry {
     pub(crate) fn place(&self) -> String {
         format!("Workspace {}", self.workspace)
+    }
+
+    /// The window's whole name for assistive technology.
+    pub(crate) fn spoken(&self) -> String {
+        spoken(&self.title, self.agent, Some(&self.place()))
     }
 }
 
@@ -303,6 +317,7 @@ pub(crate) fn minimized_shelf_entries(
                 workspace: client.workspace.id,
                 icon,
                 attention: client.attention,
+                agent: client.thread.is_some(),
             }
         })
         .collect()
@@ -805,6 +820,8 @@ mod tests {
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[1].title, "make check");
         assert_eq!(entries[1].place(), "Workspace 2");
+        assert_eq!(entries[1].spoken(), "make check · Agent · Workspace 2");
+        assert_eq!(entries[2].spoken(), "Scratch · Workspace 1");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
         assert_eq!(entries[2].title, "Scratch");
         assert_eq!(entries[2].place(), "Workspace 1");

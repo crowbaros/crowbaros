@@ -9,17 +9,23 @@ pub(crate) use material::{FrameStyle, Tile};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FrameTheme {
     colors: [u32; 3],
+    agent: Option<u32>,
     style: FrameStyle,
     icons: IconTreatment,
 }
 
 impl FrameTheme {
-    pub(crate) fn new(colors: [u32; 3], style: FrameStyle, icons: IconTreatment) -> Self {
-        Self { colors, style, icons }
+    pub(crate) fn new(colors: [u32; 3], agent: Option<u32>, style: FrameStyle, icons: IconTreatment) -> Self {
+        Self {
+            colors,
+            agent,
+            style,
+            icons,
+        }
     }
 
     pub(crate) fn plain(colors: [u32; 3]) -> Self {
-        Self::new(colors, FrameStyle::default(), IconTreatment::default())
+        Self::new(colors, None, FrameStyle::default(), IconTreatment::default())
     }
 
     pub(crate) fn icons(self) -> IconTreatment {
@@ -38,6 +44,10 @@ impl FrameTheme {
         self.colors[2]
     }
 
+    pub(crate) fn agent(self) -> Option<u32> {
+        self.agent
+    }
+
     pub(crate) fn style(self) -> FrameStyle {
         self.style
     }
@@ -46,10 +56,20 @@ impl FrameTheme {
 /// The reserved window border and maximum outline width in logical pixels.
 pub const FRAME_WIDTH: i32 = 2;
 
+/// The width of the Agent's ring outside a frame's own, in logical pixels.
+pub(crate) const AGENT_RING: i32 = 1;
+
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
 pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
+
+/// A titlebar shape drawn at the exact size it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Close,
+    Agent,
+}
 
 /// One thing an output shows.
 #[doc(hidden)]
@@ -88,10 +108,11 @@ pub enum Element {
         surface: SurfaceId,
         serial: u64,
     },
-    /// Anti-aliased Close (`×`) control glyph tinted with `colour`.
-    CloseGlyph {
+    /// An anti-aliased titlebar glyph tinted with `colour`.
+    Glyph {
         rect: Rect,
         colour: u32,
+        glyph: Glyph,
     },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim {
@@ -113,7 +134,7 @@ impl Element {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => rect,
@@ -130,12 +151,24 @@ impl Element {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => *rect,
         }
     }
+}
+
+/// Who a scene is drawn for, which decides what it says of the Agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Audience {
+    /// The person's display and the shell's picture of it: whose each window
+    /// is, and which ones a thread is using.
+    Person,
+    /// An app's picture of a display: which windows a thread is using.
+    App,
+    /// A capture a thread asked for: neither.
+    Thread,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]

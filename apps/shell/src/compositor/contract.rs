@@ -404,6 +404,7 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
         &[r#"{"reply":"frame_capabilities","version":1,"shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":"yes"}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":"yes"}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"agent":"yes"}"#],
     ] {
         let (compositor, peer) = scripted(vec![
             (contract!("frame_capabilities", ".request"), reply),
@@ -484,7 +485,7 @@ fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blu
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
@@ -530,7 +531,7 @@ fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() 
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),

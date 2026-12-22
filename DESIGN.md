@@ -10,6 +10,7 @@ colors:
   secondary-text: "#A8BAC7"
   dark-line: "#667781"
   dark-focus: "#79EAFA"
+  dark-agent: "#E781D2"
   light-canvas: "#F4F7F9"
   light-surface: "#EAF0F3"
   light-secondary-text: "#3E515D"
@@ -17,6 +18,7 @@ colors:
   light-accent: "#086A78"
   light-on-accent: "#FFFFFF"
   light-focus: "#003C48"
+  light-agent: "#981E87"
   paper-canvas: "#F7F2E8"
   paper-surface: "#EAE3D7"
   paper-text: "#211F1C"
@@ -25,11 +27,13 @@ colors:
   paper-accent: "#476765"
   paper-on-accent: "#FCF9F2"
   paper-focus: "#243934"
+  paper-agent: "#981E87"
   studio-background: "#111111"
   studio-surface: "#212121"
   studio-text: "#E5E5E5"
   studio-secondary-text: "#B8B8B8"
   studio-line: "#767676"
+  studio-agent: "#ACACAC"
 typography:
   title:
     fontFamily: "Manrope"
@@ -188,6 +192,11 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 | accent | ice | light-accent | paper-accent | studio-text |
 | on_accent | void | light-on-accent | paper-on-accent | studio-background |
 | focus | dark-focus | light-focus | paper-focus | studio-text |
+| agent (derived) | dark-agent | light-agent | paper-agent | studio-agent |
+
+### The Agent's color
+
+`ThemeColors::agent` derives one color for each palette from its canvas, accent, focus and line. It marks the frame and titlebar sign of a window a thread opened. Use it only for what belongs to the Agent, never for selection, status or decoration. It is an orchid where the palette allows, or the first of violet, orange and green that stays clear of the accent, focus and line. It keeps 4.5:1 against the canvas and 3:1 against each surface. A palette with a gray accent and focus, such as Studio or Nullkeel Mono, gets a gray between its focus and line.
 
 **The Signal Rule.** Reserve Ice and its pale-surface counterparts for purposeful selection and action. Keep Steel decorative and use the palette's readable muted role for supporting text.
 
@@ -303,6 +312,10 @@ The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the p
 ### Window titlebar and controls
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
+
+A window a thread opened wears the Agent's color wherever it goes, and so does a dialog of one. A 1px ring in that color runs outside a 1px ring in the usual focus or line color. The inner ring says which window has the keyboard, as on any other window. Both stay within the 2px reserved for a border. A borderless style keeps the Agent's ring and its focus line under the titlebar. The [Agent's sign](apps/shell/assets/robot.svg) sits 8px after the app icon at 16px, in the same color. When there is room for only one, it takes the icon's place. Fullscreen hides the bar and the sign and draws both rings inside the display's edge. The Agent's use outline sits inside the rings, and a capture outline covers them for as long as it shows.
+
+![A person's window beside a thread's, with each focused in turn, in Dark and Light](compositor/docs/assets/frame-agent.webp)
 
 The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The titlebar colors in the token list describe the default desktop.
 

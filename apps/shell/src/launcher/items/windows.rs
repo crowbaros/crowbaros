@@ -33,11 +33,14 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         }
         if client.workspace.id == AGENT_WORKSPACE {
             details.push("Agent Workspace".into());
-            if let Some(chip) = chips.iter().find(|chip| Some(&chip.thread) == client.thread.as_ref()) {
-                details.push(chip.title.clone());
-            }
         } else {
             details.push(format!("Workspace {}", client.workspace.id));
+            if client.thread.is_some() {
+                details.push("Agent".into());
+            }
+        }
+        if let Some(chip) = chips.iter().find(|chip| Some(&chip.thread) == client.thread.as_ref()) {
+            details.push(chip.title.clone());
         }
         if client.minimized {
             details.push("Minimized".into());

@@ -113,6 +113,7 @@ impl Compositor {
     pub(super) fn set_frame_style(
         &self,
         colors: &crowbar_theme::ThemeColors,
+        agent: Option<u32>,
         style: crowbar_theme::style::SurfaceStyle,
         icons: Option<crowbar_theme::icons::Treatment>,
         cursor: Option<crowbar_theme::cursor::Selection>,
@@ -120,6 +121,7 @@ impl Compositor {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
             colors: colors.into(),
+            agent: agent.map(crowbar_theme::hex),
             border: style.frame_border,
             radius: style.corners,
             shadow: style.shadow,
@@ -251,9 +253,10 @@ impl Adapter for Compositor {
             if !caps.shadows {
                 style.shadow = 0;
             }
+            let agent = caps.agent.then(|| theme.colors.agent());
             let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
             let cursor = caps.cursor.then(|| theme.cursor.selection());
-            if self.set_frame_style(&theme.colors, style, icons, cursor).is_ok() {
+            if self.set_frame_style(&theme.colors, agent, style, icons, cursor).is_ok() {
                 return Ok(());
             }
         }

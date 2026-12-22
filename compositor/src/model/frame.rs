@@ -1,7 +1,10 @@
 use crate::{
     geometry::Rect,
-    image::{Image, scaled},
-    model::{modes::Mode, scene::FRAME_WIDTH},
+    image::{Image, contrast, scaled},
+    model::{
+        modes::Mode,
+        scene::{FRAME_WIDTH, Glyph},
+    },
 };
 use fulcrum_wire::protocol::{
     cursor_shape_v1::wp_cursor_shape_device_v1::shape, xdg_shell::xdg_toplevel::resize_edge as edge,
@@ -13,6 +16,12 @@ const PADDING: i32 = 10;
 const GAP: i32 = 8;
 pub(crate) const MIN_TILE_WIDTH: i32 = 32 + 4 * BUTTON + 3 * GAP + PADDING;
 const GRAB: i32 = FRAME_WIDTH + 8;
+const INK_ON_LIGHT: u32 = 0xff22_2222;
+
+/// The Agent's colour on a dark titlebar until the shell sends the theme's.
+pub const FRAME_AGENT: u32 = 0xffe7_81d2;
+/// The Agent's colour on a light titlebar until the shell sends the theme's.
+pub const FRAME_AGENT_ON_LIGHT: u32 = 0xff98_1e87;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
@@ -137,9 +146,19 @@ impl Palette {
         let opaque = |[r, g, b]: [u8; 3]| u32::from_be_bytes([255, r, g, b]);
         Self {
             surface: opaque(surface),
-            ink: if light { 0xff22_2222 } else { 0xffe5_e5e5 },
+            ink: if light { INK_ON_LIGHT } else { 0xffe5_e5e5 },
             hover: opaque(surface.map(|c| if light { c - 28 } else { c + 28 })),
         }
+    }
+
+    pub(crate) fn agent(self, asked: Option<u32>) -> u32 {
+        asked
+            .filter(|colour| contrast(*colour, self.surface) >= 3.)
+            .unwrap_or(if self.ink == INK_ON_LIGHT {
+                FRAME_AGENT_ON_LIGHT
+            } else {
+                FRAME_AGENT
+            })
     }
 
     pub(crate) fn control(self, part: Part, hovered: bool) -> (u32, u32) {
@@ -151,9 +170,52 @@ impl Palette {
     }
 }
 
+pub(crate) fn glyph_image(glyph: Glyph, width: i32, height: i32, colour: u32) -> Image {
+    match glyph {
+        Glyph::Close => close_glyph_image(width, height, colour),
+        Glyph::Agent => agent_mark_image(width, height, colour),
+    }
+}
+
+fn agent_mark_image(width: i32, height: i32, colour: u32) -> Image {
+    const SIDE: usize = 96;
+    const MASK: &[u8; SIDE * SIDE] = include_bytes!("../../assets/robot-96.alpha");
+    let mut image = Image::new(width, height);
+    if width <= 0 || height <= 0 {
+        return image;
+    }
+    let spans = |extent: i32| {
+        let step = SIDE as f32 / extent as f32;
+        (0..extent)
+            .map(|at| {
+                let (start, end) = (at as f32 * step, (at + 1) as f32 * step);
+                (start as usize..(end.ceil() as usize).min(SIDE))
+                    .map(|i| (i, (end.min((i + 1) as f32) - start.max(i as f32)) / step))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let (columns, rows) = (spans(width), spans(height));
+    let cells = rows
+        .iter()
+        .flat_map(|row| columns.iter().map(move |column| (row, column)));
+    for (pixel, (row, column)) in image.pixels.iter_mut().zip(cells) {
+        let alpha: f32 = row
+            .iter()
+            .flat_map(|(y, tall)| {
+                column
+                    .iter()
+                    .map(move |(x, wide)| f32::from(MASK[y * SIDE + x]) * tall * wide)
+            })
+            .sum();
+        *pixel = scaled(colour, (alpha / 255.).clamp(0., 1.));
+    }
+    image
+}
+
 /// Rasterizes the anti-aliased Close (`×`) glyph into a `width × height`
 /// premultiplied ARGB image tinted with `colour`.
-pub(crate) fn close_glyph_image(width: i32, height: i32, colour: u32) -> Image {
+fn close_glyph_image(width: i32, height: i32, colour: u32) -> Image {
     let mut image = Image::new(width, height);
     if width <= 0 || height <= 0 {
         return image;
@@ -193,7 +255,6 @@ fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image::contrast;
 
     #[test]
     fn controls_stay_legible_on_neutral_and_coloured_canvases() {
@@ -215,6 +276,49 @@ mod tests {
         assert_eq!(studio.surface, 0xff21_2121);
         assert_eq!(studio.ink, 0xffe5_e5e5);
         assert_eq!(studio.hover, 0xff3d_3d3d);
+    }
+
+    #[test]
+    fn the_agents_color_is_readable_on_every_titlebar_whatever_was_asked_for() {
+        let grid = || {
+            (0..=255_u8).step_by(51).flat_map(|r| {
+                (0..=255_u8).step_by(51).flat_map(move |g| {
+                    (0..=255_u8)
+                        .step_by(51)
+                        .map(move |b| u32::from_be_bytes([255, r, g, b]))
+                })
+            })
+        };
+        for canvas in grid() {
+            let palette = Palette::from_canvas(canvas);
+            for asked in grid().map(Some).chain([None]) {
+                let agent = palette.agent(asked);
+                assert!(contrast(agent, palette.surface) >= 3., "{asked:x?} on {canvas:#x}");
+                assert!(asked == Some(agent) || [FRAME_AGENT, FRAME_AGENT_ON_LIGHT].contains(&agent));
+            }
+        }
+    }
+
+    #[test]
+    fn the_agents_mark_is_the_shells_symbol_at_every_size() {
+        const SMALL: &[u8; 256] = include_bytes!("../../assets/robot.alpha");
+        assert!(agent_mark_image(0, 16, 0xffff_ffff).pixels.is_empty());
+        let small = agent_mark_image(16, 16, 0xffff_ffff);
+        for (pixel, alpha) in small.pixels.iter().zip(SMALL) {
+            assert!((pixel >> 24).abs_diff(u32::from(*alpha)) <= 24, "{pixel:#x} {alpha}");
+        }
+        let ink = |image: &Image| {
+            let total: u64 = image.pixels.iter().map(|pixel| u64::from(pixel >> 24)).sum();
+            total as f64 / (255. * image.pixels.len() as f64)
+        };
+        for (width, height) in [(20, 20), (24, 24), (25, 24), (28, 28), (32, 32), (48, 48)] {
+            let image = agent_mark_image(width, height, 0xffff_ffff);
+            assert!((ink(&image) - ink(&small)).abs() < 0.002, "{width} × {height}");
+            assert!(
+                image.pixels.iter().any(|pixel| pixel >> 24 >= 250),
+                "{width} × {height}"
+            );
+        }
     }
 
     #[test]
