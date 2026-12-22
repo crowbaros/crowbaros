@@ -221,6 +221,7 @@ pub(super) fn answers() -> Vec<RequestAnswer> {
 pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
     let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
     ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -1415,6 +1416,7 @@ pub(super) fn moved_thread() -> ResumedThread {
         ),
     ];
     ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,

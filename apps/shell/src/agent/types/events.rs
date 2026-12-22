@@ -35,6 +35,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) needs_history: bool,
     pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideOrigin>>,
@@ -67,6 +68,20 @@ pub(crate) struct ReviewTargetsKey {
     pub(crate) cwd: Option<String>,
     pub(crate) parent_instance: Option<String>,
     pub(crate) parent_mode: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryDelivery {
+    Disconnected,
+    Results {
+        request: u64,
+        page: Option<crowbar_protocol::lever::HistoryPage>,
+    },
+    Source {
+        request: u64,
+        source: Option<Box<ResumedThread>>,
+        passage: Option<crowbar_protocol::lever::HistoryPassage>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,6 +145,7 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    History(HistoryDelivery),
     RequestSource {
         link: RequestLink,
         source: Option<Box<ResumedThread>>,
@@ -418,6 +434,22 @@ pub(crate) enum AgentEvent {
 /// Lever sends none by this word.
 pub(crate) const DISCONNECTED: &str = "disconnected";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadSource {
+    Conversation(String),
+    History(crowbar_protocol::lever::HistoryLink),
+    Returned(String),
+}
+
+impl ThreadSource {
+    pub(crate) fn thread(&self) -> &str {
+        match self {
+            Self::Conversation(id) | Self::Returned(id) => id,
+            Self::History(link) => &link.thread,
+        }
+    }
+}
+
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
@@ -486,10 +518,16 @@ pub(crate) enum AgentCommand {
         thread: String,
         before: u64,
     },
+    SearchHistory(crowbar_protocol::lever::HistoryQuery),
+    LoadHistory(String),
+    OpenHistory {
+        request: u64,
+        link: crowbar_protocol::lever::HistoryLink,
+    },
     OpenRequest(RequestLink),
     RemoveProject(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
-    RememberThread(String),
+    RememberThread(ThreadSource),
     Select {
         thread: Option<String>,
     },

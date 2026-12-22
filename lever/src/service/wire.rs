@@ -518,6 +518,7 @@ pub(super) fn resumed_thread(
     part: RecordPart,
 ) -> ResumedWire {
     ResumedWire {
+        needs_history: r.needs_history,
         copy: r.copy.clone(),
         fork: r.fork.clone().map(Box::new),
         suggestion: None,

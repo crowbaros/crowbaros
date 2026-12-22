@@ -610,6 +610,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         AgentCommand::Select { thread } if thread.as_deref() == Some("t-1")
     )));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -635,6 +636,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     assert_eq!(ctrl.draft_for("t-1"), Some("draft one"));
 
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -725,6 +727,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     assert!(effects.contains(&AgentEffect::SetComposerText("draft one".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -866,6 +869,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved new draft".into()));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -903,6 +907,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -1096,6 +1101,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: st,
         resumed: Some(Box::new(crate::agent::types::ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -1428,6 +1434,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-clip".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2039,6 +2046,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cap".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2200,6 +2208,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-calc".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2504,6 +2513,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-busy".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -3467,6 +3477,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -3705,6 +3716,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -3949,6 +3961,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
 
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5112,6 +5125,7 @@ fn answering_structured_question_emits_answer_question_command() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-q".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5226,6 +5240,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-qa".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5517,6 +5532,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-asks".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5767,6 +5783,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
     let open_thread = |ctrl: &mut AgentController, tid: &str| {
         let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(tid.into())));
         let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -5966,6 +5983,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         sending: None,
     };
     let resumed_thread = ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6110,6 +6128,7 @@ fn controller_with_two_threads() -> AgentController {
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6273,6 +6292,7 @@ fn controller_with_a_draft_behind() -> AgentController {
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6454,6 +6474,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     assert!(!seen(&effects, "t-2"), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6511,6 +6532,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
     effects.extend(ctrl.handle_event(unread_first()));
     assert!(!seen(&effects), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6619,6 +6641,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     let _ = ctrl.handle_event(list.clone());
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6705,6 +6728,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
 
     let resume = |id: &str, title: &str| {
         AgentEvent::Resumed(super::types::ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -6792,6 +6816,7 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7041,6 +7066,7 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7273,6 +7299,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7553,6 +7580,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7960,6 +7988,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-off".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -8366,6 +8395,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
     }));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cmd".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -8591,6 +8621,7 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
     let mut ctrl = controller_with_two_threads();
     let resumed = |thread: &str| {
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,

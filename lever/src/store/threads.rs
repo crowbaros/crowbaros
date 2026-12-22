@@ -5,6 +5,7 @@ mod launches;
 mod projects;
 mod recovery;
 mod reviews;
+mod search;
 mod sides;
 
 use super::Store;
@@ -2917,6 +2918,7 @@ impl Store {
         let first = i64::try_from(first).unwrap_or(i64::MAX);
         let last = i64::try_from(last).unwrap_or(i64::MAX);
         struct ThreadHeaderRow {
+            needs_history: bool,
             copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
             project: Option<String>,
             fork: Option<crowbar_protocol::lever::ForkOrigin>,
@@ -2941,11 +2943,13 @@ impl Store {
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
                         f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
-                        CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner \
+                        CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
+                        t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history \
                  FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {
+                        needs_history: r.get("needs_history")?,
                         copy: thread_copy_row(r)?,
                         project: r.get("owner")?,
                         fork: forks::origin(r)?,
@@ -3262,6 +3266,7 @@ impl Store {
                 .iter()
                 .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
+            needs_history: header.needs_history,
             copy: header.copy,
             project: header.project,
             fork: header.fork,

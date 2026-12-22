@@ -1551,6 +1551,61 @@ exercise the choices and verify which prompts reach the harness.
   every project. Press **All projects** to return to the full list. The
   drawer remembers the focused project, order, expanded headings, selected
   work, keyboard row and reading positions across restarts.
+- Press `Ctrl+K` or click the magnifying glass in the thread list to
+  find work or a command. Type a project name, folder, thread title or
+  words from a saved message. Names and folders match words in any
+  order. Messages match the phrase you type. Use Up and Down to choose
+  a result and Enter to open it, or click it.
+- Search covers **All projects** on this machine, including completed
+  work, Side threads and older messages. A focused project starts
+  with just that project. With a project selected, press Tab or click
+  the scope below the search field to switch between it and all projects.
+  Archived threads stay out of the results.
+- Each matching message shows an excerpt, the turn, the thread and the
+  project. **More messages** reaches the next page. Open an excerpt to
+  see the matching words highlighted in the thread. If the message is
+  cut short or Markdown makes the exact match hard to locate, the
+  drawer shows a passage from the saved text in that turn.
+- **Back to results** or `Alt+Left` returns to the same result. Escape
+  closes search and puts the keyboard back where you started. It keeps
+  your draft and text selection. If a result moves or disappears, choose
+  another result or edit the search. When Lever reconnects, the drawer
+  repeats the current search and follows a selected passage onto later
+  pages. If saved messages are unavailable and no row is selected, press
+  Enter to retry the same page once Lever is connected. A selected
+  passage reappears only when Lever can confirm it still matches.
+  Reopening a result reads the saved copy. If the matching thread
+  has moved or disappeared, **Back to results** stays available above
+  the list. Back follows your original thread if it moves to another
+  project, even while the drawer is opening it. If that thread goes
+  away while you have a draft, quote or file ready to send, the drawer
+  opens the list. It keeps that material out of new threads. Deleting
+  a thread makes its draft unavailable.
+  If you go back to a saved thread while Lever is offline, the
+  drawer shows the search over the thread list. Reopen the thread once
+  Lever reconnects.
+  If you search while answering a request, Back keeps your partial answer and
+  selection while the same request still waits. You can then go back
+  from that request to your original draft. Escape returns to a
+  request control only while the same request waits. If the request
+  changes, check its heading before choosing an answer. If you started
+  on **Stop** or **Stop all**, Escape returns to it only for the same work. When a
+  request or the work you meant to stop has ended, press Tab to choose
+  where to continue. Enter leaves your draft unsent.
+  If the folder for a new thread
+  changes, Back keeps your unsent command and asks you to choose a
+  destination before sending. Opening a result from a second search
+  replaces the first set of results, including any unsaved slash command
+  you left with that search. Opening a waiting request from a match
+  also ends the search and can discard an unsaved command or empty Side
+  question. Closing the drawer or popping it out clears the results.
+- You can search and read saved messages without starting a Model.
+  If you open a thread by title and its harness has messages left to
+  load, choose **Load history** to read them. This can start the
+  harness. Other commands from that drawer, including Stop, can wait for
+  the import to finish. You can still go back to the same result.
+  This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
+  unchanged. **Stop all** and the waiting count stay available during a search.
 - Each row shows the title and a state or age. When titles match within
   a project, the drawer numbers them in start order. Hover or open the
   details for the start time, or the thread ID if the times match or

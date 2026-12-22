@@ -1953,6 +1953,7 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
         panic!("expected thread-moved event");
     };
     let resumed_with_moves = ResumedWire {
+        needs_history: false,
         copy: None,
         side: None,
         fork: None,

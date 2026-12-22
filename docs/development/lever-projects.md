@@ -190,12 +190,13 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Key | Effect in the drawer |
 | --- | --- |
 | Super+Space | Summon or put away the Agent, following the existing focus rules |
-| Ctrl+K | Open the command palette |
+| Ctrl+K | Find a project, thread, saved message or command on this machine |
+| Tab in search | Switch between the selected project and all projects |
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
-| Alt+Left | Return from a request or the thread list to the previous work |
+| Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |
 | Ctrl+O | Pop out or return to the drawer |
 | Up and Down | Move through visible rows without opening them |
 | Left and Right | Fold or unfold a project or a thread's details |

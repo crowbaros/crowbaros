@@ -43,6 +43,18 @@ pub enum ReplyFrame {
     UnnamedThreadRefused(wire::UnnamedThreadRefused),
 }
 
+impl ReplyFrame {
+    fn search_request(&self) -> Option<u64> {
+        if let Self::Reply(reply) = self
+            && let wire::Reply::HistoryResults { request, .. } = reply.as_ref()
+        {
+            Some(*request)
+        } else {
+            None
+        }
+    }
+}
+
 impl From<wire::Reply> for ReplyFrame {
     fn from(reply: wire::Reply) -> Self {
         Self::Reply(Box::new(reply))
@@ -208,6 +220,7 @@ pub struct Peer {
     /// harness (such as `models` or `set-model`). Further requests from this
     /// peer stay buffered until that reply is delivered.
     waiting_reply: bool,
+    pending_search: Option<u64>,
     /// The peer has closed its sending side. It is still owed the replies to
     /// what it sent.
     input_ended: bool,
@@ -255,6 +268,7 @@ impl Peer {
             parting: false,
             held: false,
             waiting_reply: false,
+            pending_search: None,
             input_ended: false,
             lost: false,
             subscriptions: HashSet::new(),
@@ -297,9 +311,30 @@ impl Peer {
         self.held && !self.closing && !self.waiting_reply && self.write_buf.len() < WAITING_MARK
     }
 
-    /// Delivers a deferred reply from the harness to this peer and lets any
-    /// further buffered requests proceed on the next pass.
+    pub(crate) fn ready_for_search(&mut self) -> bool {
+        if self.pending_search.is_none() || self.closing || self.lost || self.waiting_reply {
+            return false;
+        }
+        if self.write_buf.len() >= WAITING_MARK {
+            self.held = true;
+        }
+        !self.held
+    }
+
+    /// Delivers a deferred reply. Only the ordinary reply releases buffered
+    /// requests. Search results are keyed by the latest accepted request.
     pub fn deliver_reply(&mut self, msg: &ReplyFrame, subscribe: Option<String>) {
+        if let Some(request) = msg.search_request() {
+            if self.pending_search != Some(request) || !self.ready_for_search() {
+                return;
+            }
+            self.pending_search = None;
+            self.queue(msg);
+            if self.input_ended {
+                self.closing = true;
+            }
+            return;
+        }
         self.waiting_reply = false;
         if let Some(thread_id) = subscribe {
             self.subscriptions.insert(thread_id);
@@ -549,7 +584,7 @@ impl Peer {
                 let _ = log.write(Event::Connection, &msg);
             }
             self.input_ended = true;
-            if !self.held && !self.waiting_reply {
+            if !self.held && !self.waiting_reply && self.pending_search.is_none() {
                 self.closing = true;
             }
             return (self.on_writable(), Vec::new());
@@ -592,7 +627,7 @@ impl Peer {
                     }
                 }
                 Ok(None) => {
-                    if self.input_ended {
+                    if self.input_ended && self.pending_search.is_none() {
                         self.closing = true;
                     }
                     break;
@@ -758,6 +793,9 @@ impl Peer {
         }
         match outcome.reply {
             Some(reply) => {
+                if reply.search_request().is_some() {
+                    self.pending_search = None;
+                }
                 if self.queue(&reply).is_some()
                     && outcome.subscribe.is_some()
                     && let ReplyFrame::Reply(message) = &reply
@@ -766,7 +804,17 @@ impl Peer {
                     self.missed_list = None;
                 }
             }
-            None => self.waiting_reply = true,
+            None => {
+                if !self.channel.is_person
+                    && !self.channel.is_tool
+                    && value["op"] == "search-history"
+                    && let Some(request) = value["request"].as_u64()
+                {
+                    self.pending_search = Some(request);
+                } else {
+                    self.waiting_reply = true;
+                }
+            }
         }
         if let Some(thread_id) = outcome.subscribe {
             self.subscriptions.insert(thread_id);
@@ -777,6 +825,8 @@ impl Peer {
 
 #[cfg(test)]
 mod tests {
+    mod search;
+
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
@@ -799,7 +849,10 @@ mod tests {
         ) -> DispatchResult<String> {
             self.seen.push(request.clone());
             DispatchResult {
-                reply: Some(self.reply_payload.clone()),
+                reply: match request["op"].as_str() {
+                    Some("search-history" | "models") => None,
+                    _ => Some(self.reply_payload.clone()),
+                },
                 subscribe: None,
                 broadcasts: Vec::new(),
             }

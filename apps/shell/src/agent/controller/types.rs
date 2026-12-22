@@ -336,6 +336,7 @@ pub(crate) enum ThreadAction {
     },
     /// Close the right-side native subagent pane.
     CloseSubagent,
+    LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     ReviewDetails(String),
     AskRepeat(crowbar_protocol::lever::RecoverTasks),
@@ -994,6 +995,11 @@ pub(crate) struct ReadingPlace {
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
+    VisitHistory {
+        link: crowbar_protocol::lever::HistoryLink,
+        source: Box<super::super::types::ResumedThread>,
+    },
+    ReturnHistory(Option<Box<super::super::types::ResumedThread>>),
     DrawerOpened,
     DrawerClosed,
     ThreadCovered(bool),
@@ -1198,6 +1204,7 @@ pub(crate) enum RootOp {
 /// runtime and GPUI view to carry out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
+    History(super::super::types::HistoryDelivery),
     CloneRepository(super::super::types::CloneJob),
     SaveDrafts(std::sync::Arc<DraftArchive>),
     SendLeverCommand(AgentCommand),

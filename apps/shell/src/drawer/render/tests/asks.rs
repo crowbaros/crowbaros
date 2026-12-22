@@ -2160,7 +2160,7 @@ fn the_entire_command_can_be_reviewed_before_answering_a_long_request(cx: &mut T
     );
 }
 
-fn focus_request_details(win: &mut gpui::VisualTestContext) {
+pub(super) fn focus_request_details(win: &mut gpui::VisualTestContext) {
     let nodes = crowbar_ui::capture_window_tree(win).unwrap().nodes.len();
     for _ in 0..nodes {
         win.simulate_keystrokes("shift-tab");

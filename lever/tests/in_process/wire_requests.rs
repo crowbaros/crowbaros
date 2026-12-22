@@ -126,6 +126,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
+        | ClientRequest::SearchHistory(_)
+        | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
@@ -166,6 +168,21 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archived: false,
         },
         ClientRequest::Resume { thread: thread() },
+        ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
+            request: 1,
+            text: "summer".into(),
+            project: Some("p-1".into()),
+            cursor: Some(crowbar_protocol::lever::HistoryCursor { record: 2, part: 1 }),
+        }),
+        ClientRequest::OpenHistory {
+            request: 2,
+            link: crowbar_protocol::lever::HistoryLink {
+                thread: thread(),
+                project: None,
+                position: None,
+                point: None,
+            },
+        },
         ClientRequest::OpenRequest {
             link: crowbar_protocol::lever::RequestLink {
                 thread: thread(),

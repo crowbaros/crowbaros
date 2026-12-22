@@ -394,7 +394,13 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(div().flex_none().child(icon("search", p.muted, 14.)))
+            .child(crate::drawer::focus::activate_button(
+                style::icon_button("open-search", "search", "Find work or a command (Ctrl+K)", true, p)
+                    .aria_keyshortcuts("Control+K")
+                    .child(tracked(&self.frame, "open-search".into(), false)),
+                Self::open_commands,
+                cx,
+            ))
             .child(div().flex_1().min_w_0().child(self.filter_input.clone()))
             .child(tracked(&self.frame, "filter".into(), false))
     }
@@ -519,16 +525,21 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(if controller.back_from_list {
-                self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
-                    .into_any_element()
-            } else {
-                img(mark)
-                    .flex_none()
-                    .size(px(16.))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            })
+            .child(
+                if state.list_view() && controller.back_from_visit && self.navigation().visiting_search(state) {
+                    self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                        .into_any_element()
+                } else if controller.back_from_list {
+                    self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
+                        .into_any_element()
+                } else {
+                    img(mark)
+                        .flex_none()
+                        .size(px(16.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            )
             .child(
                 div()
                     .flex_none()
@@ -567,19 +578,25 @@ impl AgentSurface {
             ThreadAction::List => ("Threads", "threads", "Threads"),
             ThreadAction::Open(_) => ("Back", "review-back", "Back to parent thread"),
             ThreadAction::BackFromSide => ("Back", "side-back", "Back to parent thread"),
+            ThreadAction::BackFromVisit if self.navigation().visiting_search(self.model.read(cx).agent.state()) => {
+                ("Back", "search-back", "Back to results")
+            }
             ThreadAction::BackFromVisit => ("Back", "request-back", "Back to where you left off"),
             ThreadAction::BackFromList => ("Back", "list-back", "Back to where you left off"),
             _ => ("Back", "back", "Back"),
         };
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
+        let enabled = action != "search-back" || self.model.read(cx).agent.can_open_from_launcher();
         div()
             .id("agent-thread-list")
-            .tab_index(0)
             .role(Role::Button)
             .aria_label(description)
-            .when(shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
-            .when(shortcut || !show_label, |b| {
-                let tip = if shortcut {
+            .aria_disabled(!enabled)
+            .when(enabled && shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
+            .when(enabled && (shortcut || !show_label), |b| {
+                let tip = if action == "search-back" {
+                    "Back to results (Alt+Left)"
+                } else if shortcut {
                     "Back to where you left off (Alt+Left)"
                 } else {
                     description
@@ -602,10 +619,14 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(2.))
-            .cursor_pointer()
             .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted))
-            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            })
+            .when(!enabled, |b| b.opacity(0.55))
             .child(icon("chevron-left", p.muted, 16.))
             .when(show_label, |b| b.child(label))
             .child(tracked(&self.frame, action.into(), false))
@@ -613,7 +634,9 @@ impl AgentSurface {
                 w.prevent_default();
                 cx.stop_propagation();
             })
-            .map(|button| activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx))
+            .when(enabled, |button| {
+                activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx)
+            })
     }
 
     fn hide_review(
@@ -1644,6 +1667,11 @@ impl AgentSurface {
             action,
             enabled,
         } = spec;
+        let focus = enabled.then(|| {
+            let state = self.model.read(cx).agent.state();
+            self.stop_focus()
+                .button(state, state.threads(), &el_id, &control_id, cx)
+        });
         div()
             .id(SharedString::from(el_id))
             .role(Role::Button)
@@ -1662,8 +1690,8 @@ impl AgentSurface {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.muted))
             .when(!enabled, |b| b.opacity(0.45))
-            .when(enabled, |b| {
-                b.tab_index(0)
+            .when_some(focus, |b, focus| {
+                b.track_focus(&focus)
                     .cursor_pointer()
                     .focus(style::button_focus(p))
                     .hover(move |s| {
@@ -2119,6 +2147,7 @@ impl AgentSurface {
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(
+            state,
             Some(if narrow { "Stop" } else { label }),
             label,
             AgentIntent::StopTurn,
@@ -2129,26 +2158,30 @@ impl AgentSurface {
 
     pub(super) fn stop_button(
         &self,
+        state: &agent::AgentState,
         label: Option<&'static str>,
         tip: &'static str,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (id, element, in_thread) = match &intent {
+        let (id, element, in_thread): (String, String, bool) = match &intent {
             AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
             AgentIntent::StopGroup { group, .. } => {
                 (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
             }
             _ => ("stop".into(), "stop-agent-turn".into(), false),
         };
+        let focus = self
+            .stop_focus()
+            .button(state, self.model.read(cx).agent.state().threads(), &element, &id, cx);
         div()
             .id(SharedString::from(element))
             .relative()
             .flex_none()
             .role(Role::Button)
             .aria_label(tip)
-            .tab_index(0)
+            .track_focus(&focus)
             .focus(style::button_focus(p))
             .h(if label.is_none() {
                 px(style::CONTROL)
@@ -2257,7 +2290,12 @@ impl AgentSurface {
             })
             .when(!ready, |b| b.opacity(0.45))
             .when(ready, |b| {
-                b.tab_index(0)
+                let key = if advance {
+                    DecisionButton::Submit
+                } else {
+                    DecisionButton::Previous
+                };
+                self.decision_button(b.tab_index(0), key, cx)
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(if advance { p.on_accent } else { p.focus })))
                     .hover(move |s| {
@@ -2451,6 +2489,7 @@ impl AgentSurface {
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
             self.stop_button(
+                state,
                 label.filter(|_| layout == ComposerLayout::Full),
                 tip,
                 AgentIntent::StopTurn,
@@ -2914,15 +2953,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    Self::answer_field(
-                                        self.input.clone(),
-                                        q,
-                                        focused && self.reachable,
-                                        window,
-                                        beside_input,
-                                        p,
-                                        cx,
-                                    )
+                                    self.answer_field(self.input.clone(), q, view, window, beside_input, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()

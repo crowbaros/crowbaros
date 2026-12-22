@@ -59,7 +59,11 @@ fn serve_requests(mut peer: UnixStream, script: Vec<Step>, closes: bool) -> Vec<
     let mut ops = Vec::new();
     for (op, frames) in script {
         let request: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
-        assert_eq!(request["op"], op);
+        if op.starts_with('{') {
+            assert_eq!(request, serde_json::from_str::<serde_json::Value>(op).unwrap());
+        } else {
+            assert_eq!(request["op"], op);
+        }
         if frames.iter().any(|frame| peer.write_all(frame).is_err()) {
             break;
         }
@@ -85,6 +89,11 @@ fn a_failed_reply_still_leaves_the_watch_request_to_read() {
 }
 
 fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String {
+    let selection = asked.thread.map(|id| ThreadSource::Conversation(id.to_owned()));
+    bootstrap_from(asked, selection.as_ref(), script)
+}
+
+fn bootstrap_from(asked: Asked, source: Option<&ThreadSource>, script: &[(&'static str, &[&'static str])]) -> String {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = PathBuf::from("/tmp").join(format!(
         "cs-bootstrap-{}-{}",
@@ -108,13 +117,7 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
             .unwrap();
         serve_requests(peer, script, closes)
     });
-    let result = connect_and_bootstrap(
-        &sock,
-        asked.thread.map(str::to_string),
-        asked.list,
-        asked.skip,
-        asked.wait,
-    );
+    let result = connect_and_bootstrap(&sock, source, asked.list, asked.skip, asked.wait);
     let outcome = match result {
         Ok(connected) => {
             let BootstrapResult {
@@ -146,6 +149,74 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
         outcome
     } else {
         format!("{outcome} then {}", ops.join(","))
+    }
+}
+
+#[test]
+fn the_thread_restored_by_back_reopens_in_its_current_project_or_keeps_the_draft_attached() {
+    use crate::agent::{AgentEffect, AgentIntent, ThreadAction, connected_controller, wire::parse_agent_event};
+    use serde_json::json;
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_event(
+        parse_agent_event(&json!({"event":"threads","threads":[
+            {"thread":"t-1","project":"one","cwd":"/tmp"},
+            {"thread":"t-2","project":"two","cwd":"/other"}
+        ]}))
+        .unwrap(),
+    );
+    let loaded = |id: &str| {
+        let event = parse_agent_event(&json!({"reply":"resumed","thread":id,"cwd":"/tmp","turns":[]})).unwrap();
+        let AgentEvent::Resumed(source) = event else {
+            unreachable!()
+        };
+        source
+    };
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+    ctrl.handle_event(AgentEvent::Resumed(loaded("t-1")));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Keep this answer".into()));
+    ctrl.handle_intent(AgentIntent::VisitHistory {
+        link: serde_json::from_value(json!({"thread":"t-2","project":"two"})).unwrap(),
+        source: Box::new(loaded("t-2")),
+    });
+    let selection = ctrl
+        .handle_intent(AgentIntent::ReturnHistory(Some(Box::new(loaded("t-1")))))
+        .into_iter()
+        .find_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(AgentCommand::RememberThread(selection)) => Some(selection),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(ctrl.current_draft(), "Keep this answer");
+    let timed_out = Asked {
+        skip: Some(("t-1", SkipResumeReason::TimedOut)),
+        ..FIRST
+    };
+    let check = |asked, script: &[(&'static str, &[&'static str])]| bootstrap_from(asked, Some(&selection), script);
+    let timeout = check(timed_out, &[("status", &[STATUS])]);
+    assert!(timeout.contains(r#"preserved=Some("t-1")"#), "{timeout}");
+    const MOVED: &str = r#"{"reply":"list","threads":[{"thread":"t-2","project":"two"},{"thread":"t-1","project":"three","cwd":"/tmp","turns":1}]}"#;
+    const OPEN: &str = r#"{"op":"open-history","request":0,"link":{"thread":"t-1","project":"three","point":null}}"#;
+    const OPENED: &str = r#"{"reply":"history-source","request":0,"source":{"thread":"t-1","cwd":"/tmp","turns":[]}}"#;
+    const MISSING: &str = r#"{"reply":"history-source","request":0,"source":null}"#;
+    for (answer, expected) in [
+        (OPENED, r#"resumed=Some("t-1")"#),
+        (MISSING, r#"preserved=Some("t-1")"#),
+        (STORAGE_ERROR, r#"preserved=Some("t-1")"#),
+    ] {
+        let result = check(FIRST, &[("status", &[STATUS]), ("list", &[MOVED]), (OPEN, &[answer])]);
+        assert!(result.contains(expected), "{result}");
+    }
+    let unavailable = check(FIRST, &[("status", &[STATUS]), ("list", &[STORAGE_ERROR])]);
+    assert!(unavailable.contains(r#"preserved=Some("t-1")"#), "{unavailable}");
+    const ARCHIVED: &str = r#"{"reply":"list","threads":[{"thread":"t-1","archived":true}]}"#;
+    for list in [NO_THREADS, ARCHIVED] {
+        let gone = check(FIRST, &[("status", &[STATUS]), ("list", &[list])]);
+        assert!(
+            gone.ends_with("resumed=None preserved=None error=None then watch"),
+            "{gone}"
+        );
     }
 }
 

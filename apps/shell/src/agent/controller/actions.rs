@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
-use super::super::types::{AgentCommand, RequestView, request_view};
+use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
 use super::*;
 
 impl AgentController {
@@ -464,7 +464,7 @@ impl AgentController {
                 }
                 let previous = self.visit_origin();
                 self.open_thread(thread, None, effects);
-                self.in_hand.before_visit = Some(previous);
+                self.in_hand.before_visit = Some(Visit::Activity(previous));
             }
             ThreadAction::OpenRequest(link) => {
                 if !self.state.connected()
@@ -497,18 +497,49 @@ impl AgentController {
                 }
             }
             ThreadAction::BackFromVisit => {
-                let Some((previous, place)) = self.in_hand.before_visit.clone() else {
+                let Some((previous, place)) = self.in_hand.before_visit.as_ref().map(Visit::origin).cloned() else {
                     return false;
                 };
-                let Some(previous) = self.previous_destination(&previous) else {
+                if matches!(previous, ThreadAction::List) {
+                    let before_list = self.in_hand.before_list.take();
                     let listed = self.apply_action(ThreadAction::List, effects);
-                    self.in_hand.before_list = None;
+                    self.in_hand.before_list = before_list;
                     return listed;
-                };
-                if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
-                    self.in_hand.remember(thread.clone(), place);
                 }
-                return self.apply_action(previous, effects);
+                let input = match &self.in_hand.before_visit {
+                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.clone(),
+                    _ => None,
+                };
+                if self.project.saving && input.is_some() {
+                    return false;
+                }
+                if matches!(previous, ThreadAction::New | ThreadAction::NewInProject(_))
+                    && let Some(saved) = input
+                {
+                    self.composer.forget_blank(&saved.id);
+                    self.open_draft(*saved, effects);
+                } else {
+                    let Some(previous) = self.previous_destination(&previous) else {
+                        let listed = self.apply_action(ThreadAction::List, effects);
+                        self.in_hand.before_list = None;
+                        return listed;
+                    };
+                    if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
+                        self.in_hand.remember(thread.clone(), place);
+                    }
+                    let returned = self.apply_action(previous, effects);
+                    if returned
+                        && let Some(saved) = input
+                        && self.state.thread().is_none()
+                        && !self.state.list_view()
+                        && self.current_draft_key() == saved.id
+                        && self.current_draft().is_empty()
+                    {
+                        self.set_composer_text(saved.text, effects);
+                        self.reconcile_ui(effects);
+                    }
+                    return returned;
+                }
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -517,33 +548,7 @@ impl AgentController {
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
                 };
-                self.composer.put_away_blank(&self.state);
-                self.asks.put_away(&mut self.composer.drafts);
-                self.in_hand.leave_thread();
-                self.shares.close_share_menu();
-                self.project.close();
-                self.shares.clear_new_thread_shares();
-                self.composer.sticky_quote_target = None;
-                self.composer.notices = Default::default();
-                if self.state.select_thread(None) {
-                    self.in_hand.wait_until_opened();
-                    if self.state.configured() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
-                    }
-                }
-                self.composer.restore_selection(&mut self.state, &saved);
-                if let Some(side) = &saved.side {
-                    self.in_hand.review.open_side(&side.thread, effects);
-                }
-                let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
-                self.set_composer_text(draft, effects);
-                self.sync_pending_question(effects);
-                self.unfolded.fold_all();
-                self.fetches.forget_commands();
-                self.slash_menu.provider = None;
-                self.slash_menu.effort_after = None;
-                effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                self.open_draft(saved, effects);
             }
             ThreadAction::DiscardDraft(draft_id) => {
                 let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
@@ -1223,6 +1228,18 @@ impl AgentController {
                     offset,
                 }));
             }
+            ThreadAction::LoadHistory(link) => {
+                if !self.visiting_history()
+                    || !self.state.connected()
+                    || !self.state.needs_history(&link)
+                    || !self.can_open_from_launcher()
+                {
+                    return false;
+                }
+                self.state.begin_loading();
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::LoadHistory(link.thread)));
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
             ThreadAction::EarlierTurns => {
                 let (Some(thread), Some(before)) = (self.state.thread(), self.state.earlier_before()) else {
                     return false;
@@ -1376,6 +1393,36 @@ impl AgentController {
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
 
+    fn open_draft(&mut self, saved: UnsentThreadDraft, effects: &mut Vec<AgentEffect>) {
+        self.composer.put_away_blank(&self.state);
+        self.asks.put_away(&mut self.composer.drafts);
+        self.in_hand.leave_thread();
+        self.shares.close_share_menu();
+        self.project.close();
+        self.shares.clear_new_thread_shares();
+        self.composer.sticky_quote_target = None;
+        self.composer.notices = Default::default();
+        if self.state.select_thread(None) {
+            self.in_hand.wait_until_opened();
+            if self.state.configured() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+            }
+        }
+        self.composer.restore_selection(&mut self.state, &saved);
+        if let Some(side) = &saved.side {
+            self.in_hand.review.open_side(&side.thread, effects);
+        }
+        let draft = self.composer.drafts.get(&saved.id).cloned().unwrap_or(saved.text);
+        self.set_composer_text(draft, effects);
+        self.sync_pending_question(effects);
+        self.unfolded.fold_all();
+        self.fetches.forget_commands();
+        self.slash_menu.provider = None;
+        self.slash_menu.effort_after = None;
+        effects.push(AgentEffect::ResetScroll);
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+    }
+
     fn new_draft(
         &mut self,
         project: Option<crowbar_protocol::lever::ProjectSummary>,
@@ -1485,7 +1532,7 @@ impl AgentController {
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
 
-    pub(super) fn show_thread(&mut self, thread: String, resumed: bool, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn show_thread(&mut self, source: ThreadSource, resumed: bool, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
         self.in_hand.leave_thread();
@@ -1493,13 +1540,12 @@ impl AgentController {
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
-        if self.state.select_thread(Some(thread.clone())) {
+        if self.state.select_thread(Some(source.thread().to_owned())) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
-                let command = if resumed {
-                    AgentCommand::RememberThread(thread)
-                } else {
-                    AgentCommand::Select { thread: Some(thread) }
+                let command = match source {
+                    ThreadSource::Conversation(thread) if !resumed => AgentCommand::Select { thread: Some(thread) },
+                    _ => AgentCommand::RememberThread(source),
                 };
                 effects.push(AgentEffect::SendLeverCommand(command));
             }
@@ -1607,8 +1653,61 @@ impl AgentController {
     fn visit_origin(&self) -> (ThreadAction, Option<ReadingPlace>) {
         self.in_hand
             .before_visit
-            .clone()
+            .as_ref()
+            .map(Visit::origin)
+            .cloned()
             .unwrap_or_else(|| (self.current_destination(), self.in_hand.place(&self.state)))
+    }
+
+    pub(super) fn visit_history(
+        &mut self,
+        link: crowbar_protocol::lever::HistoryLink,
+        source: &crate::agent::types::ResumedThread,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let list = self.state.list_view();
+        let before_list = self.in_hand.before_list.take();
+        let previous = if list {
+            ThreadAction::List
+        } else {
+            self.current_destination()
+        };
+        let place = self.in_hand.place(&self.state);
+        let request = self.asks.place(&self.state);
+        let unsaved_input = self.composer.unsaved_input(&self.state);
+        let activity = match self.in_hand.before_visit.take() {
+            Some(Visit::Activity(origin)) => Some(Box::new(origin)),
+            _ => None,
+        };
+        self.project.close();
+        self.show_thread(ThreadSource::History(link.clone()), true, effects);
+        self.asks.restore_place(request.as_ref(), &self.state, source);
+        self.in_hand.before_list = before_list;
+        self.in_hand.before_visit = Some(Visit::Search {
+            origin: (previous, place),
+            activity,
+            request,
+            unsaved_input,
+        });
+        if let Some(point) = link.point {
+            self.read_turn(link.thread, point.turn, Some(point.message), effects);
+        } else {
+            effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        }
+    }
+
+    pub(crate) fn history_return(&self) -> Option<crowbar_protocol::lever::HistoryLink> {
+        let (previous, _) = self.in_hand.before_visit.as_ref()?.origin();
+        let ThreadAction::Open(thread) = self.previous_destination(previous)? else {
+            return None;
+        };
+        let row = self.state.threads().iter().find(|row| row.thread == thread)?;
+        Some(crowbar_protocol::lever::HistoryLink {
+            thread,
+            project: row.project.clone(),
+            position: None,
+            point: None,
+        })
     }
 
     pub(super) fn open_thread(
@@ -1619,8 +1718,8 @@ impl AgentController {
     ) {
         let previous = request.as_ref().map(|_| self.visit_origin());
         self.project.close();
-        self.show_thread(thread, request.is_some(), effects);
-        self.in_hand.before_visit = previous;
+        self.show_thread(ThreadSource::Conversation(thread), request.is_some(), effects);
+        self.in_hand.before_visit = previous.map(Visit::Activity);
         let focus = if request.is_some() {
             if self.menu().is_some() {
                 self.slash_menu.dismiss_for(self.composer.current_draft.clone());

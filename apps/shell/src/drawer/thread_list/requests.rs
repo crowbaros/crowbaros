@@ -302,6 +302,9 @@ impl AgentSurface {
         if targets.is_empty() {
             return;
         }
+        if self.navigation().search_open() {
+            self.dismiss_search(w, cx);
+        }
         if self.model.read(cx).agent.state().list_view() {
             self.remember_list(Some(w), cx);
         }
@@ -643,6 +646,85 @@ impl AgentSurface {
         )
     }
 
+    fn stop_all_button(&self, id: &'static str, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let scope = "Stop work in all threads and clear queued messages";
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label("Stop all work")
+            .aria_keyshortcuts("Meta+Escape")
+            .aria_description(if enabled { scope } else { "No work to stop" })
+            .aria_disabled(!enabled)
+            .relative()
+            .flex_none()
+            .px(px(7.))
+            .h(p.grow(26.))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .focus(style::button_focus(p))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(if enabled { p.text } else { p.muted }))
+            .when(enabled, |s| {
+                s.cursor_pointer()
+                    .bg(rgb(style::stop_fill(p)))
+                    .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.16))))
+            })
+            .when(enabled && !self.navigation().choosing_request(), |s| {
+                s.tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope, p)).into())
+            })
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded(px(2.))
+                    .bg(rgb(if enabled { p.danger() } else { p.muted })),
+            )
+            .child("Stop all")
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .when(enabled, |button| {
+                activate_button(
+                    button,
+                    |this, w, cx| {
+                        this.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
+                    },
+                    cx,
+                )
+            })
+    }
+
+    pub(super) fn search_activity(&self, p: Palette, w: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
+        let agent = &self.model.read(cx).agent;
+        let active = rows::Activity::live(agent.state().threads(), agent.stopping_threads());
+        if !agent.state().connected() || !active.has_live_work() {
+            return None;
+        }
+        let waiting = (!active.waiting.is_empty()).then(|| {
+            self.activity_button(Kind::Waiting, &active.waiting, Scope::All, p, w, cx)
+                .child(tracked(&self.frame, "search-waiting".into(), false))
+        });
+        Some(
+            div()
+                .flex_none()
+                .w_full()
+                .pt(px(4.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .text_size(p.interface.px(style::SMALL))
+                .children(waiting)
+                .child(div().flex_1())
+                .child(self.stop_all_button("search-stop", true, p, cx).child(tracked(
+                    &self.frame,
+                    "search-stop".into(),
+                    false,
+                ))),
+        )
+    }
+
     pub(in crate::drawer) fn activity_strip(
         &mut self,
         controller: &AgentRenderSnapshot,
@@ -731,7 +813,6 @@ impl AgentSurface {
                     .child("No active work"),
             );
         }
-        let scope = "Stop work in all threads and clear queued messages";
         let stop = self
             .navigation_mut()
             .stop_all_focus
@@ -746,52 +827,9 @@ impl AgentSurface {
         let line = activity_line().child(counts().children(buttons));
         let strip = line.when(enabled || keep_stop, |line| {
             line.child(
-                div()
-                    .id("agent-stop-all")
+                self.stop_all_button("agent-stop-all", enabled, p, cx)
                     .track_focus(&stop)
-                    .role(Role::Button)
-                    .aria_label("Stop all work")
-                    .aria_description(if enabled { scope } else { "No work to stop" })
-                    .aria_disabled(!enabled)
-                    .relative()
-                    .flex_none()
-                    .px(px(7.))
-                    .h(p.grow(26.))
-                    .rounded(px(style::RADIUS_S))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus(style::button_focus(p))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(rgb(if enabled { p.text } else { p.muted }))
-                    .when(enabled, |s| {
-                        s.cursor_pointer()
-                            .bg(rgb(style::stop_fill(p)))
-                            .hover(move |s| s.bg(rgb(style::mix(p.canvas, p.danger(), 0.16))))
-                    })
-                    .when(enabled && !self.navigation().choosing_request(), |s| {
-                        s.tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope, p)).into())
-                    })
-                    .child(
-                        div()
-                            .size(px(8.))
-                            .rounded(px(2.))
-                            .bg(rgb(if enabled { p.danger() } else { p.muted })),
-                    )
-                    .child("Stop all")
-                    .child(tracked(&self.frame, "stop-all".into(), false))
-                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                    .when(enabled, |button| {
-                        activate_button(
-                            button,
-                            |this, w, cx| {
-                                this.dispatch_intent(AgentIntent::StopAllFromMark, w, cx);
-                            },
-                            cx,
-                        )
-                    }),
+                    .child(tracked(&self.frame, "stop-all".into(), false)),
             )
         });
         if self.navigation().activity_below && above == 0 {

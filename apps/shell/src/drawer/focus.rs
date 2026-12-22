@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
+use crate::agent::types::ThreadSummary;
 use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeSet, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
 
 pub(super) fn activate_button(
     button: Stateful<Div>,
@@ -55,12 +61,138 @@ pub(super) fn activate_once(
         }))
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct StopControl {
+    thread: Option<String>,
+    element: String,
+    control: String,
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct ListedWork {
+    turns: BTreeSet<(String, u64)>,
+    queued: BTreeSet<(String, u64)>,
+}
+
+impl ListedWork {
+    pub(super) fn current(threads: &[ThreadSummary], owner: Option<&str>) -> Self {
+        let mut work = Self::default();
+        for thread in threads
+            .iter()
+            .filter(|thread| !thread.archived && (thread.working || thread.waiting || thread.queued))
+        {
+            if let Some(id) = owner
+                && id != thread.thread
+                && crate::agent::types::attached_to(thread) != Some(id)
+            {
+                continue;
+            }
+            if thread.working || thread.waiting {
+                work.turns.insert((thread.thread.clone(), thread.turns));
+            }
+            if thread.queued {
+                work.queued.insert((thread.thread.clone(), thread.turns));
+            }
+        }
+        work
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+struct StopWork {
+    turn: Option<u64>,
+    tasks: BTreeSet<(String, String, i64)>,
+    listed: ListedWork,
+}
+
+impl StopWork {
+    fn current(state: &crate::agent::AgentState, threads: &[ThreadSummary]) -> Self {
+        let tasks = state
+            .active_tasks()
+            .filter(|task| !task.independent)
+            .map(|task| (task.group.clone(), task.id.clone(), task.started))
+            .collect();
+        Self {
+            turn: state.current_turn(),
+            tasks,
+            listed: state
+                .thread()
+                .map_or_else(ListedWork::default, |id| ListedWork::current(threads, Some(id))),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct StopTarget {
+    control: StopControl,
+    work: StopWork,
+}
+
+#[derive(Default)]
+pub(super) struct StopFocus(RefCell<HashMap<StopControl, (StopWork, FocusHandle)>>);
+
+impl StopFocus {
+    pub(super) fn retain_visible(&mut self, w: &Window) {
+        self.0.get_mut().retain(|_, (_, handle)| handle.is_rendered(w));
+    }
+
+    pub(super) fn button(
+        &self,
+        state: &crate::agent::AgentState,
+        threads: &[ThreadSummary],
+        element: &str,
+        control: &str,
+        cx: &App,
+    ) -> FocusHandle {
+        let control = StopControl {
+            thread: state.thread().map(str::to_owned),
+            element: element.into(),
+            control: control.into(),
+        };
+        let mut buttons = self.0.borrow_mut();
+        let (current, handle) = buttons
+            .entry(control)
+            .or_insert_with(|| (StopWork::default(), cx.focus_handle().tab_stop(true)));
+        *current = StopWork::current(state, threads);
+        handle.clone()
+    }
+
+    pub(super) fn focused(&self, w: &Window) -> Option<StopTarget> {
+        self.0.borrow().iter().find_map(|(control, (work, handle))| {
+            handle.is_focused(w).then(|| StopTarget {
+                control: control.clone(),
+                work: work.clone(),
+            })
+        })
+    }
+
+    pub(super) fn resolve(&self, target: &StopTarget) -> Option<FocusHandle> {
+        let buttons = self.0.borrow();
+        let (work, handle) = buttons.get(&target.control)?;
+        (*work == target.work).then(|| handle.clone())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum DecisionButton {
+    Choice(usize),
+    Decline,
+    ShowWindow,
+    CustomAnswer,
+    Previous,
+    Submit,
+    OpenLink,
+    Reveal(usize),
+}
+
 pub(super) struct DecisionFocus {
     pub(super) shown: Arc<PendingAskSnapshot>,
     pub(super) panel: FocusHandle,
     pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
+    pub(super) details: FocusHandle,
+    buttons: RefCell<HashMap<DecisionButton, FocusHandle>>,
     displayed: Option<Rc<Cell<bool>>>,
 }
 
@@ -72,8 +204,25 @@ impl DecisionFocus {
             secret: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
+            details: cx.focus_handle().tab_stop(true),
+            buttons: RefCell::default(),
             displayed: None,
         }
+    }
+
+    pub(super) fn button(&self, key: DecisionButton, cx: &App) -> FocusHandle {
+        self.buttons
+            .borrow_mut()
+            .entry(key)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    pub(super) fn focused_button(&self, window: &Window) -> Option<DecisionButton> {
+        self.buttons
+            .borrow()
+            .iter()
+            .find_map(|(&key, handle)| handle.is_focused(window).then_some(key))
     }
 
     pub(super) fn same_panel(&self, ask: &PendingAskSnapshot) -> bool {
@@ -100,6 +249,25 @@ impl DecisionFocus {
 
     pub(super) fn ready(&self) -> bool {
         self.displayed.as_ref().is_some_and(|displayed| displayed.get())
+    }
+}
+
+impl AgentSurface {
+    pub(super) fn decision_button(&self, button: Stateful<Div>, key: DecisionButton, cx: &App) -> Stateful<Div> {
+        button.when_some(self.decision_focus(), |b, focus| b.track_focus(&focus.button(key, cx)))
+    }
+
+    pub(super) fn scrolling_decision_button(
+        &self,
+        button: Stateful<Div>,
+        key: DecisionButton,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let target = self.decision_focus().map(|focus| focus.button(key, cx));
+        let (button, focus) = track_picker_focus_with(button, target.as_ref(), window, cx);
+        button.when(focus.reveal, |b| b.child(reveal_picker_row(&[scroll])))
     }
 }
 

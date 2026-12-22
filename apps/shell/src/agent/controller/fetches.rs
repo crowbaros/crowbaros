@@ -8,6 +8,7 @@ use crate::agent::types::{AgentCommand, CatalogScope};
 
 #[derive(Debug)]
 pub(super) struct CatalogFetches {
+    pub(super) reading_history: bool,
     seen_catalog_epoch: u64,
     checking_start: Option<CatalogScope>,
     asked_offer: bool,
@@ -23,6 +24,7 @@ pub(super) struct CatalogFetches {
 impl CatalogFetches {
     pub(super) fn new(seen_catalog_epoch: u64) -> Self {
         Self {
+            reading_history: false,
             seen_catalog_epoch,
             checking_start: None,
             asked_offer: false,

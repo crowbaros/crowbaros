@@ -654,6 +654,7 @@ impl AgentSurface {
         {
             heading = heading.child(
                 self.stop_button(
+                    parent,
                     Some("Stop group"),
                     "Stop unfinished work in this group and cancel its report. Independent threads keep working.",
                     AgentIntent::StopGroup {

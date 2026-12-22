@@ -484,6 +484,7 @@ impl AgentSurface {
             .filter(|_| controller.state.can_stop_parent(parent))
             .map(|child| {
                 self.stop_button(
+                    parent,
                     Some("Stop all"),
                     "Stop all work in the parent and its attached threads",
                     AgentIntent::StopParent {

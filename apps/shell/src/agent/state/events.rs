@@ -201,7 +201,8 @@ impl AgentState {
             } => self.update_threads(threads, Some(removed), finished, drawer_up),
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
-            AgentEvent::RequestSource { .. }
+            AgentEvent::History(_)
+            | AgentEvent::RequestSource { .. }
             | AgentEvent::Changes { .. }
             | AgentEvent::ReviewEvidence { .. }
             | AgentEvent::DraftStorage { .. }
@@ -409,7 +410,11 @@ impl AgentState {
             AgentEvent::Status(status) => self.apply_status(status),
             AgentEvent::Recovered(ref resumed) if self.thread.as_deref() != Some(resumed.thread.as_str()) => false,
             AgentEvent::Resumed(resumed) | AgentEvent::Recovered(resumed) => {
-                self.error = None;
+                self.error = (self.loading
+                    && self.thread_instance.needs_history
+                    && resumed.needs_history
+                    && self.thread() == Some(&resumed.thread))
+                .then(|| "The latest messages are unavailable. Try loading history again.".into());
                 self.instances.clear_review_targets();
                 self.apply_resumed(resumed, drawer_up);
                 true

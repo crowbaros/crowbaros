@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    cell::{OnceCell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     collections::HashMap,
     ops::Range,
     rc::Rc,
@@ -14,7 +14,11 @@ use base64::Engine as _;
 use crowbar_protocol::lever::{ForkPoint, MAX_THUMBNAIL_BASE64_BYTES, MAX_THUMBNAIL_PNG_BYTES, THUMBNAIL_MAX_EDGE};
 use gpui::{prelude::*, *};
 
-use super::{AgentSurface, ControlFrame};
+use super::{
+    AgentSurface, ControlFrame,
+    reading::{Highlight, Reading},
+    thread_list::SearchHit,
+};
 pub(crate) use crate::model::{SelectionGranularity, SelectionPoint, ThreadSelection};
 use crate::{
     agent::{
@@ -695,6 +699,9 @@ pub(crate) struct SelectionRenderCtx<'a> {
     pub(crate) active: Option<&'a ThreadSelection>,
     pub(crate) highlight_bg: Hsla,
     counts: RefCell<HashMap<String, usize>>,
+    search: Option<(&'a SearchHit, &'a Reading)>,
+    match_scope: RefCell<Option<(String, &'a str)>>,
+    matched: Cell<bool>,
 }
 
 /// Specification for one selectable text segment rendered in a thread scope.
@@ -730,16 +737,71 @@ impl<'a> SelectionRenderCtx<'a> {
             active: quotes.selection.as_ref(),
             highlight_bg,
             counts: RefCell::new(HashMap::new()),
+            search: None,
+            match_scope: RefCell::default(),
+            matched: Cell::default(),
         }
     }
 
-    pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
-        use crowbar_protocol::lever::ForkMessage;
+    pub(super) fn with_search(mut self, hit: Option<&'a SearchHit>, reading: &'a Reading) -> Self {
+        self.search = hit.map(|hit| (hit, reading));
+        self
+    }
 
-        let point = place.point?;
+    pub(super) fn mark_prose(&self, scope: &str, point: ForkPoint, whole: &str, part: &str) {
+        if let Some((hit, _)) = self.search
+            && hit.point == point
+            && let Some(range) = whole.substr_range(part)
+            && let Ok(at) = usize::try_from(hit.position.offset)
+            && range.start <= at
+            && at.saturating_add(hit.position.text.len()) <= range.end
+            && let Some(before) = self.message_text(point).and_then(|text| text.get(range.start..at))
+        {
+            self.match_scope.replace(Some((scope.to_owned(), before)));
+        }
+    }
+
+    pub(super) fn unmatched_passage(&self, turn: u64) -> Option<(ForkPoint, AnyElement)> {
+        let (hit, _) = self.search?;
+        if self.matched.get() || hit.point.turn != turn {
+            return None;
+        }
+        let scope = format!("search-passage-{turn}");
+        self.mark_message(&scope, self.state.thread(), hit.point);
+        self.match_scope
+            .replace(Some((scope.clone(), hit.excerpt_before_match())));
+        Some((hit.point, self.selectable_plain(&scope, hit.excerpt().to_owned(), "")))
+    }
+
+    fn highlight(&self, spec: &SelectableSegmentSpec) -> Option<Highlight> {
+        let (hit, reading) = self.search?;
+        if self.matched.get() {
+            return None;
+        }
+        let (scope, before) = self.match_scope.borrow_mut().take_if(|(name, _)| *name == spec.scope)?;
+        let before = before.strip_prefix(spec.join_plain.as_ref())?;
+        if let Some(rest) = before.strip_prefix(spec.display_text.as_str()) {
+            self.match_scope.replace(Some((scope, rest)));
+            return None;
+        }
+        if !spec.display_text.strip_prefix(before)?.starts_with(&hit.position.text) {
+            return None;
+        }
+        let at = before.len();
+        self.matched.set(true);
+        Some(reading.highlight(hit.point, at..at + hit.position.text.len()))
+    }
+
+    pub(super) fn quoted_message(&self, place: &QuotePlace) -> Option<&str> {
         if self.state.thread()? != place.thread {
             return None;
         }
+        self.message_text(place.point?)
+    }
+
+    fn message_text(&self, point: ForkPoint) -> Option<&'a str> {
+        use crowbar_protocol::lever::ForkMessage;
+
         let turn = self.state.turns().iter().rev().find(|t| t.turn == point.turn)?;
         match point.message {
             ForkMessage::Message => Some(&turn.message),
@@ -763,6 +825,14 @@ impl<'a> SelectionRenderCtx<'a> {
     /// quote from it can say where it came from.
     pub(crate) fn mark_message(&self, scope: &str, thread: Option<&str>, point: ForkPoint) {
         if let Some(thread) = thread {
+            if let Some((hit, _)) = self.search
+                && hit.point == point
+                && point.message != crowbar_protocol::lever::ForkMessage::Reply
+                && let Ok(at) = usize::try_from(hit.position.offset)
+                && let Some(before) = self.message_text(point).and_then(|text| text.get(..at))
+            {
+                self.match_scope.replace(Some((scope.to_owned(), before)));
+            }
             let mut frame = self.frame.borrow_mut();
             let order = frame.messages.len();
             frame
@@ -795,6 +865,7 @@ impl<'a> SelectionRenderCtx<'a> {
             .active
             .and_then(|sel| sel.range_for_segment(&spec.scope, segment_ix, &spec.display_text));
         SelectableText {
+            highlight: self.highlight(&spec),
             text: spec.text,
             padding,
             scope: spec.scope,
@@ -860,6 +931,7 @@ pub(crate) struct SelectableText {
     scroll: ScrollHandle,
     frame: Rc<RefCell<SelectionFrame>>,
     active_range: Option<Range<usize>>,
+    highlight: Option<Highlight>,
     highlight_bg: Hsla,
     surface: WeakEntity<AgentSurface>,
 }
@@ -959,6 +1031,11 @@ impl Element for SelectableText {
         cx: &mut App,
     ) -> Self::PrepaintState {
         self.text.prepaint(None, inspector_id, bounds, state, window, cx);
+        if let Some(highlight) = &self.highlight
+            && let Some(line) = selection_rects(self.text.layout(), highlight.range.clone()).first()
+        {
+            highlight.locate(*line);
+        }
         let mut target = bounds;
         target.origin.x -= self.padding;
         target.size.width += self.padding * 2.;
@@ -1005,7 +1082,11 @@ impl Element for SelectableText {
         );
 
         let _ = layout.paint_background(window, cx);
-        if let Some(range) = self.active_range.clone() {
+        if let Some(range) = self
+            .active_range
+            .clone()
+            .or_else(|| self.highlight.as_ref().map(|hit| hit.range.clone()))
+        {
             for rect in selection_rects(&layout, range) {
                 window.paint_quad(fill(rect, self.highlight_bg));
             }

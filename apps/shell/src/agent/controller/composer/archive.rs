@@ -225,7 +225,7 @@ impl Composer {
         state: &mut AgentState,
         draft: &UnsentThreadDraft,
     ) {
-        self.active_unsent = Some(draft.id.clone());
+        self.active_unsent = (!draft.id.is_empty()).then(|| draft.id.clone());
         if let Some(side) = &draft.side {
             state.begin_side(side);
             return;

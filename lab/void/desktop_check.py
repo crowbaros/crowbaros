@@ -22,6 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
+from scenarios import project_search
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import assignment_recovery
 from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
@@ -147,6 +148,10 @@ def run_side(session, built):
 
 def run_project_organization(session, built):
     run_drawer(session, built, project_organization)
+
+
+def run_project_search(session, built):
+    run_drawer(session, built, project_search)
 
 
 def run_thread_links(session, built):
@@ -288,6 +293,7 @@ ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps'
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
         'project-launch': run_project_launch, 'project-moves': run_project_moves,
         'project-organization': run_project_organization,
+        'project-search': run_project_search,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'recording': run_recording, 'screenshot': run_screenshot, 'side': run_side,

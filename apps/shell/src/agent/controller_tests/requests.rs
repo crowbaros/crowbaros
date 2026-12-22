@@ -129,7 +129,7 @@ fn an_exact_request_in_a_child_opens_and_returns_to_the_original_project_draft()
     let opened = ctrl.handle_event(source(&key));
     assert!(
         opened.contains(&AgentEffect::SendLeverCommand(AgentCommand::RememberThread(
-            "second".into()
+            crate::agent::types::ThreadSource::Conversation("second".into())
         )))
     );
     assert!(ctrl.render_snapshot().back_from_visit);

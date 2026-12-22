@@ -23,6 +23,7 @@ fn drawer<'a>(
 ) -> (Entity<AgentSurface>, &'a mut VisualTestContext) {
     cx.update(crate::ui::bind_keys);
     cx.update(crate::composer::bind);
+    cx.update(crowbar_ui::bind_text_input_keys);
     let model = drawer_test_model(cx);
     model.update(cx, |m, _| {
         let mut ctrl = AgentController::restore(Default::default(), 12);
@@ -160,7 +161,7 @@ fn a_first_reply_is_required_in_both_menus_and_escape_returns_to_the_composer(cx
     win.run_until_parked();
     win.update(|w, cx| {
         let v = view.read(cx);
-        assert!(v.thread_menu.is_none());
+        assert!(v.navigation().thread_menu.is_none());
         assert!(v.input.focus_handle(cx).is_focused(w));
         assert!(!v.model.read(cx).agent.render_snapshot().forking);
     });
@@ -429,7 +430,7 @@ fn the_fork_links_to_the_saved_message_and_offers_a_separate_copy_before_sending
     win.run_until_parked();
     win.update(|w, cx| {
         let v = view.read(cx);
-        assert!(v.thread_menu.is_none());
+        assert!(v.navigation().thread_menu.is_none());
         assert!(!v.model.read(cx).agent.fork_folders_open());
         assert!(v.input.focus_handle(cx).is_focused(w));
     });
@@ -938,7 +939,7 @@ fn escape_from_ctrl_k_returns_to_the_row_or_the_composer_it_was_opened_from(cx: 
         check_action(win, "Fork · Through reply 2", true);
         win.simulate_keystrokes("escape");
         win.run_until_parked();
-        assert!(view.read_with(win, |v, _| v.thread_menu.is_none()));
+        assert!(view.read_with(win, |v, _| v.navigation().thread_menu.is_none()));
         assert!(
             focused_label(win).is_some_and(|l| l.starts_with("Choose a day")),
             "{width}: {:?}",
@@ -956,8 +957,9 @@ fn escape_from_ctrl_k_returns_to_the_row_or_the_composer_it_was_opened_from(cx: 
 #[gpui::test]
 fn ctrl_k_replaces_the_header_and_share_menus_and_waits_out_a_confirmation_or_a_quote(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", Some(2));
-    let commands =
-        |view: &Entity<AgentSurface>, win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.is_some());
+    let commands = |view: &Entity<AgentSurface>, win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| v.navigation().thread_menu.is_some())
+    };
     click_drawer_control(&view, win, "thread-more");
     win.simulate_keystrokes("ctrl-k");
     win.run_until_parked();
@@ -1036,7 +1038,7 @@ fn ctrl_k_waits_out_the_question_before_a_side_is_made_independent(cx: &mut Test
     win.simulate_keystrokes("ctrl-k");
     win.run_until_parked();
     view.read_with(win, |v, cx| {
-        assert!(v.thread_menu.is_none());
+        assert!(v.navigation().thread_menu.is_none());
         assert!(v.model.read(cx).agent.confirm_promotion());
     });
 }
@@ -1090,7 +1092,9 @@ fn the_more_button_keeps_its_tip_off_the_open_header_menu(cx: &mut TestAppContex
 #[gpui::test]
 fn ctrl_k_starts_on_the_first_command_it_can_take(cx: &mut TestAppContext) {
     let (view, win) = drawer(cx, 360., "source", None);
-    let row = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.as_ref().and_then(|m| m.row));
+    let row = |win: &mut VisualTestContext| {
+        view.read_with(win, |v, _| v.navigation().thread_menu.as_ref().and_then(|m| m.row))
+    };
     win.simulate_keystrokes("ctrl-k");
     win.run_until_parked();
     check_action(win, "Fork · No completed reply", false);
@@ -1113,7 +1117,7 @@ fn ctrl_k_leaves_letters_typed_with_ctrl_or_alt_out_of_its_query(cx: &mut TestAp
     let (view, win) = drawer(cx, 360., "source", Some(2));
     win.simulate_keystrokes("ctrl-k ctrl-a alt-a ctrl-k");
     win.run_until_parked();
-    assert!(view.read_with(win, |v, _| v.thread_menu.is_some()));
+    assert!(view.read_with(win, |v, _| v.navigation().thread_menu.is_some()));
     check_action(win, "Fork · Through reply 2", true);
     win.simulate_keystrokes("a");
     win.run_until_parked();
@@ -1212,7 +1216,7 @@ fn a_row_or_message_menu_replaces_the_share_menu(cx: &mut TestAppContext) {
         view.read_with(win, |v, cx| assert!(v.model.read(cx).agent.share_menu_open(), "{name}"));
         open(&view, win);
         view.read_with(win, |v, cx| {
-            assert!(v.thread_menu.is_some(), "{name}");
+            assert!(v.navigation().thread_menu.is_some(), "{name}");
             assert!(!v.model.read(cx).agent.share_menu_open(), "{name}");
         });
         win.simulate_keystrokes("escape");
@@ -1244,7 +1248,7 @@ fn a_row_or_message_menu_replaces_the_header_menu(cx: &mut TestAppContext) {
         });
         win.run_until_parked();
         view.read_with(win, |v, cx| {
-            assert!(v.thread_menu.is_some(), "{message}");
+            assert!(v.navigation().thread_menu.is_some(), "{message}");
             assert!(!v.model.read(cx).agent.render_snapshot().header_menu, "{message}");
         });
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
@@ -1364,7 +1368,7 @@ fn tab_stays_with_the_commands_over_a_header_menu(cx: &mut TestAppContext) {
     win.run_until_parked();
     assert!(header_menu_open(&view, win));
     let label = press(win, "tab");
-    assert!(view.read_with(win, |v, _| v.thread_menu.is_some()));
+    assert!(view.read_with(win, |v, _| v.navigation().thread_menu.is_some()));
     assert_ne!(label.as_deref(), Some("Fork · Through reply 1"));
     assert_ne!(label.as_deref(), Some("Act as root"));
 }
@@ -1377,7 +1381,7 @@ fn ctrl_l_to_the_list_beside_puts_the_header_menu_away(cx: &mut TestAppContext) 
     win.simulate_keystrokes("ctrl-l");
     win.run_until_parked();
     assert!(!header_menu_open(&view, win));
-    assert!(view.read_with(win, |v, _| v.thread_menu.is_none()));
+    assert!(view.read_with(win, |v, _| v.navigation().thread_menu.is_none()));
 }
 
 #[gpui::test]
@@ -1543,7 +1547,10 @@ fn a_command_that_stays_in_the_list_returns_to_the_row_ctrl_k_came_from(cx: &mut
         win.run_until_parked();
         check_action(win, command, true);
         press(win, "enter");
-        assert!(view.read_with(win, |v, _| v.thread_menu.is_none()), "{query}");
+        assert!(
+            view.read_with(win, |v, _| v.navigation().thread_menu.is_none()),
+            "{query}"
+        );
         assert!(
             focused_label(win).is_some_and(|l| l.starts_with("Choose a day")),
             "{query}: {:?}",
@@ -1567,7 +1574,10 @@ fn ctrl_k_ignores_every_key_held_with_ctrl_alt_or_super(cx: &mut TestAppContext)
         win.run_until_parked();
         win.simulate_keystrokes(key);
         win.run_until_parked();
-        assert!(view.read_with(win, |v, _| v.thread_menu.is_some()), "{key}");
+        assert!(
+            view.read_with(win, |v, _| v.navigation().thread_menu.is_some()),
+            "{key}"
+        );
         let tree = crowbar_ui::capture_window_tree(win).unwrap();
         let items = tree
             .nodes

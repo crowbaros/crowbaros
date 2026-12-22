@@ -772,6 +772,8 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             log,
             &mut service,
         );
+        let searches = service.search_replies(&mut peers, log);
+        deliver_replies(&searches, &mut peers, &everyone, log);
 
         let now = Instant::now();
         let next_peer_deadline = peers

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crate::agent::{AgentEffect, types::AgentCommand};
+use crowbar_protocol::lever::HistoryQuery;
+
+pub(super) mod search;
 
 impl AgentSurface {
     pub(super) fn project_options(
@@ -35,7 +39,8 @@ impl AgentSurface {
         .aria_description(project.primary.clone())
         .aria_keyshortcuts("Shift+F10")
         .aria_expanded(
-            self.thread_menu
+            self.navigation()
+                .thread_menu
                 .as_ref()
                 .is_some_and(|m| matches!(m.kind, RowKind::Project { .. }) && m.id == *id),
         )
@@ -211,7 +216,7 @@ impl AgentSurface {
                     .and_then(|t| t.last_reply)
             })
             .flatten();
-        self.thread_menu = Some(ThreadMenu {
+        self.navigation_mut().thread_menu = Some(ThreadMenu {
             id,
             reply,
             removing_project: false,
@@ -239,73 +244,58 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) {
         self.open_thread_menu(thread, at, window, cx);
-        if let Some(menu) = &mut self.thread_menu {
+        if let Some(menu) = &mut self.navigation_mut().thread_menu {
             menu.message = Some(point);
             menu.row = Some(0);
         }
     }
 
-    pub(in crate::drawer) fn open_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let controller = &self.model.read(cx).agent;
-        let state = controller.state();
-        if controller.project_form_open()
-            || state.is_busy()
-            || controller.fork_folders_open()
-            || controller.confirm_delete()
-            || controller.confirm_promotion()
-            || self.has_quote_popover()
-        {
-            return;
-        }
-        let navigation = self.navigation();
-        let focused = navigation
-            .focused(window)
-            .and_then(|index| navigation.rows[index].id.strip_prefix("thread:"));
-        let from_row = focused.is_some();
-        let Some(thread) = focused
-            .or_else(|| state.thread().filter(|_| !state.list_view()))
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let size = window.viewport_size();
-        let width = MenuMeasure::new(self.palette(cx)).width;
-        let at = point((size.width - px(width)) / 2., (size.height * 0.16).min(px(120.)));
-        self.open_thread_menu(thread, at, window, cx);
-        if let Some(menu) = &mut self.thread_menu {
-            menu.query = Some(String::new());
-            menu.from_row = from_row;
-        }
-        self.first_command(cx);
+    pub(super) fn send_search(&mut self, command: AgentCommand, cx: &mut Context<Self>) {
+        self.apply_effects(vec![AgentEffect::SendLeverCommand(command)], None, cx);
     }
 
-    fn first_command(&mut self, cx: &mut Context<Self>) {
-        let first = self
-            .menu_entries(cx)
-            .and_then(|(groups, _)| step_row(&groups.concat(), None, true));
-        if let Some(menu) = &mut self.thread_menu {
-            menu.row = first;
+    pub(super) fn cancel_scan(&mut self, cx: &mut Context<Self>) {
+        self.send_search(
+            AgentCommand::SearchHistory(HistoryQuery {
+                request: search::next_request(),
+                text: String::new(),
+                project: None,
+                cursor: None,
+            }),
+            cx,
+        );
+    }
+
+    pub(super) fn end_search(&mut self, cx: &mut Context<Self>) {
+        if let Some(search) = self.navigation_mut().search.take() {
+            self.navigation_mut().search = search.suspended.map(|visit| *visit);
+            if search.pending.is_some() {
+                self.cancel_scan(cx);
+            }
         }
     }
 
     pub(in crate::drawer) fn thread_menu_open(&self) -> bool {
-        self.thread_menu.is_some()
+        self.navigation().thread_menu.is_some()
     }
 
     pub(crate) fn close_thread_menu(&mut self, cx: &mut Context<Self>) {
-        if self.thread_menu.take().is_some() {
+        if self.navigation().search_open() {
+            self.end_search(cx);
+        }
+        if self.navigation_mut().thread_menu.take().is_some() {
             cx.notify();
         }
     }
 
     fn dismiss_row_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(menu) = self.thread_menu.take() {
+        if let Some(menu) = self.navigation_mut().thread_menu.take() {
             self.restore_row(&menu.source(), window, cx);
             cx.notify();
         }
     }
 
-    fn restore_row(&self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn restore_row(&self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.navigation().rows.iter().find(|row| row.id == source) {
             self.navigation().focus_row(&self.frame, row, window, cx);
         } else {
@@ -313,8 +303,8 @@ impl AgentSurface {
         }
     }
 
-    fn menu_entries(&self, cx: &App) -> Option<(Vec<Vec<MenuEntry>>, Vec<MenuEntry>)> {
-        let menu = self.thread_menu.as_ref()?;
+    pub(super) fn menu_entries(&self, cx: &App) -> Option<(Vec<Vec<MenuEntry>>, Vec<MenuEntry>)> {
+        let menu = self.navigation().thread_menu.as_ref()?;
         let agent = &self.model.read(cx).agent;
         let state = agent.state();
         let connected = state.connected();
@@ -355,9 +345,12 @@ impl AgentSurface {
 
     /// Carries out an item of the open menu.
     pub(crate) fn take_menu_item(&mut self, item: MenuItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(menu) = self.thread_menu.clone() else {
+        let Some(menu) = self.navigation().thread_menu.clone() else {
             return;
         };
+        if menu.query.is_some() && !self.navigation().command_available(item, &self.model.read(cx).agent) {
+            return;
+        }
         let thread = menu.id.clone();
         let copy = |what| ThreadAction::Copy {
             thread: thread.clone(),
@@ -365,7 +358,7 @@ impl AgentSurface {
         };
         let action = match item {
             MenuItem::RemoveProject => {
-                if let Some(menu) = self.thread_menu.as_mut() {
+                if let Some(menu) = self.navigation_mut().thread_menu.as_mut() {
                     menu.removing_project = true;
                     menu.row = Some(0);
                     menu.copy_open = false;
@@ -393,7 +386,7 @@ impl AgentSurface {
             }
             MenuItem::Copy | MenuItem::ProjectIcon => {
                 let trigger = self.submenu_trigger(cx);
-                if let Some(menu) = self.thread_menu.as_mut() {
+                if let Some(menu) = self.navigation_mut().thread_menu.as_mut() {
                     menu.copy_open = copy_open_after_press(menu.copy_beside, menu.copy_open);
                     menu.copy_row = None;
                     menu.row = trigger;
@@ -402,7 +395,7 @@ impl AgentSurface {
                 return;
             }
             MenuItem::Rename => {
-                self.thread_menu = None;
+                self.navigation_mut().thread_menu = None;
                 self.start_rename(thread, window, cx);
                 return;
             }
@@ -429,12 +422,12 @@ impl AgentSurface {
                 if let Some(url) = crowbar_protocol::lever::message_link(&thread, point) {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
                 }
-                self.thread_menu = None;
+                self.navigation_mut().thread_menu = None;
                 self.focus_composer(window, cx);
                 cx.notify();
                 return;
             }
-            MenuItem::New => ThreadAction::New,
+            MenuItem::New => self.model.read(cx).agent.new_thread_action(),
             MenuItem::RegenerateTitle => ThreadAction::RegenerateTitle(thread.clone()),
             MenuItem::MarkUnread => ThreadAction::MarkUnread(thread.clone()),
             MenuItem::CopyPath => copy(CopyWhat::Path),
@@ -445,7 +438,10 @@ impl AgentSurface {
             MenuItem::DiscardDraft => ThreadAction::DiscardDraft(thread.clone()),
         };
         log::info!("SHELL agent-thread-menu item={}", item.id());
-        self.thread_menu = None;
+        if menu.query.is_some() {
+            self.end_search(cx);
+        }
+        self.navigation_mut().thread_menu = None;
         if menu.from_row {
             self.restore_row(&menu.source(), window, cx);
         } else if menu.query.is_some() && !self.model.read(cx).agent.state().list_view() {
@@ -456,8 +452,8 @@ impl AgentSurface {
     }
 
     /// A key while the menu is up. Says whether the menu took it.
-    pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(menu) = self.thread_menu.as_mut() else {
+    pub(super) fn row_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.navigation_mut().thread_menu.as_mut() else {
             return false;
         };
         if key == "escape" && menu.message.is_some() {
@@ -465,44 +461,12 @@ impl AgentSurface {
             self.focus_composer(window, cx);
             return true;
         }
-        if let Some(query) = &mut menu.query {
-            match key {
-                "backspace" => {
-                    query.pop();
-                    self.first_command(cx);
-                }
-                "space" => {
-                    if query.len() < 32 {
-                        query.push(' ');
-                        self.first_command(cx);
-                    }
-                    cx.notify();
-                    return true;
-                }
-                key if key.len() == 1 && query.len() < 32 => {
-                    query.push_str(key);
-                    self.first_command(cx);
-                }
-                "escape" if menu.from_row => {
-                    self.dismiss_row_menu(window, cx);
-                    return true;
-                }
-                "escape" => {
-                    self.close_thread_menu(cx);
-                    if !self.model.read(cx).agent.state().list_view() {
-                        self.focus_composer(window, cx);
-                    }
-                    return true;
-                }
-                _ => {}
-            }
-        }
         let Some((groups, copies)) = self.menu_entries(cx) else {
             self.dismiss_row_menu(window, cx);
             return false;
         };
         let entries: Vec<_> = groups.into_iter().flatten().collect();
-        let Some(menu) = self.thread_menu.as_mut() else {
+        let Some(menu) = self.navigation_mut().thread_menu.as_mut() else {
             return false;
         };
         let on_copy = menu
@@ -531,22 +495,29 @@ impl AgentSurface {
                     let item = entry.item;
                     self.take_menu_item(item, window, cx);
                     if matches!(item, MenuItem::Copy | MenuItem::ProjectIcon)
-                        && let Some(menu) = self.thread_menu.as_mut()
+                        && let Some(menu) = self.navigation_mut().thread_menu.as_mut()
                     {
                         menu.copy_row = step_row(&copies, None, true);
                     }
                 }
             }
-            _ if menu.query.is_some() => {}
             _ => return false,
         }
         cx.notify();
         true
     }
 
-    fn menu_item(&self, entry: &MenuEntry, on: bool, opens: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn menu_item(
+        &self,
+        entry: &MenuEntry,
+        on: bool,
+        opens: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let item = entry.item;
         let label = self
+            .navigation()
             .thread_menu
             .as_ref()
             .filter(|_| item == MenuItem::Fork)
@@ -558,7 +529,7 @@ impl AgentSurface {
             .unwrap_or_else(|| entry.label.to_owned());
         let enabled = entry.enabled;
         let chosen = matches!(item, MenuItem::SetIcon(icon)
-            if self.thread_menu.as_ref()
+            if self.navigation().thread_menu.as_ref()
                 .and_then(|menu| self.model.read(cx).agent.project().get(&menu.id))
                 .is_some_and(|p| crate::catalog::project_icon(&p.icon) == crate::catalog::project_icon(icon)));
         let ink = match (enabled, entry.danger) {
@@ -608,7 +579,7 @@ impl AgentSurface {
                 d.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                     let trigger = this.submenu_trigger(cx);
                     if *hovered
-                        && let Some(menu) = this.thread_menu.as_mut()
+                        && let Some(menu) = this.navigation_mut().thread_menu.as_mut()
                         && menu.copy_beside
                         && !menu.copy_open
                     {
@@ -626,7 +597,7 @@ impl AgentSurface {
             }))
     }
 
-    fn menu_panel(&self, id: &'static str, label: &'static str, width: f32, p: Palette) -> Stateful<Div> {
+    pub(super) fn menu_panel(&self, id: &'static str, label: &'static str, width: f32, p: Palette) -> Stateful<Div> {
         div()
             .id(id)
             .role(Role::Menu)
@@ -647,14 +618,14 @@ impl AgentSurface {
 
     /// The open menu, over everything else the surface draws. A press
     /// anywhere off it puts it away.
-    pub(in crate::drawer) fn thread_menu_layer(
+    pub(super) fn row_menu_layer(
         &self,
         controller: &AgentRenderSnapshot,
         p: Palette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
-        let menu = self.thread_menu.as_ref()?;
+        let menu = self.navigation().thread_menu.as_ref()?;
         let project = matches!(menu.kind, RowKind::Project { .. });
         if menu.kind == RowKind::Draft && !controller.unsent_threads.iter().any(|d| d.id == menu.id) {
             return None;
@@ -663,13 +634,7 @@ impl AgentSurface {
         let viewport = window.viewport_size();
         let within: (f32, f32) = (viewport.width.into(), viewport.height.into());
         let measure = MenuMeasure::new(p);
-        let header = if menu.removing_project {
-            measure.item * 3.
-        } else if menu.query.is_some() {
-            measure.item
-        } else {
-            0.
-        };
+        let header = if menu.removing_project { measure.item * 3. } else { 0. };
         let (left, top) = place_menu(
             (menu.at.x.into(), menu.at.y.into()),
             (measure.width, menu_height(&groups, measure) + header),
@@ -713,32 +678,6 @@ impl AgentSurface {
                                 .text_ellipsis()
                                 .child(style::clipped_text(text.clone().into(), text.into(), p)),
                         ),
-                );
-            }
-        }
-        if let Some(query) = &menu.query {
-            let label = if query.is_empty() {
-                "Type a command".to_owned()
-            } else {
-                format!("› {query}")
-            };
-            panel = panel.child(
-                div()
-                    .h(px(header))
-                    .px(px(10.))
-                    .text_color(rgb(p.muted))
-                    .text_size(p.interface.px(style::UI))
-                    .flex()
-                    .items_center()
-                    .child(div().min_w_0().text_ellipsis().child(label)),
-            );
-            if groups.iter().all(Vec::is_empty) {
-                panel = panel.child(
-                    div()
-                        .px(px(10.))
-                        .text_size(p.interface.px(style::SMALL))
-                        .text_color(rgb(p.muted))
-                        .child("No matching commands"),
                 );
             }
         }

@@ -2196,6 +2196,46 @@ impl Service {
         }
     }
 
+    pub(super) fn open_history(
+        &self,
+        request: u64,
+        link: crowbar_protocol::lever::HistoryLink,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let record = self.recorded();
+        let check = if link.point.is_some() {
+            record
+                .history_passage(&link)
+                .map(|passage| (passage.is_some(), passage))
+        } else {
+            record.history_link_visible(&link).map(|visible| (visible, None))
+        };
+        let (visible, passage) = check.unwrap_or_else(|err| {
+            store_failed(log, &err);
+            (false, None)
+        });
+        let source = if visible {
+            self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
+                store_failed(log, &err);
+                None
+            })
+        } else {
+            None
+        };
+        RequestOutcome {
+            subscribe: source.as_ref().map(|record| record.thread.clone()),
+            reply: Some(
+                WireReply::HistorySource {
+                    request,
+                    passage: source.as_ref().and(passage),
+                    source: source.map(Box::new),
+                }
+                .into(),
+            ),
+            broadcasts: Vec::new(),
+        }
+    }
+
     pub(super) fn handle_open_request(&self, link: RequestLink, log: &mut Log) -> RequestOutcome {
         let live = self
             .recorded()

@@ -31,9 +31,9 @@ def actions(scroll, long=False):
     return ('list', 'scroll', 'draft', 'type') if scroll else ('list', 'draft', 'type')
 
 
-def fixture(size):
+def fixture(size, root=ROOT):
     count, total = SIZES[size]
-    folders = [f'{ROOT}/Workshop-{i + 1:02}' for i in range(count)]
+    folders = [f'{root}/Workshop-{i + 1:02}' for i in range(count)]
     rows = [(f'timing-{i:04}', f'Route notes {i:04}', folders[i % count], 1700000000 - i * 60)
             for i in range(total)]
     return folders, rows
@@ -85,9 +85,8 @@ def verify_threads(threads, rows, projects, turns=1):
         raise AssertionError('Lever did not list the expected threads, order, folders and project membership')
 
 
-def seed(stub, size, baseline):
+def seed_store(stub, folders, make_script, baseline=False):
     session = stub.session
-    folders, rows = fixture(size)
 
     def ready():
         return stub.lever_surface({'op': 'status'}).get('reply') == 'status'
@@ -96,7 +95,7 @@ def seed(stub, size, baseline):
     session.run('sv stop /var/service/crowbar-lever')
     try:
         database = stub.home + '/.local/state/crowbaros/lever/lever.sqlite'
-        session.python(seed_script(database, folders, rows, long=size == 'long'), stub.person)
+        session.python(make_script(database), stub.person)
     finally:
         session.run('sv start /var/service/crowbar-lever')
     session.wait('Lever reopened the fixture', ready)
@@ -108,8 +107,15 @@ def seed(stub, size, baseline):
         return threads if all(t.get('project') or t['cwd'] not in projects for t in threads) else None
 
     threads = session.wait('Lever recognized the project of each thread', placed)
+    return projects, threads
+
+
+def seed(stub, size, baseline):
+    folders, rows = fixture(size)
+    projects, threads = seed_store(stub, folders, lambda db: seed_script(db, folders, rows, long=size == 'long'),
+                                   baseline)
     verify_threads(threads, rows, projects, LONG_TURNS if size == 'long' else 1)
-    session.log(f'Verified {len(threads)} threads, {len(folders)} folders and {len(projects)} projects')
+    stub.session.log(f'Verified {len(threads)} threads, {len(folders)} folders and {len(projects)} projects')
     return len(projects), threads
 
 
