@@ -1641,7 +1641,7 @@ impl AgentController {
             self.current_destination()
         };
         let place = self.in_hand.place(&self.state);
-        let request = self.asks.queue(&self.state).first().map(|ask| ask.link(&self.state));
+        let request = self.asks.place(&self.state);
         let unsaved_input = self.composer.unsaved_input(&self.state);
         let activity = match self.in_hand.before_visit.take() {
             Some(Visit::Activity(origin)) => Some(Box::new(origin)),

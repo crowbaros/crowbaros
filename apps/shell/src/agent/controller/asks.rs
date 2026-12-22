@@ -10,6 +10,13 @@ const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
 const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional message";
 
 #[derive(Debug)]
+pub(super) struct RequestPlace {
+    pub(super) link: RequestLink,
+    chosen: bool,
+    collapsed: bool,
+}
+
+#[derive(Debug)]
 pub(super) struct Asks {
     pub(super) pending_question: Option<PendingQuestionState>,
     pub(super) chosen: Option<RequestLink>,
@@ -235,6 +242,22 @@ impl Asks {
         } else {
             DEFAULT_COMPOSER_PLACEHOLDER.to_string()
         }
+    }
+
+    pub(super) fn place(&self, state: &AgentState) -> Option<RequestPlace> {
+        let link = self.queue(state).first()?.link(state);
+        let chosen = self.chosen.as_ref() == Some(&link);
+        let collapsed = self.collapsed.as_ref() == Some(&link);
+        (chosen || collapsed).then_some(RequestPlace {
+            link,
+            chosen,
+            collapsed,
+        })
+    }
+
+    pub(super) fn restore_place(&mut self, place: RequestPlace) {
+        self.chosen = place.chosen.then(|| place.link.clone());
+        self.collapsed = place.collapsed.then_some(place.link);
     }
 
     pub(super) fn choose(&mut self, request: Option<RequestLink>) {

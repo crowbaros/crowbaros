@@ -331,16 +331,18 @@ impl AgentController {
             return;
         };
         let activity = activity.take();
-        let request = request
-            .take()
-            .filter(|key| self.state.request_waits(key) && super::asks::waiting_in_record(key, &source));
+        let request = request.take().filter(|place| {
+            self.state.request_waits(&place.link) && super::asks::waiting_in_record(&place.link, &source)
+        });
         if let Some(place) = *place {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
         self.show_thread(ThreadSource::Returned(link.thread), true, effects);
         self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
-        self.asks.chosen = request;
+        if let Some(request) = request {
+            self.asks.restore_place(request);
+        }
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));
     }

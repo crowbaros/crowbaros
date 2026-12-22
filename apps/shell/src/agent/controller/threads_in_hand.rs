@@ -70,7 +70,7 @@ pub(super) enum Visit {
     Search {
         origin: Origin,
         activity: Option<Box<Origin>>,
-        request: Option<RequestLink>,
+        request: Option<super::asks::RequestPlace>,
         unsaved_input: Option<Box<UnsentThreadDraft>>,
     },
 }

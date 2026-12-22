@@ -920,6 +920,94 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
 }
 
 #[gpui::test]
+fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &mut TestAppContext) {
+    for clear in [true, false] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let mut rows = threads();
+        let mut parent = request_source("parent")["source"].take();
+        let row = &mut rows["threads"][0];
+        row["working"] = json!(true);
+        row["waiting"] = json!(true);
+        row["pending"] = json!([
+            {"link":{"thread":"parent","turn":1,"request":"same"},"title":"Which part?"}
+        ]);
+        deliver(&view, win, rows);
+        parent["reply"] = json!("resumed");
+        parent["cwd"] = json!("/studio/Books");
+        deliver(&view, win, parent.clone());
+        let (text, selection, edited) = if clear {
+            win.simulate_keystrokes("ctrl-a backspace");
+            ("", (0, 0), "hs")
+        } else {
+            win.simulate_keystrokes("end shift-left");
+            (DRAFT, (DRAFT.len(), DRAFT.len() - 1), "Keep the last paragraphs")
+        };
+        win.run_until_parked();
+        let check = |win: &mut VisualTestContext| {
+            win.update(|w, cx| {
+                let v = view.read(cx);
+                let agent = &v.model.read(cx).agent;
+                assert_eq!(agent.state().thread(), Some("parent"));
+                assert_eq!(v.input.read(cx).text(), text);
+                assert_eq!(v.input.read(cx).selection(), selection);
+                assert!(v.input.focus_handle(cx).is_focused(w));
+                assert!(agent.pending_ask().unwrap().collapsed);
+                assert!(agent.pending_question().is_none());
+            });
+        };
+        check(win);
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        parent.as_object_mut().unwrap().remove("reply");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":parent}),
+        );
+        assert!(selected(win).contains(EXCERPT));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        check(win);
+        let mut sent: Vec<_> = commands.try_iter().collect();
+        no_harness(&sent);
+        win.simulate_input("hs");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.input.read(cx).text(), edited);
+            assert!(v.model.read(cx).agent.pending_question().is_none());
+        });
+        sent.extend(commands.try_iter());
+        assert!(!sent.iter().any(|cmd| matches!(
+            cmd,
+            AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
+        )));
+        click_drawer_control(&view, win, "answer-question");
+        win.simulate_input("Second chapter");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let replies: Vec<_> = commands
+            .try_iter()
+            .filter(|cmd| {
+                matches!(
+                    cmd,
+                    AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
+                )
+            })
+            .collect();
+        assert!(
+            matches!(replies.as_slice(), [AgentCommand::AnswerQuestion { thread, request, responses }]
+                if thread == "parent" && request == "same" && responses["part"] == "Second chapter"
+            )
+        );
+    }
+}
+
+#[gpui::test]
 fn back_returns_to_the_chosen_request_only_while_it_still_waits(cx: &mut TestAppContext) {
     for (listed, recorded) in [(true, true), (false, false), (true, false), (false, true)] {
         let mut reply = request_source("parent");
