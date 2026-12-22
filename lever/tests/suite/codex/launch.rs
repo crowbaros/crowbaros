@@ -1709,6 +1709,8 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
         let target = send_in_mode(&mut peer, destination, "unrestricted", "Chapter");
         wait_for_project(&mut peer, &parent, &project);
         wait_for_project(&mut peer, &target, &project);
+        let renamed = call(&mut peer, json!({"op":"rename","thread":target,"title":"Chapter one"}));
+        assert_eq!(renamed["reply"], "ok", "{renamed}");
         let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
         let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
         let hold = dir.0.join("hold-check");
@@ -1736,10 +1738,18 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
         let wait = json!({"name":"wait_thread","arguments":{"thread_id":target,"timeout_ms":5000}});
         let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop]));
         let accepted = tool_results(&mut peer, &parent, turn);
-        assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
-        assert_eq!(accepted["replies"][1]["state"], "done", "{accepted}");
-        assert_eq!(accepted["replies"][2]["thread_id"], target, "{accepted}");
-        assert_eq!(accepted["replies"][2]["stopped"], false, "{accepted}");
+        let replies = accepted["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 3, "{accepted}");
+        let link = format!("[Chapter one](crowbar-thread://{target})");
+        for reply in replies {
+            assert_eq!(reply["thread_id"], target, "{reply}");
+            assert_eq!(reply["link"], link, "{reply}");
+        }
+        assert_eq!(replies[0]["delivered"], "started", "{accepted}");
+        assert_eq!(replies[0]["turn"], 2);
+        assert_eq!(replies[1]["state"], "done", "{accepted}");
+        assert_eq!(replies[1]["turn"], 2);
+        assert_eq!(replies[2]["stopped"], false, "{accepted}");
     }
 }
 
