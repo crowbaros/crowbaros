@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use crate::{
     State,
     geometry::Rect,
+    image::Image,
     model::{
         damage::{DamageTracker, Drawn},
         scene::{Element, Scene},
@@ -40,8 +41,8 @@ impl DamageTracker {
         };
         *size != scene.size
             || *background != scene.background
-            || last.len() != scene.elements.len()
-            || last.iter().zip(&scene.elements).any(|((before, commits), element)| {
+            || last.len() != on_output(scene).count()
+            || last.iter().zip(on_output(scene)).any(|((before, commits), element)| {
                 if before != element {
                     return true;
                 }
@@ -54,13 +55,29 @@ impl DamageTracker {
             })
     }
 
+    /// The picture `draw` makes of a scene, for a backend that draws all of
+    /// it: none where the last one drawn still holds, unless one is `due`
+    /// all the same.
+    pub(crate) fn picture(
+        &mut self,
+        state: &State,
+        scene: &Scene,
+        due: bool,
+        draw: impl FnOnce(&Scene) -> Option<Image>,
+    ) -> Option<Image> {
+        if !due && !self.changes(state, scene) {
+            return None;
+        }
+        let image = draw(scene)?;
+        self.damage(state, scene, 1);
+        Some(image)
+    }
+
     /// What to draw of `scene` into a buffer that holds the frame drawn
     /// `age` frames ago: 1 for the last frame, and 0 for a buffer that holds
     /// none of them. The scene is recorded as drawn.
     pub(crate) fn damage(&mut self, state: &State, scene: &Scene, age: usize) -> Vec<Rect> {
-        let drawn: Vec<Drawn> = scene
-            .elements
-            .iter()
+        let drawn: Vec<Drawn> = on_output(scene)
             .map(|element| (*element, commits_of(state, element)))
             .collect();
         let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
@@ -80,6 +97,16 @@ impl DamageTracker {
     }
 }
 
+/// The elements that show on the scene's output. The rest are of windows on
+/// another output, whose changes are nothing to this one.
+fn on_output(scene: &Scene) -> impl Iterator<Item = &Element> {
+    let whole = Rect::new(0, 0, scene.size.0, scene.size.1);
+    scene
+        .elements
+        .iter()
+        .filter(move |element| element.visible_rect().overlaps(&whole))
+}
+
 /// How many commits a surface has had applied: any of them may change what
 /// it shows.
 fn commits_of(state: &State, element: &Element) -> u64 {
@@ -89,7 +116,7 @@ fn commits_of(state: &State, element: &Element) -> u64 {
         Element::Solid { .. }
         | Element::Frame { .. }
         | Element::Icon { .. }
-        | Element::CloseGlyph { .. }
+        | Element::Glyph { .. }
         | Element::AgentPointer { .. }
         | Element::Scrim { .. }
         | Element::Ask { .. } => 0,
@@ -267,6 +294,29 @@ mod tests {
     /// Commits that do not say what they damaged.
     fn whole_surfaces(_: u64, _: u64) -> Damaged {
         None
+    }
+
+    #[test]
+    fn a_whole_picture_is_drawn_when_due_or_changed_and_again_after_it_failed() {
+        let state = State::new().unwrap();
+        let mut tracker = DamageTracker::default();
+        let scene = |background| Scene {
+            output: None,
+            size: (4, 4),
+            background,
+            elements: Vec::new(),
+        };
+        let mut drawn = |background, due, works: bool| {
+            let picture = tracker.picture(&state, &scene(background), due, |_| works.then(|| Image::new(4, 4)));
+            picture.is_some()
+        };
+        assert!(!drawn(1, false, false), "the first draw fails");
+        assert!(drawn(1, false, true), "and is made again");
+        assert!(!drawn(1, false, true), "nothing changed");
+        assert!(drawn(1, true, true), "nothing changed, but one is due");
+        assert!(!drawn(2, false, false), "a change fails to draw");
+        assert!(drawn(2, false, true), "and is made again");
+        assert!(!drawn(2, false, true), "nothing changed since");
     }
 
     #[test]

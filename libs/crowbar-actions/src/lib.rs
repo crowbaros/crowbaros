@@ -9,6 +9,7 @@
 pub mod appearance;
 pub mod apps;
 pub mod bluez;
+pub mod chrony;
 pub mod describe;
 pub mod diagnostics;
 pub mod dispatch;
@@ -33,6 +34,7 @@ pub mod snapshots;
 pub mod software;
 pub mod spelling;
 pub mod theme;
+pub mod time_zone;
 pub mod transfer;
 pub mod vendor_apps;
 pub mod viewer;

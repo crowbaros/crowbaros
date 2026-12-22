@@ -388,6 +388,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,

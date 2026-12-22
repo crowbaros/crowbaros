@@ -270,7 +270,6 @@ pub(crate) fn light_canvas(canvas: u32) -> bool {
     299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) >= 128_000
 }
 
-#[cfg(test)]
 /// WCAG's contrast ratio of two opaque colours.
 pub(crate) fn contrast(a: u32, b: u32) -> f64 {
     let luminance = |argb: u32| {

@@ -24,8 +24,7 @@ on one copy of GPUI, `gpui-pre` 0.3.15 with our
 [GPUI patches](../third_party/gpui/patches/README.md), which
 `third_party/gpui/packaging/prepare-gpui.py` makes. All need Rust 1.100. The apps that
 use the component library, `gpui-component` 0.12, draw its text fields with
-`crowbar_ui::component_input`, so each looks as it did on 0.5.1. The RPM recipes and systemd/Hyprland startup hooks are in the
-[workflow archive](../docs/archive/fedora-workflow/README.md).
+`crowbar_ui::component_input`, so each looks as it did on 0.5.1.
 Portable desktop entries and icons remain beside the source.
 The shell launches desktop entries, and the launcher service starts each as
 the person's account, as on any desktop.
@@ -35,7 +34,7 @@ builds Base's image with the compositor, shell, Files, Editor, Viewer, and Studi
 exercises them on a copy of it, preserving development VMs. The compositor and
 the shell run as service accounts of their own, and every app as the person. The [acceptance record](../docs/development/void-desktop-smoke-2026-11-15.md)
 covers launch, focus, workspaces, saved appearance, restart, and reboot.
-The apps have also rendered on [Void hardware](../docs/research/compositor-nvidia-2026-11-15.md).
+The apps have also rendered on [real hardware](../docs/research/fulcrum-rtx-5060-2026-11-20.md).
 
 The shell has no Hyprland or systemd path: it runs under Fulcrum alone, and
 starts apps and reaches the person's files through the launcher service

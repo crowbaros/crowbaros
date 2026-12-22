@@ -580,7 +580,7 @@ pub enum Reply {
 }
 
 /// Features Fulcrum advertises for this frame protocol version.
-/// Older peers omit the icon and cursor flags when they lack those features.
+/// Older peers omit the icon, cursor and Agent flags when they lack those features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FrameCapabilities {
     pub version: u8,
@@ -590,6 +590,8 @@ pub struct FrameCapabilities {
     pub icons: bool,
     #[serde(default)]
     pub cursor: bool,
+    #[serde(default)]
+    pub agent: bool,
 }
 
 impl FrameCapabilities {

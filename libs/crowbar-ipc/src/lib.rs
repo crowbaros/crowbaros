@@ -21,6 +21,8 @@
 //!   environment variable that names its socket.
 //! - [`shell_control`]: the environment variable that hands the shell its
 //!   control channel to Fulcrum.
+//! - [`time_zone`]: where the machine's time zone is kept, and how a zone's
+//!   name is checked.
 //! - [`unlock`]: the request the shell writes on the unlock helper's socket
 //!   and the reply the helper writes back.
 //!
@@ -51,6 +53,7 @@ pub mod settings_bridge;
     reason = "adopting a descriptor by its number and marking it close-on-exec use libc"
 )]
 pub mod shell_control;
+pub mod time_zone;
 pub mod unlock;
 
 pub use peer::{PeerCred, current_euid, peer_cred, peer_uid};

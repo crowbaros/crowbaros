@@ -198,6 +198,23 @@ def desktop_oom_scores(out):
     )
 
 
+def clock_is_kept(out):
+    """Whether `/etc/localtime` is a link to a zone the system has, chrony
+    answered `clock status`, and `time-zone get` names that same zone."""
+    link, _, rest = out.partition("\n")
+    magic, _, answers = rest.partition("\n")
+    prefix = "/usr/share/zoneinfo/"
+    if not link.startswith(prefix) or magic != "TZif":
+        return False
+    decoder = json.JSONDecoder()
+    try:
+        clock, end = decoder.raw_decode(answers.lstrip())
+        zone, _ = decoder.raw_decode(answers.lstrip()[end:].lstrip())
+    except ValueError:
+        return False
+    return isinstance(clock.get("synced"), bool) and zone.get("zone") == link.removeprefix(prefix)
+
+
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
@@ -1816,8 +1833,13 @@ CHECKS = [
     ("runit is PID 1", "cat /proc/1/comm", lambda out: out.strip() == "runit"),
     ("services are up", "sv status /var/service/*",
      lambda out: all(f"run: /var/service/{s}:" in out
-                     for s in ("sshd", "dhcpcd", "agetty-ttyS0", "dbus", "iwd",
+                     for s in ("sshd", "dhcpcd", "chronyd", "agetty-ttyS0", "dbus", "iwd",
                                "bluetoothd", "crowbar-pipewire", "crowbar-ctrl-alt-del"))),
+    ("chrony answers the person, and the clocks have a time zone",
+     "readlink /etc/localtime; head -c 4 /etc/localtime; echo; "
+     f"su -s /bin/sh -c 'crowbar clock status --json && crowbar time-zone get --json' "
+     f"\"$(getent passwd {image.PERSON_UID} | cut -d: -f1)\"",
+     lambda out: clock_is_kept(out)),
     ("the root fills a disk larger than the image",
      "p=$(basename \"$(readlink -f \"$(findmnt -no SOURCE / | sed 's/\\[.*//')\")\"); "
      "d=$(basename \"$(readlink -f /sys/class/block/$p/..)\"); "

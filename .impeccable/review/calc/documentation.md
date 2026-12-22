@@ -44,9 +44,8 @@ document does not report it as passed.
 
 ## Drift not canonized or repaired
 
-The root product/design prose still describes parts of the substrate vision
-and links to its archived plan. Current `docs/VISION.md` takes precedence;
-this Calculator extension does not renew that architecture. The root token
+Current `docs/VISION.md` takes precedence over the root product and design
+prose. The root token
 inventory and sidecar describe the earlier Studio Settings surface, while
 the shared library now also exposes semantic danger/warning/success and
 additional primitives. Calculator's danger-colored errors use that existing

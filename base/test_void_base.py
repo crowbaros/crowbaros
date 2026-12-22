@@ -4388,6 +4388,57 @@ class SuspendHook(unittest.TestCase):
         self.assertEqual((code, asked), (3, 0))
 
 
+class ResumeClockHook(unittest.TestCase):
+    """`zzz-clock`, run with a stand-in for `sv` and for the enabled services."""
+
+    def resume(self, enabled, sv='exit 0'):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            if enabled:
+                (root / 'service/chronyd').mkdir(parents=True)
+            (root / 'asked').write_text('')
+            (root / 'sv').write_text(f'#!/bin/sh\necho "$*" >> {root}/asked\n{sv}\n')
+            (root / 'sv').chmod(0o755)
+            hook = root / 'hook'
+            hook.write_text((rootfs.HERE / 'desktop/zzz-clock').read_text().replace('/var/service', f'{root}/service'))
+            run = subprocess.run(['sh', str(hook)], text=True, capture_output=True, timeout=10,
+                                 env={'PATH': f'{root}:/usr/bin:/bin'})
+            return run.returncode, (root / 'asked').read_text().splitlines()
+
+    def test_it_starts_chrony_again_without_waiting_for_it(self):
+        self.assertEqual(self.resume(enabled=True), (0, ['t chronyd']))
+
+    def test_a_chrony_that_is_off_or_fails_never_fails_the_resume(self):
+        self.assertEqual(self.resume(enabled=False), (0, []))
+        self.assertEqual(self.resume(enabled=True, sv='exit 1')[0], 0)
+
+
+class ClockIsKept(unittest.TestCase):
+    GOOD = ('/usr/share/zoneinfo/UTC\nTZif\n'
+            '{\n  "synced": false,\n  "last_sync": null\n}\n'
+            '{\n  "zone": "UTC",\n  "utc_offset_minutes": 0\n}\n')
+
+    def test_a_zone_and_chronys_answer_pass_before_the_first_sync_and_after(self):
+        self.assertTrue(boot_checks.clock_is_kept(self.GOOD))
+        self.assertTrue(boot_checks.clock_is_kept(
+            self.GOOD.replace('false', 'true').replace('null', '1797922702')))
+
+    def test_no_link_no_zone_file_no_answer_or_another_zone_fails(self):
+        for bad in ('',
+                    self.GOOD.removeprefix('/usr/share/zoneinfo/UTC'),
+                    self.GOOD.replace('TZif', ''),
+                    self.GOOD.split('{')[0],
+                    self.GOOD.replace('"zone": "UTC"', '"zone": "Europe/Paris"'),
+                    self.GOOD.replace('"zone": "UTC"', '"zone": null')):
+            self.assertFalse(boot_checks.clock_is_kept(bad), bad)
+
+    def test_the_image_ships_utc_and_starts_chrony(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"', script)
+        self.assertRegex(script, r'for s in [^;]*\bchronyd\b[^;]*; do ln -sfn "/etc/sv/\$s"')
+        self.assertIn('chrony', rootfs.CFG['packages'])
+
+
 class NvidiaCheck(unittest.TestCase):
     def setUp(self):
         checks = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)

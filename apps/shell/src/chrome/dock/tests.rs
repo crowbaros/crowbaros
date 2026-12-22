@@ -269,6 +269,31 @@ fn a_pinned_idle_app_defaults_to_open_and_clicking_outside_preserves_the_pin(cx:
 }
 
 #[gpui::test]
+fn a_window_framed_as_the_agents_is_named_so_in_its_menus(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    assert_focused(&mut win, "Terminal · Current window");
+    model.update(cx, |m, cx| {
+        m.snapshot.clients[0].agent = true;
+        cx.notify();
+    });
+    win.update(|_, cx| cx.refresh_windows());
+    win.run_until_parked();
+    assert_focused(&mut win, "Terminal · Agent · Current window");
+
+    let (model, mut win) = shelf_menu(cx);
+    model.update(cx, |m, cx| {
+        m.snapshot.clients[0].agent = true;
+        cx.notify();
+    });
+    win.update(|_, cx| cx.refresh_windows());
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == gpui::Role::Heading && node.label() == Some("Studio Settings · Agent · Workspace 1")
+    }));
+}
+
+#[gpui::test]
 fn overflow_scrolls_to_the_focused_window_and_survives_reordering(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {

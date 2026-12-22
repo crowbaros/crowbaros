@@ -17,6 +17,7 @@ use crate::{
         ids::{BufferId, ClientId},
         surface::{Current, Damage, ShownState},
     },
+    state::ShownFrame,
 };
 
 impl State {
@@ -263,12 +264,13 @@ impl State {
             self.discard_feedback(client_id, discarded);
         }
         let detached = state.attached() == Some(None);
+        let framed = self.shown_frame(self.root_of(id));
         if self.is_synchronized(id) {
             self.surface_mut(id).cached = Some(state);
         } else if !self.apply_or_hold(id, state)? {
             return Ok(());
         }
-        self.finish_commit(id, detached)
+        self.finish_commit(id, detached, framed)
     }
 
     /// Holds a commit whose acquire point or implicit dma-buf fence is not
@@ -287,22 +289,30 @@ impl State {
         }
     }
 
-    /// After a commit: its role takes it, and what shows it is drawn again.
-    fn finish_commit(&mut self, id: SurfaceId, detached: bool) -> Result<(), ProtocolError> {
+    /// After a commit: its role takes it, and what shows it is drawn again,
+    /// with every output its frame reached if that moved from `framed`.
+    fn finish_commit(
+        &mut self,
+        id: SurfaceId,
+        detached: bool,
+        framed: Option<ShownFrame>,
+    ) -> Result<(), ProtocolError> {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
         self.layer_committed(id, detached)?;
         // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);
         self.queue_redraw_for(id);
+        self.queue_redraw_if_reframed(root, framed);
         Ok(())
     }
 
     /// Applies a commit that was held for its acquire point.
     pub(crate) fn apply_commit(&mut self, id: SurfaceId, state: Pending) -> Result<(), ProtocolError> {
         let detached = state.attached() == Some(None);
+        let framed = self.shown_frame(self.root_of(id));
         self.apply(id, state)?;
-        self.finish_commit(id, detached)
+        self.finish_commit(id, detached, framed)
     }
 
     /// Makes committed state current, then the held state of each

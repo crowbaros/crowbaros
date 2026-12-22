@@ -11,14 +11,14 @@ use crate::{
 };
 
 type FrameKey = (crate::model::scene::Tile, (i32, i32));
-type CloseGlyphKey = (i32, i32, u32);
+type GlyphKey = (i32, i32, u32, crate::model::scene::Glyph);
 
 pub struct Renderer {
     pub(crate) gles: Gles,
     pub(crate) frames: HashMap<FrameKey, Texture>,
     pub(crate) output_frames: HashMap<OutputView, HashSet<FrameKey>>,
-    pub(crate) close_glyphs: HashMap<CloseGlyphKey, Texture>,
-    pub(crate) output_close_glyphs: HashMap<OutputView, HashSet<CloseGlyphKey>>,
+    pub(crate) glyphs: HashMap<GlyphKey, Texture>,
+    pub(crate) output_glyphs: HashMap<OutputView, HashSet<GlyphKey>>,
     pub(crate) icons: HashMap<SurfaceId, (u64, Texture)>,
     /// Each surface's texture of copied pixels, with the content serial and
     /// the count of the surface's commits it was uploaded at.

@@ -396,6 +396,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -408,6 +409,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -420,6 +422,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -556,6 +559,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -568,6 +572,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -580,6 +585,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -631,6 +637,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -643,6 +650,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,

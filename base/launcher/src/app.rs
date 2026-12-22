@@ -440,7 +440,10 @@ Exec=/usr/bin/true
         )
         .unwrap();
 
-        for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES {
+        for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES
+            .into_iter()
+            .chain([crowbar_protocol::settings::TIME_ZONE_PICKER])
+        {
             let args = vec![page.uri.to_owned()];
             assert_eq!(validate_launch_args(&args), Ok(()), "{}", page.uri);
             assert_eq!(

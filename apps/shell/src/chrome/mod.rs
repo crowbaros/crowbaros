@@ -72,6 +72,7 @@ mod tests {
     #[test]
     fn workspace_occupancy_and_bar_workspaces_handle_extra_and_minimized_workspaces() {
         let client = |addr: &str, ws: i32, attention: bool| compositor::Client {
+            agent: false,
             address: addr.into(),
             class: "foot".into(),
             title: "Terminal".into(),
@@ -129,6 +130,7 @@ mod tests {
             actions: Vec::new(),
         };
         let foot_client = compositor::Client {
+            agent: false,
             address: "0x1".into(),
             class: "foot".into(),
             title: "Terminal".into(),
@@ -141,6 +143,7 @@ mod tests {
             thread: None,
         };
         let settings_client = compositor::Client {
+            agent: false,
             address: "0x2".into(),
             class: "com.crowbaros.StudioSettings".into(),
             title: "Settings".into(),
@@ -205,6 +208,7 @@ mod tests {
         assert_eq!(state(&foot, &no_active), DockPinState::Idle);
 
         let mut min_foot = compositor::Client {
+            agent: false,
             address: "0x3".into(),
             class: "foot".into(),
             title: "Terminal".into(),
@@ -320,6 +324,7 @@ mod tests {
                     workspace: None,
                     minimized: false,
                     focused: true,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x2".into(),
@@ -327,6 +332,7 @@ mod tests {
                     workspace: Some(2),
                     minimized: false,
                     focused: false,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x3".into(),
@@ -334,6 +340,7 @@ mod tests {
                     workspace: Some(3),
                     minimized: true,
                     focused: false,
+                    agent: false,
                 },
                 DockMenuWindow {
                     address: "0x4".into(),
@@ -341,6 +348,7 @@ mod tests {
                     workspace: None,
                     minimized: true,
                     focused: false,
+                    agent: false,
                 },
             ]
         );

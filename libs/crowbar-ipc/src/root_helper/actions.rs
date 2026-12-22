@@ -30,6 +30,9 @@ pub const ARG_LABEL: &str = "label";
 /// restart`, and the core's for `diagnostics core`: a string.
 pub const ARG_NAME: &str = "name";
 
+/// The zone's name for `time-zone set`: a string.
+pub const ARG_ZONE: &str = "zone";
+
 /// One of the machine's power acts, each carried out as root behind the ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerAct {
@@ -97,11 +100,12 @@ pub enum RootAction {
     SnapshotsRestore,
     Service(ServiceAct),
     DiagnosticsCore,
+    TimeZoneSet,
 }
 
 impl RootAction {
     /// Every action the root helper knows.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::SoftwareInstall,
         Self::SoftwareRemove,
         Self::SoftwareUpdate,
@@ -115,6 +119,7 @@ impl RootAction {
         Self::Service(ServiceAct::Stop),
         Self::Service(ServiceAct::Restart),
         Self::DiagnosticsCore,
+        Self::TimeZoneSet,
     ];
 
     /// The first word of the action's name: what it acts on.
@@ -125,6 +130,7 @@ impl RootAction {
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::Service(_) => "services",
             Self::DiagnosticsCore => "diagnostics",
+            Self::TimeZoneSet => "time-zone",
         }
     }
 
@@ -140,6 +146,7 @@ impl RootAction {
             Self::SnapshotsRestore => "restore",
             Self::Service(act) => act.name(),
             Self::DiagnosticsCore => "core",
+            Self::TimeZoneSet => "set",
         }
     }
 
@@ -218,6 +225,11 @@ impl RootAct {
     pub fn diagnostics_core(name: &str) -> Self {
         RootAction::DiagnosticsCore.with(one_argument(ARG_NAME, Value::from(name)))
     }
+
+    /// `time-zone set` to the zone named `zone`.
+    pub fn time_zone_set(zone: &str) -> Self {
+        RootAction::TimeZoneSet.with(one_argument(ARG_ZONE, Value::from(zone)))
+    }
 }
 
 /// One read-only Btrfs system snapshot reported by Base's root helper.
@@ -262,6 +274,13 @@ pub struct CoreCopy {
     pub program: String,
     pub path: String,
     pub bytes: u64,
+}
+
+/// Answer after `time-zone set`: the machine's time zone now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeZoneChange {
+    pub zone: String,
 }
 
 /// Answer after a power act's command ran as root.
@@ -359,6 +378,10 @@ mod tests {
                 RootAct::diagnostics_core("core.crowbar-lever.812.1765300000"),
                 r#"{"op":"act","act":{"kind":"action","thing":"diagnostics","act":"core","args":{"name":"core.crowbar-lever.812.1765300000"}}}"#,
             ),
+            (
+                RootAct::time_zone_set("Europe/Paris"),
+                r#"{"op":"act","act":{"kind":"action","thing":"time-zone","act":"set","args":{"zone":"Europe/Paris"}}}"#,
+            ),
         ] {
             assert_eq!(request(act), written);
         }
@@ -386,6 +409,7 @@ mod tests {
                 "services stop",
                 "services restart",
                 "diagnostics core",
+                "time-zone set",
             ]
         );
         for action in RootAction::ALL {

@@ -799,9 +799,7 @@ impl State {
         if index + 1 < self.window_stack().len() {
             let window = self.windows.remove(index);
             self.windows.push(window);
-            for output in self.outputs_showing(surface) {
-                self.queue_redraw(output);
-            }
+            self.queue_redraw_for_frame(surface);
         }
         self.lift_children(surface);
     }

@@ -666,7 +666,7 @@ def run_theme_apps(session, theme):
 
 SETTINGS_PAGES = (
     ('', 'displays'), ('0', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
-    ('e', 'power'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
+    ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
 )
 
 
@@ -867,6 +867,9 @@ def check_settings_page(session, page, log_offset):
     elif page == 'power':
         session.check('Settings Power page loads live idle timers from Fulcrum',
                       'STUDIO event=power-loaded live=true' in log)
+    elif page == 'date-time':
+        session.check('Settings Date & Time page reads the zone and the zones to choose from',
+                      bool(re.search(r'STUDIO event=date-time-loaded zones=[1-9][0-9]{2}', log)))
     elif page == 'defaults':
         session.check('Settings Default Apps page loads all six categories',
                       'STUDIO event=defaults-loaded count=6' in log)
@@ -883,7 +886,7 @@ def check_settings_page(session, page, log_offset):
 def check_sound_controls(session, log_offset):
     person = session.person()[0]
     update_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
-    for _ in range(7):
+    for _ in range(8):
         session.key('tab')
     session.key('left')
     session.wait('Settings Sound volume key updates PipeWire',

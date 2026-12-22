@@ -4,56 +4,9 @@
   "date": "2026-11-14",
   "files": [
     {
-      "path": ".impeccable/design.json",
-      "bytes": 30544,
-      "sha256": "408cd387e61448c509c98f6504a8ba3877016e5412024ecd2529f8786354a1d7"
-    },
-    {
-      "path": ".impeccable/review/desktop.png",
-      "bytes": 510840,
-      "sha256": "26fe8a52482d95524d4cb2fc160aead1794a6dbf63dcc7d5fe4adfdb556dc7ae",
-      "width": 1440,
-      "height": 1193,
-      "mode": "RGB"
-    },
-    {
-      "path": ".impeccable/review/mascot-alpha-proof.png",
-      "bytes": 353633,
-      "sha256": "15a77ad5e0c9ad11469b5e2497b11910de87e72fdc97541d175221fef48afed2",
-      "width": 1200,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": ".impeccable/review/mobile.png",
-      "bytes": 80426,
-      "sha256": "3109c5d4f5dc509f09a13ac2c70b9684cf98357cfd666fcbca2bd3c8421332b4",
-      "width": 390,
-      "height": 844,
-      "mode": "RGB"
-    },
-    {
-      "path": "CrowbarOS-brand-overview.png",
-      "bytes": 808647,
-      "sha256": "d141c07685aec4a499c6760f0301824c950f4407c8bb4cefae39b1d4ca1767a2",
-      "width": 1800,
-      "height": 1200,
-      "mode": "RGB"
-    },
-    {
-      "path": "DESIGN.md",
-      "bytes": 19375,
-      "sha256": "5f49ad295919711505f0cd8964fda10eead72bd3ccefaf4957b441429809c488"
-    },
-    {
-      "path": "PRODUCT.md",
-      "bytes": 1701,
-      "sha256": "1c7c23c6523cb92c4111bc478494a53c6bb94fb843bfd1ab744f5a0f7df0721f"
-    },
-    {
       "path": "README.txt",
-      "bytes": 4573,
-      "sha256": "50402a4fab1f883f8209e513436dfa3782215cb728ac1b745615a65599e4f924"
+      "bytes": 3179,
+      "sha256": "9f8f86c05d2507819dc8cfd3a80b8726271dcf85b91fdd3d562c5760c1d42019"
     },
     {
       "path": "fonts/IBMPlexMono-OFL.txt",
@@ -79,11 +32,6 @@
       "path": "fonts/SOURCES.txt",
       "bytes": 781,
       "sha256": "3a8d3e8a0e56e543bd0c9fe2e93be045272978aa0c3da20ac95a51b12d1e57f2"
-    },
-    {
-      "path": "guide/CrowbarOS-brand-guide.pdf",
-      "bytes": 21108808,
-      "sha256": "a73d3df7992ad99178beca15a3dc6b3401a19274aa6d958c425cf8bef69a1ed3"
     },
     {
       "path": "logos/png/crowbaros-app-icon-180.png",
@@ -432,85 +380,6 @@
       "mode": "RGBA"
     },
     {
-      "path": "mockups/boot-1600x900.png",
-      "bytes": 23461,
-      "sha256": "c1c15733530caa7ef04021cfd2d92a6c54a1b171fc51b881ae72fe219cc8a7f3",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/desktop.css",
-      "bytes": 11968,
-      "sha256": "b7c67b841f042029a03639640efc65840d9ef1e60b02d4bc1e8bdcfef78217b3"
-    },
-    {
-      "path": "mockups/desktop.html",
-      "bytes": 1409,
-      "sha256": "a567552d226f16f2482ce09c688a6fef50c34207ac635350a24c416024a4c4ab"
-    },
-    {
-      "path": "mockups/desktop.js",
-      "bytes": 10008,
-      "sha256": "20938b12e8d24b05ae4b68e2a25a2ca0a62e957f7e18d505fb8fa1e7ac2b34e9"
-    },
-    {
-      "path": "mockups/lock-1600x900.png",
-      "bytes": 1145669,
-      "sha256": "5b7f9f73ae2efc50f3f572d0c48d08ffe880a684e6d00f52ff55be47904cbc5e",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/settings-1600x900.png",
-      "bytes": 970093,
-      "sha256": "ff1d807c3dc92f68d178a460998a7fbe6c36d444771efbda340ece8fc9441ebb",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/settings-light-1600x900.png",
-      "bytes": 971461,
-      "sha256": "bcf89d1c769b0aa88c23576063691dcf0877b2188fdadec568743e31c21a35aa",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/settings-paper-1600x900.png",
-      "bytes": 970647,
-      "sha256": "714f42b1b80154bb6f06d781471f2d8f751dcdce4375a7617a9895658950e3a8",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/studio-neutral-1600x900.png",
-      "bytes": 964030,
-      "sha256": "ef7158620bb010d4b08d2be2eea0a4a521338f16a582ec0f08794fc0666f4865",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/workspace-1600x900.png",
-      "bytes": 575405,
-      "sha256": "47a6459411c707d9998d75566e9e3ce79bf2be6cb1cfa2c5a9b57bc187178e56",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
-      "path": "mockups/zen-1600x900.png",
-      "bytes": 779819,
-      "sha256": "5d63039f74c8ff76b6afd6cf1e64531936a965c421f4f7e9a525f3acfb4fd192",
-      "width": 1600,
-      "height": 900,
-      "mode": "RGB"
-    },
-    {
       "path": "social/crowbaros-banner-1500x500.png",
       "bytes": 194046,
       "sha256": "2bcf9c2a649e7afb0f2c80555b7c374b4538d18af727552bf6261f97c290ebe3",
@@ -528,18 +397,8 @@
     },
     {
       "path": "source/brand-layouts.html",
-      "bytes": 3822,
-      "sha256": "bc07705c25afbfe61aa24f7c1e001c7f6c11d673ec75a2d5ce2185de6cbae4fb"
-    },
-    {
-      "path": "source/browser-checks.json",
-      "bytes": 297,
-      "sha256": "42ae4f7db47f1cbe0c467a71814015da06923e38b077fcda033121c498d4fc2e"
-    },
-    {
-      "path": "source/build_guide.py",
-      "bytes": 14903,
-      "sha256": "1510e7c8332efe24d5b22656344deb3a8596fc999216a93db3e49ab121f4b867"
+      "bytes": 3732,
+      "sha256": "03bef2f92a269b86acd23cc27d9f3b6cf3d8016d14cb5af4de70866392924c5b"
     },
     {
       "path": "source/build_identity.py",
@@ -547,49 +406,19 @@
       "sha256": "1c4b817b1b87c338449f4ac29701a41166a3d994c680d94978e49a3b18ffdb02"
     },
     {
-      "path": "source/detector-findings.json",
-      "bytes": 3,
-      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
-    },
-    {
-      "path": "source/direction-contract.txt",
-      "bytes": 1625,
-      "sha256": "60e42899486b7215d50e4279bde26eda6bc5d5a1a925c455934e8892da914bd1"
-    },
-    {
       "path": "source/fetch_fonts.py",
       "bytes": 607,
       "sha256": "4d1f2ca0a731ec88a603c81eff9ea795f8d973bf5f8b4055599c9e0f38ac8340"
     },
     {
-      "path": "source/finish-review.txt",
-      "bytes": 975,
-      "sha256": "2663e479a456390ba267473389773f2381b09472b115853a93caa9518100ceb4"
-    },
-    {
-      "path": "source/history/corvidos-finish-review-2026-11-13.txt",
-      "bytes": 3858,
-      "sha256": "ecb1dd7aa0c10ea5b621d769d61e357d92ce67eb854c72ee9ad1a6c34f745c91"
-    },
-    {
-      "path": "source/history/corvidos-verification-2026-11-13.json",
-      "bytes": 704,
-      "sha256": "3dea441b102d270a24ec2f247171cd9ad8837db61d07952443a6510ca9585a29"
-    },
-    {
       "path": "source/image-prompts.json",
-      "bytes": 5104,
-      "sha256": "75ba1952bfc275a21e1b267528aa2dc0b083e36cc9feb5a33b9d81f5a6c0e4be"
-    },
-    {
-      "path": "source/package_kit.py",
-      "bytes": 3929,
-      "sha256": "3e520c15b0486bb50c35a03bc105299f7b4b7c9cd1c31300dd16518a4c7369e1"
+      "bytes": 5060,
+      "sha256": "63fd48e1b4ed2a3db9216143008c7a6fe1b6e0e03a39833405bd691d4c9eb4e2"
     },
     {
       "path": "source/provenance.json",
-      "bytes": 6551,
-      "sha256": "2bba611ef4f3b1c1a75ee2acd01acc6a01b76768b307f94b84da782151ad79b6"
+      "bytes": 6459,
+      "sha256": "7f80d6515720a003364c8e52c45fe91ad0ab67f73ad29af1303ea606f5ccdd6b"
     },
     {
       "path": "source/references/cyan-crow-name-studies.png",
@@ -609,18 +438,13 @@
     },
     {
       "path": "source/render_assets.cjs",
-      "bytes": 3790,
-      "sha256": "358835ed55112dce0c319fd2fbcfbb1e328b8d58f196910dd9322d8136d1fcf7"
+      "bytes": 1339,
+      "sha256": "4debeeb39e8f336383ce8a6a201a43d122b7aec01fe8ecbb4ac97c11d0e001b3"
     },
     {
       "path": "source/render_layouts.cjs",
-      "bytes": 1152,
-      "sha256": "5804ab54724a9cefd23fbeab2bff6a346894b8f5355d804f0d953cdafa1d4f04"
-    },
-    {
-      "path": "source/verification.json",
-      "bytes": 773,
-      "sha256": "680d800178c1278e467ff45e5bbefb40249916ac04f2430d76fc6b871cc0ad57"
+      "bytes": 1035,
+      "sha256": "a4e62604ece1b5d5bbd7843cc7dd08019317375134c875fb167a8a2a1e84641f"
     },
     {
       "path": "tokens/contrast-ratios.json",
