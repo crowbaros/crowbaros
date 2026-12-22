@@ -325,7 +325,13 @@ def clip(session, seconds):
                 f"-t {seconds} -c:v libx264 -preset ultrafast -c:a pcm_s16le {CLIP}; chmod 644 {CLIP}", timeout=600)
     session.run("ffmpeg -v error -y -f lavfi -i 'sine=2500:r=48000,volume=2' -t 60 -ac 2 /tmp/recording-tone.wav; "
                 'chmod 644 /tmp/recording-tone.wav')
-    person_runs(session, f'pw-play --target {MICROPHONE} /tmp/recording-tone.wav')
+    # Unlinked at first, so that the tone is never heard from the speakers.
+    person_runs(session, "pw-play -P '{ node.name=recording-tone node.autoconnect=false }' /tmp/recording-tone.wav")
+    person, _ = session.person()
+    link = f'chpst -u {person} env XDG_RUNTIME_DIR=/run/user/1003 pw-link'
+    session.wait('the tone plays', lambda: 'recording-tone:output_FR' in session.run(f'{link} -o'))
+    for side in ('FL', 'FR'):
+        session.run(f'{link} recording-tone:output_{side} {MICROPHONE}:input_{side}')
     session.as_app(f'mpv --no-config --vo=wlshm --ao=pipewire --keep-open=yes --title=recording-clip --geometry=640x480 --no-osc {CLIP}',
                    '/tmp/recording-mpv.log')
     session.wait('the clip plays', lambda: next(
