@@ -238,13 +238,15 @@ impl Info {
         ))
     }
 
-    /// The sound of `input`, each track from the first kept frame to the end of the last.
+    /// The sound of `input`, each track from the first kept frame to the end of the
+    /// last, with silence where the track has none.
     fn sound(&self, kept: Kept, input: usize) -> String {
         let (start, end) = (seconds(self.at(kept.start)), seconds(self.at(kept.end)));
+        let length = seconds(i64::try_from(kept.length()).unwrap_or(i64::MAX));
         self.audio_tracks().enumerate().fold(String::new(), |mut graph, (n, track)| {
             let _ = write!(
                 graph,
-                ";[{input}:{}]atrim=start={start}:end={end},asetpts=PTS-({start})/TB,aresample=async=1:first_pts=0[a{n}]",
+                ";[{input}:{}]atrim=start={start}:end={end},asetpts=PTS-({start})/TB,aresample=async=1:first_pts=0,apad=whole_dur={length}[a{n}]",
                 track.index
             );
             graph

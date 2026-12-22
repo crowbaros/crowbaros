@@ -209,6 +209,9 @@ impl Viewer {
     }
 
     pub(crate) fn may_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.trim.is_some() {
+            return trim::may_leave(self, trim::Leave::Window, w, cx);
+        }
         let Some(m) = &mut self.markup else {
             return self.may_leave_fill(false, w, cx);
         };

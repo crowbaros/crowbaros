@@ -7,7 +7,7 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
-use crowbar_actions::{ActionError, viewer::JumpRequest};
+use crowbar_actions::{ActionError, ffmpeg::trim::Kept, viewer::JumpRequest};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -29,6 +29,7 @@ pub(crate) struct Media {
     subtitle_index: usize,
     audio_index: usize,
     title: String,
+    kept: Option<Kept>,
 }
 
 pub(crate) struct Frame {
@@ -102,6 +103,23 @@ impl Media {
             }
             Err(error) => request.finish(Err(ActionError::unavailable(error))),
         }
+    }
+
+    pub(crate) fn source(&self) -> &Arc<media_worker::Source> {
+        &self.latest.source
+    }
+
+    pub(crate) fn state(&self) -> mpv_ffi::State {
+        self.latest.state
+    }
+
+    pub(crate) fn image(&self) -> Option<Arc<RenderImage>> {
+        self.latest.image.clone()
+    }
+
+    /// Small pictures along the whole of the video, once they are made.
+    pub(crate) fn strip(&self) -> &[(u64, Arc<RenderImage>)] {
+        self.strip.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -199,7 +217,46 @@ impl Media {
         None
     }
 
+    /// Plays only what lies between two times, or all again.
+    pub(crate) fn keep_to(&mut self, kept: Option<Kept>) {
+        if self.kept == kept {
+            return;
+        }
+        if self.kept.is_none() {
+            let _ = self.control(Control::SetLoop(false));
+        }
+        self.kept = kept;
+        let _ = self.playback.send(Control::EndAt(kept.map(|kept| kept.end)));
+    }
+
+    /// The command that does what `command` asks without leaving what is kept, or
+    /// `None` when that is nothing.
+    fn within_kept(&self, command: Control) -> Option<Control> {
+        let Some(kept) = self.kept else { return Some(command) };
+        let first = kept.start.div_ceil(1000);
+        let last = (kept.end / 1000).saturating_sub(1).max(first);
+        let at = self.position();
+        match command {
+            Control::Seek(ms) => Some(Control::Seek(ms.clamp(first, last))),
+            Control::Relative(ms) => Some(Control::Seek(at.saturating_add_signed(ms).clamp(first, last))),
+            Control::FrameStep(true) if self.ended() => None,
+            Control::FrameStep(false) if at <= first => None,
+            Control::SetLoop(true) => None,
+            other => Some(other),
+        }
+    }
+
     pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
+        let Some(command) = self.within_kept(command) else {
+            return Ok(());
+        };
+        if let (Some(kept), Control::Pause(false)) = (self.kept, &command)
+            && (self.ended()
+                || self.position() < kept.start / 1000
+                || self.position() + self.latest.source.info.seek_tolerance_ms() >= kept.end / 1000)
+        {
+            self.playback.send(Control::Seek(kept.start.div_ceil(1000)))?;
+        }
         self.playback.send(command.clone())?;
         if command.supersedes_jump()
             && let Some(request) = self.pending_jump.take()
@@ -211,7 +268,7 @@ impl Media {
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } => {
+            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } | Control::Show(..) => {
                 self.stopped = false;
                 self.pending_resume = None;
             }
@@ -464,6 +521,7 @@ pub(crate) fn open(
                 audio_index: 0,
                 title: title.to_owned(),
                 activity,
+                kept: None,
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
@@ -480,6 +538,9 @@ pub(crate) fn open(
             }
             view.document = Some(Document::Media(Box::new(media)));
             view.inspector = false;
+            if view.opening_trim {
+                trim::begin(view, cx);
+            }
             Some(view.generation)
         }) else {
             return;

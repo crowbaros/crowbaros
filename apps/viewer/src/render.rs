@@ -174,6 +174,9 @@ impl Render for Viewer {
         if let Some(markup) = &self.markup {
             return self.render_markup(markup, w, cx);
         }
+        if self.trim.is_some() {
+            return trim::render(self, w, cx);
+        }
         if let Some(session) = &self.lightbox {
             return session.render(self, w, cx);
         }
@@ -1117,6 +1120,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &MarkUp, w, cx| s.begin_markup(false, w, cx)))
             .on_action(cx.listener(|s, _: &AskArea, w, cx| s.begin_markup(true, w, cx)))
             .on_action(cx.listener(|s, _: &SaveCopy, w, cx| s.save_copy(w, cx)))
+            .on_action(cx.listener(|s, _: &TrimVideo, _, cx| trim::begin(s, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose(w, cx)))
             .on_action(cx.listener(|s, _: &Quit, w, cx| {
                 if s.may_close(w, cx) {
@@ -1217,8 +1221,24 @@ impl Render for Viewer {
                     .when(has, |bar| {
                         bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
                             .trailing(if playing_media {
-                                self.button("media-info", "Media tools", Inspector, true, w)
-                                    .aria_keyshortcuts("Control+I")
+                                div()
+                                    .flex()
+                                    .gap(px(4.))
+                                    .when_some(trim::offer(self), |tools, enabled| {
+                                        tools.child(
+                                            self.button("trim", "Trim", TrimVideo, enabled, w)
+                                                .aria_keyshortcuts("Control+Shift+T")
+                                                .when(!enabled, |button| {
+                                                    button.aria_description(trim::NO_LENGTH).tooltip(|w, cx| {
+                                                        gpui_component::tooltip::Tooltip::new(trim::NO_LENGTH).build(w, cx)
+                                                    })
+                                                }),
+                                        )
+                                    })
+                                    .child(
+                                        self.button("media-info", "Media tools", Inspector, true, w)
+                                            .aria_keyshortcuts("Control+I"),
+                                    )
                                     .into_any_element()
                             } else {
                                 self.toolbar(pdf, w).into_any_element()

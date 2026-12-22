@@ -110,6 +110,10 @@ pub(crate) struct Player {
     subtitles: BTreeMap<RawFd, Arc<File>>,
 }
 
+fn seconds(micros: u64) -> String {
+    format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000)
+}
+
 extern "C" fn wake(owner: Handle) {
     unsafe { (&*owner.cast::<Thread>()).unpark() };
 }
@@ -269,6 +273,18 @@ impl Player {
 
     pub(crate) fn seek(&self, ms: u64) -> Result<(), String> {
         self.command(&["seek", &format!("{}.{:03}", ms / 1000, ms % 1000), "absolute+exact"])
+    }
+
+    /// Shows the frame that begins `micros` after the start and lasts for `lasts`.
+    pub(crate) fn show(&self, micros: u64, lasts: u64) -> Result<(), String> {
+        const EARLY: u64 = 5_000;
+        let aim = micros.saturating_add(EARLY.saturating_sub(lasts / 2));
+        self.command(&["seek", &seconds(aim), "absolute+exact"])
+    }
+
+    /// Ends playback `micros` after the start instead of with the file.
+    pub(crate) fn end_at(&self, micros: Option<u64>) -> Result<(), String> {
+        self.command(&["set", "end", &micros.map_or_else(|| "none".into(), seconds)])
     }
 
     pub(crate) fn seek_relative(&self, ms: i64) -> Result<(), String> {

@@ -309,7 +309,7 @@ fn a_jump_requires_a_new_paused_restart_within_one_frame_of_the_target() {
         restarts: 3,
         ..Default::default()
     };
-    let mut update = Update::new(source, state, None, 0);
+    let mut update = Update::new(source, state, None, 0, None);
     assert_eq!(update.source.info.seek_tolerance_ms(), 100);
     assert!(update.reached(2, 1_518));
     assert!(!update.reached(3, 1_518));
@@ -331,7 +331,7 @@ fn end_of_file_selects_the_last_frame_even_before_the_final_clock_event() {
         position: Some(2.8),
         ..Default::default()
     };
-    let position = |state| Update::new(source.clone(), state, None, 0).state.position.unwrap();
+    let position = |state| Update::new(source.clone(), state, None, 0, None).state.position.unwrap();
     assert_eq!(position(state), 2.8);
     state.ended = true;
     let end = position(state);

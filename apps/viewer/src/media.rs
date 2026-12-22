@@ -28,13 +28,17 @@ pub(crate) enum Control {
     SubtitleTrack(Option<u32>),
     AddSubtitle(crate::playback_state::SubtitleFile),
     Jump { ms: u64, serial: u64 },
+    /// Shows one frame, by when it begins and how long it lasts in microseconds.
+    Show(u64, u64),
+    /// Ends playback at a time in microseconds, or with the file.
+    EndAt(Option<u64>),
 }
 
 impl Control {
     pub(crate) fn supersedes_jump(&self) -> bool {
         matches!(
             self,
-            Self::Seek(_) | Self::Relative(_) | Self::FrameStep(_) | Self::Jump { .. } | Self::Pause(false)
+            Self::Seek(_) | Self::Relative(_) | Self::FrameStep(_) | Self::Jump { .. } | Self::Show(..) | Self::Pause(false)
         )
     }
 }
@@ -57,11 +61,18 @@ impl Update {
                 .is_some_and(|at| at.abs_diff(target) <= self.source.info.seek_tolerance_ms())
     }
 
-    fn new(source: Arc<Source>, mut state: State, image: Option<Arc<gpui::RenderImage>>, completed_jump: u64) -> Self {
-        if state.ended
-            && let Some(end) = source.info.duration()
-        {
-            state.position = Some(end as f64 / 1000.);
+    fn new(
+        source: Arc<Source>,
+        mut state: State,
+        image: Option<Arc<gpui::RenderImage>>,
+        completed_jump: u64,
+        end: Option<u64>,
+    ) -> Self {
+        let end = end
+            .map(|micros| micros as f64 / 1_000_000.)
+            .or_else(|| source.info.duration().map(|ms| ms as f64 / 1000.));
+        if state.ended && end.is_some() {
+            state.position = end;
         }
         Self {
             source,
@@ -260,6 +271,7 @@ fn play(
     let mut deferred = None;
     let mut pending_jump = None;
     let mut completed_jump = 0;
+    let mut end = None;
     let mut deadline = Some(Instant::now() + Duration::from_secs(12));
     while !stopped.load(Ordering::Acquire) {
         let previous = state;
@@ -274,13 +286,21 @@ fn play(
                 deferred = Some(cmd);
                 break;
             }
-            if matches!(cmd, Control::Seek(_) | Control::Relative(_) | Control::Jump { .. }) {
+            if matches!(
+                cmd,
+                Control::Seek(_) | Control::Relative(_) | Control::Jump { .. } | Control::Show(..)
+            ) {
                 seek = Some((state.restarts, Instant::now() + Duration::from_secs(2)));
             }
             match cmd {
                 Control::Pause(paused) => player.pause(paused)?,
                 Control::Seek(ms) => player.seek(ms)?,
                 Control::Relative(ms) => player.seek_relative(ms)?,
+                Control::Show(at, lasts) => player.show(at, lasts)?,
+                Control::EndAt(micros) => {
+                    player.end_at(micros)?;
+                    end = micros;
+                }
                 Control::FrameStep(forward) => player.frame_step(forward)?,
                 Control::SetVolume(value) => player.volume(value, &state)?,
                 Control::SetMute(muted) => player.mute(muted)?,
@@ -309,7 +329,7 @@ fn play(
         if state.ready && state.position.is_some() && (source.info.video().is_none() || image.is_some()) {
             deadline = None;
             if changed {
-                let mut update = Update::new(source.clone(), state, image.clone(), completed_jump);
+                let mut update = Update::new(source.clone(), state, image.clone(), completed_jump, end);
                 if let Some((serial, before, target)) = pending_jump
                     && update.reached(before, target)
                 {

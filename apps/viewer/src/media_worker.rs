@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::{child, image_document};
-use crowbar_actions::ffmpeg::{self, FFMPEG, FFPROBE, READING, StillSize};
+use crowbar_actions::ffmpeg::{self, trim::Frame, FFMPEG, FFPROBE, READING, StillSize};
 pub(crate) use crowbar_actions::ffmpeg::{Info, milliseconds};
 use std::{
     ffi::OsString,
@@ -9,7 +9,7 @@ use std::{
     os::fd::AsRawFd,
     path::Path,
     sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy)]
@@ -39,9 +39,15 @@ impl<'a> ReadLimits<'a> {
 }
 
 pub(crate) struct Source {
-    file: File,
+    pub(crate) file: File,
     pub(crate) target: crowbar_fs::FileTarget,
     pub(crate) info: Info,
+    opened: (u64, Option<SystemTime>),
+}
+
+fn version(file: &File) -> std::io::Result<(u64, Option<SystemTime>)> {
+    let metadata = file.metadata()?;
+    Ok((metadata.len(), metadata.modified().ok()))
 }
 
 fn run_command(
@@ -95,10 +101,49 @@ impl Source {
         let target = crowbar_fs::FileTarget::inspect(path).map_err(|error| error.to_string())?;
         let (file, _) =
             crowbar_fs::open_regular_nonblock(path, None).map_err(|e| format!("Choose a regular media file. {e}"))?;
+        let source = Self::read_info(file, target, read)?;
+        source.target.verify().map_err(|_| "The file changed while opening.")?;
+        Ok(source)
+    }
+
+    /// A file that was just written and has no name yet, for the original at `target`.
+    pub(crate) fn unnamed(file: File, target: crowbar_fs::FileTarget, cancelled: &AtomicBool) -> Result<Self, String> {
+        Self::read_info(file, target, ReadLimits::new(cancelled))
+    }
+
+    fn read_info(file: File, target: crowbar_fs::FileTarget, read: ReadLimits<'_>) -> Result<Self, String> {
+        let opened = version(&file).map_err(|error| error.to_string())?;
         let printed = run_command(FFPROBE, &ffmpeg::info_args(), &file, ffmpeg::MAX_INFO_BYTES, read)?;
         let info = Info::parse(&printed)?;
-        target.verify().map_err(|_| "The file changed while opening.")?;
-        Ok(Self { file, target, info })
+        Ok(Self {
+            file,
+            target,
+            info,
+            opened,
+        })
+    }
+
+    /// Whether nothing was written to the open file since it was opened, wherever it is by now.
+    pub(crate) fn is_untouched(&self) -> bool {
+        version(&self.file).is_ok_and(|now| now == self.opened)
+    }
+
+    /// The frames around `at`: from the key frame `reach` before it, or earlier, to
+    /// `reach` after it. Both are microseconds from the start.
+    pub(crate) fn frames_near(&self, at: u64, reach: u64, cancelled: &AtomicBool) -> Result<Vec<Frame>, String> {
+        let to = at.saturating_add(reach);
+        let args = self.info.frames_args(at.saturating_sub(reach), to)?;
+        let read = ReadLimits::new(cancelled);
+        let printed = run_command(FFPROBE, &args, &self.file, ffmpeg::trim::MAX_FRAMES_BYTES, read)?;
+        Ok(self.info.frames(&printed, to))
+    }
+
+    /// The SHA-256 of the parameter sets the file states for its video, if it states any.
+    pub(crate) fn parameter_sets(&self, cancelled: &AtomicBool) -> Result<Option<String>, String> {
+        let args = ffmpeg::trim::parameter_sets_args();
+        let limit = ffmpeg::trim::MAX_PARAMETER_SETS_BYTES;
+        let printed = run_command(FFPROBE, &args, &self.file, limit, ReadLimits::new(cancelled))?;
+        Ok(ffmpeg::trim::parameter_sets(&printed))
     }
 
     pub(crate) fn descriptor_path(&self) -> String {

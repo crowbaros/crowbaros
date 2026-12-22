@@ -7,9 +7,10 @@ use crate::app;
 use crate::sys::Account;
 use crowbar_fs::{FileTarget, capture::Kind, trash};
 use crowbar_protocol::launcher::{RecordingFound, RecordingRead};
-use crowbar_protocol::viewer::{Stills, StillsArgs, VIEWER_PROGRAM};
+use crowbar_protocol::viewer::{Stills, StillsArgs, TRIM, VIEWER_PROGRAM};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 fn path(person: &Account, name: &str) -> Result<PathBuf, String> {
     if !Kind::Recording.valid_filename(name) {
@@ -54,6 +55,14 @@ pub(super) fn stills(person: &Account, name: &str, count: u8, edge: u32) -> Resu
                 stills: Stills::default(),
             })
         })
+}
+
+/// Viewer, to open the recording with Trim on.
+pub(super) fn trim(person: &Account, name: &str) -> Result<Command, String> {
+    let recording = recording(person, name)?.ok_or("The recording is no longer there")?;
+    let mut viewer = app::app_command(VIEWER_PROGRAM, person, &app::system_locale(Path::new(app::LOCALE)));
+    viewer.arg(TRIM).arg(recording.path());
+    Ok(viewer)
 }
 
 pub(super) fn move_to_trash(person: &Account, name: &str) -> Result<(), String> {

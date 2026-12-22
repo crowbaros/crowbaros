@@ -474,6 +474,10 @@ fn dispatch(
         Request::RecordingStills { name, count, edge } => {
             Ok(Reply::Accepted(recordings::stills(person, &name, count, edge)?).to_value())
         }
+        Request::TrimRecording { name } => {
+            runner.launch(&mut recordings::trim(person, &name)?)?;
+            Ok(done())
+        }
         Request::TrashRecording { name } => recordings::move_to_trash(person, &name).map(|()| done()),
         Request::OpenUrl { url } => {
             crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;

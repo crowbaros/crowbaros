@@ -38,6 +38,7 @@ pub(crate) enum Command {
     Find,
     GoTo,
     FillSign,
+    TrimVideo,
     Thumbnails,
     Outline,
     Text,
@@ -300,6 +301,7 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Ctrl+Shift+S",
         "Fill & Sign",
     ),
+    key(&["ctrl-shift-t"], PLAIN, Command::TrimVideo, "Ctrl+Shift+T", "Trim a video"),
     key(
         &["ctrl-shift-a"],
         NOT_SIGNING,
@@ -450,6 +452,7 @@ fn bind(key: &'static str, command: Command, context: &'static str) -> KeyBindin
         Command::Last => KeyBinding::new(key, Last, context),
         Command::GoTo => KeyBinding::new(key, GoTo, context),
         Command::FillSign => KeyBinding::new(key, FillSign, context),
+        Command::TrimVideo => KeyBinding::new(key, TrimVideo, context),
         Command::Thumbnails => KeyBinding::new(key, Thumbnails, context),
         Command::Outline => KeyBinding::new(key, Outline, context),
         Command::Text => KeyBinding::new(key, Text, context),
