@@ -14,6 +14,7 @@ const NOON: i64 = 1_797_940_800;
 pub(super) struct Clock {
     zone: Mutex<Option<String>>,
     refuse: bool,
+    overtaken_by: Option<&'static str>,
     sync: Mutex<Result<ClockStatus, String>>,
     asked: Mutex<Vec<String>>,
     later: AtomicI64,
@@ -25,6 +26,7 @@ impl Default for Clock {
         Self {
             zone: Mutex::new(Some("UTC".into())),
             refuse: false,
+            overtaken_by: None,
             sync: Mutex::new(Ok(ClockStatus {
                 synced: true,
                 last_sync: Some(NOON - 180),
@@ -101,7 +103,7 @@ impl ClockBackend for Clock {
         if self.refuse {
             return Err("The root helper did not answer.".into());
         }
-        *self.zone.lock().unwrap() = Some(zone.into());
+        *self.zone.lock().unwrap() = Some(self.overtaken_by.unwrap_or(zone).into());
         Ok(())
     }
 }
@@ -536,4 +538,21 @@ fn a_page_opened_by_its_link_shows_its_tab_after_a_click_elsewhere(cx: &mut Test
     });
     cx.run_until_parked();
     visible(cx, Role::Tab, "Storage");
+}
+
+#[gpui::test]
+fn a_change_another_program_overtakes_shows_the_zone_the_machine_is_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock {
+        overtaken_by: Some("Asia/Kolkata"),
+        ..Default::default()
+    });
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Button, UTC);
+    cx.simulate_input("sweden");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Time zone: Kolkata · 17:30");
+    let footer = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
+    assert_eq!(footer, "The time zone is Kolkata.");
 }
