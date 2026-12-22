@@ -931,7 +931,8 @@ The [check](scenarios/visual_work.py) compares the captured pixels before
 letting the script proceed. It allows up to three fresh captures per
 state while the window redraws. Check `desktop.log` and `results.json` for
 the window identity, focus, pointer events and the follow-up turns.
-Those turns make no desktop calls. With capture withheld, the script
+The script chooses the replies in those turns, so they show only that
+the desktop stays undisturbed. They make no desktop calls. With capture withheld, the script
 checks the saved dimensions and reports the colors as visually unverified.
 
 This exercises [the completion rule](../../lever/README.md#checking-visible-work)

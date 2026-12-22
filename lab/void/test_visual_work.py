@@ -83,7 +83,7 @@ class ScriptedEdit(unittest.TestCase):
 
     def rpc(self, method, params):
         if method == 'initialize':
-            return {'instructions': 'When you create or change visible output'}
+            return {'instructions': 'When you create or change a UI, image, document or video'}
         if method == 'tools/list':
             return {'tools': [{'name': name} for name in self.tools]}
         self.assertEqual(method, 'tools/call')

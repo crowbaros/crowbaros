@@ -91,7 +91,8 @@ def completed(stub, thread, number):
 def exercise(stub, person):
     session = stub.session
     session.qmp.pointer(0.45, 0.5)
-    prior = inputs(stub).count('MouseMove')
+    prior = session.wait('The personal window sees the pointer arrive',
+                         lambda: inputs(stub).count('MouseMove'))
     session.qmp.pointer(0.55, 0.5)
     baseline = session.wait('The personal window receives pointer motion',
                             lambda: (events := inputs(stub)) and events.count('MouseMove') > prior and events)

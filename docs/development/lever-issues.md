@@ -4,9 +4,8 @@ Each delivery below has one observable outcome. Start at the
 [Lever plan](lever-plan.md) for the eight goals, current behavior and
 65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
 holds all open Lever work in seven stages and gives the order to work in.
-The goals below group the acceptance checks and do not set an order. L50 to
-L53 keep their checks in [#1519](https://github.com/crowbaros/crowbaros/issues/1519),
-[#1584](https://github.com/crowbaros/crowbaros/issues/1584),
+The goals below group the acceptance checks and do not set an order. L51 to
+L53 keep their checks in [#1584](https://github.com/crowbaros/crowbaros/issues/1584),
 [#1585](https://github.com/crowbaros/crowbaros/issues/1585) and
 [#1586](https://github.com/crowbaros/crowbaros/issues/1586).
 The [first 16 pieces](lever-plan.md#merged-work) are already on main.

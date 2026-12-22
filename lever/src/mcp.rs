@@ -102,7 +102,7 @@ pub(crate) fn only_meta_session_key(key: &str) -> (String, String) {
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-const VISIBLE_WORK: &str = "When you create or change visible output, inspect the rendered result against the request unless the person opts out. \
+const VISIBLE_WORK: &str = "When you create or change a UI, image, document or video, inspect the rendered result against the request unless the person opts out. \
 Keep required tests. Fix and recheck defects within scope. Report what remains visually unverified.";
 
 /// Read/write timeout for a single bridge call to Lever's local Unix socket.
@@ -805,7 +805,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": format!("Capture a window. The person's windows need a capture or use share. This thread's own windows need none. {VISIBLE_WORK}"),
+            "description": format!("Alias for capture. The person's windows need a capture or use share. This thread's own windows need none. {VISIBLE_WORK}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2025,13 +2025,15 @@ mod tests {
         let instructions = lines[1]["result"]["instructions"].as_str().unwrap();
         let capture = lines[2]["result"]["tools"][4]["description"].as_str().unwrap();
         for guidance in [instructions, capture] {
-            assert!(guidance.contains("create or change visible output"));
+            assert!(guidance.contains("create or change a UI, image, document or video"));
             assert!(guidance.contains("against the request unless the person opts out"));
             assert!(guidance.contains("recheck defects within scope"));
             assert!(guidance.contains("visually unverified"));
+            assert!(guidance.contains("required tests"));
         }
+        assert!(capture.starts_with("Alias for capture."));
         assert!(capture.contains("capture or use share"));
-        assert!(instructions.contains("required tests"));
+        assert!(instructions.contains("System guide"));
         assert_eq!(lines[2]["result"]["tools"][5]["name"], "capture_display");
         assert_eq!(lines[2]["result"]["tools"][5]["annotations"]["readOnlyHint"], true);
         let read_terminal = lines[2]["result"]["tools"]

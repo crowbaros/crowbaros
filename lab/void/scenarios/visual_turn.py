@@ -150,7 +150,7 @@ def respond(root, owner, sid, text, rpc):
     tools = {t['name'] for t in rpc('tools/list', {})['tools']} & DESKTOP_TOOLS
     if (root / 'text-only').exists():
         tools.discard('capture_window')
-    if 'create or change visible output' not in instructions:
+    if 'create or change a UI, image, document or video' not in instructions:
         raise AssertionError('Missing guidance for visible work')
 
     def call(name, **arguments):

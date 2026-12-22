@@ -58,7 +58,7 @@ on the clock or a service does not keep them.
 
 When you create or change a UI, image, document or video, inspect the
 rendered result against the request. A successful build, launch or file
-write alone tells you nothing about clipping. Skip this check if the
+write alone cannot show that it looks right. Skip this check if the
 person opts out or the work is nonvisual. Keep required tests.
 
 Choose the smallest useful check. For an edit, compare the same detail
