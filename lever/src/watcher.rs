@@ -40,6 +40,10 @@ impl StoreWatcher {
         &self.targets
     }
 
+    pub(crate) fn covers(&self, targets: &[Target]) -> bool {
+        self.targets == targets && (0..targets.len()).all(|index| self.watcher.at_target(index))
+    }
+
     pub fn fd(&self) -> RawFd {
         self.watcher.raw_fd()
     }

@@ -24,7 +24,7 @@ use std::io;
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// Pluggable per-harness contract for discovering sessions started outside Lever.
@@ -67,6 +67,8 @@ pub struct Listing {
     pub unreadable: usize,
     /// When the first request for sessions was made, after initialization.
     pub started: Option<Instant>,
+    /// Whether the store watcher saw a write before the first request.
+    pub startup_write: bool,
     /// Whether the first of two requests for the same list saw a store write.
     pub first_list_write: bool,
     /// The store, watched since the listing was taken, when it is.
@@ -144,7 +146,7 @@ impl KnownSessions {
 pub struct Verification {
     /// The first new classification in the result, after already known sessions.
     pub first: usize,
-    /// The earliest snapshot on which these results rely.
+    /// The earliest time a further write could invalidate these results.
     pub since: Instant,
     /// When an unchanged listing finished and how many of its requests wrote.
     pub listing_writes: Option<(Instant, u8)>,
@@ -210,6 +212,7 @@ pub struct DiscoveryRunner {
     discoverer: Arc<dyn SessionDiscoverer>,
     wake: WakePipe,
     result: PendingScan,
+    resume_after_startup: Arc<Mutex<Option<mpsc::Sender<()>>>>,
     deferred_ready: Arc<AtomicBool>,
     in_flight: bool,
     rescan_wanted: bool,
@@ -222,6 +225,7 @@ impl DiscoveryRunner {
             discoverer: Arc::from(discoverer),
             wake,
             result: Arc::new(Mutex::new(None)),
+            resume_after_startup: Arc::default(),
             deferred_ready: Arc::default(),
             in_flight: false,
             rescan_wanted: false,
@@ -248,16 +252,47 @@ impl DiscoveryRunner {
     /// more scan should run after the current one completes.
     pub fn request_scan(&mut self, mut known: KnownSessions) {
         let discoverer = Arc::clone(&self.discoverer);
+        let startup = Arc::clone(&self.resume_after_startup);
+        let wake = self.wake.sender();
         self.start_job("lever-discover", move || {
             known.listing_started = Some(Instant::now());
             let mut listing = discoverer.list_sessions()?;
             known.listing_started = listing.started.or(known.listing_started);
             known.listing_fingerprint = listing_fingerprint(&listing.sessions);
             known.listing_writes = u8::from(listing.first_list_write) + u8::from(listing.changed_since());
+            let mut quiet_until = None;
+            let mut changed_before_exports = false;
+            if listing.startup_write && discoverer.needs_classification() {
+                let (resume, ready) = mpsc::channel();
+                *startup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resume);
+                drop(startup);
+                wake.wake();
+                ready.recv().map_err(|_| "discovery stopped".to_string())?;
+                let now = Instant::now();
+                changed_before_exports = listing.changed_since();
+                if !changed_before_exports
+                    && known.listing_writes == 0
+                    && listing
+                        .watcher
+                        .as_ref()
+                        .is_some_and(|w| w.covers(&discoverer.watch_specs()))
+                {
+                    quiet_until = Some(now);
+                }
+            }
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
+            if let Some(check) = &mut found.verification {
+                if let Some(at) = quiet_until
+                    && Some(check.since) == known.listing_started
+                {
+                    check.since = at;
+                } else if changed_before_exports {
+                    check.listing_writes = None;
+                }
+            }
             found.unreadable += listing.unreadable;
             // Fold changes observed during the job so only post-handoff changes re-trigger.
-            found.changed_after |= known.listing_writes > 0 || listing.changed_since();
+            found.changed_after |= changed_before_exports || known.listing_writes > 0 || listing.changed_since();
             Ok((found, known.listing_fingerprint))
         });
     }
@@ -323,9 +358,15 @@ impl DiscoveryRunner {
 
     /// Drains the wake pipe and returns any completed scan result, the
     /// fingerprint of what it listed, and whether another scan was requested
-    /// while it ran.
+    /// while it ran. Drain the store watcher first. A listing that saw a
+    /// startup write can also wake the service here before classification
+    /// so both watchers have seen that write before the first export.
     pub fn take_result(&mut self) -> Option<FinishedJob> {
         self.wake.drain();
+        if let Some(resume) = self.resume_after_startup.lock().ok()?.take() {
+            let _ = resume.send(());
+            return None;
+        }
         let outcome = self.result.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight = false;
         let rescan = std::mem::take(&mut self.rescan_wanted);

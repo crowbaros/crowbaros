@@ -770,8 +770,8 @@ impl FakeOpenCode {
         Self { dir }
     }
 
-    fn discoverer(&self, timeout: Duration) -> OpenCodeSessionDiscoverer {
-        let config = HarnessConfig {
+    fn config(&self) -> HarnessConfig {
+        HarnessConfig {
             id: "opencode".into(),
             name: "OpenCode".into(),
             program: self.dir.join("opencode").to_string_lossy().into_owned(),
@@ -785,7 +785,10 @@ impl FakeOpenCode {
             ],
             watch_paths: Vec::new(),
             kind: HarnessKind::OpenCode,
-        };
+        }
+    }
+
+    fn discoverer(&self, timeout: Duration) -> OpenCodeSessionDiscoverer {
         struct NoopLister;
         impl SessionDiscoverer for NoopLister {
             fn watch_specs(&self) -> Vec<Target> {
@@ -798,7 +801,7 @@ impl FakeOpenCode {
                 Ok(Listing::default())
             }
         }
-        OpenCodeSessionDiscoverer::with_cli_timeout(config, Box::new(NoopLister), timeout)
+        OpenCodeSessionDiscoverer::with_cli_timeout(self.config(), Box::new(NoopLister), timeout)
     }
 
     fn write(&self, name: &str, content: &str) {
@@ -1040,6 +1043,61 @@ fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
         }
         assert!(Instant::now() < deadline, "waiting for classification");
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_late_notification_for_an_initialization_write_does_not_invalidate_a_fresh_listing() {
+    for later_write in [true, false] {
+        let fake = FakeOpenCode::new();
+        fake.write(
+            "opencode",
+            r#"#!/bin/sh
+echo started >> "$OPENCODE_DB-wal"
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp","updatedAt":"2026-01-01T00:00:00Z"}]}}'
+done
+"#,
+        );
+        let mut config = fake.config();
+        config
+            .env
+            .push(("OPENCODE_DB".into(), fake.dir.join("opencode.db").display().to_string()));
+        let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+        let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+            .unwrap()
+            .unwrap();
+        let mut known = listing_now();
+        known
+            .unverified
+            .insert("ses_ready".into(), fake.session("ses_ready", "2026-01-01T00:00:00Z"));
+        runner.request_scan(known);
+        let mut writes = crate::discovery::StoreWrites::default();
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let found = loop {
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            if later_write && writes.latest.is_none() {
+                fake.write("opencode.db-wal", "another change");
+            }
+            if watcher.drain_changed() {
+                writes.latest = Some(Instant::now());
+            }
+            if let Some((outcome, _)) = runner.take_result() {
+                break outcome.unwrap().0;
+            }
+        };
+        assert!(writes.latest.is_some());
+        assert_eq!(by_id(&found.sessions).get("ses_ready"), Some(&false));
+        let check = found.verification.unwrap();
+        assert!(check.relisted);
+        assert_eq!(check.needs_listing(writes), later_write);
     }
 }
 

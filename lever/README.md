@@ -1587,7 +1587,10 @@ ACP today:
     one-shot listing asks twice in the same harness and uses the second
     answer. Lever sets aside startup writes when the harness answers
     `initialize`, then watches the store through both requests and the
-    rest of the pass.
+    rest of the pass. When the listing saw a startup write, the service
+    drains its own watcher before OpenCode exports begin. Lever sets the
+    write aside only if the listing's watcher covered the same files
+    and saw no further change.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not

@@ -152,6 +152,7 @@ impl AcpSessionDiscoverer {
         };
 
         let mut started = None;
+        let mut startup_write = false;
         let mut first_list_write = false;
         let outcome = (|| -> Result<Vec<ExternalSession>, String> {
             let init = InitializeRequest::new(ProtocolVersion::V1)
@@ -171,9 +172,7 @@ impl AcpSessionDiscoverer {
                 watcher = None;
                 return Ok(Vec::new());
             }
-            if let Some(watcher) = watcher.as_mut() {
-                let _ = watcher.drain_changed();
-            }
+            startup_write = watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
             started = Some(Instant::now());
             rpc.list_all()?;
             first_list_write = watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
@@ -188,6 +187,7 @@ impl AcpSessionDiscoverer {
         outcome.map(|sessions| Listing {
             sessions,
             started,
+            startup_write,
             first_list_write,
             watcher,
             ..Listing::default()
