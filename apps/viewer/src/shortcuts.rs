@@ -301,7 +301,13 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
         "Ctrl+Shift+S",
         "Fill & Sign",
     ),
-    key(&["ctrl-shift-t"], PLAIN, Command::TrimVideo, "Ctrl+Shift+T", "Trim a video"),
+    key(
+        &["ctrl-shift-t"],
+        PLAIN,
+        Command::TrimVideo,
+        "Ctrl+Shift+T",
+        "Trim a video",
+    ),
     key(
         &["ctrl-shift-a"],
         NOT_SIGNING,

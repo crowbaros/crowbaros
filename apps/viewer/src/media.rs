@@ -27,7 +27,10 @@ pub(crate) enum Control {
     AudioTrack(Option<u32>),
     SubtitleTrack(Option<u32>),
     AddSubtitle(crate::playback_state::SubtitleFile),
-    Jump { ms: u64, serial: u64 },
+    Jump {
+        ms: u64,
+        serial: u64,
+    },
     /// Shows one frame, by when it begins and how long it lasts in microseconds.
     Show(u64, u64),
     /// Ends playback before the frame at a time in microseconds, or with the file.
@@ -38,7 +41,12 @@ impl Control {
     pub(crate) fn supersedes_jump(&self) -> bool {
         matches!(
             self,
-            Self::Seek(_) | Self::Relative(_) | Self::FrameStep(_) | Self::Jump { .. } | Self::Show(..) | Self::Pause(false)
+            Self::Seek(_)
+                | Self::Relative(_)
+                | Self::FrameStep(_)
+                | Self::Jump { .. }
+                | Self::Show(..)
+                | Self::Pause(false)
         )
     }
 }

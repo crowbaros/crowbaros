@@ -184,7 +184,9 @@ impl Job {
             if written.is_some_and(|written| written.saturating_add(1_000_000) >= kept.length()) {
                 let since = *finishing.get_or_insert_with(Instant::now);
                 if let Some(progress) = progress {
-                    progress.finishing.store(since.elapsed() > Duration::from_secs(1), Ordering::Relaxed);
+                    progress
+                        .finishing
+                        .store(since.elapsed() > Duration::from_secs(1), Ordering::Relaxed);
                 }
                 let bytes = output.metadata().map_or(0, |file| file.len());
                 if since.elapsed() < Duration::from_secs(bytes / SLOWEST_DISK) {
@@ -326,7 +328,9 @@ impl Job {
     }
 
     fn folder(&self) -> Result<&Path, String> {
-        self.original().parent().ok_or_else(|| "This video has no folder.".into())
+        self.original()
+            .parent()
+            .ok_or_else(|| "This video has no folder.".into())
     }
 
     fn named(&self, mark: &str) -> OsString {
@@ -348,12 +352,20 @@ impl Job {
         Ok((unfinished, way))
     }
 
-    pub(super) fn publish(&self, unfinished: Unfinished, cancelled: &AtomicBool) -> Result<(PathBuf, Standing), String> {
+    pub(super) fn publish(
+        &self,
+        unfinished: Unfinished,
+        cancelled: &AtomicBool,
+    ) -> Result<(PathBuf, Standing), String> {
         let standing = self.standing()?;
         if cancelled.load(Ordering::Acquire) {
             return Err("Saving stopped.".into());
         }
-        let mode = self.source.file.metadata().map_or(0o600, |file| file.permissions().mode());
+        let mode = self
+            .source
+            .file
+            .metadata()
+            .map_or(0o600, |file| file.permissions().mode());
         let path = unfinished
             .publish(&self.named("-trimmed"), mode)
             .map_err(|error| no_file(&error))?;

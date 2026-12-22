@@ -6,11 +6,7 @@ use super::{
 use crate::media_worker::Source;
 use crowbar_actions::ffmpeg::trim::Frame;
 use save::Way;
-use std::{
-    fs,
-    path::Path,
-    sync::atomic::AtomicBool,
-};
+use std::{fs, path::Path, sync::atomic::AtomicBool};
 
 pub(super) const SMALL: (&str, u32, f64) = ("320x180", 60, 5.);
 
@@ -67,27 +63,52 @@ fn cuts_exactly(kind: Kind, (first, last): (usize, usize), way: Way, turn: &str,
     assert_eq!(names(dir.path()).len(), 2);
 
     for hidden in [&[][..], &["-ignore_editlist", "1"]] {
-        assert_eq!(footage::numbers(&saved.path, hidden, turn), shown[first..=last], "{} {hidden:?}", kind.name);
+        assert_eq!(
+            footage::numbers(&saved.path, hidden, turn),
+            shown[first..=last],
+            "{} {hidden:?}",
+            kind.name
+        );
     }
     let written = Source::open(&saved.path, &AtomicBool::new(false)).unwrap();
     let written_frames = frames(&written);
     assert_eq!(written_frames[0].start, 0);
     for (new, old) in written_frames.iter().zip(&spans[first..=last]) {
-        assert!(new.start.abs_diff(old.start - spans[first].start) <= 1_500, "{}: {new:?} {old:?}", kind.name);
+        assert!(
+            new.start.abs_diff(old.start - spans[first].start) <= 1_500,
+            "{}: {new:?} {old:?}",
+            kind.name
+        );
     }
     let length = (spans[last].end - spans[first].start) as f64 / 1_000_000.;
     for track in 0..job.source.info.audio_tracks().count() {
         for hidden in [&[][..], &["-ignore_editlist", "1"]] {
             let heard = footage::hear(&saved.path, hidden, track);
             assert!(heard.kept > 0.05, "{}: {}", kind.name, heard.kept);
-            assert!(heard.cut < 0.02, "{} {hidden:?}: what was cut is heard at {}", kind.name, heard.cut);
+            assert!(
+                heard.cut < 0.02,
+                "{} {hidden:?}: what was cut is heard at {}",
+                kind.name,
+                heard.cut
+            );
         }
         let heard = footage::hear(&saved.path, &[], track);
-        assert!((heard.seconds - length).abs() < 0.04, "{}: {} s", kind.name, heard.seconds);
-        let expected: Vec<f64> = (from.ceil() as u32..to.ceil() as u32).map(|n| f64::from(n) - from).collect();
+        assert!(
+            (heard.seconds - length).abs() < 0.04,
+            "{}: {} s",
+            kind.name,
+            heard.seconds
+        );
+        let expected: Vec<f64> = (from.ceil() as u32..to.ceil() as u32)
+            .map(|n| f64::from(n) - from)
+            .collect();
         assert_eq!(heard.clicks.len(), expected.len(), "{}: {:?}", kind.name, heard.clicks);
         for (at, expected) in heard.clicks.iter().zip(expected) {
-            assert!((at - expected).abs() < 0.005, "{}: click at {at}, not {expected}", kind.name);
+            assert!(
+                (at - expected).abs() < 0.005,
+                "{}: click at {at}, not {expected}",
+                kind.name
+            );
         }
     }
 }
@@ -104,6 +125,16 @@ fn a_recording_encoded_in_haste_is_joined_too() {
         ..PLAIN
     };
     cuts_exactly(hasty, (120, 299), Way::Joined, "", SMALL);
+}
+
+/// Such a file would hold two sets if it were joined, as one from a GPU's encoder would.
+#[test]
+fn a_recording_whose_parameters_the_encoder_does_not_repeat_is_encoded() {
+    let other = Kind {
+        options: &["-preset", "veryfast", "-crf", "28"],
+        ..PLAIN
+    };
+    cuts_exactly(other, (85, 230), Way::Encoded, "", SMALL);
 }
 
 #[test]
@@ -128,7 +159,16 @@ fn a_changing_frame_rate_is_kept() {
         options: &["-preset", "veryfast"],
         again: Some((
             &[],
-            &["-vf", "select='if(lt(t,2),1,not(mod(n,4)))'", "-fps_mode", "passthrough", "-preset", "veryfast", "-c:a", "flac"],
+            &[
+                "-vf",
+                "select='if(lt(t,2),1,not(mod(n,4)))'",
+                "-fps_mode",
+                "passthrough",
+                "-preset",
+                "veryfast",
+                "-c:a",
+                "flac",
+            ],
         )),
     };
     let dir = tempfile::tempdir().unwrap();
@@ -137,14 +177,20 @@ fn a_changing_frame_rate_is_kept() {
     let (all, shown) = (frames(&job.source), footage::numbers(&path, &[], ""));
     assert!(all[101].start - all[100].start < 20_000 && all[140].start - all[139].start > 60_000);
     let saved = run(&job).unwrap();
-    assert_eq!(footage::numbers(&saved.path, &["-ignore_editlist", "1"], ""), shown[100..=140]);
+    assert_eq!(
+        footage::numbers(&saved.path, &["-ignore_editlist", "1"], ""),
+        shown[100..=140]
+    );
     let written = frames(&Source::open(&saved.path, &AtomicBool::new(false)).unwrap());
     for (new, old) in written.iter().zip(&all[100..=140]) {
         assert!(new.start.abs_diff(old.start - all[100].start) <= 1_500);
     }
     let heard = footage::hear(&saved.path, &[], 0);
     let from = all[100].start as f64 / 1_000_000.;
-    let expected: Vec<f64> = (2..).map(f64::from).take_while(|n| *n < all[140].end as f64 / 1_000_000.).collect();
+    let expected: Vec<f64> = (2..)
+        .map(f64::from)
+        .take_while(|n| *n < all[140].end as f64 / 1_000_000.)
+        .collect();
     assert_eq!(heard.clicks.len(), expected.len());
     for (at, second) in heard.clicks.iter().zip(expected) {
         assert!((at - (second - from)).abs() < 0.005, "{at}");
@@ -167,7 +213,10 @@ fn a_fast_video_and_one_of_an_odd_size_are_cut_exactly() {
     let odd = Kind {
         name: "odd.mkv",
         options: &["-preset", "veryfast"],
-        again: Some((&[], &["-vf", "scale=321:181,format=yuv444p", "-c:v", "ffv1", "-c:a", "flac"])),
+        again: Some((
+            &[],
+            &["-vf", "scale=321:181,format=yuv444p", "-c:v", "ffv1", "-c:a", "flac"],
+        )),
     };
     cuts_exactly(odd, (30, 80), Way::Encoded, "", ("320x180", 30, 3.));
 }
@@ -199,7 +248,15 @@ fn deep_color_stays_deep_and_keeps_its_transfer() {
     let shown = footage::numbers(&path, &[], "");
     let saved = run(&job).unwrap();
     assert_eq!(footage::numbers(&saved.path, &[], ""), shown[60..=119]);
-    let stream = footage::probe(&saved.path, &["-select_streams", "v", "-show_entries", "stream=codec_name,codec_tag_string,pix_fmt,color_transfer"]);
+    let stream = footage::probe(
+        &saved.path,
+        &[
+            "-select_streams",
+            "v",
+            "-show_entries",
+            "stream=codec_name,codec_tag_string,pix_fmt,color_transfer",
+        ],
+    );
     assert_eq!(stream.trim(), "hevc,hvc1,yuv420p10le,smpte2084");
 }
 
@@ -210,19 +267,64 @@ fn each_track_of_sound_stays_with_its_language_and_other_tracks_are_left_out() {
     let words = dir.path().join("words.srt");
     fs::write(&words, "1\n00:00:01,000 --> 00:00:03,000\nHello\n").unwrap();
     let notes = dir.path().join("chapters");
-    fs::write(&notes, ";FFMETADATA1\ntitle=Secret\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=One\n").unwrap();
+    fs::write(
+        &notes,
+        ";FFMETADATA1\ntitle=Secret\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=2000\ntitle=One\n",
+    )
+    .unwrap();
     let path = dir.path().join("tracks.mkv");
     let [whole, words, notes, out] = [&whole, &words, &notes, &path].map(|path| path.to_str().unwrap());
     footage::ffmpeg([
-        "-i", whole, "-i", words, "-i", notes, "-map", "0:v", "-map", "0:a", "-map", "0:a", "-map", "1", "-map_metadata", "2",
-        "-map_chapters", "2", "-c:v", "copy", "-c:a", "flac", "-metadata:s:a:0", "language=eng", "-metadata:s:a:1",
-        "language=deu", "-disposition:a:0", "0", "-disposition:a:1", "default", out,
+        "-i",
+        whole,
+        "-i",
+        words,
+        "-i",
+        notes,
+        "-map",
+        "0:v",
+        "-map",
+        "0:a",
+        "-map",
+        "0:a",
+        "-map",
+        "1",
+        "-map_metadata",
+        "2",
+        "-map_chapters",
+        "2",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "flac",
+        "-metadata:s:a:0",
+        "language=eng",
+        "-metadata:s:a:1",
+        "language=deu",
+        "-disposition:a:0",
+        "0",
+        "-disposition:a:1",
+        "default",
+        out,
     ]);
     let saved = run(&job(&path, 60, 179, None)).unwrap();
-    let tracks = footage::probe(&saved.path, &["-show_entries", "stream=codec_type:stream_disposition=default:stream_tags=language"]);
-    assert_eq!(tracks.lines().skip(1).collect::<Vec<_>>(), ["audio,0,eng", "audio,1,deu"], "{tracks}");
+    let tracks = footage::probe(
+        &saved.path,
+        &[
+            "-show_entries",
+            "stream=codec_type:stream_disposition=default:stream_tags=language",
+        ],
+    );
+    assert_eq!(
+        tracks.lines().skip(1).collect::<Vec<_>>(),
+        ["audio,0,eng", "audio,1,deu"],
+        "{tracks}"
+    );
     assert_eq!(tracks.lines().count(), 3);
-    assert_eq!(footage::probe(&saved.path, &["-show_entries", "chapter=id:format_tags=title"]).trim(), "");
+    assert_eq!(
+        footage::probe(&saved.path, &["-show_entries", "chapter=id:format_tags=title"]).trim(),
+        ""
+    );
     for track in [0, 1] {
         assert!(footage::hear(&saved.path, &[], track).cut < 0.02);
     }
@@ -232,7 +334,10 @@ fn each_track_of_sound_stays_with_its_language_and_other_tracks_are_left_out() {
 fn a_video_without_sound_and_one_whose_sound_ends_early_are_saved() {
     for (name, again) in [
         ("silent.mp4", &["-an", "-c", "copy"][..]),
-        ("short-sound.mp4", &["-c:v", "copy", "-af", "atrim=end=1.5", "-c:a", "aac"]),
+        (
+            "short-sound.mp4",
+            &["-c:v", "copy", "-af", "atrim=end=1.5", "-c:a", "aac"],
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let kind = Kind {
@@ -243,7 +348,10 @@ fn a_video_without_sound_and_one_whose_sound_ends_early_are_saved() {
         let path = footage::make(dir.path(), kind, SMALL, (1., 4.));
         for (first, last) in [(60, 239), (130, 270)] {
             let saved = run(&job(&path, first, last, None)).unwrap_or_else(|error| panic!("{name} {first}: {error}"));
-            assert_eq!(footage::numbers(&saved.path, &[], ""), (first as u32..=last as u32).collect::<Vec<_>>());
+            assert_eq!(
+                footage::numbers(&saved.path, &[], ""),
+                (first as u32..=last as u32).collect::<Vec<_>>()
+            );
         }
     }
 }
@@ -258,10 +366,29 @@ fn a_joined_file_decodes_by_the_parameters_at_its_head_alone() {
     assert_eq!(saved.way, Way::Joined);
     let bare = dir.path().join("bare.mp4");
     let [new, bare_name, old] = [&saved.path, &bare, &path].map(|path| path.to_str().unwrap());
-    footage::ffmpeg(["-i", new, "-an", "-c", "copy", "-bsf:v", "filter_units=remove_types=6|7|8", bare_name]);
+    footage::ffmpeg([
+        "-i",
+        new,
+        "-an",
+        "-c",
+        "copy",
+        "-bsf:v",
+        "filter_units=remove_types=6|7|8",
+        bare_name,
+    ]);
     let units = |file| {
         let raw = dir.path().join("raw.h264");
-        footage::ffmpeg(["-i", file, "-map", "0:v", "-c", "copy", "-f", "data", raw.to_str().unwrap()]);
+        footage::ffmpeg([
+            "-i",
+            file,
+            "-map",
+            "0:v",
+            "-c",
+            "copy",
+            "-f",
+            "data",
+            raw.to_str().unwrap(),
+        ]);
         let bytes = fs::read(raw).unwrap();
         let mut kinds = std::collections::BTreeSet::new();
         let mut rest = bytes.as_slice();
@@ -271,9 +398,26 @@ fn a_joined_file_decodes_by_the_parameters_at_its_head_alone() {
         }
         kinds
     };
-    assert_eq!(units(bare_name).into_iter().collect::<Vec<_>>(), [1, 5], "no parameters in the stream");
+    assert_eq!(
+        units(bare_name).into_iter().collect::<Vec<_>>(),
+        [1, 5],
+        "no parameters in the stream"
+    );
     let gray = |file: &str, filter: &str| {
-        footage::ffmpeg(["-i", file, "-an", "-vf", filter, "-fps_mode", "passthrough", "-pix_fmt", "gray", "-f", "rawvideo", "-"])
+        footage::ffmpeg([
+            "-i",
+            file,
+            "-an",
+            "-vf",
+            filter,
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
     };
     let decoded = gray(bare_name, "null");
     let source = gray(old, "select='between(n,85,270)'");

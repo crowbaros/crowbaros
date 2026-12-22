@@ -235,7 +235,9 @@ impl Media {
             && self.latest.state.paused
             && self.position() + 1 < first.start / 1000
         {
-            let _ = self.playback.send(Control::Show(first.start, first.end.saturating_sub(first.start)));
+            let _ = self
+                .playback
+                .send(Control::Show(first.start, first.end.saturating_sub(first.start)));
         }
     }
 
@@ -262,9 +264,7 @@ impl Media {
             return Ok(());
         };
         if let (Some((first, last)), Control::Pause(false)) = (self.kept, &command)
-            && (self.ended()
-                || self.position() < first.start / 1000
-                || self.position() >= last.start / 1000)
+            && (self.ended() || self.position() < first.start / 1000 || self.position() >= last.start / 1000)
         {
             self.playback.send(Control::Seek(first.start.div_ceil(1000)))?;
         }
@@ -279,7 +279,11 @@ impl Media {
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
             Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } | Control::Show(..) => {
+            Control::Seek(_)
+            | Control::Relative(_)
+            | Control::FrameStep(_)
+            | Control::Jump { .. }
+            | Control::Show(..) => {
                 self.stopped = false;
                 self.pending_resume = None;
             }

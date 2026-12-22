@@ -203,10 +203,11 @@ impl Info {
             .enumerate()
             .map(|(i, &(start, lasts, key))| Frame {
                 start,
-                end: known.get(i + 1).map_or(
-                    start.saturating_add(if lasts > 0 { lasts } else { usual }),
-                    |next| next.0,
-                ),
+                end: known
+                    .get(i + 1)
+                    .map_or(start.saturating_add(if lasts > 0 { lasts } else { usual }), |next| {
+                        next.0
+                    }),
                 key,
             })
             .take_while(|frame| frame.start <= to)
@@ -224,7 +225,10 @@ impl Info {
                     && video.pix_fmt.as_deref() == Some("yuv420p")
                     && video.has_b_frames == Some(0)
                     && video.ticks().is_some()
-                    && video.side_data_list.iter().all(|side| side.rotation.is_none_or(|r| r == 0))
+                    && video
+                        .side_data_list
+                        .iter()
+                        .all(|side| side.rotation.is_none_or(|r| r == 0))
             })
     }
 
@@ -274,7 +278,13 @@ impl Info {
     /// From a second before what is kept, which is where a decoder is let begin.
     fn from(&self, kept: Kept) -> [OsString; 5] {
         let early = kept.start.saturating_sub(1_000_000);
-        ["-ss".into(), seconds(early as i64).into(), "-copyts".into(), "-i".into(), INPUT.into()]
+        [
+            "-ss".into(),
+            seconds(early as i64).into(),
+            "-copyts".into(),
+            "-i".into(),
+            INPUT.into(),
+        ]
     }
 
     /// [`super::FFMPEG`]'s arguments to encode all of what is kept to its standard
@@ -289,7 +299,10 @@ impl Info {
         args.extend(reading([]));
         args.extend(self.from(kept));
         let format = if eight_bit { "yuv420p" } else { "yuv420p10le" };
-        args.extend(["-filter_complex".into(), (self.picture(kept, format)? + &self.sound(kept, 0)).into()]);
+        args.extend([
+            "-filter_complex".into(),
+            (self.picture(kept, format)? + &self.sound(kept, 0)).into(),
+        ]);
         args.extend(["-map", "[v]", "-fps_mode", "passthrough"].map(OsString::from));
         args.extend(self.sound_options());
         if eight_bit {
@@ -336,7 +349,17 @@ impl Info {
     /// the sound to its standard output, reporting to the file `report`.
     pub fn join_args(&self, kept: Kept, list: &str, report: &str) -> Vec<OsString> {
         let mut args = writer(report);
-        args.extend(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "concat,mov"].map(OsString::from));
+        args.extend(
+            [
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "concat,mov",
+            ]
+            .map(OsString::from),
+        );
         args.extend(["-f", "concat", "-safe", "0", "-i", list].map(OsString::from));
         let sound = self.sound(kept, 1);
         if !sound.is_empty() {

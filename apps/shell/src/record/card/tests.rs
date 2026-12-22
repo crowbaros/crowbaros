@@ -274,7 +274,10 @@ fn trim_names_the_recording_and_closes_the_card_once_viewer_starts(cx: &mut Test
         let model = desk(client, cx);
         finish(&model, Ending::Stopped, cx);
         click(&mut card(&model, cx).unwrap(), "Trim");
-        assert_eq!(asked(&heard, "trim_recording"), [json!({"op": "trim_recording", "name": NAME})]);
+        assert_eq!(
+            asked(&heard, "trim_recording"),
+            [json!({"op": "trim_recording", "name": NAME})]
+        );
         assert_eq!(card(&model, cx).is_none(), works);
         if !works {
             says(&mut card(&model, cx).unwrap(), "Trim failed");
@@ -301,8 +304,14 @@ fn every_action_has_room_for_its_whole_name_at_each_width_and_text_size(cx: &mut
             let button = win.debug_bounds(action).unwrap();
             let name = text_sizes::shaped(&mut win, action, p.interface.font(), p.interface.px(13.));
             let room = f64::from(f32::from(button.size.width)) * scale;
-            assert!(name <= room, "{action} is {name} in {room} at {pixels} px, {width:?} wide");
-            assert!(button.left() >= last && button.right() <= width, "{action} at {pixels} px");
+            assert!(
+                name <= room,
+                "{action} is {name} in {room} at {pixels} px, {width:?} wide"
+            );
+            assert!(
+                button.left() >= last && button.right() <= width,
+                "{action} at {pixels} px"
+            );
             last = button.right();
         }
     }
@@ -479,7 +488,14 @@ fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_that_went_is_said_to_be_gone_by_whatever_finds_out(cx: &mut TestAppContext) {
-    for action in [None, Some("Open"), Some("Copy"), Some("Trim"), Some("Ask"), Some("Delete")] {
+    for action in [
+        None,
+        Some("Open"),
+        Some("Copy"),
+        Some("Trim"),
+        Some("Ask"),
+        Some("Delete"),
+    ] {
         let gone = Arc::new(Mutex::new(action.is_none()));
         let now = gone.clone();
         let (client, _) = launcher(move |request| {

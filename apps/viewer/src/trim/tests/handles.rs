@@ -25,9 +25,16 @@ fn video(lasts: &[(u64, bool)]) -> Vec<Frame> {
 /// What Viewer reads of it: from the key frame before the reach to the end of the reach.
 fn read(video: &[Frame], reading: Reading) -> Vec<Frame> {
     let from = reading.at.saturating_sub(reading.reach);
-    let first = video.iter().rposition(|frame| frame.key && frame.start <= from).unwrap_or(0);
+    let first = video
+        .iter()
+        .rposition(|frame| frame.key && frame.start <= from)
+        .unwrap_or(0);
     let to = reading.at + reading.reach;
-    video[first..].iter().copied().take_while(|frame| frame.start <= to).collect()
+    video[first..]
+        .iter()
+        .copied()
+        .take_while(|frame| frame.start <= to)
+        .collect()
 }
 
 fn settle(range: &mut Range, video: &[Frame]) {

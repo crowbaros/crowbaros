@@ -39,7 +39,10 @@ impl Near {
 
     /// The frame `by` frames after `from`, or the video's first or last if there are not so many.
     fn step(&self, from: Frame, by: i64) -> Option<Frame> {
-        let index = self.frames.binary_search_by_key(&from.start, |frame| frame.start).ok()?;
+        let index = self
+            .frames
+            .binary_search_by_key(&from.start, |frame| frame.start)
+            .ok()?;
         match index.checked_add_signed(isize::try_from(by).ok()?) {
             None => self.frames.first().copied().filter(|_| self.from_start),
             Some(index) => match self.frames.get(index) {
@@ -161,8 +164,9 @@ impl Range {
 
     /// Whether anything is cut.
     pub(super) fn cuts(&self) -> bool {
-        self.whole
-            .is_some_and(|(first, last)| !self.is_settled() || self.start.frame.start > first || self.end.frame.start < last)
+        self.whole.is_some_and(|(first, last)| {
+            !self.is_settled() || self.start.frame.start > first || self.end.frame.start < last
+        })
     }
 
     /// Moves a handle. True once it stands on its frame, and false while the

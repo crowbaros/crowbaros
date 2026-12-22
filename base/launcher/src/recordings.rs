@@ -191,7 +191,10 @@ mod tests {
         let viewer = trim(&person, NAME).unwrap();
         assert!(viewer.get_program().to_str().unwrap().ends_with(VIEWER_PROGRAM));
         let args: Vec<_> = viewer.get_args().collect();
-        assert_eq!(args[args.len() - 2..], [TRIM.as_ref(), path.canonicalize().unwrap().as_os_str()]);
+        assert_eq!(
+            args[args.len() - 2..],
+            [TRIM.as_ref(), path.canonicalize().unwrap().as_os_str()]
+        );
         fs::write(person.dir.join("notes.mp4"), b"notes").unwrap();
         for name in ["../../notes.mp4", "notes.mp4", "", "screenshot-20261221-120000.png"] {
             assert!(trim(&person, name).is_err(), "{name}");

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::{child, image_document};
-use crowbar_actions::ffmpeg::{self, trim::Frame, FFMPEG, FFPROBE, READING, StillSize};
+use crowbar_actions::ffmpeg::{self, FFMPEG, FFPROBE, READING, StillSize, trim::Frame};
 pub(crate) use crowbar_actions::ffmpeg::{Info, milliseconds};
 use std::{
     ffi::OsString,

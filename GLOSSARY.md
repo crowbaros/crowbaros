@@ -241,6 +241,10 @@ _Avoid_: Recording indicator
 The small card above the dock that shows what a capture made, with what can be done with it. A screenshot's and a finished recording's are the same card. It takes no keyboard focus and leaves on its own.
 _Avoid_: Toast, preview window, notification card (which an app sends)
 
+**Trim**:
+Cutting the start and end off a video in Viewer, with a handle at each end of what is kept. **Save** makes a new file beside the original. **Replace original** gives the new file its name and moves the original to the Trash.
+_Avoid_: Crop (which cuts the edges off a picture), clip, edit
+
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.
 _Avoid_: Notification, indicator, badge

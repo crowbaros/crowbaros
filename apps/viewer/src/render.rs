@@ -1230,7 +1230,8 @@ impl Render for Viewer {
                                                 .aria_keyshortcuts("Control+Shift+T")
                                                 .when(!enabled, |button| {
                                                     button.aria_description(trim::NO_LENGTH).tooltip(|w, cx| {
-                                                        gpui_component::tooltip::Tooltip::new(trim::NO_LENGTH).build(w, cx)
+                                                        gpui_component::tooltip::Tooltip::new(trim::NO_LENGTH)
+                                                            .build(w, cx)
                                                     })
                                                 }),
                                         )

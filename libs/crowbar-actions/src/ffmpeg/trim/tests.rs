@@ -118,16 +118,35 @@ fn a_writer_reads_the_open_file_alone_and_writes_only_to_its_output() {
         let words = words(args);
         assert_eq!(words.last(), Some(&"file:/proc/self/fd/1"));
         assert!(words.contains(&"-nostdin"));
-        let inputs: Vec<_> = words.windows(2).filter(|pair| pair[0] == "-i").map(|pair| pair[1]).collect();
-        assert!(inputs.iter().all(|input| ["/proc/self/fd/0", "list.txt"].contains(input)), "{inputs:?}");
-        assert_eq!(words.iter().filter(|word| **word == "-protocol_whitelist").count(), inputs.len());
-        assert_eq!(words.iter().filter(|word| **word == "-format_whitelist").count(), inputs.len());
+        let inputs: Vec<_> = words
+            .windows(2)
+            .filter(|pair| pair[0] == "-i")
+            .map(|pair| pair[1])
+            .collect();
+        assert!(
+            inputs
+                .iter()
+                .all(|input| ["/proc/self/fd/0", "list.txt"].contains(input)),
+            "{inputs:?}"
+        );
+        assert_eq!(
+            words.iter().filter(|word| **word == "-protocol_whitelist").count(),
+            inputs.len()
+        );
+        assert_eq!(
+            words.iter().filter(|word| **word == "-format_whitelist").count(),
+            inputs.len()
+        );
     }
     for args in [&whole, &join] {
         assert_eq!(after(args, "-map_metadata"), Some("-1"));
         assert_eq!(after(args, "-map_chapters"), Some("-1"));
         assert_eq!(after(args, "-metadata:s:a:0"), Some("language=eng"));
-        assert_eq!(after(args, "-metadata:s:a:1"), None, "a tag that is no language is left out");
+        assert_eq!(
+            after(args, "-metadata:s:a:1"),
+            None,
+            "a tag that is no language is left out"
+        );
         assert_eq!(after(args, "-disposition:a:0"), Some("default"));
         assert_eq!(after(args, "-disposition:a:1"), Some("0"));
     }
@@ -155,19 +174,37 @@ fn deep_color_and_large_pictures_choose_their_encoder() {
         assert_eq!(after(&args, "-c:v"), Some(encoder), "{format}");
     }
     let mut video = recorded();
-    assert_eq!(after(&info(video.clone(), &[], "0").encode_args(KEPT, 4, "p").unwrap(), "-preset"), Some("veryfast"));
+    assert_eq!(
+        after(
+            &info(video.clone(), &[], "0").encode_args(KEPT, 4, "p").unwrap(),
+            "-preset"
+        ),
+        Some("veryfast")
+    );
     video["width"] = json!(3840);
     video["height"] = json!(2160);
-    assert_eq!(after(&info(video, &[], "0").encode_args(KEPT, 4, "p").unwrap(), "-preset"), Some("ultrafast"));
+    assert_eq!(
+        after(&info(video, &[], "0").encode_args(KEPT, 4, "p").unwrap(), "-preset"),
+        Some("ultrafast")
+    );
 }
 
 #[test]
 fn times_count_from_where_the_file_begins() {
-    let args = info(recorded(), &[sound(1, "eng")], "1.5").encode_args(KEPT, 4, "progress").unwrap();
+    let args = info(recorded(), &[sound(1, "eng")], "1.5")
+        .encode_args(KEPT, 4, "progress")
+        .unwrap();
     let graph = after(&args, "-filter_complex").unwrap();
     assert!(graph.starts_with("[0:0]trim=start=3.916167:end=10.232833,"), "{graph}");
-    assert!(graph.contains("[0:1]atrim=start=3.916667:end=10.233333,asetpts=PTS-(3.916667)/TB"), "{graph}");
-    assert_eq!(after(&args, "-ss"), Some("1.416667"), "a seek counts from the start by itself");
+    assert!(
+        graph.contains("[0:1]atrim=start=3.916667:end=10.233333,asetpts=PTS-(3.916667)/TB"),
+        "{graph}"
+    );
+    assert_eq!(
+        after(&args, "-ss"),
+        Some("1.416667"),
+        "a seek counts from the start by itself"
+    );
 }
 
 #[test]
@@ -182,7 +219,13 @@ fn parameter_sets_are_told_apart_only_by_a_whole_hash() {
 #[test]
 fn a_still_picture_or_a_video_of_no_length_is_not_offered() {
     assert!(info(recorded(), &[], "0").can_trim());
-    let song = Info::parse(br#"{"streams":[{"index":0,"codec_type":"audio"}],"format":{"format_name":"mp3","duration":"30"}}"#).unwrap();
-    let endless = Info::parse(br#"{"streams":[{"index":0,"codec_type":"video","width":4,"height":4}],"format":{"format_name":"matroska"}}"#).unwrap();
+    let song = Info::parse(
+        br#"{"streams":[{"index":0,"codec_type":"audio"}],"format":{"format_name":"mp3","duration":"30"}}"#,
+    )
+    .unwrap();
+    let endless = Info::parse(
+        br#"{"streams":[{"index":0,"codec_type":"video","width":4,"height":4}],"format":{"format_name":"matroska"}}"#,
+    )
+    .unwrap();
     assert!(!song.can_trim() && !endless.can_trim());
 }

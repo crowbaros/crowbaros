@@ -331,7 +331,12 @@ fn end_of_file_selects_the_last_frame_even_before_the_final_clock_event() {
         position: Some(2.8),
         ..Default::default()
     };
-    let position = |state| Update::new(source.clone(), state, None, 0, None).state.position.unwrap();
+    let position = |state| {
+        Update::new(source.clone(), state, None, 0, None)
+            .state
+            .position
+            .unwrap()
+    };
     assert_eq!(position(state), 2.8);
     state.ended = true;
     let end = position(state);

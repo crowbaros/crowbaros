@@ -115,10 +115,30 @@ pub(super) fn numbers(path: &Path, before: &[&str], turn: &str) -> Vec<u32> {
     let filter = format!("{turn}crop=iw:ih/4:0:ih/8,scale={BLOCKS}:1:flags=area,format=gray");
     let mut args: Vec<&OsStr> = before.iter().map(OsStr::new).collect();
     args.extend([OsStr::new("-i"), path.as_ref()]);
-    args.extend(["-map", "0:v:0", "-vf", &filter, "-fps_mode", "passthrough", "-f", "rawvideo", "-"].map(OsStr::new));
+    args.extend(
+        [
+            "-map",
+            "0:v:0",
+            "-vf",
+            &filter,
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ]
+        .map(OsStr::new),
+    );
     ffmpeg(args)
-        .chunks_exact(BLOCKS)
-        .map(|blocks| (0..).zip(blocks).map(|(bit, light)| u32::from(*light > 110) << bit).sum())
+        .as_chunks::<BLOCKS>()
+        .0
+        .iter()
+        .map(|blocks| {
+            (0..)
+                .zip(blocks)
+                .map(|(bit, light)| u32::from(*light > 110) << bit)
+                .sum()
+        })
         .collect()
 }
 
@@ -145,12 +165,26 @@ pub(super) fn hear(path: &Path, before: &[&str], track: usize) -> Heard {
     let mut args: Vec<&OsStr> = before.iter().map(OsStr::new).collect();
     args.extend([OsStr::new("-i"), path.as_ref()]);
     args.extend(
-        ["-map", &map, "-af", "aresample=async=1:first_pts=0", "-ac", "1", "-ar", &rate, "-f", "f32le", "-"]
-            .map(OsStr::new),
+        [
+            "-map",
+            &map,
+            "-af",
+            "aresample=async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-ar",
+            &rate,
+            "-f",
+            "f32le",
+            "-",
+        ]
+        .map(OsStr::new),
     );
     let samples: Vec<f32> = ffmpeg(args)
-        .chunks_exact(4)
-        .map(|sample| f32::from_le_bytes(sample.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|sample| f32::from_le_bytes(*sample))
         .collect();
     let mut clicks: Vec<usize> = Vec::new();
     for (n, _) in samples.iter().enumerate().filter(|(_, sample)| sample.abs() > 0.3) {
@@ -158,9 +192,15 @@ pub(super) fn hear(path: &Path, before: &[&str], track: usize) -> Heard {
             clicks.push(n);
         }
     }
-    let spans: Vec<&[f32]> = samples.chunks_exact(RATE / 100).collect();
-    let quiet = |span: &&&[f32]| span.iter().all(|sample| sample.abs() < 0.3);
-    let loudest = |frequency| spans.iter().filter(quiet).map(|span| tone(span, frequency)).fold(0., f64::max);
+    let spans = samples.as_chunks::<{ RATE / 100 }>().0;
+    let quiet = |span: &&[f32; RATE / 100]| span.iter().all(|sample| sample.abs() < 0.3);
+    let loudest = |frequency| {
+        spans
+            .iter()
+            .filter(quiet)
+            .map(|span| tone(span, frequency))
+            .fold(0., f64::max)
+    };
     Heard {
         clicks: clicks.iter().map(|n| *n as f64 / RATE as f64).collect(),
         seconds: samples.len() as f64 / RATE as f64,

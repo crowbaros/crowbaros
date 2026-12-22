@@ -158,7 +158,12 @@ fn key(view: &mut Viewer, event: &KeyDownEvent, w: &mut Window, cx: &mut Context
             match edge {
                 Some(edge) if held.shift => {
                     let from = trim.range.time(edge);
-                    go(view, edge, Move::To(from.saturating_add_signed(sign * SECOND).min(length)), cx);
+                    go(
+                        view,
+                        edge,
+                        Move::To(from.saturating_add_signed(sign * SECOND).min(length)),
+                        cx,
+                    );
                 }
                 Some(edge) => go(view, edge, Move::Steps(sign), cx),
                 None => media_view::seek_relative(view, sign * if held.shift { 1000 } else { 5000 }, cx),
@@ -210,9 +215,16 @@ fn handle(
     let editable = trim.is_editable();
     let left = if edge == Edge::Start { -HANDLE } else { 0. };
     let element = div().id(id);
-    render::slider(element, time as f64 / 1000., most as f64 / 1000., lasts, cx, move |view, ms, cx| {
-        go(view, edge, Move::To((ms * 1000.).round() as u64), cx);
-    })
+    render::slider(
+        element,
+        time as f64 / 1000.,
+        most as f64 / 1000.,
+        lasts,
+        cx,
+        move |view, ms, cx| {
+            go(view, edge, Move::To((ms * 1000.).round() as u64), cx);
+        },
+    )
     .track_focus(focus)
     .debug_selector(move || name.into())
     .aria_label(name)
@@ -235,9 +247,16 @@ fn handle(
         Edge::End => grip.rounded_r(px(6.)),
     })
     .when(!editable, |grip| grip.opacity(0.5))
-    .when(editable, |grip| grip.cursor_ew_resize())
+    .when(editable, gpui::Styled::cursor_ew_resize)
     .when(focus.is_focused(w), |grip| {
-        grip.child(div().absolute().inset_0().border_2().border_dashed().border_color(rgb(p.on_accent)))
+        grip.child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_2()
+                .border_dashed()
+                .border_color(rgb(p.on_accent)),
+        )
     })
     .child(div().w(px(2.)).h(px(20.)).rounded(px(1.)).bg(rgb(p.on_accent)))
     .on_mouse_down(
@@ -281,10 +300,22 @@ fn track(view: &Viewer, trim: &Trim, focus: [&FocusHandle; 3], w: &Window, cx: &
         .mx(px(HANDLE))
         .h_full()
         .bg(rgb(p.surface_elevated))
-        .child(canvas(move |bounds, _, _| paint.set(Some(bounds)), |_, (), _, _| ()).absolute().inset_0())
+        .child(
+            canvas(move |bounds, _, _| paint.set(Some(bounds)), |_, (), _, _| ())
+                .absolute()
+                .inset_0(),
+        )
         .child(div().absolute().inset_0().flex().overflow_hidden().children(pictures))
         .child(div().absolute().top_0().left_0().h_full().w(share(from)).bg(cut))
-        .child(div().absolute().top_0().right_0().h_full().w(share(length.saturating_sub(to))).bg(cut))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .h_full()
+                .w(share(length.saturating_sub(to)))
+                .bg(cut),
+        )
         .child(
             div()
                 .absolute()
@@ -295,7 +326,15 @@ fn track(view: &Viewer, trim: &Trim, focus: [&FocusHandle; 3], w: &Window, cx: &
                 .border_y_2()
                 .border_color(rgb(p.accent)),
         )
-        .child(div().absolute().top_0().left(share(position * 1000)).w(px(2.)).h_full().bg(rgb(p.text)))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(share(position * 1000))
+                .w(px(2.))
+                .h_full()
+                .bg(rgb(p.text)),
+        )
         .child(handle(trim, Edge::Start, focus[1], p, w, cx))
         .child(handle(trim, Edge::End, focus[2], p, w, cx));
     render::slider(
@@ -318,8 +357,12 @@ fn track(view: &Viewer, trim: &Trim, focus: [&FocusHandle; 3], w: &Window, cx: &
     .on_mouse_down(
         MouseButton::Left,
         cx.listener(move |view, event: &MouseDownEvent, w, cx| {
-            let Some(trim) = view.trim.as_mut().filter(|_| down) else { return };
-            let Some(at) = time_at(trim, event.position.x) else { return };
+            let Some(trim) = view.trim.as_mut().filter(|_| down) else {
+                return;
+            };
+            let Some(at) = time_at(trim, event.position.x) else {
+                return;
+            };
             trim.dragging = Some(Grip::Position);
             trim.focus.handle(POSITION, cx).focus(w, cx);
             media_view::control(view, Control::Seek(at / 1000), cx);
@@ -328,7 +371,14 @@ fn track(view: &Viewer, trim: &Trim, focus: [&FocusHandle; 3], w: &Window, cx: &
     )
     .child(inner)
     .when(focus[0].is_focused(w), |track| {
-        track.child(div().absolute().inset_0().border_2().border_dashed().border_color(rgb(p.focus)))
+        track.child(
+            div()
+                .absolute()
+                .inset_0()
+                .border_2()
+                .border_dashed()
+                .border_color(rgb(p.focus)),
+        )
     })
     .into_any_element()
 }
@@ -344,7 +394,13 @@ struct Button {
     act: Act,
 }
 
-fn button(pool: &mut FocusPool<&'static str>, b: Button, p: UiPalette, w: &Window, cx: &mut Context<Viewer>) -> AnyElement {
+fn button(
+    pool: &mut FocusPool<&'static str>,
+    b: Button,
+    p: UiPalette,
+    w: &Window,
+    cx: &mut Context<Viewer>,
+) -> AnyElement {
     let owner = cx.entity();
     let focus = pool.handle(b.key, cx);
     let act = b.act;
@@ -374,10 +430,18 @@ fn question(to: Leave, saving: bool) -> (&'static str, &'static str, &'static st
     match (saving, to) {
         (true, Leave::Trim) => ("Stop saving this trim?", "Keep saving", "Stop saving"),
         (true, Leave::Window) => ("Stop saving this trim and close?", "Keep saving", "Stop & close"),
-        (true, Leave::Open) => ("Stop saving this trim and open another file?", "Keep saving", "Stop & open"),
+        (true, Leave::Open) => (
+            "Stop saving this trim and open another file?",
+            "Keep saving",
+            "Stop & open",
+        ),
         (false, Leave::Trim) => ("Discard this trim?", "Keep editing", "Discard trim"),
         (false, Leave::Window) => ("Discard this trim and close?", "Keep editing", "Discard & close"),
-        (false, Leave::Open) => ("Discard this trim and open another file?", "Keep editing", "Discard & open"),
+        (false, Leave::Open) => (
+            "Discard this trim and open another file?",
+            "Keep editing",
+            "Discard & open",
+        ),
     }
 }
 
@@ -399,8 +463,18 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
     w.set_window_title(&format!("{title} — Viewer"));
     let focus = [POSITION, START, END].map(|key| trim.focus.handle(key, cx));
     let bar = track(view, &trim, [&focus[0], &focus[1], &focus[2]], w, cx);
-    let kept = trim.range.frame(Edge::End).end.saturating_sub(trim.range.frame(Edge::Start).start);
-    let mono = |text: String| div().font(p.mono.font()).text_size(p.mono.px(12.)).whitespace_nowrap().child(text);
+    let kept = trim
+        .range
+        .frame(Edge::End)
+        .end
+        .saturating_sub(trim.range.frame(Edge::Start).start);
+    let mono = |text: String| {
+        div()
+            .font(p.mono.font())
+            .text_size(p.mono.px(12.))
+            .whitespace_nowrap()
+            .child(text)
+    };
     let times = div()
         .flex()
         .justify_between()
@@ -449,7 +523,9 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         let playing = !state.paused && !state.ended;
         let play = Button {
             keys: "Space",
-            ..quiet(PLAY, if playing { "Pause" } else { "Play" }, |view, _, cx| media_view::toggle(view, cx))
+            ..quiet(PLAY, if playing { "Pause" } else { "Play" }, |view, _, cx| {
+                media_view::toggle(view, cx);
+            })
         };
         row = row
             .child(button(&mut trim.focus, play, p, w, cx))
@@ -510,7 +586,11 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         .on_mouse_move(cx.listener(|view, event: &MouseMoveEvent, _, cx| drag(view, event, cx)))
         .on_mouse_up(MouseButton::Left, cx.listener(|view, _, _, _| let_go(view)))
         .on_mouse_up_out(MouseButton::Left, cx.listener(|view, _, _, _| let_go(view)))
-        .child(crowbar_ui::titlebar(title, controls.focus(&view.window_controls_focus), p))
+        .child(crowbar_ui::titlebar(
+            title,
+            controls.focus(&view.window_controls_focus),
+            p,
+        ))
         .child(
             div()
                 .id("trim-picture")

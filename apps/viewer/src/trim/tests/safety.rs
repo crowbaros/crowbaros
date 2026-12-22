@@ -171,7 +171,10 @@ fn a_folder_that_takes_no_file_says_so() {
 fn an_original_that_changes_while_it_is_saved_stays_as_it_became() {
     for (case, change) in [
         ("written to", "printf more >> \"$1\""),
-        ("written to with its time put back", "touch -r \"$1\" \"$1.t\"; printf X | dd of=\"$1\" bs=1 seek=9000 conv=notrunc 2>/dev/null; touch -r \"$1.t\" \"$1\"; rm \"$1.t\""),
+        (
+            "written to with its time put back",
+            "touch -r \"$1\" \"$1.t\"; printf X | dd of=\"$1\" bs=1 seek=9000 conv=notrunc 2>/dev/null; touch -r \"$1.t\" \"$1\"; rm \"$1.t\"",
+        ),
         ("replaced", "printf other > \"$1.new\"; mv \"$1.new\" \"$1\""),
     ] {
         for replaces in [false, true] {
@@ -184,7 +187,11 @@ fn an_original_that_changes_while_it_is_saved_stays_as_it_became() {
             job.writer = place.writer(&script);
             assert!(run(&job).unwrap_err().contains("changed"), "{case}");
             assert_eq!(names(&place.videos), [NAME], "{case}");
-            assert_ne!(fs::read(&place.path).unwrap(), place.original, "{case}: the change is kept");
+            assert_ne!(
+                fs::read(&place.path).unwrap(),
+                place.original,
+                "{case}: the change is kept"
+            );
             assert!(!place.trash.join("files").exists(), "{case}");
         }
     }
@@ -192,7 +199,10 @@ fn an_original_that_changes_while_it_is_saved_stays_as_it_became() {
 
 #[test]
 fn an_original_that_goes_while_it_is_saved_does_not_take_the_work_along() {
-    for (go, others) in [("rm \"$1\"", &[][..]), ("mv \"$1\" \"$1.moved\"", &["recording.mp4.moved"])] {
+    for (go, others) in [
+        ("rm \"$1\"", &[][..]),
+        ("mv \"$1\" \"$1.moved\"", &["recording.mp4.moved"]),
+    ] {
         for replaces in [false, true] {
             let place = Place::new();
             let mut job = place.job(replaces);
@@ -221,7 +231,11 @@ fn replacing_puts_the_original_in_the_trash_and_takes_its_name() {
     assert_eq!(place.trashed(), place.original);
     let back = crowbar_fs::restore_from_trash_in(&place.trash.join("files").join(NAME), &place.trash).unwrap();
     assert_eq!(fs::read(back).unwrap(), place.original);
-    assert_eq!(fs::read_dir(&place.videos).unwrap().count(), 2, "the original comes back beside it");
+    assert_eq!(
+        fs::read_dir(&place.videos).unwrap().count(),
+        2,
+        "the original comes back beside it"
+    );
 }
 
 #[test]
@@ -241,9 +255,15 @@ fn no_file_that_has_a_name_is_ever_replaced() {
     fs::rename(&place.path, &film).unwrap();
     fs::write(&place.path, b"another").unwrap();
     let saved = run(&job(&film, 60, 239, Some(&place.trash))).unwrap();
-    assert_eq!((&saved.path, &saved.original), (&place.videos.join(TRIMMED), &Original::NameTaken));
+    assert_eq!(
+        (&saved.path, &saved.original),
+        (&place.videos.join(TRIMMED), &Original::NameTaken)
+    );
     assert_eq!(fs::read(&place.path).unwrap(), b"another");
-    assert_eq!(fs::read(place.trash.join("files/recording.mov")).unwrap(), place.original);
+    assert_eq!(
+        fs::read(place.trash.join("files/recording.mov")).unwrap(),
+        place.original
+    );
     assert!(said(&saved).contains("another file has its name"));
 }
 
@@ -276,6 +296,13 @@ fn child(test: &str, stage: &str, folder: &Path, inside: Option<&[&str]>) -> Com
     command
 }
 
+/// Ends this program at once, with nothing it holds dropped.
+fn killed() -> ! {
+    let pid = std::process::id().to_string();
+    let _ = Command::new("kill").args(["-KILL", &pid]).status();
+    unreachable!("it was killed");
+}
+
 /// The program goes away between two steps, as when the power does.
 #[test]
 fn a_crash_after_any_step_loses_neither_the_original_nor_a_whole_file() {
@@ -286,14 +313,14 @@ fn a_crash_after_any_step_loses_neither_the_original_nor_a_whole_file() {
         let going = AtomicBool::new(false);
         let (whole, _) = job.write_whole(&Progress::default(), &going).unwrap();
         if stage == "written" {
-            std::process::abort();
+            killed();
         }
         job.publish(whole, &going).unwrap();
         if stage == "published" {
-            std::process::abort();
+            killed();
         }
         job.discard_original(&root.join("data/Trash")).unwrap();
-        std::process::abort();
+        killed();
     }
     for (stage, left) in [
         ("written", &[NAME][..]),
@@ -301,7 +328,9 @@ fn a_crash_after_any_step_loses_neither_the_original_nor_a_whole_file() {
         ("discarded", &[TRIMMED]),
     ] {
         let place = Place::new();
-        let ended = child(TEST, stage, place.videos.parent().unwrap(), None).status().unwrap();
+        let ended = child(TEST, stage, place.videos.parent().unwrap(), None)
+            .status()
+            .unwrap();
         assert_eq!(ended.code(), None, "{stage}: it was cut short");
         assert_eq!(names(&place.videos), left, "{stage}");
         if left.contains(&NAME) {
@@ -311,7 +340,11 @@ fn a_crash_after_any_step_loses_neither_the_original_nor_a_whole_file() {
         }
         if left.contains(&TRIMMED) {
             let new = place.videos.join(TRIMMED);
-            assert_eq!(footage::numbers(&new, &[], ""), (60..=239).collect::<Vec<_>>(), "{stage}");
+            assert_eq!(
+                footage::numbers(&new, &[], ""),
+                (60..=239).collect::<Vec<_>>(),
+                "{stage}"
+            );
         }
     }
 }
@@ -329,7 +362,10 @@ fn killing_viewer_during_a_save_ends_the_writer_and_leaves_only_the_original() {
     let place = Place::new();
     let root = place.videos.parent().unwrap();
     let noted = root.join("pid");
-    place.writer(&format!("echo $$ > '{}.new'; mv '{0}.new' '{0}'; head -c 300000 /dev/zero; exec sleep 60", noted.display()));
+    place.writer(&format!(
+        "echo $$ > '{}.new'; mv '{0}.new' '{0}'; head -c 300000 /dev/zero; exec sleep 60",
+        noted.display()
+    ));
     let mut viewer = child(TEST, "killed", root, None).spawn().unwrap();
     let began = Instant::now();
     while !noted.exists() {
@@ -342,7 +378,10 @@ fn killing_viewer_during_a_save_ends_the_writer_and_leaves_only_the_original() {
     let pid = fs::read_to_string(noted).unwrap();
     let state = || fs::read_to_string(format!("/proc/{}/stat", pid.trim())).unwrap_or_default();
     while !(state().is_empty() || state().contains(") Z ")) {
-        assert!(began.elapsed() < Duration::from_secs(25), "the writer goes on without Viewer");
+        assert!(
+            began.elapsed() < Duration::from_secs(25),
+            "the writer goes on without Viewer"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
     place.assert_only_the_original("killed");
@@ -406,5 +445,9 @@ fn a_full_disk_leaves_only_the_original_and_another_disk_takes_it_to_the_trash()
     fs::create_dir(root.path().join("videos")).unwrap();
     let mut inside = child(TEST, "disk", root.path(), Some(&apart));
     let ended = inside.stderr(Stdio::piped()).output().unwrap();
-    assert!(root.path().join("done").exists(), "{}", String::from_utf8_lossy(&ended.stderr));
+    assert!(
+        root.path().join("done").exists(),
+        "{}",
+        String::from_utf8_lossy(&ended.stderr)
+    );
 }

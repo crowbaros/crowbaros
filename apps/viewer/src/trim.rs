@@ -100,7 +100,11 @@ pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
     };
     let info = &media.source().info;
     if !info.can_trim() {
-        let message = if info.video().is_some() { NO_LENGTH } else { "Choose a video to trim." };
+        let message = if info.video().is_some() {
+            NO_LENGTH
+        } else {
+            "Choose a video to trim."
+        };
         view.report(message, cx);
         cx.notify();
         return;
@@ -344,7 +348,10 @@ fn save(view: &mut Viewer, replaces: bool, w: &mut Window, cx: &mut Context<View
     trim.focus.handle(view::STOP, cx).focus(w, cx);
     watch(view, cx);
     cx.spawn_in(w, async move |this, cx| {
-        let result = result.recv().await.unwrap_or_else(|_| Err("Saving stopped unexpectedly.".into()));
+        let result = result
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err("Saving stopped unexpectedly.".into()));
         let _ = this.update_in(cx, |view, w, cx| finish(view, result, w, cx));
     })
     .detach();

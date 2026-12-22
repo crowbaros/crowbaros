@@ -68,7 +68,9 @@ impl Unfinished {
         self.file.sync_all()?;
         let path = crate::placement::place_new(&self.dir, name, false, |target| match &self.temp {
             Some(temp) => crate::placement::rename_noreplace(temp, target),
-            None => rustix::fs::linkat(CWD, self.descriptor(), CWD, target, AtFlags::SYMLINK_FOLLOW).map_err(Into::into),
+            None => {
+                rustix::fs::linkat(CWD, self.descriptor(), CWD, target, AtFlags::SYMLINK_FOLLOW).map_err(Into::into)
+            }
         })?;
         let _ = crate::sync_parent_dir(&path);
         Ok(path)

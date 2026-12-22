@@ -391,7 +391,15 @@ Mark a recording with a filled pill in the danger color, a dot, the time and **S
 
 Put a microphone in place of the dot while the microphone hears. When paused, use the outlined pill with a pause sign and hold the time still. The mark keeps its width through each. The time opens a menu under the mark, and so does Super+Shift+Print, with **Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. Turning the microphone on or off leaves the menu open. Discard is in the danger color and asks nothing, since the file goes to the Trash.
 
-Show a finished recording in the card a screenshot uses, on the display it was started from, without taking keyboard focus. Give its length and size beside a frame from it. Say why it ended when the person did not stop it, as **Disk almost full**. Keep the frame's place with a video icon until it is read, and when it cannot be. Offer **Open**, **Copy**, **Ask** and **Delete** in that order. Delete moves the file to Trash without asking and leaves **Moved to Trash** with no actions. A file that went another way leaves **File no longer there**, also with none. After a lock, show the card on unlock with its whole time. A finished recording has a card or a notification, never both.
+Show a finished recording in the card a screenshot uses, on the display it was started from, without taking keyboard focus. Give its length and size beside a frame from it. Say why it ended when the person did not stop it, as **Disk almost full**. Keep the frame's place with a video icon until it is read, and when it cannot be. Offer **Open**, **Copy**, **Trim**, **Ask** and **Delete** in that order. Delete moves the file to Trash without asking and leaves **Moved to Trash** with no actions. A file that went another way leaves **File no longer there**, also with none. After a lock, show the card on unlock with its whole time. A finished recording has a card or a notification, never both.
+
+### Trim controls
+
+Give Trim the whole Viewer window: the picture, a track with small pictures of the whole video, the times, and one row of actions. Draw each handle as a grip at least 24px wide in the accent, outside the part that is kept, so the two never cover each other. Dim what is cut and edge what is kept in the accent. Show the frame at a handle in the picture while the handle moves.
+
+Put **Start**, **Keeps** and **End** under the track in monospace, to the millisecond, since a frame is shorter than a tenth of a second. Let the arrows move a focused handle by one frame and Shift with them by a second.
+
+Keep **Play** and the time at the left of the row and **Cancel**, **Replace original** and **Save** at the right, with Save the one filled button. While saving, put the progress, a percentage, the time left once it is known and **Cancel** in the same row. Say **Finishing…** when all of the video is written and the file is not yet whole. Ask about a trim that is not saved in that row too, starting on **Keep editing**. Return the focus to the button that was pressed when a save is stopped or fails.
 
 ### Theme choices
 

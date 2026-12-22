@@ -113,12 +113,20 @@ pub(crate) fn run_while_advancing(
 ) -> Result<(), Failure> {
     let mut last = Instant::now();
     let stdout = output.try_clone().map_err(Failure::Io)?;
-    run_while(place, program, args, limits, (Some(input), stdout), cancelled, move || {
-        if advanced() {
-            last = Instant::now();
-        }
-        last.elapsed() < limits.wall
-    })?;
+    run_while(
+        place,
+        program,
+        args,
+        limits,
+        (Some(input), stdout),
+        cancelled,
+        move || {
+            if advanced() {
+                last = Instant::now();
+            }
+            last.elapsed() < limits.wall
+        },
+    )?;
     if output.metadata().map_err(Failure::Io)?.len() >= limits.output {
         return Err(Failure::TooLarge);
     }
