@@ -214,6 +214,7 @@ pub(crate) fn review_capabilities(
         tools,
         file_reads: true,
         project_writes: false,
+        session_in_folder: instance.kind == HarnessKind::ClaudeCode && claude::sandbox::saves_inside(instance, cwd),
         command_network: crate::harness::REVIEW_ACCESS.network,
         provider_network: true,
         free_hosted: instance.kind == HarnessKind::OpenCode && instance.free_hosted_models,
@@ -406,6 +407,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_reviewer_that_saves_its_session_under_the_folder_says_so() {
+        let mut claude = test_instance("claude", HarnessKind::ClaudeCode);
+        claude
+            .env
+            .insert(CLAUDE_CONFIG_DIR_ENV.into(), "/projects/book/.account".into());
+        for (folder, told) in [("/projects/book", true), ("/projects/other", false)] {
+            let access = review_capabilities(&claude, None, folder);
+            assert_eq!(access.tools, ReviewTools::FilesOnly);
+            assert_eq!(access.session_in_folder, told, "{folder}");
+            assert_eq!(access.description().contains("saves its own session"), told, "{folder}");
+        }
+        let codex = review_capabilities(&test_instance("codex", HarnessKind::Codex), None, "/projects/book");
+        assert!(!codex.session_in_folder);
+    }
 
     #[test]
     fn every_review_requirement_is_honored_or_refused_before_launch() {

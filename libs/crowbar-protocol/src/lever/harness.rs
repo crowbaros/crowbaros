@@ -1075,6 +1075,8 @@ pub struct ReviewCapabilities {
     pub tools: ReviewTools,
     pub file_reads: bool,
     pub project_writes: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub session_in_folder: bool,
     pub command_network: bool,
     pub provider_network: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1085,6 +1087,9 @@ pub struct ReviewCapabilities {
 impl ReviewCapabilities {
     pub fn description(&self) -> String {
         let mut description = self.tools.description().to_owned();
+        if self.session_in_folder {
+            description.push_str(" The harness saves its own session under this folder.");
+        }
         if self.provider_network {
             description.push_str(" The harness can contact its provider.");
         }

@@ -70,6 +70,7 @@ pub(super) fn scene(name: &str) -> Scene {
                         tools,
                         file_reads: true,
                         project_writes: false,
+                        session_in_folder: false,
                         command_network: false,
                         provider_network: true,
                         free_hosted: instance == "opencode",
@@ -2004,7 +2005,7 @@ fn reviews(name: &str) -> Scene {
             error: match status {
                 "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
                 "interrupted" if recovery == Some(RecoveryState::Unsent) => Some(
-                    "The task was interrupted before its prompt was sent. No work had started in the child thread."
+                    "The task was interrupted before its prompt was sent. No work had started for this assignment."
                         .into(),
                 ),
                 "interrupted" => {

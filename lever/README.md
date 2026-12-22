@@ -3110,7 +3110,8 @@ external Git directory, personal tools and home caches may be unavailable.
 Network installs and tests that write into the original will fail.
 The CLI can still save its session in its account. A file-only review of a
 folder that contains the account, such as the home folder, can therefore
-change files under it. A review with commands is not offered there. The
+change files under it. The target then carries `"session_in_folder":true`
+and its description says so. A review with commands is not offered there. The
 isolated CLI does not inherit proxy or certificate settings from Lever, so
 set those on the instance. The command sandbox
 blocks access to that account and the provider environment. Files in

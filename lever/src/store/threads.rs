@@ -283,7 +283,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             Some(crate::harness::review_failure::explanation(reason.as_deref(), r.get("checked_folder")?).to_owned())
         }
         TaskState::Interrupted if child.is_some() && recovery.is_some_and(|r| r.state == RecoveryState::Unsent) => {
-            Some("The task was interrupted before its prompt was sent. No work had started in the child thread.".into())
+            Some("The task was interrupted before its prompt was sent. No work had started for this assignment.".into())
         }
         TaskState::Interrupted if child.is_some() => {
             Some("The task was interrupted. Check the child thread for saved work before continuing.".into())

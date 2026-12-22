@@ -11624,6 +11624,7 @@ fn reference_files_stays_by_the_composer_while_delegates_arrive(cx: &mut gpui::T
                         tools: ReviewTools::CommandsWithScratch,
                         file_reads: true,
                         project_writes: false,
+                        session_in_folder: false,
                         command_network: false,
                         provider_network: true,
                         free_hosted: false,

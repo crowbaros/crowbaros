@@ -650,6 +650,7 @@ fn refreshing_an_open_picker_cannot_change_the_tools_under_the_highlight() {
             tools,
             file_reads: true,
             project_writes: false,
+            session_in_folder: false,
             command_network: false,
             provider_network: true,
             free_hosted: false,

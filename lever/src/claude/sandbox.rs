@@ -77,6 +77,17 @@ pub(crate) fn offered(instance: &HarnessInstanceConfig, version: Option<&str>, c
             .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV | "PATH"))
 }
 
+pub(crate) fn saves_inside(instance: &HarnessInstanceConfig, cwd: &str) -> bool {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let home = crate::harness::instance_home_dir(instance, &home);
+    holds(Path::new(cwd), &instance.claude_home(&home))
+}
+
+fn holds(folder: &Path, account: &Path) -> bool {
+    let actual = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    folder.is_absolute() && actual(account).starts_with(actual(folder))
+}
+
 fn account_folder(env: &mut Vec<(String, String)>, home: &Path) -> PathBuf {
     env.retain(|(name, value)| name != CLAUDE_CONFIG_DIR_ENV || !value.trim().is_empty());
     env.iter().find(|(name, _)| name == CLAUDE_CONFIG_DIR_ENV).map_or_else(
@@ -390,6 +401,17 @@ mod tests {
         assert_eq!(resolver(Path::new("/etc/passwd")), None);
         assert_eq!(resolver(&dir), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_holds_the_account_is_reported() {
+        let account = Path::new("/home/person/.claude");
+        for folder in ["/home/person", "/home/person/.claude", "/"] {
+            assert!(holds(Path::new(folder), account), "{folder}");
+        }
+        for folder in ["/home/person/work", "/home/person/.claude/projects", "/home/other", ""] {
+            assert!(!holds(Path::new(folder), account), "{folder:?}");
+        }
     }
 
     #[test]
