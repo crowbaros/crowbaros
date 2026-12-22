@@ -1120,29 +1120,93 @@ fn a_slow_listing_that_writes_on_every_reply_can_confirm_a_new_session() {
     let data = dir.0.join("sessions");
     fs::write(&db, b"data").unwrap();
     let stub = opencode_writing_on_list(&dir.0, &data, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
-    let (_lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+    let mut client = handshake(&lever.person);
     let snapshot = json!([session("old", 1), session("new", 2)]);
     replace_with_fifo(&data);
+    let written = Instant::now();
     fs::write(&wal, b"first message").unwrap();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let reply = hold_listing_reply(&data, &snapshot);
         replace_with_fifo(&data);
         std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
         drop(reply);
     }
     expect_arrival(&mut watcher, "new", None);
+    assert!(written.elapsed() < Duration::from_secs(3), "{:?}", written.elapsed());
     assert_eq!(count_lines(&dir.0.join("exports.log")), 2);
 }
 
 #[test]
-fn a_wal_archive_during_a_verification_listing_survives_the_listings_own_write() {
+fn a_second_listing_for_a_stamped_session_does_not_hold_back_an_unstamped_neighbor() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
     let data = dir.0.join("sessions");
-    let held = hold_export(&dir.0, "edited");
+    let held = hold_export(&dir.0, "growing");
     fs::write(&db, b"data").unwrap();
     let stub = opencode_writing_on_list(&dir.0, &data, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (lever, mut watcher, mut older) = watch_stalled_with(&dir.0, &data, stub);
+    let snapshot = json!([session("old", 1), unstamped("growing")]);
+    write_sessions_file(&data, &snapshot);
+    fs::write(&wal, b"first message").unwrap();
+    for attempt in 2..=3 {
+        let mut result = wait_for_attempt(&held, attempt);
+        replace_with_fifo(&held);
+        result.write_all(NONEMPTY).unwrap();
+    }
+    let mut result = wait_for_attempt(&held, 4);
+    replace_with_fifo(&data);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    std::thread::sleep(Duration::from_millis(150));
+    result.write_all(NONEMPTY).unwrap();
+    drop(result);
+    let first = hold_listing_reply(&data, &snapshot);
+    replace_with_fifo(&data);
+    drop(first);
+    let second = hold_listing_reply(&data, &snapshot);
+    expect_arrival(&mut watcher, "growing", None);
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    write_sessions_file(&data, &snapshot);
+    drop(second);
+    expect_arrival(&mut watcher, "old", None);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 4);
+}
+
+#[test]
+fn a_wal_archive_during_a_verification_listing_survives_the_listings_own_write() {
+    wal_archive_during_verification(|wal, _| fs::write(wal, b"archive").unwrap());
+}
+
+#[test]
+fn an_archive_can_replace_a_verification_listings_write_without_shortening_the_wal() {
+    wal_archive_during_verification(|wal, touch| {
+        fs::remove_file(touch).unwrap();
+        let mut bytes = fs::read(wal).unwrap();
+        bytes[..7].copy_from_slice(b"archive");
+        fs::write(wal, bytes).unwrap();
+    });
+    wal_archive_during_verification(|wal, touch| {
+        fs::remove_file(touch).unwrap();
+        let mut log = fs::OpenOptions::new().append(true).open(wal).unwrap();
+        log.write_all(b"archive").unwrap();
+    });
+}
+
+fn wal_archive_during_verification(archive: impl FnOnce(&Path, &Path)) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let touch = dir.0.join("on-list");
+    std::os::unix::fs::symlink(&wal, &touch).unwrap();
+    let data = dir.0.join("sessions");
+    let held = hold_export(&dir.0, "edited");
+    fs::write(&db, b"data").unwrap();
+    let stub = opencode_writing_on_list(&dir.0, &data, &db, &touch).env("STUB_TOUCH", wal.to_str().unwrap());
     let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
     let snapshot = json!([session("old", 1), session("edited", 2)]);
     write_sessions_file(&data, &snapshot);
@@ -1158,7 +1222,7 @@ fn a_wal_archive_during_a_verification_listing_survives_the_listings_own_write()
         &data,
         &json!([session("old", 1), session("edited", 3), session("new", 4)]),
     );
-    fs::write(&wal, b"archive").unwrap();
+    archive(&wal, &touch);
     let mut client = handshake(&lever.person);
     assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
     drop(second);

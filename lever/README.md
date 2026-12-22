@@ -1587,10 +1587,11 @@ ACP today:
     one-shot listing asks twice in the same harness and uses the second
     answer. Lever sets aside startup writes when the harness answers
     `initialize`, then watches the store through both requests and the
-    rest of the pass. When the listing saw a startup write, the service
-    drains its own watcher before OpenCode exports begin. Lever sets the
-    write aside only if the listing's watcher covered the same files
-    and saw no further change.
+    rest of the pass. If startup or either request wrote, the service
+    drains its own watcher before OpenCode exports begin. This keeps a
+    late listing notification separate from the export's own writes.
+    Lever sets a startup write aside only if the listing's watcher
+    covered the same files and saw no further change.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
@@ -1645,13 +1646,17 @@ ACP today:
     since it asked for the listing. A write during an export can affect
     any earlier result in that batch. Lever holds those results for a
     fresh listing, including when another export is still running in the
-    background. A matching session ID and update stamp let it use the
-    result with the fresh listing's title and folder. A changed or missing
-    stamp calls for another export.
+    background. If that listing overlaps no further write, a matching
+    session ID and update stamp let Lever use the result with the fresh
+    listing's title and folder. A changed or missing stamp calls for
+    another export.
 
     Other sessions can keep writing during every check. Lever can use
     a stamped result once two successive listings taken after the export
-    show that session with the same stamp. If the stamp keeps changing,
+    show that session with the same stamp. Even if the first of those
+    listings appears to have made the write itself, Lever asks again.
+    Repeating a listing to confirm that stamp counts toward the limit
+    on unchanged follow-ups. If the stamp keeps changing,
     Lever needs two exports that agree about the parent, messages and
     archive state, with a fresh listing after each. If only the second
     listing overlaps a write, Lever checks the list again. A further
@@ -1672,14 +1677,14 @@ ACP today:
     A listing can itself write to the store. When two successive listings
     show the same sessions, write on the same number of requests and
     leave the database file unchanged, Lever allows one such write per
-    request that wrote. If the write-ahead log appears, disappears,
-    is replaced or shrinks between checks, Lever asks again. This
-    allowance also applies when the listing reports
-    another thread between checks of an unstamped session. An extra
+    request that wrote when checking an unstamped result. It can record
+    that result while a stamped session in the same batch waits for
+    another listing. If the write-ahead log appears, disappears, is
+    replaced or shrinks between checks, Lever asks again. An extra
     observed write or a write during an export still calls for a fresh
-    listing. The watcher can report simultaneous writes together. A
-    write that leaves the same log in place at the same size or longer
-    can then look like part of the listing.
+    listing. The watcher can report simultaneous writes together. For an
+    unstamped session, a write that leaves the same log in place at the
+    same size or longer can then look like part of the listing.
 
     Lever always checks a background result against a listing it starts
     after the export finishes. If a listing drops the session, Lever

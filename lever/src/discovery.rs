@@ -177,6 +177,8 @@ pub struct Classified {
     /// The sessions to apply: threads, subagents, and those already known.
     pub sessions: Vec<ExternalSession>,
     pub verification: Option<Verification>,
+    /// Whether an unchanged listing that wrote again only confirmed earlier results.
+    pub repeated_confirmation: bool,
     pub unreadable: usize,
     /// Whether the store may have changed after the listing was taken: it
     /// ran commands of the harness's own then, which write to its store, or
@@ -212,7 +214,7 @@ pub struct DiscoveryRunner {
     discoverer: Arc<dyn SessionDiscoverer>,
     wake: WakePipe,
     result: PendingScan,
-    resume_after_startup: Arc<Mutex<Option<mpsc::Sender<()>>>>,
+    resume_classification: Arc<Mutex<Option<mpsc::Sender<()>>>>,
     deferred_ready: Arc<AtomicBool>,
     in_flight: bool,
     rescan_wanted: bool,
@@ -225,7 +227,7 @@ impl DiscoveryRunner {
             discoverer: Arc::from(discoverer),
             wake,
             result: Arc::new(Mutex::new(None)),
-            resume_after_startup: Arc::default(),
+            resume_classification: Arc::default(),
             deferred_ready: Arc::default(),
             in_flight: false,
             rescan_wanted: false,
@@ -252,7 +254,7 @@ impl DiscoveryRunner {
     /// more scan should run after the current one completes.
     pub fn request_scan(&mut self, mut known: KnownSessions) {
         let discoverer = Arc::clone(&self.discoverer);
-        let startup = Arc::clone(&self.resume_after_startup);
+        let resume_classification = Arc::clone(&self.resume_classification);
         let wake = self.wake.sender();
         self.start_job("lever-discover", move || {
             known.listing_started = Some(Instant::now());
@@ -262,10 +264,12 @@ impl DiscoveryRunner {
             known.listing_writes = u8::from(listing.first_list_write) + u8::from(listing.changed_since());
             let mut quiet_until = None;
             let mut changed_before_exports = false;
-            if listing.startup_write && discoverer.needs_classification() {
+            if (listing.startup_write || known.listing_writes > 0) && discoverer.needs_classification() {
                 let (resume, ready) = mpsc::channel();
-                *startup.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resume);
-                drop(startup);
+                *resume_classification
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(resume);
+                drop(resume_classification);
                 wake.wake();
                 ready.recv().map_err(|_| "discovery stopped".to_string())?;
                 let now = Instant::now();
@@ -358,12 +362,12 @@ impl DiscoveryRunner {
 
     /// Drains the wake pipe and returns any completed scan result, the
     /// fingerprint of what it listed, and whether another scan was requested
-    /// while it ran. Drain the store watcher first. A listing that saw a
-    /// startup write can also wake the service here before classification
-    /// so both watchers have seen that write before the first export.
+    /// while it ran. Drain the store watcher first. A listing that saw
+    /// writes during startup or either request can wake the service here
+    /// so both watchers have seen those writes before the first export.
     pub fn take_result(&mut self) -> Option<FinishedJob> {
         self.wake.drain();
-        if let Some(resume) = self.resume_after_startup.lock().ok()?.take() {
+        if let Some(resume) = self.resume_classification.lock().ok()?.take() {
             let _ = resume.send(());
             return None;
         }

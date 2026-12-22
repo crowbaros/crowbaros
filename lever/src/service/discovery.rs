@@ -602,19 +602,22 @@ impl Service {
                 &format!("skipped unreadable external session files: {}", found.unreadable),
             );
         }
-        if let Some(check) = &found.verification
-            && check.needs_listing(d.schedule.writes)
-        {
-            for session in found.sessions.drain(check.first..) {
+        if let Some(check) = &found.verification {
+            let changed = check.needs_listing(d.schedule.writes);
+            let repeated_write = check.relisted && check.listing_writes.is_some();
+            for session in found
+                .sessions
+                .extract_if(check.first.., |s| changed || repeated_write && s.stamp.is_some())
+            {
                 d.unverified.insert(session.harness_session_id.clone(), session);
             }
-            if check.relisted {
+            if changed && check.relisted {
                 found.more = false;
                 found.changed_after = true;
                 if d.unverified.values().any(|session| session.stamp.is_some()) {
                     d.schedule.request_followup(Instant::now() + d.debounce);
                 }
-            } else {
+            } else if !d.unverified.is_empty() {
                 d.schedule.request_followup(Instant::now());
             }
         }
@@ -657,13 +660,16 @@ impl Service {
             PassEnd::Listed {
                 fingerprint,
                 changed_after: found.changed_after,
-                progressed: settled,
+                progressed: settled && !found.repeated_confirmation,
             },
         );
-        if let Some(write) = found.reconcile
-            && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
-        {
-            d.schedule.reconcile_write(Instant::now(), write);
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            if settled && found.repeated_confirmation {
+                d.schedule.request_followup(Instant::now() + d.debounce);
+            }
+            if let Some(write) = found.reconcile {
+                d.schedule.reconcile_write(Instant::now(), write);
+            }
         }
         applied.effects
     }

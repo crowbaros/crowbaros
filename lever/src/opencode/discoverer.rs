@@ -602,6 +602,11 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut ready = Vec::new();
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found, &mut ready);
         let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found, &mut ready);
+        found.repeated_confirmation = repeated_write
+            && !ready.is_empty()
+            && confirm.is_none()
+            && found.sessions.len() == known_count
+            && found.quiet.is_empty();
         let first = known_count + ready.len();
         found.sessions.splice(known_count..known_count, ready);
         let relisted = found.sessions.len() > known_count;

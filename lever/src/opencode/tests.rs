@@ -1091,6 +1091,56 @@ fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
 }
 
 #[test]
+fn a_listing_write_reaches_the_service_before_the_next_export_can_write() {
+    for request in ["2", "3", "both"] {
+        let fake = FakeOpenCode::new();
+        fake.write(
+            "opencode",
+            r#"#!/bin/sh
+if [ "$2" = export ]; then
+    echo "$2 $4" >> "$FAKE_OPENCODE_DIR/calls"
+    echo export >> "$OPENCODE_DB-wal"
+    echo '{"info":{},"messages":[{}]}'
+    exit
+fi
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    if [ "$WRITE_ON" = "$id" ] || [ "$WRITE_ON" = both ]; then
+        echo listed >> "$OPENCODE_DB-wal"
+    fi
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp"}]}}'
+done
+"#,
+        );
+        let mut config = fake.config();
+        config.env.extend([
+            ("OPENCODE_DB".into(), fake.dir.join("opencode.db").display().to_string()),
+            ("WRITE_ON".into(), request.into()),
+        ]);
+        let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+        let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+            .unwrap()
+            .unwrap();
+        runner.request_scan(listing_now());
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert!(watcher.drain_changed());
+        assert!(fake.calls().is_empty(), "write on request {request}");
+        assert!(runner.take_result().is_none());
+        let found = finished_scan(&mut runner);
+        assert!(watcher.drain_changed());
+        assert_eq!(fake.calls(), ["export ses_ready"]);
+        assert_eq!(by_id(&found.sessions).get("ses_ready"), Some(&false));
+    }
+}
+
+#[test]
 fn a_late_notification_for_an_initialization_write_does_not_invalidate_a_fresh_listing() {
     for later_write in [true, false] {
         let fake = FakeOpenCode::new();
