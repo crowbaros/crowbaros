@@ -21,7 +21,6 @@ const FIRST_WAIT: Duration = Duration::from_millis(200);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Longer than the recorder takes to do what it is asked of a recording, or to give up.
 const CHANGE: Duration = Duration::from_secs(10);
-const SAVED_FIRST: &str = "The recording was saved before it could be discarded.";
 const WRITE: Duration = Duration::from_secs(2);
 
 /// What the link tells the shell.
@@ -37,6 +36,8 @@ pub(crate) enum Event {
     Answered(Request, Result<(), Option<(Refusal, String)>>),
     /// A recording the shell discarded is in the Trash.
     Discarded,
+    /// A recording the shell asked to discard had its file first.
+    SavedFirst(Saved),
 }
 
 /// Sends requests to the recorder and never waits for one.
@@ -80,6 +81,7 @@ fn start(path: PathBuf, events: Sender<Event>) -> Client {
                 follow_soon(&wake);
                 let _ = told.send(match answer {
                     Ok(Came::Discarded) => Event::Discarded,
+                    Ok(Came::SavedFirst(saved)) => Event::SavedFirst(saved),
                     Ok(Came::Done) => Event::Answered(request, Ok(())),
                     Err(why) => Event::Answered(request, Err(why)),
                 });
@@ -99,15 +101,14 @@ fn follow_soon(wake: &SyncSender<()>) {
 enum Came {
     Done,
     Discarded,
+    SavedFirst(Saved),
 }
 
 fn ask(path: &Path, request: &Request) -> Result<Came, Option<(Refusal, String)>> {
     match exchange(path, request) {
         Ok(Reply::Refused { refusal, message }) => Err(Some((refusal, message))),
         Ok(Reply::Discarded) => Ok(Came::Discarded),
-        Ok(Reply::Saved(_)) if matches!(request, Request::Discard { .. }) => {
-            Err(Some((Refusal::Unavailable, SAVED_FIRST.into())))
-        }
+        Ok(Reply::Saved(saved)) if matches!(request, Request::Discard { .. }) => Ok(Came::SavedFirst(saved)),
         Ok(_) => Ok(Came::Done),
         Err(error) => {
             log::warn!("Recorder: {error}");
@@ -371,21 +372,19 @@ mod tests {
         let recorder = Recorder::new();
         let (events, heard) = crate::channel::channel();
         let client = start(recorder.path.clone(), events);
-        let discard = Request::Discard { id: Some(1) };
-        assert!(client.send(discard.clone()));
+        assert!(client.send(Request::Discard { id: Some(1) }));
         let (_, mut stream) = recorder.accept_other_than_subscribe();
         let saved = Saved {
             path: "/a.mp4".into(),
             bytes: 7,
             ending: Ending::Locked,
         };
-        tell(&mut stream, &Reply::Saved(saved));
+        tell(&mut stream, &Reply::Saved(saved.clone()));
         loop {
             match heard.recv_blocking().unwrap() {
                 Event::Lost => {}
                 other => {
-                    let why = Some((Refusal::Unavailable, SAVED_FIRST.to_owned()));
-                    assert_eq!(other, Event::Answered(discard, Err(why)));
+                    assert_eq!(other, Event::SavedFirst(saved));
                     break;
                 }
             }

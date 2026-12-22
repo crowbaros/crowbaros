@@ -65,6 +65,7 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
         recorder::Event::Saved(saved) => return card::saved(model, saved, cx),
         recorder::Event::Lost => Input::Lost,
         recorder::Event::Discarded => Input::Discarded,
+        recorder::Event::SavedFirst(saved) => Input::SavedFirst(saved),
         recorder::Event::Answered(request, answer) => {
             let asked = asked(&request);
             match answer {
@@ -126,6 +127,11 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
             }
         }
         Effect::Say(message) => screenshot::status(model, message, cx),
+        Effect::SayOf(saved, message) => {
+            if !card::say(model, &saved, &message, cx) {
+                screenshot::status(model, message, cx);
+            }
+        }
     }
 }
 

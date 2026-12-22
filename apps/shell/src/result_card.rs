@@ -128,6 +128,14 @@ impl Card {
         self.restart(w, cx);
     }
 
+    /// Shows `message` in place of the details, unless an action is running.
+    pub(crate) fn say<H: Host>(&mut self, message: SharedString, w: &Window, cx: &mut Context<H>) {
+        if !self.busy {
+            self.message = Some(message);
+            self.restart(w, cx);
+        }
+    }
+
     /// Gives a card its whole time again, unless an action is running or it is held.
     pub(crate) fn restart<H: Host>(&mut self, w: &Window, cx: &mut Context<H>) {
         self.expiry = None;

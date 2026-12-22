@@ -383,6 +383,25 @@ pub(super) fn saved(model: &Entity<Model>, saved: Saved, cx: &mut App) {
     show_waiting(model, cx);
 }
 
+/// Says something of a finished recording on its card, which a notice would take the place of.
+/// False if its card is not up.
+pub(super) fn say(model: &Entity<Model>, saved: &Saved, message: &str, cx: &mut App) -> bool {
+    let shown = model
+        .read(cx)
+        .screenshot_notice
+        .and_then(|card| card.downcast::<RecordingCard>());
+    shown.is_some_and(|card| {
+        card.update(cx, |s, w, cx| {
+            let its = s.finished.saved.path == saved.path;
+            if its {
+                s.card.say(message.to_owned().into(), w, cx);
+            }
+            its
+        })
+        .unwrap_or(false)
+    })
+}
+
 /// Keeps a card that is up for when the desktop is unlocked, and shows one that waits.
 pub(super) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
     if !locked {

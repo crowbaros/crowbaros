@@ -815,3 +815,60 @@ fn a_file_on_its_way_to_the_trash_is_read_only_once_it_is_known_to_stay(cx: &mut
         assert!(card(&model, cx).is_none(), "it closes in its time");
     }
 }
+
+#[gpui::test]
+fn a_discard_that_came_too_late_is_said_on_the_card_which_keeps_its_delete(cx: &mut TestAppContext) {
+    let too_late = "The recording was saved before it could be discarded.";
+    for card_first in [true, false] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        let answered = || Event::Recorder(recorder::Event::SavedFirst(saved(Ending::WindowClosed)));
+        if !card_first {
+            happens(&model, answered(), cx);
+            assert!(card(&model, cx).is_none());
+        }
+        finish(&model, Ending::WindowClosed, cx);
+        if card_first {
+            happens(&model, answered(), cx);
+        }
+        let mut win = card(&model, cx).unwrap();
+        let words = if card_first {
+            too_late
+        } else {
+            "Window closed · 01:23 · 12.3 MB"
+        };
+        let tree = says(&mut win, words);
+        assert!(!tree.find(Role::Button, "Delete").unwrap().disabled);
+        cx.executor().advance_clock(IDLE);
+        cx.run_until_parked();
+        assert!(card(&model, cx).is_none(), "it closes in its time");
+    }
+}
+
+#[gpui::test]
+fn what_is_said_of_another_recording_is_not_said_on_the_card_that_is_up(cx: &mut TestAppContext) {
+    let another = Saved {
+        path: "/home/person/Videos/Recordings/another.mp4".into(),
+        ..saved(Ending::WindowClosed)
+    };
+    for (event, words) in [
+        (recorder::Event::Discarded, "Recording moved to Trash"),
+        (
+            recorder::Event::SavedFirst(another),
+            "The recording was saved before it could be discarded.",
+        ),
+    ] {
+        let (client, _) = launcher(works);
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        assert!(card(&model, cx).is_some());
+        happens(&model, Event::Recorder(event), cx);
+        assert!(card(&model, cx).is_none(), "{words}");
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+        let mut win = VisualTestContext::from_window(notice, cx);
+        win.simulate_resize(size(px(384.), px(72.)));
+        win.run_until_parked();
+        let tree = says(&mut win, words);
+        assert!(tree.find(Role::Button, "Delete").is_none(), "{words}");
+    }
+}
