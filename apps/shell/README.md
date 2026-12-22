@@ -2513,18 +2513,21 @@ the card to start at once. Escape, **Cancel**, Super+Print and the lock
 each cancel it, and so does opening the launcher or another popover. The
 card is gone before the shell asks the recorder to start.
 
-While recording, a red mark in the bar shows the time and **Stop**. It is a
-layer of its own (`crowbaros-recording-mark`) over a space the bar keeps to
-the right of the clock, because Fulcrum leaves that layer out of the video.
-A bar with no room for it has the mark just below. A recorded display with
-no bar shows it at the top. Over a fullscreen window it becomes a small
-floating mark (`crowbaros-recording-floating-mark`), on an Agent's workspace
-too while you visit it. Neither takes the
-keyboard, as the bar does not: Super+Print stops the recording from any
-window, and the launcher's command reads **Stop Recording**. The mark says
-**Starting…** and **Saving…** in words, on a plain ground with a red edge.
-While the last recording is saved, Super+Print and **Record Screen** say so
-in the notice above the dock. Super+Print and **Stop** also end a recording
+While recording, a red mark in the bar shows the time and **Stop**. It
+is a layer of its own (`crowbaros-recording-mark`) over a space the bar
+keeps to the right of the clock, because Fulcrum leaves that layer out
+of the video. A bar with no room for it has the mark just below. A
+recorded display with no bar shows it at the top. Over a fullscreen
+window it becomes a small floating mark
+(`crowbaros-recording-floating-mark`), on an Agent's workspace too while
+you visit it. Neither takes the keyboard, as the bar does not:
+Super+Print stops the recording from any window, and the launcher's
+command reads **Stop Recording**. **Stop** takes a click in 24 by 24
+pixels, past the pill it is drawn as. In a bar set lower than that, it
+takes the bar's whole height. The mark says **Starting…** and
+**Saving…** in words, on a plain ground with a red edge. While the last
+recording is saved, Super+Print and **Record Screen** say so in the
+notice above the dock. Super+Print and **Stop** also end a recording
 that is still starting, without a message.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,

@@ -17,6 +17,9 @@ use crate::{
 const CHIP: f32 = 18.;
 const CARD: (f32, f32) = (5., 4.);
 const EDGE: f32 = 8.;
+const SMALL_STOP: f32 = 22.;
+/// The least a pointer target measures each way.
+const TARGET: f32 = 24.;
 
 /// The recording mark: red, with the time recorded and Stop.
 pub(crate) struct MarkView {
@@ -184,27 +187,44 @@ impl MarkView {
         }
     }
 
-    fn stop(small: bool, ink: u32, fill: u32, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Stop, whose target may reach past the pill it is drawn as.
+    fn stop(
+        small: bool,
+        (ink, fill): (u32, u32),
+        (drawn, reach): (Pixels, Pixels),
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let hover = crowbar_theme::mix(fill, ink, 0.16);
-        div()
-            .id("recording-stop")
-            .debug_selector(|| "Stop recording".into())
-            .role(Role::Button)
-            .aria_label("Stop recording")
-            .aria_keyshortcuts("Meta+Print")
+        let pill = div()
+            .debug_selector(|| "Stop pill".into())
             .flex_none()
-            .h_full()
-            .when(small, |d| d.w(p.grow(22.)))
+            .h(drawn)
+            .when(small, |d| d.w(p.grow(SMALL_STOP)))
             .when(!small, |d| d.px(px(7.)))
             .flex()
             .items_center()
             .justify_center()
             .gap(px(4.))
             .rounded(px(4.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(hover)))
+            .group_hover("recording-stop", move |s| s.bg(rgb(hover)))
             .child(div().flex_none().size(px(7.)).rounded(px(1.5)).bg(rgb(ink)))
-            .when(!small, |d| d.child("Stop"))
+            .when(!small, |d| d.child("Stop"));
+        div()
+            .id("recording-stop")
+            .group("recording-stop")
+            .debug_selector(|| "Stop recording".into())
+            .role(Role::Button)
+            .aria_label("Stop recording")
+            .aria_keyshortcuts("Meta+Print")
+            .flex_none()
+            .h(reach)
+            .min_w(px(TARGET))
+            .flex()
+            .items_center()
+            .justify_end()
+            .cursor_pointer()
+            .child(pill)
             .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
                 if event.click_count() <= 1 {
                     let model = view.model.clone();
@@ -213,7 +233,16 @@ impl MarkView {
             }))
     }
 
-    fn chip(&self, mark: Mark, width: f32, small: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The pill, with `height` of its window to reach a pointer in.
+    fn chip(
+        &self,
+        mark: Mark,
+        width: f32,
+        small: bool,
+        height: Pixels,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let busy = !matches!(mark, Mark::Recording(_));
         let (fill, ink) = if busy { (p.surface, p.text) } else { (red, p.canvas) };
@@ -226,12 +255,19 @@ impl MarkView {
             Mark::Saving => ("Saving…".into(), "Saving the recording".into()),
         };
         let dot = div()
+            .debug_selector(|| "Recording dot".into())
             .flex_none()
             .size(px(7.))
             .rounded_full()
             .when(busy, |d| d.border_2().border_color(rgb(red)))
             .when(!busy, |d| d.bg(rgb(ink)));
         let face = if busy { p.interface } else { p.mono };
+        let stops = mark.can_stop() && !(small && mark == Mark::Starting);
+        let lent = if small && stops {
+            (px(TARGET) - p.grow(SMALL_STOP)).max(px(0.))
+        } else {
+            px(0.)
+        };
         let state = div()
             .id("recording-state")
             .role(if busy { Role::Status } else { Role::Timer })
@@ -245,8 +281,15 @@ impl MarkView {
             .font(face.font())
             .font_weight(FontWeight::SEMIBOLD)
             .child(dot)
-            .child(div().whitespace_nowrap().child(words));
-        let stops = mark.can_stop() && !(small && mark == Mark::Starting);
+            .pl(lent)
+            .child(
+                div()
+                    .debug_selector(|| "Recorded time".into())
+                    .whitespace_nowrap()
+                    .child(words),
+            );
+        let drawn = p.grow(CHIP) - px(if busy { 2. } else { 0. });
+        let reach = p.grow(CHIP).max(px(TARGET)).min(height);
         div()
             .id("recording-mark")
             .debug_selector(|| "Recording mark".into())
@@ -265,7 +308,9 @@ impl MarkView {
             .line_height(p.interface.line(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(state)
-            .when(stops, |d| d.child(Self::stop(small, ink, fill, p, cx)))
+            .when(stops, |d| {
+                d.child(Self::stop(small, (ink, fill), (drawn, reach), p, cx))
+            })
     }
 
     fn card(&self, mark: Mark, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {
@@ -276,7 +321,7 @@ impl MarkView {
             .bg(rgb(p.canvas))
             .border_1()
             .border_color(rgb(p.line))
-            .child(self.chip(mark, width, false, p, cx))
+            .child(self.chip(mark, width, false, card_size(px(width), p).height, p, cx))
     }
 }
 
@@ -322,7 +367,7 @@ impl Render for MarkView {
                     .h(bounds.size.height)
                     .flex()
                     .items_center()
-                    .child(self.chip(mark, slot.width, slot.small, p, cx)),
+                    .child(self.chip(mark, slot.width, slot.small, slot.height, p, cx)),
             );
         }
         let top = px(if by_bar {

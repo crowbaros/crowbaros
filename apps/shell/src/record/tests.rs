@@ -604,6 +604,132 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestAppContext) {
+    use crowbar_theme::style::Size as Height;
+    let (mut small, mut whole, mut low) = (0, 0, 0);
+    for (height, floats) in [
+        (Height::Large, false),
+        (Height::Medium, false),
+        (Height::Small, false),
+        (Height::Large, true),
+    ] {
+        for (pixels, width) in text_sizes::WALK
+            .into_iter()
+            .flat_map(|pixels| [213., 400., 700., 1280.].map(|width| (pixels, width)))
+        {
+            for place in ["bar", "below", "alone"] {
+                let differs = match place {
+                    "below" => !floats && width < 300.,
+                    "alone" => !floats && height == Height::Large,
+                    _ => true,
+                };
+                if !differs {
+                    continue;
+                }
+                let at = format!("{height:?}, floats {floats}, {place}, {pixels} px at {width}");
+                let (model, sent) = desk(cx);
+                text_sizes::set(&model, pixels, cx);
+                model.update(cx, |m, cx| {
+                    m.themes.as_mut().unwrap().active.visuals.bar_height = height;
+                    if place == "below" {
+                        m.timer.toggle(cx.background_executor().now());
+                        let _ = m.agent.handle_event(crate::agent::AgentEvent::Activity {
+                            working: vec!["notes".into()],
+                            waiting: Vec::new(),
+                        });
+                    }
+                    m.snapshot.clients = vec![WindowClient {
+                        address: "0x1".into(),
+                        fullscreen: floats,
+                        output: OUTPUT.into(),
+                        workspace: Workspace { id: 1 },
+                        ..Default::default()
+                    }];
+                });
+                let bar = (place != "alone").then(|| bar(&model, width, cx));
+                hear(&model, recording(0), cx);
+                let (form, mut win) = marked(&model, cx).unwrap();
+                assert_eq!(form == Form::Floating, floats, "{at}");
+                if floats {
+                    let asked = win.update(|w, _| w.bounds().size);
+                    win.simulate_resize(asked);
+                    win.run_until_parked();
+                } else {
+                    settle(&mut win, width);
+                }
+                let tree = assert_window_tree(&mut win);
+                let stop = bounds(&mut win, &tree, Role::Button, "Stop recording");
+                let state = bounds(&mut win, &tree, Role::Timer, "Recording, 00:00");
+                let of = |name: &'static str, win: &mut VisualTestContext| win.debug_bounds(name).unwrap();
+                let (mark, pill) = (of("Recording mark", &mut win), of("Stop pill", &mut win));
+                let window = win.update(|w, _| w.viewport_size());
+                let slack = px(0.1);
+                let least = px(24.).min(window.height);
+                assert!(stop.size.width >= px(24.) - slack, "{at}: {stop:?}");
+                assert!(stop.size.height >= least - slack, "{at}: {stop:?}");
+                low += usize::from(least < px(24.));
+                assert!(
+                    stop.top() >= -slack && stop.bottom() <= window.height + slack,
+                    "{at}: {stop:?}"
+                );
+                assert!(stop.right() <= mark.right() + slack, "{at}: {stop:?} {mark:?}");
+                assert!(state.right() <= stop.left() + slack, "{at}: {state:?} {stop:?}");
+
+                let p = crate::ui::display_palette(
+                    model.read_with(cx, |m, _| m.palette()),
+                    if floats { 1280. } else { width },
+                );
+                assert!((mark.size.height - p.grow(18.)).abs() < slack, "{at}: {mark:?}");
+                assert!((pill.size.height - p.grow(18.)).abs() < slack, "{at}: {pill:?}");
+                assert!(place != "below" || mark.top() >= px(24.), "{at}: {mark:?}");
+                assert!((pill.top() - mark.top()).abs() < slack && (pill.right() - mark.right()).abs() < slack);
+                let (dot, time) = (of("Recording dot", &mut win), of("Recorded time", &mut win));
+                let (before, after) = (dot.left() - mark.left(), pill.left() - time.right());
+                assert!((before - after).abs() < px(0.6), "{at}: {before:?} {after:?}");
+                if mark.size.width < p.grow(100.) {
+                    small += 1;
+                    assert!((pill.size.width - p.grow(22.)).abs() < slack, "{at}: {pill:?}");
+                } else {
+                    whole += 1;
+                }
+
+                if !floats {
+                    let region = win.update(|w, cx| {
+                        let view = w.root::<mark::MarkView>().unwrap().unwrap();
+                        view.read(cx).input().to_vec()
+                    });
+                    let [region] = region[..] else {
+                        panic!("{at}: {region:?}")
+                    };
+                    assert!(
+                        region.left() <= stop.left() && region.right() >= stop.right() - slack,
+                        "{at}"
+                    );
+                    assert!(
+                        region.top() <= stop.top() + slack && region.bottom() >= stop.bottom() - slack,
+                        "{at}"
+                    );
+                    assert!(place != "bar" || region.right() <= mark.right() + slack, "{at}");
+                }
+                win.simulate_click(point(stop.left() - px(0.5), stop.center().y), Modifiers::default());
+                cx.run_until_parked();
+                assert!(sent.try_recv().is_err(), "{at}");
+                let corner = if pixels == 11 {
+                    point(stop.left() + px(0.5), stop.top() + px(0.5))
+                } else {
+                    point(stop.right() - px(0.5), stop.bottom() - px(0.5))
+                };
+                win.simulate_click(corner, Modifiers::default());
+                cx.run_until_parked();
+                assert_eq!(sent.try_recv(), Ok(Request::Stop), "{at}");
+                drop(bar);
+            }
+        }
+    }
+    assert!(small > 5 && whole > 5 && low > 5, "{small} {whole} {low}");
+}
+
+#[gpui::test]
 fn the_mark_floats_only_while_a_fullscreen_window_is_on_its_display(cx: &mut TestAppContext) {
     let (model, _sent) = desk(cx);
     let _bar = bar(&model, 1280., cx);
