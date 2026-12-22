@@ -1123,7 +1123,7 @@ mod tests {
         let target = Target::Display { output: DISPLAY.into() };
         let locked = Scene { locked: true, ..SCENE };
         let _fulcrum = Fulcrum::start(folder.path(), locked);
-        let refused = service.start(target.clone(), true, Wanted::default());
+        let refused = service.start(target.clone(), true, Wanted::default(), Door::Person(0));
         assert!(
             matches!(
                 refused,

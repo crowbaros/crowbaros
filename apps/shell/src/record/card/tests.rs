@@ -661,6 +661,7 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             paused,
             desktop_sound: Source::On,
             microphone: Source::Off,
+            camera: Source::Off,
         }))
     };
     for known in [Chosen, Told, Again, Running, BeforeTheWindow] {

@@ -243,9 +243,15 @@ fn find_late(model: &Entity<Model>, cx: &mut App) {
 fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
     let output = shows(model.read(cx), target);
     keep_start(model, id, target, output.as_deref(), cx);
+    locate(model, output, cx);
+}
+
+/// Looks for GPUI's display of the output that shows what is recorded, unless it is known.
+fn locate(model: &Entity<Model>, output: Option<String>, cx: &mut App) {
     let m = model.read(cx);
+    let looked = |place: &Place| place.display.is_some() || m.recording.finding.is_some();
     if let Some(place) = &m.recording.place
-        && output.as_ref().is_none_or(|output| *output == place.output)
+        && output.as_ref().is_none_or(|output| *output == place.output && looked(place))
     {
         return;
     }
@@ -277,6 +283,7 @@ fn find(model: &Entity<Model>, id: u64, target: &Target, cx: &mut App) {
                         place.display = display;
                     }
                 });
+                camera::place(&owner, cx);
                 sync(&owner, cx);
             });
         })
