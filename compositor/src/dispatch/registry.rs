@@ -78,10 +78,12 @@ impl State {
             GlobalKind::CursorShapeManager => ObjectKind::CursorShapeManager,
             GlobalKind::Exporter => ObjectKind::Exporter,
             GlobalKind::Importer => ObjectKind::Importer,
+            GlobalKind::Activation => ObjectKind::Activation,
             GlobalKind::AgentManager => ObjectKind::AgentManager(Vec::new()),
             GlobalKind::AgentContext => ObjectKind::AgentContext,
             GlobalKind::AgentOps => ObjectKind::AgentOps,
             GlobalKind::AgentTreeBridge => ObjectKind::AgentTreeBridge,
+            GlobalKind::AppTree => ObjectKind::AppTree,
             GlobalKind::Windows => ObjectKind::Windows,
             GlobalKind::ForeignToplevelList => ObjectKind::ForeignToplevelList(0),
             GlobalKind::VirtualKeyboardManager => ObjectKind::VirtualKeyboardManager,
@@ -89,6 +91,7 @@ impl State {
             GlobalKind::WlrToplevelManager => ObjectKind::WlrToplevelManager(0),
             GlobalKind::OutputCaptureSourceManager => ObjectKind::OutputCaptureSourceManager,
             GlobalKind::ToplevelCaptureSourceManager => ObjectKind::ToplevelCaptureSourceManager,
+            GlobalKind::RecorderSourceManager => ObjectKind::RecorderSourceManager,
             GlobalKind::XdgOutputManager => ObjectKind::XdgOutputManager,
             GlobalKind::ScreencopyManager => ObjectKind::ScreencopyManager,
             GlobalKind::CopyCaptureManager => ObjectKind::CopyCaptureManager,
@@ -162,6 +165,7 @@ impl State {
             GlobalKind::AgentContext => self.agent_context_bound(client_id, id.id),
             GlobalKind::AgentOps => self.agent_ops_bound(client_id, id.id),
             GlobalKind::AgentTreeBridge => self.tree_bridge_bound(client_id, id.id),
+            GlobalKind::RecorderSourceManager => self.recorder_source_manager_bound(client_id, id.id),
             _ => {}
         }
         Ok(())

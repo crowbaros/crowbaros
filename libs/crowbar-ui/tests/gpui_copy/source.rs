@@ -248,8 +248,10 @@ fn wayland_sets_a11y_root_bounds_and_test_window_captures_tree_updates() {
     let wayland = source("gpui_linux/src/linux/wayland/window.rs");
     assert!(wayland.contains("fn sync_a11y_window_bounds("));
     assert!(wayland.contains("adapter.set_root_window_bounds(rect, rect)"));
-    let init = between(&wayland, "fn a11y_init(", "fn a11y_tree_update(");
+    let init = between(&wayland, "fn a11y_init(", "fn a11y_frame(");
     assert!(init.contains("sync_a11y_window_bounds(&mut state)"));
+    assert!(init.contains("accesskit_unix::Adapter::new("));
+    assert!(wayland.contains("bus.update_if_active(|| update)"));
     let bounds = between(&wayland, "fn a11y_update_window_bounds(", "\n}\n");
     assert!(bounds.contains("sync_a11y_window_bounds(&mut state)"));
     let resize = between(&wayland, "pub fn set_size_and_scale(", "fn notify_resize(");
@@ -373,6 +375,37 @@ fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
     assert!(set_mapped.contains("state.surface.commit();"));
 }
 
+/// `patches/gpui-pre-0.3.15-layer-margin.patch`: a layer that is open moves.
+#[test]
+fn a_layer_moves_once_its_margin_is_set() {
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels))"));
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let set = between(&wayland, "fn set_layer_margin(", "fn layer_margin(");
+    let place = |what: &str| set.find(what).unwrap_or_else(|| panic!("{what} is missing"));
+    assert!(place("layer.margin = Some(margin);") < place("if layer.mapped {"));
+    assert!(place(".set_margin(top, right, bottom, left);") < place("state.surface.commit();"));
+}
+
+/// `patches/gpui-pre-0.3.15-presentations.patch`: a scene counts once the
+/// renderer gave it to the compositor, and one it could not present does not.
+#[test]
+fn a_scene_counts_once_it_was_presented() {
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn presentations(&self) -> usize"));
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let counted = "state.presentations += 1;";
+    assert_eq!(wayland.matches(counted).count(), 1);
+    let drawn = between(
+        &wayland,
+        "if renderer.draw_with_before_present(scene, ",
+        "renderer.needs_redraw()",
+    );
+    let (presented, failed) = drawn.split_once("} else {").unwrap();
+    assert!(presented.contains(counted));
+    assert!(failed.contains("state.presentation.failed()"));
+}
+
 #[test]
 fn wayland_targets_the_layer_at_the_output_named_by_its_display_id() {
     let display = source("gpui_linux/src/linux/wayland/display.rs");
@@ -440,4 +473,22 @@ fn a_wayland_dialog_holds_its_imported_parent_until_close() {
     assert!(window.contains("imported.set_parent_of("));
     assert!(window.contains("imported.destroy();"));
     assert!(client.contains("zxdg_imported_v2::Event::Destroyed"));
+}
+
+#[test]
+fn app_trees_share_the_wayland_connection_and_only_leave_with_a_rendered_frame() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    assert!(client.contains("app_trees: globals.bind(&qh, 1..=1, ()).ok().map("));
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    let draw = between(&window, "fn draw(&self, scene: &Scene) {", "fn schedule_frame(");
+    assert!(draw.contains("renderer.draw_with_before_present(scene, ||"));
+    assert!(draw.contains("adapter.before_present(&state.surface"));
+    let renderer = source("gpui_wgpu/src/wgpu_renderer.rs");
+    let rendered = between(
+        &renderer,
+        "core.render_frame(scene, &frame_view, size, wgpu::Color::TRANSPARENT)",
+        "core.resources.queue.present(frame)",
+    );
+    assert!(rendered.trim_end().ends_with("before_present();"));
+    assert!(rendered.contains("return false;"));
 }

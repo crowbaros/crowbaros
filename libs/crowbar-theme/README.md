@@ -6,6 +6,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 
 - **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, neutral Studio Mode and community palettes.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
+- **[The Agent's color](src/agent.rs)**: `ThemeColors::agent` derives the [color of a thread's window](../../DESIGN.md#the-agents-color) for each palette, apart from its accent, focus and line.
 - **[Offline color studies](src/extract.rs)** turn an image sample into Natural, Muted, Vivid or Monochrome colors for dark, light or warm paper. [Theme Studio](../../apps/theme-studio/README.md) and the [draft actions](../crowbar-actions/README.md#editable-theme-drafts) use the same generator.
 - **[Warmer palettes](src/editing/warmth.rs)** use OKLCH to tint surfaces and neutral inks toward Honey, Clay or Rosewood. A personal accent lock leaves the underlying accent out of the tint. The [suggestion action](../crowbar-actions/README.md#warmer-suggestions) compares readable colors in the original tone.
 - **[Semantic colors](src/editing/)** resolve the study, per-tone choices, shared locks and companion. The editor measures 80 foreground and background pairs, simulates three color vision deficiencies and previews a lock-aware correction. The [optional details](../../docs/appearance/theme-spec.md#optional-color-details) supply control fills, selection and Editor inks.
@@ -377,6 +378,26 @@ no extra pixels and grants no access to the original image.
 Version 2 records saved before background recall have no `remembered`
 field. The reader treats that omission as an empty list and keeps the
 selected picture. Reading leaves the record and its history links intact.
+
+### Named appearance profiles
+
+The [profile store](src/store/revisions/profiles.rs) saves a private,
+versioned `appearance-profiles.json` next to the appearance directory.
+The writer checks each name and replaces the library atomically under
+`appearance.lock`. Profiles survive history pruning and recovery.
+The library holds catalog identities, style settings, a theme picture
+selection and adjustments for accent, typography, icons and cursor.
+It contains no picture bytes, private image paths, author palettes,
+app preferences, locks, text size, access switches or display assignments.
+
+A plan resolves the saved ID, personal or installed origin and tone.
+It copies the selected adjustments onto the current appearance and
+resolves app choices against that design. The [actions](../crowbar-actions/README.md#appearance-profiles)
+check the artwork. A pin stays in front of the chosen background.
+A picture kept from a different design has no selection in the new
+theme, so a profile saved there leaves the current picture alone.
+The writer checks the plan again and publishes one undoable revision.
+The theme bundle and the named combination stay unchanged.
 
 ### Local history
 

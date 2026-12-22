@@ -108,16 +108,65 @@ pub struct TaskChild {
     pub turn: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRecovery {
+    pub revision: u64,
+    #[serde(flatten)]
+    pub state: RecoveryState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum RecoveryState {
+    Unsent,
+    Uncertain,
+    Held,
+    Resumed,
+    Returning,
+    Claimed { turn: u64 },
+    ReturnInterrupted { turn: u64 },
+    Suppressed,
+}
+
+impl RecoveryState {
+    pub fn held(self) -> bool {
+        matches!(self, Self::Unsent | Self::Uncertain | Self::Held)
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Unsent => "Prompt not sent".into(),
+            Self::Uncertain => "Prompt may have been sent".into(),
+            Self::Held => "Report on hold".into(),
+            Self::Resumed => "Group resumed".into(),
+            Self::Returning => "Waiting to report to the parent".into(),
+            Self::Claimed { turn } => format!("Report saved in parent turn {turn}"),
+            Self::ReturnInterrupted { turn } => {
+                format!("Parent turn {turn} was interrupted. Check that turn. The report won’t be sent again.")
+            }
+            Self::Suppressed => "Stopped. No report will be sent.".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tools: Option<super::harness::ReviewTools>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<TaskRecovery>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub waiting: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "TaskKind::is_review")]
     pub kind: TaskKind,
     pub id: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub return_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,9 +185,15 @@ pub struct TaskSummary {
     pub ended: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Short single-line summary of the child's current live activity while active.
+    /// Current activity or the last observed progress on an interrupted assignment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
+    /// Earlier child turn that supplied progress when a repeat stopped before dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_turn: Option<u64>,
+    /// Whether an interrupted assignment may have reached the Model, including before a failed or stopped repeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_may_have_been_sent: Option<bool>,
     /// Short single-line excerpt of the child's settled answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
@@ -164,6 +219,51 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
+    pub fn dispatch_warning(&self) -> Option<&'static str> {
+        match (&self.state, self.prompt_may_have_been_sent) {
+            (TaskState::Failed | TaskState::Stopped, Some(true)) => {
+                Some("An earlier prompt may have been sent. This repeat wasn’t sent.")
+            }
+            (TaskState::Interrupted, Some(true))
+                if self.child.is_none()
+                    || (self.excerpt.is_none()
+                        && self.recovery.is_none_or(|r| r.state != RecoveryState::Uncertain)) =>
+            {
+                Some("The prompt may have been sent. Check for effects before repeating the work.")
+            }
+            _ => None,
+        }
+    }
+
+    pub fn last_progress_label(&self) -> String {
+        self.progress_turn.map_or_else(
+            || "Last progress".into(),
+            |turn| format!("Last progress from turn {turn}"),
+        )
+    }
+
+    pub fn active_and_attached(&self) -> bool {
+        !self.independent && self.state.is_active()
+    }
+
+    pub fn can_stop_group(&self) -> bool {
+        !self.group_stopped
+            && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))
+    }
+
+    pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
+        let attached = tasks.iter().any(Self::active_and_attached);
+        if tasks.iter().any(|task| task.group_stopped) {
+            if attached {
+                Some("Stopping group")
+            } else {
+                Some("Group stopped")
+            }
+        } else {
+            (!attached && tasks.iter().any(|task| task.return_pending)).then_some("Return pending")
+        }
+    }
+
     pub fn active_groups(tasks: &[Self]) -> impl Iterator<Item = &Self> {
         tasks
             .chunk_by(|a, b| a.group == b.group)
@@ -172,19 +272,41 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let revision = self.recovery.map_or(0, |r| r.revision);
+        let before = previous.recovery.map_or(0, |r| r.revision);
+        let resumed = revision > before
+            && !previous.group_stopped
+            && !previous.return_pending
+            && previous.state == TaskState::Interrupted
+            && previous
+                .recovery
+                .is_some_and(|r| matches!(r.state, RecoveryState::Unsent | RecoveryState::Uncertain))
+            && !previous.independent
+            && previous
+                .child
+                .as_ref()
+                .zip(self.child.as_ref())
+                .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
         self.id == previous.id
+            && revision >= before
             && self.group == previous.group
             && self.turn == previous.turn
             && self.position == previous.position
             && self != previous
-            && (self.child.is_none() || self.child == previous.child)
+            && (!previous.group_stopped || self.group_stopped)
+            && !(self.group_stopped && self.return_pending)
+            && (self.child.is_none() || self.child == previous.child || resumed)
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
                 !(previous.state == TaskState::Working && self.state == TaskState::Starting)
             } else {
-                self.state == previous.state
-                    && previous.child.is_some()
-                    && (self.child.is_none() || (self.independent && !previous.independent))
+                resumed
+                    || self.state == previous.state
+                        && (revision > before
+                            || self.group_stopped != previous.group_stopped
+                            || self.return_pending != previous.return_pending
+                            || previous.child.is_some()
+                                && (self.child.is_none() || (self.independent && !previous.independent)))
             }
     }
 }
@@ -231,6 +353,68 @@ pub enum ForkMessage {
 pub struct ForkPoint {
     pub turn: u64,
     pub message: ForkMessage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryLink {
+    pub thread: String,
+    pub project: Option<String>,
+    pub point: Option<ForkPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<HistoryPosition>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryPosition {
+    pub offset: u64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPassage {
+    pub offset: u64,
+    pub text: String,
+    pub bytes: u64,
+}
+
+impl HistoryLink {
+    pub fn matches(&self, row: &ThreadSummary) -> bool {
+        !row.archived && self.thread == row.thread && self.project == row.project
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryCursor {
+    pub record: i64,
+    pub part: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryQuery {
+    pub request: u64,
+    pub text: String,
+    pub project: Option<String>,
+    pub cursor: Option<HistoryCursor>,
+}
+
+impl HistoryQuery {
+    pub const MAX_BYTES: usize = 512;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryMatch {
+    pub link: HistoryLink,
+    pub excerpt: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryPage {
+    pub matches: Vec<HistoryMatch>,
+    pub next: Option<HistoryCursor>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1120,6 +1304,9 @@ pub struct PromptSuggestion {
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
+    /// The harness has session history that Lever still needs to read.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_history: bool,
     #[serde(flatten)]
     pub copy: Option<Box<super::copies::ThreadCopy>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

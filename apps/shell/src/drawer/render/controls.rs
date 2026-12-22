@@ -50,12 +50,19 @@ pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_b
     .inset_0()
 }
 
-pub(super) fn scroll_panel(body: Stateful<Div>, scroll: ScrollHandle, line: Pixels, p: Palette) -> Div {
+pub(super) fn scroll_panel(
+    body: Stateful<Div>,
+    scroll: ScrollHandle,
+    line: Pixels,
+    p: Palette,
+    focus: Option<&FocusHandle>,
+) -> Div {
     let keys = scroll.clone();
     let content = body.track_scroll(&scroll).min_h_0().rounded(px(style::RADIUS_S)).when(
         scroll.max_offset().y > px(1.),
         |body| {
             body.tab_index(0)
+                .when_some(focus, InteractiveElement::track_focus)
                 .focus(move |s| {
                     s.shadow(vec![
                         BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
@@ -155,10 +162,14 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::FocusProject(None) => "all-projects".into(),
         ThreadAction::MoveProject { project, up } => format!("move-project:{project}:{up}"),
         ThreadAction::RecentProjects => "recent-projects".into(),
+        ThreadAction::RemoveProject(id) => format!("remove-project:{id}"),
         ThreadAction::UpdateProject(change) => format!("update-project:{}", change.project),
         ThreadAction::FindDestination { new_thread: true } => "new-thread-in".into(),
         ThreadAction::FindDestination { new_thread: false } => "draft-destination".into(),
         ThreadAction::SetDestination(id) => format!("destination:{}", id.as_deref().unwrap_or("none")),
+        ThreadAction::LaunchIn(project) => format!("launch-in:{}", project.as_ref().map_or("none", |p| &p.id)),
+        ThreadAction::RetryLaunch(_) => "retry-launch".into(),
+        ThreadAction::DismissLaunch(_) => "dismiss-launch".into(),
         ThreadAction::List => "threads".into(),
         ThreadAction::Open(thread) | ThreadAction::VisitActivity(thread) => format!("thread:{thread}"),
         ThreadAction::OpenRequest(link) => thread_list::request_control(link),
@@ -167,6 +178,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::OpenAssignment { thread, turn } => format!("assignment:{thread}:{turn}"),
         ThreadAction::Archive => "archive".into(),
         ThreadAction::AddProject => "add-project".into(),
+        ThreadAction::HiddenProjects => "hidden-projects".into(),
         ThreadAction::CloneProject => "project-source:clone".into(),
         ThreadAction::ReviewClone => "project-clone-review".into(),
         ThreadAction::ConfirmClone => "project-clone-confirm".into(),
@@ -248,8 +260,20 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::OpenParentSubagent { subagent, .. } => format!("parent-subagent:{subagent}"),
         ThreadAction::CloseSubagent => "subagent-close".into(),
+        ThreadAction::LoadHistory(_) => "load-history".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),
+        ThreadAction::AskRepeat(request) => format!("ask-repeat:{}", request.action.task().unwrap_or_default()),
+        ThreadAction::CancelRepeat => "cancel-repeat".into(),
+        ThreadAction::RecoverTasks(request) => {
+            use crowbar_protocol::lever::RecoveryAction;
+            match &request.action {
+                RecoveryAction::Resume { task } => format!("resume-task:{task}"),
+                RecoveryAction::ResumeRemaining {} => format!("resume-remaining:{}", request.group),
+                RecoveryAction::SendAgain { task } => format!("repeat-task:{task}"),
+                RecoveryAction::ReturnResults {} => format!("report-group:{}", request.group),
+            }
+        }
         ThreadAction::AskPromotion(_) => "ask-promotion".into(),
         ThreadAction::ConfirmPromotion(_) => "confirm-promotion".into(),
         ThreadAction::CancelPromotion => "cancel-promotion".into(),
@@ -338,6 +362,48 @@ pub(super) fn recovery_colors(p: Palette) -> ButtonColors {
         hover_bg: Some(fill),
         ..button_colors(p, false)
     }
+}
+
+pub(super) fn button_frame(
+    id: ElementId,
+    label: SharedString,
+    enabled: bool,
+    colors: ButtonColors,
+    strong: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .aria_disabled(!enabled)
+        .relative()
+        .when(enabled, |d| d.tab_index(0).cursor_pointer())
+        .min_h(p.grow(style::CONTROL))
+        .px(px(12.))
+        .py(px(3.))
+        .flex()
+        .items_center()
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
+        .text_size(p.interface.px(style::UI))
+        .text_color(rgb(colors.text))
+        .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
+        .font_weight(if strong {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .focus(move |s| {
+            let s = s.border_dashed().border_color(rgb(colors.focus_border));
+            if let Some(bg) = colors.focus_bg {
+                s.bg(rgb(bg))
+            } else {
+                s
+            }
+        })
+        .when(!enabled, |s| s.opacity(0.5))
 }
 
 pub(super) struct ButtonSpec {
@@ -749,7 +815,10 @@ impl AgentSurface {
                 action,
                 ThreadAction::FocusProject(_)
                     | ThreadAction::CheckDelivery(_)
+                    | ThreadAction::RetryLaunch(_)
+                    | ThreadAction::DismissLaunch(_)
                     | ThreadAction::AddProject
+                    | ThreadAction::HiddenProjects
                     | ThreadAction::ChangeView
                     | ThreadAction::CloneProject
                     | ThreadAction::ReviewClone
@@ -768,40 +837,9 @@ impl AgentSurface {
                 action,
                 ThreadAction::Changes {file: None, ..} | ThreadAction::EarlierTurns if self.showing_changes()
             );
-        div()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_disabled(!enabled)
-            .relative()
-            .when(enabled, |d| d.tab_index(0))
-            .min_h(p.grow(style::CONTROL))
-            .px(px(12.))
-            .py(px(3.))
-            .flex()
-            .items_center()
-            .rounded(px(style::RADIUS_S))
-            .border_1()
-            .border_color(colors.border.map_or_else(transparent_black, |color| rgb(color).into()))
-            .text_size(p.interface.px(style::UI))
-            .text_color(rgb(colors.text))
-            .when_some(colors.bg, |s, bg| s.bg(rgb(bg)))
-            .font_weight(if strong {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::MEDIUM
-            })
-            .focus(move |s| {
-                let s = s.border_dashed().border_color(rgb(colors.focus_border));
-                if let Some(bg) = colors.focus_bg {
-                    s.bg(rgb(bg))
-                } else {
-                    s
-                }
-            })
-            .when(!enabled, |s| s.opacity(0.5))
+        button_frame(id, label.clone(), enabled, colors, strong, p)
             .when(enabled, |s| {
-                s.cursor_pointer().hover(move |s| {
+                s.hover(move |s| {
                     let s = if let Some(bg) = colors.hover_bg {
                         s.bg(rgb(bg))
                     } else {
@@ -815,7 +853,10 @@ impl AgentSurface {
                 })
             })
             .when(!label.is_empty(), |button| button.child(label))
-            .child(self.control(control, in_thread))
+            .map(|button| match &action {
+                ThreadAction::LoadHistory(_) => button.child(self.visible_control(control)),
+                _ => button.child(self.control(control, in_thread)),
+            })
             .when(enabled, |button| {
                 activate_button(button, move |this, w, cx| this.action(action.clone(), w, cx), cx)
             })
@@ -1062,7 +1103,7 @@ impl AgentSurface {
                 .py(px(LOG_INSET))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(style::block_fill(p)))
-                .child(scroll_panel(log, handle.clone(), p.mono.line(LOG_LINE), p)),
+                .child(scroll_panel(log, handle.clone(), p.mono.line(LOG_LINE), p, None)),
         );
         if !pinned {
             let control = format!("tail-live:{key}");

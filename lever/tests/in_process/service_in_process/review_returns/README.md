@@ -15,8 +15,11 @@ stateDiagram-v2
     collecting --> ready: Last assignment ends
     ready --> ready: Your turn or queued message goes first
     ready --> delivered: Same parent available
-    collecting --> held: Restart
+    collecting --> held: Restart or lost harness
     ready --> held: Restart or changed destination
+    held --> held: Resume some interrupted assignments
+    held --> collecting: Resume the last interrupted assignments
+    held --> ready: Return results when all work has ended
     collecting --> suppressed: Stop
     ready --> suppressed: Stop
     held --> suppressed: Stop
@@ -32,6 +35,8 @@ across every subset of a five-child tree.
 ```sh
 cargo test --locked --all-features -p crowbar-lever --test in_process review_returns::sequences
 cargo test --locked --all-features -p crowbar-lever --lib store::tests::promotion
+cargo build --locked --all-features -p crowbar-lever --examples
+cargo test --locked --all-features -p crowbar-lever --test suite codex::groups::recovery
 ```
 
 The service visits shorter event sequences first. For example, `[] then
@@ -47,7 +52,9 @@ busy parent, an optional queued correction, a possible destination change,
 and repeated Stop and restart. It includes manual records that never
 start a reply. Claiming the reply and saving its turn form one step, as
 in [the SQLite transaction](../../../../src/store/threads/reviews.rs).
-A restart can occur on either side of it.
+A restart can occur on either side of it. This model covers automatic
+transitions. The [scripted checks](../../../suite/codex/groups/recovery.rs)
+exercise the person's explicit recovery decisions against Lever itself.
 
 To explore the model locally, point `TLA2TOOLS` at the
 [TLA+ tools jar](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)

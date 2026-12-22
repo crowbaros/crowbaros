@@ -3,8 +3,8 @@
 //! The person's session bus starts it the first time an app asks for
 //! `org.freedesktop.Notifications`, as the person, in the apps' environment.
 //! It takes each notification, makes it plain bounded text, holds a flood
-//! back, and passes it to the shell, which draws it. It offers no actions,
-//! no markup, no links, no icons, and keeps nothing.
+//! back, and passes it to the shell, which draws it with up to two buttons. It
+//! offers no markup, no links, no icons, and keeps nothing.
 
 #![forbid(unsafe_code)]
 
@@ -12,10 +12,10 @@ mod limits;
 mod link;
 mod text;
 
-use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, timeout_for};
+use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, card_actions, timeout_for};
 use limits::Limits;
 use link::Link;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -26,19 +26,26 @@ use zvariant::{OwnedValue, Value};
 use crowbar_protocol::notifications::{BUS_NAME as NAME, OBJECT_PATH as PATH};
 /// Where the shell listens, unless `CROWBAR_NOTIFY_SOCKET` says otherwise.
 const SHELL_SOCKET: &str = "/run/crowbar-notify/socket";
-/// The most `NotificationClosed` signals waiting to be sent.
+/// The most `ActionInvoked` and `NotificationClosed` signals waiting to be sent.
 const SIGNALS: usize = 256;
 
-/// What the service tells an app it can do: show a body, and nothing more.
+/// What the service tells an app it can do: show a body. Buttons are left
+/// out, so a browser that would add its own to every notification does not.
 const CAPABILITIES: &[&str] = &["body"];
 
 /// How often the log says the service held a flood back.
 const HELD_LOG_EVERY: Duration = Duration::from_secs(5);
 
-/// The service's state: the next ID it gives, the flood limits, and when
-/// the log last said it held some back.
+/// How many cards with buttons the service remembers the senders of.
+const BUTTONED: usize = 64;
+
+/// The service's state: the next ID it gives, who sent each card that has had
+/// buttons, the latest of those it has forgotten the sender of, the flood
+/// limits, and when the log last said it held some back.
 struct State {
     next_id: u32,
+    buttoned: VecDeque<(u32, String)>,
+    forgotten: u32,
     limits: Limits,
     held_logged: Option<Instant>,
 }
@@ -47,6 +54,8 @@ impl State {
     fn new(now: Instant) -> Self {
         Self {
             next_id: 1,
+            buttoned: VecDeque::new(),
+            forgotten: 0,
             limits: Limits::new(now),
             held_logged: None,
         }
@@ -66,14 +75,31 @@ impl State {
     }
 
     /// The ID for a notification: the one it replaces, if this service gave
-    /// it, or a new one, never 0.
-    fn id_for(&mut self, replaces_id: u32) -> u32 {
-        if replaces_id != 0 && replaces_id < self.next_id {
+    /// it, or a new one, never 0. A card that has had buttons is replaced by
+    /// its own sender alone, or a press on it could reach another app. No card
+    /// is replaced that is as old as one whose sender is forgotten.
+    fn id_for(&mut self, replaces_id: u32, sender: &str) -> u32 {
+        let owner = self.buttoned.iter().find(|(id, _)| *id == replaces_id);
+        let may_replace = owner.map_or(replaces_id > self.forgotten, |(_, owner)| owner == sender);
+        if may_replace && replaces_id != 0 && replaces_id < self.next_id {
             return replaces_id;
         }
         let id = self.next_id;
         self.next_id = self.next_id.checked_add(1).unwrap_or(1);
         id
+    }
+
+    /// Remembers who sent a card with buttons.
+    fn remember(&mut self, id: u32, sender: &str) {
+        if self.buttoned.iter().any(|(held, _)| *held == id) {
+            return;
+        }
+        self.buttoned.push_back((id, sender.to_owned()));
+        if self.buttoned.len() > BUTTONED
+            && let Some((oldest, _)) = self.buttoned.pop_front()
+        {
+            self.forgotten = self.forgotten.max(oldest);
+        }
     }
 }
 
@@ -84,9 +110,24 @@ struct Notifications {
 }
 
 /// What a notification becomes on its way to the shell: plain, bounded text,
-/// and how long it stays.
-fn card(id: u32, app_name: &str, summary: &str, body: &str, urgency: Urgency, expire_timeout: i32) -> ToShell {
+/// how long it stays, and its buttons. `actions` is as the notification spec
+/// has it: a key, then its label, for each.
+fn card(
+    id: u32,
+    app_name: &str,
+    summary: &str,
+    body: &str,
+    urgency: Urgency,
+    expire_timeout: i32,
+    actions: &[String],
+) -> ToShell {
     let app = text::app_name(app_name);
+    let labels: Vec<(&str, String)> = actions
+        .as_chunks()
+        .0
+        .iter()
+        .map(|[key, label]| (key.as_str(), text::summary(label)))
+        .collect();
     ToShell::Show {
         id,
         app: if app.is_empty() { "An app".into() } else { app },
@@ -94,6 +135,7 @@ fn card(id: u32, app_name: &str, summary: &str, body: &str, urgency: Urgency, ex
         body: text::body(body),
         urgency,
         timeout_ms: timeout_for(urgency, i64::from(expire_timeout)).map(|d| d.as_millis() as u64),
+        actions: card_actions(labels.iter().map(|(key, label)| (*key, label.as_str()))),
     }
 }
 
@@ -127,19 +169,19 @@ impl Notifications {
         actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
         expire_timeout: i32,
+        #[zbus(header)] call: zbus::message::Header<'_>,
     ) -> u32 {
-        let _ = (app_icon, actions);
+        let _ = app_icon;
+        let sender = call.sender().map_or("", |name| name.as_str());
         let urgency = Urgency::from_hint(urgency_hint(&hints));
         // The flood limits count by the name the card would show.
         let app = text::app_name(&app_name);
         let now = Instant::now();
-        let (id, allowed, log_held) = {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let allowed = state.limits.allow(&app, now);
-            let log_held = !allowed && state.log_held(now);
-            (state.id_for(replaces_id), allowed, log_held)
-        };
-        if !allowed {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = state.id_for(replaces_id, sender);
+        if !state.limits.allow(&app, now) {
+            let log_held = state.log_held(now);
+            drop(state);
             if log_held {
                 log::warn!("NOTIFY held back id={id} app={app:?}: too many came at once");
             }
@@ -149,8 +191,12 @@ impl Notifications {
             }
             return id;
         }
-        self.link
-            .send(card(id, &app_name, &summary, &body, urgency, expire_timeout));
+        let card = card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions);
+        if matches!(&card, ToShell::Show { actions, .. } if !actions.is_empty()) {
+            state.remember(id, sender);
+        }
+        drop(state);
+        self.link.send(card);
         id
     }
 
@@ -173,26 +219,33 @@ impl Notifications {
     }
 }
 
-/// How long a `NotificationClosed` waits, so an app that is told at once
+/// How long a signal waits, so an app that is told at once
 /// that its notification was not drawn hears it after `Notify` answered.
 const SIGNAL_DELAY: Duration = Duration::from_millis(50);
 
-/// A notification that went away, and when it may be told.
-type Closed = (u32, CloseReason, Instant);
+/// What became of a notification.
+enum Told {
+    Pressed(String),
+    Closed(CloseReason),
+}
 
-/// Sends `NotificationClosed` for each notification that went away, on a
-/// thread of its own, each [`SIGNAL_DELAY`] after it went.
-fn send_closed(connection: &'static OnceLock<Connection>, waiting: Receiver<Closed>) {
+/// Tells the apps what became of each notification, in order, on a thread of
+/// its own, each [`SIGNAL_DELAY`] after it happened.
+fn send_told(connection: &'static OnceLock<Connection>, waiting: Receiver<(u32, Told, Instant)>) {
     std::thread::spawn(move || {
-        for (id, reason, at) in waiting {
+        for (id, told, at) in waiting {
             std::thread::sleep(at.saturating_duration_since(Instant::now()));
             let Some(connection) = connection.get() else {
                 continue;
             };
-            if let Err(error) =
-                connection.emit_signal(None::<&str>, PATH, NAME, "NotificationClosed", &(id, reason.code()))
-            {
-                log::warn!("NOTIFY could not send NotificationClosed id={id}: {error}");
+            let sent = match &told {
+                Told::Pressed(key) => connection.emit_signal(None::<&str>, PATH, NAME, "ActionInvoked", &(id, key)),
+                Told::Closed(reason) => {
+                    connection.emit_signal(None::<&str>, PATH, NAME, "NotificationClosed", &(id, reason.code()))
+                }
+            };
+            if let Err(error) = sent {
+                log::warn!("NOTIFY could not tell what became of id={id}: {error}");
             }
         }
     });
@@ -210,13 +263,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     static CONNECTION: OnceLock<Connection> = OnceLock::new();
-    let (closed, waiting) = sync_channel(SIGNALS);
-    send_closed(&CONNECTION, waiting);
+    let (told, waiting) = sync_channel(SIGNALS);
+    send_told(&CONNECTION, waiting);
     let socket = std::env::var_os(SOCKET_ENV).map_or_else(|| PathBuf::from(SHELL_SOCKET), PathBuf::from);
-    let closed: link::OnClosed = Arc::new(move |id, reason| {
-        let _ = closed.try_send((id, reason, Instant::now() + SIGNAL_DELAY));
+    let pressing = told.clone();
+    let pressed: link::OnPressed = Arc::new(move |id, key| {
+        let _ = pressing.try_send((id, Told::Pressed(key), Instant::now() + SIGNAL_DELAY));
     });
-    let link = Link::start(socket, closed.clone())?;
+    let closed: link::OnClosed = Arc::new(move |id, reason| {
+        let _ = told.try_send((id, Told::Closed(reason), Instant::now() + SIGNAL_DELAY));
+    });
+    let link = Link::start(socket, closed.clone(), pressed)?;
     // Wait briefly for the shell before owning the bus name so D-Bus activation holds the first Notify.
     if !link.wait_connected(FIRST_SHELL) {
         log::info!("NOTIFY the shell is not there yet: serving, and dropping until it is");
@@ -243,17 +300,71 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_protocol::notifications::CardAction;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_card_that_has_had_buttons_is_never_given_to_another_sender(
+            sent in proptest::collection::vec((0u32..400, 0usize..3, any::<bool>()), 1..400),
+        ) {
+            const SENDERS: [&str; 3] = [":1.5", ":1.7", ":1.9"];
+            let mut state = State::new(Instant::now());
+            let mut owners = HashMap::new();
+            for (replaces_id, sender, buttons) in sent {
+                let sender = SENDERS[sender];
+                let id = state.id_for(replaces_id, sender);
+                prop_assert_eq!(*owners.get(&id).unwrap_or(&sender), sender);
+                if buttons {
+                    state.remember(id, sender);
+                    owners.insert(id, sender);
+                }
+                prop_assert!(state.buttoned.len() <= BUTTONED);
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_is_replaced_by_its_sender_and_a_plain_one_by_any() {
+        let mut state = State::new(Instant::now());
+        let offer = state.id_for(0, ":1.7");
+        state.remember(offer, ":1.7");
+        assert_ne!(state.id_for(offer, ":1.9"), offer);
+        assert_eq!(state.id_for(offer, ":1.7"), offer);
+        let plain = state.id_for(0, ":1.7");
+        assert_eq!(state.id_for(plain, ":1.9"), plain, "as notify-send replaces its own");
+    }
+
+    #[test]
+    fn a_card_whose_one_action_draws_no_button_is_replaced_by_any() {
+        let (service, _) = service();
+        let plain = send_as(&service, ":1.7", "Chat", 0, &["default", "Open"]);
+        assert_eq!(send_as(&service, ":1.9", "Chat", plain, &[]), plain);
+    }
+
+    #[test]
+    fn a_flood_held_back_costs_no_card_its_sender() {
+        let (service, seen) = service();
+        let buttons = ["switch", "Switch"];
+        let offer = send_as(&service, ":1.7", "Time zone", 0, &buttons);
+        for _ in 0..100 {
+            send_as(&service, ":1.9", "Flood", 0, &buttons);
+        }
+        assert_eq!(seen.lock().unwrap().len(), 101);
+        assert_ne!(send_as(&service, ":1.9", "Stranger", offer, &buttons), offer);
+        assert_eq!(send_as(&service, ":1.7", "Time zone", offer, &buttons), offer);
+    }
 
     #[test]
     fn an_id_is_new_unless_it_replaces_one_this_service_gave() {
         let mut state = State::new(Instant::now());
-        assert_eq!(state.id_for(0), 1);
-        assert_eq!(state.id_for(0), 2);
-        assert_eq!(state.id_for(1), 1);
-        assert_eq!(state.id_for(99), 3);
+        assert_eq!(state.id_for(0, ":1.5"), 1);
+        assert_eq!(state.id_for(0, ":1.5"), 2);
+        assert_eq!(state.id_for(1, ":1.5"), 1);
+        assert_eq!(state.id_for(99, ":1.5"), 3);
         state.next_id = u32::MAX;
-        assert_eq!(state.id_for(0), u32::MAX);
-        assert_eq!(state.id_for(0), 1);
+        assert_eq!(state.id_for(0, ":1.5"), u32::MAX);
+        assert_eq!(state.id_for(0, ":1.5"), 1);
     }
 
     type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
@@ -266,23 +377,34 @@ mod tests {
         let path = std::env::temp_dir().join(format!("crowbar-notify-absent-{}.sock", std::process::id()));
         let service = Notifications {
             state: Mutex::new(State::new(Instant::now())),
-            link: Link::start(path, closed.clone()).unwrap(),
+            link: Link::start(path, closed.clone(), Arc::new(|_, _| {})).unwrap(),
             closed,
         };
         (service, seen)
     }
 
-    fn send(service: &Notifications, replaces_id: u32) -> u32 {
+    fn send_as(service: &Notifications, sender: &str, app: &str, replaces_id: u32, actions: &[&str]) -> u32 {
+        let call = zbus::message::Message::method_call(PATH, "Notify")
+            .unwrap()
+            .sender(sender)
+            .unwrap()
+            .build(&())
+            .unwrap();
         service.notify(
-            "Flood".into(),
+            app.into(),
             replaces_id,
             String::new(),
             "s".into(),
             String::new(),
-            vec![],
+            actions.iter().map(ToString::to_string).collect(),
             HashMap::new(),
             -1,
+            call.header(),
         )
+    }
+
+    fn send(service: &Notifications, replaces_id: u32) -> u32 {
+        send_as(service, ":1.5", "Flood", replaces_id, &[])
     }
 
     #[test]
@@ -316,6 +438,7 @@ mod tests {
             "Hi &amp; bye\u{7}",
             Urgency::Low,
             -1,
+            &["default", "Open", "reply", "<b>Reply</b>", "odd"].map(String::from),
         );
         assert_eq!(
             shown,
@@ -326,9 +449,13 @@ mod tests {
                 body: "Hi & bye".into(),
                 urgency: Urgency::Low,
                 timeout_ms: Some(5000),
+                actions: vec![CardAction {
+                    key: "reply".into(),
+                    label: "Reply".into()
+                }],
             }
         );
-        let ToShell::Show { app, timeout_ms, .. } = card(5, "  ", "s", "", Urgency::Critical, 3000) else {
+        let ToShell::Show { app, timeout_ms, .. } = card(5, "  ", "s", "", Urgency::Critical, 3000, &[]) else {
             unreachable!();
         };
         assert_eq!(app, "An app");
@@ -346,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn the_service_offers_a_body_and_nothing_more() {
+    fn the_service_says_it_shows_a_body_and_nothing_more() {
         assert_eq!(CAPABILITIES, ["body"]);
     }
 }

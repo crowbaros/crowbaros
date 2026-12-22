@@ -15,7 +15,10 @@ use crowbar_actions::{
         },
     },
 };
-use crowbar_protocol::{settings::SettingsApp, settings_bridge::valid_app_id};
+use crowbar_protocol::{
+    settings::SettingsApp,
+    settings_bridge::{AGENT_APP_ID, valid_app_id},
+};
 use crowbar_ui::Icon;
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Window, WindowHandle};
 use std::{
@@ -82,6 +85,10 @@ fn app_icon(id: &str) -> Option<Icon> {
         "utilities-system-monitor" => Some(Icon::Monitor),
         _ => Icon::native(&format!("{id}.desktop")),
     }
+}
+
+fn can_capture_open_window(target: &Target) -> bool {
+    target.as_deref() != Some(AGENT_APP_ID)
 }
 
 struct AppLabel {
@@ -155,6 +162,13 @@ impl Desktop {
                 name: app,
             });
         }
+        labels.insert(
+            AGENT_APP_ID.to_owned(),
+            AppLabel {
+                name: "Lever".into(),
+                icon: Icon::PanelRight,
+            },
+        );
         labels
     }
 
@@ -291,9 +305,11 @@ impl WindowsPage {
                 ]);
                 for app in self.targets() {
                     let target = Some(app.clone());
+                    order.push(Control::Guide(target.clone()));
+                    if can_capture_open_window(&target) {
+                        order.push(Control::Pick(target.clone()));
+                    }
                     order.extend([
-                        Control::Guide(target.clone()),
-                        Control::Pick(target.clone()),
                         Control::ApplySize(target.clone()),
                         Control::AppDefault(app),
                         Control::Reset(target),

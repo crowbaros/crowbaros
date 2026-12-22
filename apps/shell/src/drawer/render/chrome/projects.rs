@@ -101,6 +101,12 @@ impl ProjectCursor {
         if items.is_empty() {
             return None;
         }
+        if matches!(items[0].action(), Some(ThreadAction::LaunchIn(_)))
+            && !self.navigated
+            && (items.len() > 1 || query.trim().is_empty())
+        {
+            return None;
+        }
         if !items
             .get(self.index)
             .is_some_and(|item| item.action() == self.action.as_deref())
@@ -109,6 +115,7 @@ impl ProjectCursor {
             let found = action.and_then(|target| items.iter().position(|item| item.matches(target)));
             let index = match (found, action) {
                 (Some(index), _) => index,
+                (None, Some(ThreadAction::ChooseProject(Some(_)) | ThreadAction::LaunchIn(_))) => return None,
                 (None, Some(ThreadAction::SetDestination(Some(_)))) => {
                     if !query.trim().is_empty() {
                         return None;
@@ -131,6 +138,7 @@ impl ProjectCursor {
             None if up => items.len().saturating_sub(1),
             None => 0,
         };
+        self.navigated = true;
         self.show(items, index);
     }
 }
@@ -152,7 +160,14 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
     };
     match &proj.panel {
         ProjectPanel::Closed | ProjectPanel::Clone(_) => Vec::new(),
-        ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } => {
+        ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. } => {
+            let destination = |project: Option<&ProjectSummary>| {
+                if matches!(proj.panel, ProjectPanel::Launch { .. }) {
+                    ThreadAction::LaunchIn(project.cloned().map(Box::new))
+                } else {
+                    ThreadAction::SetDestination(project.map(|p| p.id.clone()))
+                }
+            };
             let query = query.trim().to_lowercase();
             let mut items = proj
                 .saved
@@ -166,7 +181,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                                     .contains(&query)
                         })
                 })
-                .map(|p| entry(p, ThreadAction::SetDestination(Some(p.id.clone()))))
+                .map(|p| entry(p, destination(Some(p))))
                 .collect::<Vec<_>>();
             if "no project".contains(&query) || "~".contains(&query) {
                 items.push(ProjectItem {
@@ -174,7 +189,7 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     name: "No project".into(),
                     detail: "Start in your home folder".into(),
                     folder_key: None,
-                    pick: Pick::Action(ThreadAction::SetDestination(None)),
+                    pick: Pick::Action(destination(None)),
                 });
             }
             items
@@ -211,33 +226,55 @@ pub(in crate::drawer::render) fn project_items(proj: &ProjectFormState, query: &
                     .iter()
                     .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone()))),
             );
+            if !proj.hidden.is_empty() {
+                items.push(ProjectItem {
+                    glyph: "refresh",
+                    name: "Recover projects".into(),
+                    detail: "Restore a removed project or locate a folder".into(),
+                    folder_key: None,
+                    pick: Pick::Action(ThreadAction::HiddenProjects),
+                });
+            }
             items
         }
+        ProjectPanel::Hidden => proj
+            .hidden
+            .iter()
+            .map(|p| entry(p, ThreadAction::InspectProject(p.id.clone())))
+            .collect(),
         ProjectPanel::Inspect(id) => {
             use crowbar_protocol::launcher::FolderApp;
 
-            let Some(project) = proj.get(id) else { return Vec::new() };
-            let mut items = vec![
-                source(
-                    "add-folder",
-                    "folder-plus",
-                    "Add folder",
-                    "Include another existing folder",
-                ),
-                ProjectItem {
-                    glyph: "plus",
-                    name: format!("New thread in {}", project.name),
-                    detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
-                    folder_key: Some(folder_key(project, &project.primary)),
-                    pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
-                },
-            ];
+            let Some(project) = proj.recoverable(id) else {
+                return Vec::new();
+            };
+            let hidden = proj.get(id).is_none();
+            let mut items = if hidden {
+                Vec::new()
+            } else {
+                vec![
+                    source(
+                        "add-folder",
+                        "folder-plus",
+                        "Add folder",
+                        "Include another existing folder",
+                    ),
+                    ProjectItem {
+                        glyph: "plus",
+                        name: format!("New thread in {}", project.name),
+                        detail: display_folder_path(&project.primary, proj.browse_home.as_deref()),
+                        folder_key: Some(folder_key(project, &project.primary)),
+                        pick: Pick::Action(ThreadAction::NewInProject(id.clone())),
+                    },
+                ]
+            };
             for (index, path) in std::iter::once(&project.primary).chain(&project.folders).enumerate() {
                 let key = folder_key(project, path);
-                for (app, glyph, name) in [
+                let apps = [
                     (FolderApp::Files, "folder", "Open in Files"),
                     (FolderApp::Terminal, "terminal", OPEN_TERMINAL),
-                ] {
+                ];
+                for (app, glyph, name) in apps.into_iter().filter(|_| !hidden) {
                     items.push(ProjectItem {
                         glyph,
                         name: name.into(),
@@ -457,7 +494,7 @@ impl AgentSurface {
                     .tooltip(move |_, _| tip.clone().into()),
                 )
                 .children(self.draft_folder_activity(controller, p, window, cx));
-        } else if let Some(project) = project_id.and_then(|id| proj.get(id)) {
+        } else if let Some(project) = project_id.and_then(|id| proj.recoverable(id)) {
             let action = ThreadAction::InspectProject(project.id.clone());
             let name = rows::project_name(project, &proj.saved);
             let label = format!("Project {}, {}", project.name, project.primary);
@@ -638,9 +675,11 @@ impl AgentSurface {
             (ProjectStep::Sources, ProjectPanel::Choose { .. }) => "Choose project".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: true }) => "New thread in…".into(),
             (ProjectStep::Sources, ProjectPanel::Destination { new_thread: false }) => "Change destination".into(),
-            (ProjectStep::Sources, ProjectPanel::Inspect(id)) => {
-                proj.get(id).map_or_else(|| "Project".into(), |p| p.name.clone())
-            }
+            (ProjectStep::Sources, ProjectPanel::Launch { .. }) => "Start in background…".into(),
+            (ProjectStep::Sources, ProjectPanel::Hidden) => "Recover projects".into(),
+            (ProjectStep::Sources, ProjectPanel::Inspect(id)) => proj
+                .recoverable(id)
+                .map_or_else(|| "Project".into(), |p| p.name.clone()),
             (ProjectStep::Sources, panel) => moves::title(panel).unwrap_or("Projects").into(),
             (ProjectStep::Name, _) => "New project".into(),
             (ProjectStep::Clone, _) => "Clone a Git repository".into(),
@@ -658,6 +697,7 @@ impl AgentSurface {
         };
         let back = step != ProjectStep::Sources
             || (inspecting && proj.from_projects)
+            || proj.panel == ProjectPanel::Hidden
             || matches!(
                 proj.panel,
                 ProjectPanel::ReviewMove { .. } | ProjectPanel::Recover { .. }
@@ -734,7 +774,7 @@ impl AgentSurface {
                     card = card.child(info.track_scroll(self.project_review_scroll()));
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
-                    if let Some(project) = proj.get(id) {
+                    if let Some(project) = proj.recoverable(id) {
                         multiple_folders = !project.folders.is_empty();
                         if multiple_folders {
                             folder_names = short_folder_names(project, card_width, p, window);
@@ -773,13 +813,18 @@ impl AgentSurface {
                         card = card.child(div().p(px(14.)).child("Waiting for the project list…"));
                     }
                 }
-                if let ProjectPanel::Choose { thread, .. } = &proj.panel
+                if let ProjectPanel::Choose { thread, choices } = &proj.panel
                     && let Some(t) = state.threads().iter().find(|t| t.thread == *thread)
                 {
-                    card = card.child(div().px(px(14.)).py(px(6.)).text_color(rgb(p.muted)).child(format!(
-                        "Which project does this thread belong to? Its folder stays at {}.",
-                        display_folder_path(&t.cwd, home)
-                    )));
+                    let folder = display_folder_path(&t.cwd, home);
+                    let question = if choices.iter().any(|id| proj.get(id).is_none()) {
+                        format!(
+                            "Some projects for {folder} are hidden. To restore one, press Esc, then Ctrl+P and choose Recover projects."
+                        )
+                    } else {
+                        format!("Which project does this thread belong to? Its folder stays at {folder}.")
+                    };
+                    card = card.child(div().px(px(14.)).py(px(6.)).text_color(rgb(p.muted)).child(question));
                 }
                 if proj.picking_destination() {
                     card = card.child(div().px(px(12.)).pb(px(6.)).child(field(
@@ -788,12 +833,27 @@ impl AgentSurface {
                         Some("search"),
                     )));
                 }
+                if let ProjectPanel::Launch { message } = &proj.panel {
+                    source_keys = &["↑↓ move", "Enter start", "Esc close"];
+                    let hint = if message.is_some() {
+                        "Only the text after /launch goes to the new thread."
+                    } else {
+                        "Start an empty thread and stay here."
+                    };
+                    card = card.child(div().px(px(14.)).py(px(4.)).text_color(rgb(p.muted)).child(hint));
+                }
                 let items = project_items(proj, &query);
                 let on = self.project_row.highlighted(&items, &query);
-                if proj.picking_destination() && on.is_none() {
+                if (proj.picking_destination() || matches!(proj.panel, ProjectPanel::Choose { .. })) && on.is_none() {
                     let notice = if items.is_empty() {
                         source_keys = &["Esc close"];
                         "No matching project. Try a name or folder path."
+                    } else if matches!(proj.panel, ProjectPanel::Launch { .. })
+                        && !self.project_row.navigated
+                        && (items.len() > 1 || query.trim().is_empty())
+                    {
+                        source_keys = &["↑↓ move", "Esc close"];
+                        "Choose a destination or narrow the search."
                     } else {
                         source_keys = &["↑↓ move", "Esc close"];
                         "The selected project is no longer listed. Choose another."
@@ -810,7 +870,9 @@ impl AgentSurface {
                     );
                 }
                 let pointer_moved = self.project_row.pointer_moved;
-                let enabled = !busy && (state.connected() || proj.picking_destination());
+                let enabled = !busy
+                    && (state.connected()
+                        || proj.picking_destination() && !matches!(proj.panel, ProjectPanel::Launch { .. }));
                 let mut rows = div()
                     .id("project-options")
                     .role(Role::List)
@@ -834,6 +896,7 @@ impl AgentSurface {
                         item.pick,
                         Pick::Action(
                             ThreadAction::ChooseProject(_)
+                                | ThreadAction::LaunchIn(_)
                                 | ThreadAction::SetDestination(_)
                                 | ThreadAction::NewInProject(_)
                                 | ThreadAction::OpenProjectFolder { .. }

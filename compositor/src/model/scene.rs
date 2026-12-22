@@ -2,6 +2,7 @@ mod material;
 
 use crate::{
     geometry::Rect,
+    image::contrast,
     model::{icons::IconTreatment, ids::SurfaceId},
 };
 pub(crate) use material::{FrameStyle, Tile};
@@ -9,17 +10,23 @@ pub(crate) use material::{FrameStyle, Tile};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FrameTheme {
     colors: [u32; 3],
+    agent: Option<u32>,
     style: FrameStyle,
     icons: IconTreatment,
 }
 
 impl FrameTheme {
-    pub(crate) fn new(colors: [u32; 3], style: FrameStyle, icons: IconTreatment) -> Self {
-        Self { colors, style, icons }
+    pub(crate) fn new(colors: [u32; 3], agent: Option<u32>, style: FrameStyle, icons: IconTreatment) -> Self {
+        Self {
+            colors,
+            agent,
+            style,
+            icons,
+        }
     }
 
     pub(crate) fn plain(colors: [u32; 3]) -> Self {
-        Self::new(colors, FrameStyle::default(), IconTreatment::default())
+        Self::new(colors, None, FrameStyle::default(), IconTreatment::default())
     }
 
     pub(crate) fn icons(self) -> IconTreatment {
@@ -38,6 +45,17 @@ impl FrameTheme {
         self.colors[2]
     }
 
+    pub(crate) fn agent(self) -> u32 {
+        let against = |colour: &u32| contrast(*colour, self.background());
+        self.agent.unwrap_or_else(|| {
+            if against(&FRAME_AGENT) >= against(&FRAME_AGENT_ON_LIGHT) {
+                FRAME_AGENT
+            } else {
+                FRAME_AGENT_ON_LIGHT
+            }
+        })
+    }
+
     pub(crate) fn style(self) -> FrameStyle {
         self.style
     }
@@ -46,10 +64,24 @@ impl FrameTheme {
 /// The reserved window border and maximum outline width in logical pixels.
 pub const FRAME_WIDTH: i32 = 2;
 
+/// The width of the Agent's ring outside a frame's own, in logical pixels.
+pub(crate) const AGENT_RING: i32 = 1;
+
 /// The frame of the window that holds the keyboard: CrowbarOS Nullkeel Ice (`#49D7E8`).
 pub const FRAME_FOCUSED: u32 = 0xff49_d7e8;
 /// The frame of every other window: CrowbarOS Nullkeel Dark Line (`#364957`).
 pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
+/// The Agent's colour on a dark desktop until the shell sends the theme's.
+pub const FRAME_AGENT: u32 = 0xffe7_81d2;
+/// The Agent's colour on a light desktop until the shell sends the theme's.
+pub const FRAME_AGENT_ON_LIGHT: u32 = 0xff98_1e87;
+
+/// A titlebar shape drawn at the exact size it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Close,
+    Agent,
+}
 
 /// One thing an output shows.
 #[doc(hidden)]
@@ -88,10 +120,11 @@ pub enum Element {
         surface: SurfaceId,
         serial: u64,
     },
-    /// Anti-aliased Close (`×`) control glyph tinted with `colour`.
-    CloseGlyph {
+    /// An anti-aliased titlebar glyph tinted with `colour`.
+    Glyph {
         rect: Rect,
         colour: u32,
+        glyph: Glyph,
     },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim {
@@ -106,6 +139,20 @@ pub enum Element {
 }
 
 impl Element {
+    fn rect_mut(&mut self) -> &mut Rect {
+        match self {
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Frame { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
+            | Element::Glyph { rect, .. }
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => rect,
+        }
+    }
+
     pub(crate) fn visible_rect(&self) -> Rect {
         match self {
             Element::Surface {
@@ -116,12 +163,24 @@ impl Element {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => *rect,
         }
     }
+}
+
+/// Who a scene is drawn for, which decides what it says of the Agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Audience {
+    /// The person's display, and their picture or recording of it: whose each window
+    /// is, and which ones a thread is using.
+    Person,
+    /// An app's picture of a display: which windows a thread is using.
+    App,
+    /// A capture a thread asked for: neither.
+    Thread,
 }
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -137,4 +196,20 @@ pub struct Scene {
     pub size: (i32, i32),
     pub background: u32,
     pub elements: Vec<Element>,
+}
+
+impl Scene {
+    /// The part of the scene inside `area`, with `area`'s corner at the scene's.
+    pub(crate) fn cropped(mut self, area: Rect) -> Scene {
+        self.elements.retain(|element| element.visible_rect().overlaps(&area));
+        for element in &mut self.elements {
+            if let Element::Surface { clip: Some(clip), .. } = element {
+                *clip = clip.translated(-area.x, -area.y);
+            }
+            let rect = element.rect_mut();
+            *rect = rect.translated(-area.x, -area.y);
+        }
+        self.size = (area.width, area.height);
+        self
+    }
 }

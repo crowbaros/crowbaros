@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{PROMOTION_EXPLANATION, SideContext, TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{
+    PROMOTION_EXPLANATION, REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskState, TaskSummary,
+    ThreadState, ThreadSummary,
+};
 use std::fmt::Write as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,7 +30,7 @@ impl Activity {
         if active && task.independent {
             return Self::Independent;
         }
-        if child.is_some_and(|c| c.waiting) {
+        if !task.independent && (task.waiting || child.is_some_and(|c| c.waiting)) {
             return Self::Waiting;
         }
         if active {
@@ -38,6 +41,7 @@ impl Activity {
         }
         match task.state {
             TaskState::Refused => Self::Refused,
+            TaskState::Stopped if task.group_stopped => Self::Stopped,
             _ if task.child.is_none() => Self::Unavailable,
             TaskState::Done => Self::Done,
             TaskState::Stopped => Self::Stopped,
@@ -100,7 +104,10 @@ fn has_result(task: &TaskSummary) -> bool {
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
-        _ if task.child.is_none() => "Child unavailable",
+        TaskState::Stopped if task.group_stopped => "Stopped",
+        _ if task.child.is_none() && task.state != TaskState::Starting && task.dispatch_warning().is_none() => {
+            "Child unavailable"
+        }
         TaskState::Starting | TaskState::Working if !online => "Offline",
         TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
         TaskState::Starting => "Starting",
@@ -115,6 +122,16 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
 
 /// Single-line preview text shown inline on a delegated task row.
 pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
+    let last_progress = || {
+        task.activity
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 160))
+            .map(|s| format!("{} · {s}", task.last_progress_label()))
+    };
+    let error = || task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160));
+    if task.dispatch_warning().is_some() {
+        return last_progress().or_else(error);
+    }
     let activity = Activity::of(task, child, online);
     match activity {
         Activity::Working | Activity::Independent => task
@@ -136,14 +153,16 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .as_deref()
             .and_then(|s| agent::single_line_excerpt(s, 120)),
         Activity::Done => task.excerpt.as_deref().and_then(|s| agent::single_line_excerpt(s, 160)),
-        Activity::Failed | Activity::Refused | Activity::Interrupted => task
-            .error
+        Activity::Interrupted if task.excerpt.is_some() => task
+            .excerpt
             .as_deref()
             .and_then(|s| agent::single_line_excerpt(s, 160))
-            .or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string())),
-        Activity::Stopped | Activity::Offline | Activity::Unavailable => {
-            task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160))
+            .map(|s| format!("Answer saved · {s}")),
+        Activity::Interrupted if task.activity.is_some() => last_progress(),
+        Activity::Failed | Activity::Refused | Activity::Interrupted => {
+            error().or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string()))
         }
+        Activity::Stopped | Activity::Offline | Activity::Unavailable => error(),
     }
 }
 
@@ -580,17 +599,88 @@ impl AgentSurface {
     pub(super) fn inline_task_group(
         &self,
         controller: &AgentRenderSnapshot,
+        parent: &agent::AgentState,
         tasks: &[TaskSummary],
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.));
+        let first = &tasks[0];
+        let name = first.group_purpose.as_deref().unwrap_or(&first.group);
+        let label = first
+            .group_purpose
+            .as_ref()
+            .map_or_else(|| first.group.clone(), |purpose| format!("{purpose} · {}", first.group));
+        let status = TaskSummary::group_status(tasks);
+        let mut heading = div()
+            .w_full()
+            .min_w_0()
+            .px(px(6.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .child(
+                div()
+                    .id(SharedString::from(format!("task-group:{}", first.group)))
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.to_owned()),
+                    )
+                    .when(first.group_purpose.is_some(), |d| {
+                        d.child(div().w_full().min_w_0().text_ellipsis().child(first.group.clone()))
+                    })
+                    .tooltip({
+                        let label = label.clone();
+                        move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
+                    }),
+            )
+            .children(status.map(|text| {
+                div()
+                    .debug_selector(|| "task-group-status".into())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(text)
+            }));
+        if state.connected()
+            && state.configured()
+            && !tasks.iter().any(|t| t.group_stopped)
+            && tasks.iter().any(TaskSummary::can_stop_group)
+            && let Some(thread) = parent.thread()
+        {
+            heading = heading.child(
+                self.stop_button(
+                    parent,
+                    Some("Stop group"),
+                    "Stop unfinished work in this group and cancel its report. Independent threads keep working.",
+                    AgentIntent::StopGroup {
+                        parent: thread.into(),
+                        group: first.group.clone(),
+                    },
+                    p,
+                    cx,
+                )
+                .aria_label(format!("Stop group {label}")),
+            );
+        }
+        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
+        if tasks.iter().any(|t| t.recovery.is_some()) {
+            return col.child(self.recovery_group(controller, parent, tasks, p, now, cx));
+        }
         for task in tasks {
             col = col.child(self.inline_task_row(controller, task, p, now, cx));
         }
-        let first = &tasks[0];
         let incomplete = tasks.len() > 1
             && first.kind.is_review()
             && !tasks.iter().any(|t| t.state.is_active())
@@ -644,6 +734,190 @@ impl AgentSurface {
         col
     }
 
+    fn recovery_group(
+        &self,
+        controller: &AgentRenderSnapshot,
+        parent: &agent::AgentState,
+        tasks: &[TaskSummary],
+        p: Palette,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let state = &controller.state;
+        let thread = parent.thread().unwrap_or_default();
+        let stopped = tasks.iter().any(|t| t.group_stopped);
+        let first = &tasks[0];
+        let checking = controller.recovering_group.as_ref() == Some(&first.group);
+        let enabled = state.connected()
+            && !state.is_busy()
+            && parent.pending_move().is_none()
+            && !controller.stopping.contains(thread)
+            && controller.recovering_group.is_none();
+        let repeat = controller.repeat_assignment.as_ref();
+        let mut column = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .text_size(p.interface.px(style::SMALL))
+            .line_height(p.interface.line(18.))
+            .text_color(rgb(p.muted));
+        for task in tasks {
+            column = column.child(self.inline_task_row(controller, task, p, now, cx));
+            if stopped {
+                continue;
+            }
+            let Some(recovery) = task.recovery else { continue };
+            if recovery.state == RecoveryState::Held && task.state == TaskState::Interrupted && task.child.is_some() {
+                let reason = if task.independent {
+                    "This child is independent."
+                } else {
+                    "This assignment can’t resume. Open the child to check its work."
+                };
+                column = column.child(div().pl(px(27.)).pr(px(5.)).child(reason));
+            }
+            let Some(action) = RecoveryAction::for_task(task) else {
+                continue;
+            };
+            let Some(request) = action.request(thread, tasks) else {
+                continue;
+            };
+            let unsure = recovery.state == RecoveryState::Uncertain;
+            let confirming = repeat == Some(&request);
+            let label = recovery.state.label();
+            let title = task
+                .purpose
+                .clone()
+                .unwrap_or_else(|| format!("{} {}", task.kind.label(), task.position + 1));
+            let line = div()
+                .w_full()
+                .min_w_0()
+                .pl(px(27.))
+                .pr(px(5.))
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .text_color(rgb(if unsure { p.warning() } else { p.muted }))
+                        .child(label),
+                );
+            if confirming {
+                column = column.child(line).child(
+                    div()
+                        .ml(px(24.))
+                        .mr(px(5.))
+                        .p(px(10.))
+                        .rounded(px(style::RADIUS_M))
+                        .bg(rgb(style::block_fill(p)))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(div().text_color(rgb(p.text)).child(REPEAT_WARNING))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(12.))
+                                .child(self.evidence_action(ThreadAction::CancelRepeat, "Cancel".into(), true, p, cx))
+                                .child(
+                                    self.evidence_action(
+                                        ThreadAction::RecoverTasks(request),
+                                        "Send again".into(),
+                                        enabled,
+                                        p,
+                                        cx,
+                                    )
+                                    .aria_description(REPEAT_WARNING),
+                                ),
+                        ),
+                );
+            } else {
+                let (click, text) = if unsure {
+                    (ThreadAction::AskRepeat(request), "Send again…")
+                } else {
+                    (ThreadAction::RecoverTasks(request), "Resume")
+                };
+                column = column.child(
+                    line.child(
+                        self.evidence_action(click, text.into(), enabled && repeat.is_none(), p, cx)
+                            .aria_label(format!("{text} · {title}")),
+                    ),
+                );
+            }
+        }
+        let Some(recovery) = first.recovery else { return column };
+        let footer = div()
+            .w_full()
+            .min_w_0()
+            .pl(px(6.))
+            .pr(px(4.))
+            .pt(px(4.))
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        if stopped {
+            return column.child(footer.child("No report will be sent."));
+        }
+        if recovery.state == RecoveryState::Returning && first.return_pending {
+            return column;
+        }
+        if !recovery.state.held() {
+            return column.child(footer.child(recovery.state.label()));
+        }
+        if checking {
+            return column.child(footer.child("Checking access and assignments…"));
+        }
+        if parent.pending_move().is_some() {
+            return column.child(footer.child("Finish moving the parent before continuing these assignments."));
+        }
+        if !state.connected() {
+            return column.child(footer.child("Offline. Reconnect to continue these assignments."));
+        }
+        let remaining = RecoveryAction::ResumeRemaining {};
+        let count = tasks.iter().filter(|t| remaining.selects(t)).count();
+        let report = RecoveryAction::ReturnResults {}.request(thread, tasks);
+        let interrupted = tasks.iter().any(|t| t.state == TaskState::Interrupted);
+        let mut actions = div().flex().flex_wrap().items_center().gap(px(12.));
+        if count > 1
+            && let Some(request) = remaining.request(thread, tasks)
+        {
+            actions = actions.child(self.evidence_action(
+                ThreadAction::RecoverTasks(request),
+                format!("Resume {count} unsent"),
+                enabled && repeat.is_none(),
+                p,
+                cx,
+            ));
+        }
+        if let Some(request) = report {
+            let label = if interrupted {
+                "Report and close group"
+            } else {
+                "Return saved results"
+            };
+            actions = actions.child(self.evidence_action(
+                ThreadAction::RecoverTasks(request),
+                label.into(),
+                enabled && repeat.is_none(),
+                p,
+                cx,
+            ));
+        }
+        let note = if tasks.iter().any(|t| t.state.is_active()) {
+            "Report on hold while work continues."
+        } else if interrupted {
+            "You can return progress to the parent without repeating any work."
+        } else {
+            "The parent hasn’t received this report."
+        };
+        column.child(footer.child(note).child(actions))
+    }
+
     pub(super) fn inline_task_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -657,11 +931,7 @@ impl AgentSurface {
         let model = state.model_label_for(Some(&task.instance), &task.model);
         let child = linked(task, state.threads());
         let activity = Activity::of(task, child, state.connected());
-        let status = task_status(
-            task,
-            !task.independent && child.is_some_and(|c| c.waiting),
-            state.connected(),
-        );
+        let status = task_status(task, activity == Activity::Waiting, state.connected());
         let elapsed = agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started));
         let has_draft = !task.independent && child.is_some_and(|c| controller.draft_threads.contains(&c.thread));
         let stale = controller
@@ -675,20 +945,29 @@ impl AgentSurface {
                 task.kind.label().to_owned()
             }
         });
-        let mut preview = task_preview(task, child, state.connected());
+        let preview = task_preview(task, child, state.connected());
+        let warning = task.dispatch_warning().map(|text| {
+            if task.child.is_none() {
+                format!("Child unavailable. {text}")
+            } else {
+                text.to_owned()
+            }
+        });
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
-            Activity::Working | Activity::Waiting | Activity::Independent => {
+            Activity::Independent => format!("Independent · {elapsed}"),
+            Activity::Working | Activity::Waiting => {
                 if task.ended.is_some() {
                     "Working".into()
                 } else {
-                    elapsed.clone()
+                    elapsed
                 }
             }
+            Activity::Done if task.recovery.is_some() => "Answer saved".into(),
             Activity::Done if stale || has_draft => "Done".into(),
             Activity::Done => task
                 .ended
-                .and_then(|ended| agent::format_finished_time(ended, now))
+                .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                 .unwrap_or_else(|| "Done".into()),
             Activity::Failed if task.state == TaskState::Done => "Follow-up failed".into(),
             _ => status.to_owned(),
@@ -716,6 +995,9 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        if let Some(warning) = &warning {
+            let _ = write!(label, " · {warning}");
+        }
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
@@ -736,9 +1018,14 @@ impl AgentSurface {
             label.push_str(" · May be stale");
         }
 
-        let reason = match activity {
-            Activity::Failed | Activity::Refused | Activity::Interrupted if task.error.is_some() => preview.take(),
-            _ => None,
+        let (inline, progress) = if warning.is_some()
+            || task.error.is_some() && matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+            || task.recovery.is_some()
+                && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
+        {
+            (None, preview)
+        } else {
+            (preview, None)
         };
         let body = div()
             .w_full()
@@ -802,7 +1089,7 @@ impl AgentSurface {
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(rgb(p.muted))
-                    .children(preview),
+                    .children(inline),
             )
             .when(has_draft, |row| {
                 row.child(
@@ -826,30 +1113,39 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
+                        .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
                         .when(!right_text.is_empty(), |status| status.child(right_text))
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = match reason {
-            Some(reason) => div().w_full().flex().flex_col().child(body).child(
+        let body = if warning.is_some() || progress.is_some() {
+            div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
                     .pl(px(26.))
-                    .pb(px(4.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
-                    .child(reason),
-            ),
-            None => body,
+                    .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(progress),
+            )
+        } else {
+            body
         };
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(task), &link.thread, state, body, p, cx)
                 .aria_label(label)
                 .into_any_element()
         } else {
-            body.pr(px(6.)).into_any_element()
+            body.pr(px(6.))
+                .id(SharedString::from(format!("unavailable-task:{}", task.id)))
+                .role(Role::Label)
+                .aria_label(label)
+                .into_any_element()
         }
     }
 }

@@ -14,12 +14,12 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
-use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError};
+use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, CommitThreadMove, CopyLaunch, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate,
-    QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, CommitThreadMove, CopyLaunch, GroupStop, NewQueuedTurn, NewRequest, NewThread, NewThreadMove,
+    PendingMoveUpdate, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn,
+    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -27,12 +27,27 @@ use crowbar_protocol::lever::{
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
 };
 use crowbar_protocol::lever::{
-    CompactionState, Event as WireEvent, NoteWire, ParentActivity, PendingRequest, QueuedState, RequestLink,
-    RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory, TaskSummary, TurnOrigin, TurnState,
+    CompactionState, Event as WireEvent, HistoryLink, HistoryPage, HistoryPassage, NoteWire, ParentActivity,
+    PendingRequest, QueuedState, RequestLink, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use serde_json::json;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
+
+pub(super) struct ProjectCatalog {
+    pub(super) projects: Vec<ProjectSummary>,
+    pub(super) hidden: Vec<ProjectSummary>,
+}
+
+impl ProjectCatalog {
+    fn new(store: &Store, projects: Vec<ProjectSummary>) -> Result<Self, ProjectError> {
+        Ok(Self {
+            projects,
+            hidden: store.hidden_projects()?,
+        })
+    }
+}
 
 /// A thread's record as it is to be read: what the store holds, with the
 /// ends the store has yet to take and what works and waits now.
@@ -109,6 +124,10 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn project_start(&self, id: &str) -> Result<(String, ProjectStart), ProjectError> {
         self.store.project_start(id)
+    }
+
+    pub(super) fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
+        self.store.outside_projects(folders)
     }
 
     pub(super) fn starting_project(
@@ -242,6 +261,14 @@ impl<'a> Recorded<'a> {
         Ok(rows)
     }
 
+    pub(super) fn project_for_action(
+        &self,
+        selected: &str,
+        owner: Option<&str>,
+    ) -> Result<crate::store::LaunchProject, ProjectError> {
+        self.store.resolve_project(Some(selected), None, owner)
+    }
+
     pub(super) fn launch_project(
         &self,
         project: Option<&str>,
@@ -300,8 +327,12 @@ impl<'a> Recorded<'a> {
         Ok(prior)
     }
 
-    pub(super) fn projects(&self) -> Result<Vec<crowbar_protocol::lever::ProjectSummary>, ProjectError> {
-        self.store.projects()
+    pub(super) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
+        self.store.project_paths()
+    }
+
+    pub(super) fn projects(&self) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.projects()?)
     }
 
     pub(super) fn catalog_folder_matches(&self, thread: &str, folders: &[Folder]) -> bool {
@@ -626,9 +657,6 @@ impl<'a> Recorded<'a> {
         self.turns.nothing_works_for(thread_id)
     }
 
-    /// When a subagent first heard of in `turn` belongs to work the person
-    /// asked to stop: a Stop of its thread holds, the turn works and was
-    /// asked to stop, or the turn ended stopped and is the thread's newest.
     pub(super) fn stop_over_new_subagent(&self, thread_id: &str, turn: u64) -> Option<Instant> {
         if self.turns.stop_held(thread_id) {
             return Some(Instant::now());
@@ -640,6 +668,30 @@ impl<'a> Recorded<'a> {
             Ok(Some((latest, TurnState::Stopped, _))) if latest == turn => Some(Instant::now()),
             _ => None,
         }
+    }
+
+    pub(super) fn stop_over_launcher(&self, thread_id: &str, session: &str, child: &str, turn: u64) -> Option<Instant> {
+        if let Some(launcher) = self.working_subagent_of_session(thread_id, session) {
+            return launcher.stop_asked;
+        }
+        if self.turns.may_resume_subagent(thread_id, child) {
+            return self.stop_over_new_subagent(thread_id, turn);
+        }
+        if self.turns.stop_held(thread_id) {
+            return Some(Instant::now());
+        }
+        if let Some(stopped) = self.turns.launcher_stopped(thread_id, session) {
+            return stopped.then(Instant::now);
+        }
+        if let Ok(Some((_, SubagentState::Stopped, _))) = self.subagent_summary(thread_id, session) {
+            return Some(Instant::now());
+        }
+        if let Ok(Some(original)) = self.subagent_turn(thread_id, session) {
+            return (self.stop_caught(thread_id, original)
+                || self.turn_state(thread_id, original).ok().flatten() == Some(TurnState::Stopped))
+            .then(Instant::now);
+        }
+        self.stop_over_new_subagent(thread_id, turn)
     }
 
     /// What the store holds of the subagent in a harness session: its
@@ -714,6 +766,63 @@ impl<'a> Recorded<'a> {
 
     pub(super) fn task_result(&self, parent: &str, page: &TaskResultPage) -> Result<Option<ReviewResult>, String> {
         self.store.task_result(parent, page)
+    }
+
+    pub(super) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.recovering_assignment(child, turn)
+    }
+
+    pub(super) fn recovery_instances(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+    ) -> Result<Vec<String>, String> {
+        if self.group_stop_pending(&request.group) {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .store
+            .recovery_tasks(request)?
+            .into_iter()
+            .filter(|task| request.action.selects(task))
+            .map(|task| task.instance)
+            .collect())
+    }
+
+    pub(super) fn recovery_plan(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+    ) -> Result<Option<crate::store::RecoveryPlan>, String> {
+        if self.group_stop_pending(&request.group) {
+            return Ok(None);
+        }
+        self.store.recovery_plan(request, folder)
+    }
+
+    pub(super) fn recovery_changes(&self, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.take_recovery_changes() {
+            Ok(changes) => changes
+                .into_iter()
+                .map(|(thread, task)| task_event(thread, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
+    pub(super) fn group_to_stop(
+        &self,
+        parent: &str,
+        group: &str,
+        by_person: bool,
+    ) -> Result<Option<GroupStop>, String> {
+        self.store.group_to_stop(parent, group, by_person)
+    }
+
+    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+        self.journal.group_stop_pending(group)
     }
 
     pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
@@ -864,6 +973,13 @@ impl<'a> Recorded<'a> {
         self.store.latest_turn(thread_id)
     }
 
+    fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
+        if let Some(state) = self.journal.turn_ending(thread_id, turn) {
+            return Ok(Some(state.clone()));
+        }
+        self.store.turn_state(thread_id, turn)
+    }
+
     /// A thread's title, and who gave it when someone did.
     pub(super) fn title(&self, thread_id: &str) -> Result<Option<(String, Option<TitleBy>)>, String> {
         self.store.thread_title(thread_id)
@@ -901,6 +1017,35 @@ impl<'a> Recorded<'a> {
             return None;
         }
         Some((turn, subagent))
+    }
+
+    pub(super) fn history_path(&self) -> std::path::PathBuf {
+        self.store.path().to_owned()
+    }
+
+    pub(super) fn history_link_visible(&self, link: &HistoryLink) -> Result<bool, String> {
+        if self.being_deleted(&link.thread) {
+            return Ok(false);
+        }
+        self.store.history_link_visible(link).map_err(|err| err.to_string())
+    }
+
+    pub(super) fn history_passage(&self, link: &HistoryLink) -> Result<Option<HistoryPassage>, String> {
+        if !self.history_link_visible(link)? {
+            return Ok(None);
+        }
+        self.store.history_passage(link).map_err(|err| err.to_string())
+    }
+
+    pub(super) fn recheck_history_page(&self, mut page: HistoryPage) -> Result<HistoryPage, String> {
+        let mut visible = Vec::with_capacity(page.matches.len());
+        for hit in page.matches {
+            if self.history_passage(&hit.link)?.is_some() {
+                visible.push(hit);
+            }
+        }
+        page.matches = visible;
+        Ok(page)
     }
 
     pub(super) fn agent_history_access(&self, caller: &str, target: &str) -> Option<crate::store::HistoryAccess> {
@@ -1057,7 +1202,7 @@ impl<'a> Recorded<'a> {
 
     /// Whether a thread has messages that wait behind a turn.
     pub(super) fn has_queued(&self, thread_id: &str) -> bool {
-        self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
+        self.queued(thread_id).is_ok_and(|q| !q.is_empty())
     }
 
     pub(super) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
@@ -1215,16 +1360,27 @@ impl<'a> Recorder<'a> {
         self.store.save_copy_setup(copy, expected, next, launch)
     }
 
+    pub(super) fn remove_project(&self, project: &str) -> Result<(), ProjectError> {
+        self.store.remove_project(project)
+    }
+
+    pub(super) fn update_missing_projects(
+        &self,
+        checked: BTreeMap<String, ProjectPaths>,
+    ) -> Result<bool, ProjectError> {
+        self.store.update_missing_projects(checked)
+    }
+
     pub(super) fn save_action_project(
         &self,
         expected: &ActionProject,
         next: &ActionProject,
-    ) -> Result<Vec<ProjectSummary>, ProjectError> {
-        self.store.save_action_project(expected, next)
+    ) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.save_action_project(expected, next)?)
     }
 
-    pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<Vec<ProjectSummary>, ProjectError> {
-        self.store.save_project_start(change)
+    pub(super) fn save_project_start(&self, change: &SetProjectStart) -> Result<ProjectCatalog, ProjectError> {
+        ProjectCatalog::new(self.store, self.store.save_project_start(change)?)
     }
 
     pub(super) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
@@ -1350,6 +1506,27 @@ impl<'a> Recorder<'a> {
         })
     }
 
+    pub(super) fn begin_recovery(
+        &mut self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+        plan: &crate::store::RecoveryPlan,
+        now: i64,
+    ) -> Result<Vec<u64>, String> {
+        let tasks = self.store.recover_assignments(request, folder, plan, now)?;
+        let mut turns = Vec::new();
+        for task in tasks {
+            if let Some(child) = task.child.clone()
+                && plan.turns.iter().any(|saved| saved.task == task.id)
+            {
+                turns.push(child.turn);
+                self.turns
+                    .remember_parent(&child.thread, Some(&(request.thread.clone(), task)));
+            }
+        }
+        Ok(turns)
+    }
+
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
         self.store.set_waits_stopped(thread, true)
     }
@@ -1388,6 +1565,16 @@ impl<'a> Recorder<'a> {
         self.store.cancel_task(child)
     }
 
+    pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {
+        self.journal.forget_group_return(&stop.group);
+        Ok(self
+            .store
+            .stop_group(stop, unix_now())?
+            .into_iter()
+            .map(|task| task_event(stop.parent.clone(), task))
+            .collect())
+    }
+
     pub(super) fn stop_tasks(
         &mut self,
         thread: Option<&str>,
@@ -1395,7 +1582,8 @@ impl<'a> Recorder<'a> {
         returns_from: Option<u64>,
         children: &[String],
     ) -> Result<(), String> {
-        self.store.stop_tasks(thread, turn, returns_from)?;
+        let promoted = self.store.stop_tasks(thread, turn, returns_from)?;
+        self.journal.suppressed_promoted_returns(promoted);
         self.forget_branch_returns(thread, returns_from, children);
         Ok(())
     }
@@ -1413,6 +1601,22 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
         self.journal.keep_return(target, retry);
+    }
+
+    pub(super) fn changed_returns(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        self.journal
+            .announce_returns(|parent, group| match self.store.group_tasks(parent, group) {
+                Ok(tasks) => {
+                    events.extend(tasks.into_iter().map(|task| task_event(parent.into(), task)));
+                    true
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    false
+                }
+            });
+        events
     }
 
     pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
@@ -1681,8 +1885,9 @@ impl<'a> Recorder<'a> {
 
     /// Archives a thread, or brings it back.
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
-        self.store.archive_thread(thread_id, archived)?;
+        let promoted = self.store.archive_thread(thread_id, archived)?;
         if archived {
+            self.journal.suppressed_promoted_returns(promoted);
             self.turns.retire_secret_files(thread_id);
             self.forget_branch_returns(Some(thread_id), None, children);
         }
@@ -1704,8 +1909,7 @@ impl<'a> Recorder<'a> {
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.assignments_for_child(thread_id)?;
-        self.store.delete_thread(thread_id, unix_now())?;
+        let assignments = self.store.delete_thread(thread_id, unix_now())?;
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
@@ -1718,13 +1922,7 @@ impl<'a> Recorder<'a> {
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
-            .map(|(thread, mut task)| {
-                task.child = None;
-                task.independent = false;
-                task.activity = None;
-                task.excerpt = None;
-                task_event(thread, task)
-            })
+            .map(|(thread, task)| task_event(thread, task))
             .collect())
     }
 
@@ -2022,10 +2220,7 @@ impl<'a> Recorder<'a> {
                 return None;
             }
         };
-        if !self
-            .turns
-            .note_child_task_activity(child_thread, task.activity.as_deref())
-        {
+        if !self.turns.note_child_task_activity(child_thread, &task) {
             return None;
         }
         Some(task_event(parent, task))
@@ -2463,10 +2658,24 @@ impl<'a> Recorder<'a> {
     /// Ends the tracking of a thread's subagent that no longer works, and
     /// says whether it worked. The quiet a turn the harness began waits
     /// for counts from now.
-    pub(super) fn subagent_stopped_working(&mut self, thread_id: &str, subagent_id: &str) -> bool {
-        let was_working = self.turns.take_working_subagent(subagent_id).is_some();
+    pub(super) fn subagent_stopped_working(
+        &mut self,
+        patch: &SubagentPatch<'_>,
+        turn: u64,
+        record: &SubagentRecord,
+        stop_asked: bool,
+        launcher: Option<&str>,
+    ) -> bool {
+        let was_working = self.turns.take_working_subagent(&record.id).is_some();
+        self.turns.note_subagent_end(
+            patch.thread_id,
+            patch.harness_session_id,
+            turn,
+            record.state == SubagentState::Stopped || (stop_asked && patch.turn_number == turn),
+            launcher,
+        );
         if was_working {
-            self.turns.heard_from(thread_id);
+            self.turns.heard_from(patch.thread_id);
         }
         was_working
     }
@@ -2492,7 +2701,7 @@ impl<'a> Recorder<'a> {
         destination: &PreparedProject,
         meta: &ThreadMeta,
         old_session: Option<&str>,
-    ) -> Result<(Vec<crowbar_protocol::lever::ProjectSummary>, bool), ProjectError> {
+    ) -> Result<(ProjectCatalog, bool), ProjectError> {
         let (projects, reset) = self.store.move_thread_to_project(
             thread_id,
             destination,
@@ -2503,7 +2712,7 @@ impl<'a> Recorder<'a> {
         if reset && let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.handoff_pending = false;
         }
-        Ok((projects, reset))
+        Ok((ProjectCatalog::new(self.store, projects)?, reset))
     }
 
     /// Notes that the harness took the history a thread's turn handed it,
@@ -2683,10 +2892,12 @@ impl<'a> Recorder<'a> {
                 (waiting.thread_id, waiting.turn, record)
             }
         };
-        vec![Broadcast {
+        let mut events = vec![Broadcast {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
-        }]
+        }];
+        events.extend(self.child_task_activity(&thread_id, log));
+        events
     }
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {

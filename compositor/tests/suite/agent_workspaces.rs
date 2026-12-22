@@ -27,7 +27,7 @@ const AGENTS: u32 = 0xffd0_6010;
 const LEFT: u32 = crowbar_agent_ops_v1::button::LEFT;
 
 /// The control channel's answer to a request, past any event.
-fn reply(control: &mut Control, request: &str) -> String {
+pub(super) fn reply(control: &mut Control, request: &str) -> String {
     control.send(request);
     loop {
         let message = control.message();
@@ -37,7 +37,7 @@ fn reply(control: &mut Control, request: &str) -> String {
     }
 }
 
-fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
+pub(super) fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
     let at = snapshot
         .find(&format!(r#""title":"{title}""#))
         .unwrap_or_else(|| panic!("{title} in {snapshot}"));
@@ -46,7 +46,7 @@ fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
     &snapshot[start..end]
 }
 
-fn id_of(snapshot: &str, title: &str) -> String {
+pub(super) fn id_of(snapshot: &str, title: &str) -> String {
     let entry = entry(snapshot, title);
     entry
         .split(r#""id":""#)
@@ -56,15 +56,15 @@ fn id_of(snapshot: &str, title: &str) -> String {
         .to_string()
 }
 
-fn snapshot(control: &mut Control) -> String {
+pub(super) fn snapshot(control: &mut Control) -> String {
     reply(control, r#"{"op":"snapshot"}"#)
 }
 
-fn open_threads_window(harness: &mut LeverOpsHarness, thread: &str, title: &str) -> crowbar_probe::Client {
+pub(super) fn open_threads_window(harness: &mut LeverOpsHarness, thread: &str, title: &str) -> crowbar_probe::Client {
     open_threads_window_and_toplevel(harness, thread, title).0
 }
 
-fn open_threads_window_and_toplevel(
+pub(super) fn open_threads_window_and_toplevel(
     harness: &mut LeverOpsHarness,
     thread: &str,
     title: &str,
@@ -81,7 +81,7 @@ fn open_threads_window_and_toplevel(
 }
 
 /// The shell shows the Agent's surface, as a share needs.
-fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
+pub(super) fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
     use crowbar_compositor::agent::AGENT_NAMESPACE;
     use crowbar_probe::LayerRequest;
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
@@ -1282,4 +1282,70 @@ fn a_personal_opening_rule_does_not_resize_a_threads_window() {
         event.args.as_slice(),
         [fulcrum_wire::Arg::Int(0), fulcrum_wire::Arg::Int(0), _]
     ));
+}
+
+#[test]
+fn an_idle_threads_unseen_windows_are_asked_to_close_and_no_others() {
+    use fulcrum_wire::{ObjectId, protocol::xdg_shell::xdg_toplevel};
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let mut person = compositor.app();
+    let mine = person.open_toplevel("Mine", "foot", (300, 200), PERSON).unwrap();
+    let (mut other, others) = open_threads_window_and_toplevel(&mut harness, "t-other", "Theirs");
+    let (mut agents, page) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Page");
+    let brought = agents
+        .open_toplevel("Brought", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let dialog = agents
+        .open_toplevel_then("Dialog", "org.example.Page", (200, 100), AGENTS, |client, window| {
+            client.request(
+                window.toplevel,
+                xdg_toplevel::Request::SetParent {
+                    parent: Some(ObjectId(page.toplevel)),
+                },
+            )
+        })
+        .unwrap();
+    let hidden = agents
+        .open_toplevel("Hidden", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let id = id_of(&snapshot(&mut control), "Hidden");
+    reply(&mut control, &format!(r#"{{"op":"minimize_window","id":"{id}"}}"#));
+    let id = id_of(&snapshot(&mut control), "Brought");
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{id}","workspace":2}}"#),
+    );
+
+    let sent_back = agents
+        .open_toplevel("Sent back", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let now = snapshot(&mut control);
+    let named = ["Mine", "Theirs", "Page", "Hidden", "Dialog", "Brought"]
+        .map(|title| id_of(&now, title))
+        .join("\n");
+    let mut asked = |harness: &mut LeverOpsHarness| {
+        harness.lever.close_unseen_windows("t-agent", &named).unwrap();
+        agents.roundtrip().unwrap();
+        [page.toplevel, hidden.toplevel, dialog.toplevel, brought.toplevel]
+            .map(|toplevel| agents.take_event(toplevel, "close").is_some())
+    };
+    reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-agent"}"#);
+    assert_eq!(asked(&mut harness), [false; 4], "the person is there");
+    reply(&mut control, r#"{"op":"show_agent_workspace","thread":"t-other"}"#);
+    assert_eq!(asked(&mut harness), [true, true, false, false]);
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+    compositor.with(|state| state.lock("test"));
+    assert_eq!(asked(&mut harness), [true, true, false, false], "locked");
+
+    person.roundtrip().unwrap();
+    other.roundtrip().unwrap();
+    agents.roundtrip().unwrap();
+    assert!(
+        agents.take_event(sent_back.toplevel, "close").is_none(),
+        "a window that came after Lever looked is not named"
+    );
+    assert!(person.take_event(mine.toplevel, "close").is_none());
+    assert!(other.take_event(others.toplevel, "close").is_none());
 }

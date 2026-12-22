@@ -29,23 +29,26 @@ mod gtk_text;
 mod idle;
 mod person_state;
 mod quick_controls;
+mod recordings;
 mod session_bus;
 mod spelling;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 mod terminal;
+mod time_format;
 mod trials;
 
 use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
+use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES,
-    PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace,
-    SavedPreferences, ScreenshotSaved, person_socket,
+    ActivationToken, BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES,
+    MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
+    SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -92,7 +95,10 @@ struct CommandOutput {
 /// operation in `dispatch()` is testable in-process.
 trait CommandRunner {
     /// Launches a detached command in its own session (`gio launch`).
-    fn launch(&mut self, command: &mut Command) -> Result<(), String>;
+    fn launch(&mut self, command: &mut Command) -> Result<(), String> {
+        self.launch_with_output(command, app::LaunchOutput::AppLog)
+    }
+    fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String>;
     /// Runs a short-lived tool command and returns its captured output.
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String>;
     /// Asks Base's root helper for a power act without waiting for the
@@ -103,8 +109,8 @@ trait CommandRunner {
 struct SystemRunner;
 
 impl CommandRunner for SystemRunner {
-    fn launch(&mut self, command: &mut Command) -> Result<(), String> {
-        app::run_launch(command)
+    fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String> {
+        app::run_launch(command, output)
     }
 
     fn output(&mut self, command: &mut Command) -> Result<CommandOutput, String> {
@@ -211,13 +217,23 @@ fn saved_preferences(preferences: Option<Value>) -> Value {
 fn run_launch_request(
     desktop: &str,
     args: &[String],
+    token: Option<&ActivationToken>,
     person: &Account,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
     let entry = app::desktop_path(desktop)?;
     app::validate_launch_args(args)?;
     crowbar_actions::apps::validate_args_for_desktop_file(&entry, args)?;
-    runner.launch(&mut app::launch_command(&entry, args, person))?;
+    launch_activated(app::launch_command(&entry, args, person), token, runner)
+}
+
+fn launch_activated(
+    mut command: Command,
+    token: Option<&ActivationToken>,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    app::set_activation(&mut command, token);
+    runner.launch(&mut command)?;
     Ok(done())
 }
 
@@ -241,6 +257,7 @@ fn run_viewer_request(
 
 fn run_folder_request(
     folder: &crowbar_protocol::launcher::FolderLaunch,
+    token: Option<&ActivationToken>,
     person: &Account,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
@@ -251,8 +268,7 @@ fn run_folder_request(
     if let Some(dir) = launch.directory {
         command.current_dir(&dir).env("PWD", dir);
     }
-    runner.launch(&mut command)?;
-    Ok(done())
+    launch_activated(command, token, runner)
 }
 
 fn dispatch(
@@ -325,9 +341,16 @@ fn dispatch(
             person_state::theme_thumbnail(person, &id, design, &background)
         }
         Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
-        Request::CustomizeTheme { trial_id } => {
+        Request::CustomizeTheme {
+            trial_id,
+            activation_token,
+        } => {
             writes.trials.customize(&trial_id, |invitation| {
-                runner.launch(&mut app::customize_command(person, invitation))
+                runner.launch(&mut app::customize_command(
+                    person,
+                    invitation,
+                    activation_token.as_ref(),
+                ))
             })?;
             Ok(done())
         }
@@ -335,6 +358,7 @@ fn dispatch(
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
+        Request::WatchTimeFormat {} => Err("A time format watch needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
             &person.dir,
@@ -398,31 +422,67 @@ fn dispatch(
             &app::app_path(person),
         )),
         Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
-        Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
-        Request::LaunchAction { desktop, action } => {
+        Request::Launch {
+            desktop,
+            args,
+            activation_token,
+        } => run_launch_request(&desktop, &args, activation_token.as_ref(), person, runner),
+        Request::LaunchAction {
+            desktop,
+            action,
+            activation_token,
+        } => {
             let entry = app::desktop_path(&desktop)?;
-            runner.launch(&mut app::action_command(&entry, &action, person)?)?;
-            Ok(done())
+            let command = app::action_command(&entry, &action, person)?;
+            launch_activated(command, activation_token.as_ref(), runner)
         }
-        Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
-        Request::OpenTerminal {} => {
+        Request::OpenFolder {
+            folder,
+            activation_token,
+        } => run_folder_request(&folder, activation_token.as_ref(), person, runner),
+        Request::OpenTerminal { activation_token } => {
             let entry = terminal::entry(&terminal::for_person(person), &app::app_path(person))?;
-            runner.launch(&mut app::launch_command(&entry, &[], person))?;
-            Ok(done())
+            let command = app::launch_command(&entry, &[], person);
+            launch_activated(command, activation_token.as_ref(), runner)
+        }
+        Request::OpenBrowser { activation_token } => {
+            let browser = terminal::browser(&terminal::for_person(person), &app::app_path(person))?;
+            let new_window = browser.actions.iter().find(|action| action.id == "new-window");
+            let command = match new_window {
+                Some(action) => app::action_command(&browser.path, &action.id, person)?,
+                None => app::launch_command(&browser.path, &[], person),
+            };
+            launch_activated(command, activation_token.as_ref(), runner)
         }
         Request::SaveScreenshot { stamp, bytes } => {
-            let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
+            let name = capture::save_screenshot(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())
         }
         Request::OpenScreenshot { name } => {
-            if !crowbar_fs::screenshot::valid_filename(&name) {
+            if !capture::Kind::Screenshot.valid_filename(&name) {
                 return Err("Invalid screenshot name".into());
             }
-            let path = crowbar_fs::screenshot::dir(&person.dir).join(name);
+            let path = capture::Kind::Screenshot.dir(&person.dir).join(name);
             runner.launch(
                 app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
                     .arg("open")
                     .arg(path),
+            )?;
+            Ok(done())
+        }
+        Request::FindRecording { name } => Ok(Reply::Accepted(recordings::find(person, &name)?).to_value()),
+        Request::RecordingStills { name, count, edge } => {
+            Ok(Reply::Accepted(recordings::stills(person, &name, count, edge)?).to_value())
+        }
+        Request::TrashRecording { name } => recordings::move_to_trash(person, &name).map(|()| done()),
+        Request::OpenUrl { url } => {
+            crowbar_protocol::launcher::web_url_host(&url).ok_or("Use an HTTP or HTTPS link with a valid host.")?;
+            runner.launch_with_output(
+                app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
+                    .arg("open")
+                    .arg("--")
+                    .arg(url),
+                app::LaunchOutput::Discard,
             )?;
             Ok(done())
         }
@@ -561,8 +621,8 @@ fn dispatch_person(
             Err("A theme trial needs a connection".into())
         }
         PersonRequest::InspectViewer { presentation } => run_viewer_request(&presentation, person),
-        PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
-        PersonRequest::OpenFolder { folder } => run_folder_request(&folder, person, runner),
+        PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, None, person, runner),
+        PersonRequest::OpenFolder { folder } => run_folder_request(&folder, None, person, runner),
         PersonRequest::SaveDrawerPlace { fraction, popped } => {
             let _guard = WriteLocks::lock(&writes.drawer_place);
             person_state::save_drawer_place(person, fraction, popped)
@@ -655,6 +715,7 @@ struct ShellServer {
     picker_busy: AtomicBool,
     appearance_watch: Arc<InFlight>,
     spelling_watch: Arc<InFlight>,
+    time_format_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -747,6 +808,22 @@ impl ShellServer {
                 "spelling-watch",
                 move |stream| {
                     spelling::serve(&person, stream);
+                },
+            ));
+            return;
+        }
+        if let Request::WatchTimeFormat {} = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let person = self.person.clone();
+            drop(spawn_bounded(
+                &self.time_format_watch,
+                connection,
+                "time-format-watch",
+                move |stream| {
+                    time_format::serve(&person, stream);
                 },
             ));
             return;
@@ -937,6 +1014,7 @@ fn run(args: &[String]) -> Result<(), String> {
         picker_busy: AtomicBool::new(false),
         appearance_watch: InFlight::new(1),
         spelling_watch: InFlight::new(1),
+        time_format_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -1057,6 +1135,7 @@ mod tests {
 
     pub(super) struct FakeRunner {
         launched: Vec<RecordedCommand>,
+        launch_output: Vec<app::LaunchOutput>,
         powered: Vec<PowerAct>,
         outputs_ran: Vec<RecordedCommand>,
         launch_result: Result<(), String>,
@@ -1067,6 +1146,7 @@ mod tests {
         pub(super) fn new() -> Self {
             Self {
                 launched: Vec::new(),
+                launch_output: Vec::new(),
                 powered: Vec::new(),
                 outputs_ran: Vec::new(),
                 launch_result: Ok(()),
@@ -1192,7 +1272,8 @@ mod tests {
     }
 
     impl CommandRunner for FakeRunner {
-        fn launch(&mut self, command: &mut Command) -> Result<(), String> {
+        fn launch_with_output(&mut self, command: &mut Command, output: app::LaunchOutput) -> Result<(), String> {
+            self.launch_output.push(output);
             self.launched.push(RecordedCommand::from_command(command));
             self.launch_result.clone()
         }
@@ -1525,6 +1606,77 @@ mod tests {
         request.as_object_mut().unwrap().remove("exec");
         request["action"] = json!("missing");
         assert!(query(&request).1.is_empty());
+    }
+
+    #[test]
+    fn the_browser_shortcut_opens_a_new_window_of_the_chosen_browser() {
+        let home = Home::new();
+        let person = person(home.path());
+        let apps = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let entry = |name: &str, actions: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={name}\n{actions}");
+            std::fs::write(apps.join(format!("{name}.desktop")), text).unwrap();
+        };
+        entry(
+            "tabs",
+            "Actions=private;new-window;\n[Desktop Action private]\nName=Private\nExec=tabs --private\n[Desktop Action new-window]\nName=New Window\nExec=tabs --new-window\n",
+        );
+        entry("plain", "");
+        let open = |browser: &str| {
+            std::fs::write(
+                home.path().join(".config/mimeapps.list"),
+                format!("[Default Applications]\nx-scheme-handler/https={browser}.desktop\n"),
+            )
+            .unwrap();
+            let (reply, ran) = ask(b"{\"op\":\"open_browser\"}\n", SHELL_UID, &person);
+            assert_eq!(reply, json!({"ok":true}), "{browser}");
+            assert_eq!(ran.len(), 1);
+            ran[0].args.clone()
+        };
+        assert_eq!(open("tabs"), ["launch", "/proc/self/fd/0"]);
+        assert_eq!(open("plain"), ["launch", apps.join("plain.desktop").to_str().unwrap()]);
+    }
+
+    #[test]
+    fn every_kind_of_shell_launch_hands_its_activation_token_to_the_app() {
+        let home = Home::new();
+        let person = person(home.path());
+        let entry = home.path().join(".local/share/applications/my-terminal.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=My terminal\nExec=my-terminal\nActions=new;\n[Desktop Action new]\nName=New\nExec=true\n").unwrap();
+        std::fs::write(
+            home.path().join(".config/mimeapps.list"),
+            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\nx-scheme-handler/https=my-terminal.desktop\n",
+        )
+        .unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let identity = crowbar_protocol::lever::DirectoryIdentity::from(&folder.metadata().unwrap());
+        for mut request in [
+            json!({"op":"launch","desktop":entry}),
+            json!({"op":"launch_action","desktop":entry,"action":"new"}),
+            json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
+            json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}}),
+        ] {
+            for token in [None, Some("0123456789abcdef")] {
+                if let Some(token) = token {
+                    request["activation_token"] = json!(token);
+                }
+                let (reply, ran) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+                assert_eq!(reply, json!({"ok":true}), "{request}");
+                for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+                    let given = ran[0].env.iter().find(|(key, _)| key == name);
+                    let wanted = token.map(|token| (name.into(), Some(token.into())));
+                    assert_eq!(given, wanted.as_ref(), "{request}");
+                }
+            }
+            request["activation_token"] = json!("not a token");
+            let (reply, ran) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+            assert_eq!(reply["ok"], false);
+            assert!(!reply.to_string().contains("not a token"), "{reply}");
+            assert!(ran.is_empty());
+        }
     }
 
     #[test]
@@ -1980,6 +2132,7 @@ mod tests {
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2384,6 +2537,63 @@ mod tests {
     }
 
     #[test]
+    fn only_web_links_open_as_the_person_outside_a_thread() {
+        let home = tempfile::tempdir().unwrap();
+        let alex = person(home.path());
+        for (url, valid) in [
+            ("https://example.org/login?client=one&scope=two#prompt", true),
+            ("http://[::1]:3000/", true),
+            ("https://", false),
+            ("https:///missing", false),
+            ("https://?example.org", false),
+            ("https://example.org:bad", false),
+            ("https://example.org\\@elsewhere.org", false),
+            ("https://example.org/\n", false),
+            ("https://example.org/\u{7f}", false),
+            ("https://user:pass@example.org/", false),
+            ("file:///tmp/example", false),
+            ("javascript:alert(1)", false),
+            ("custom://example.org", false),
+        ] {
+            let mut runner = FakeRunner::new();
+            let line = format!("{}\n", json!({"op": "open_url", "url": url}));
+            let reply = answer(
+                SHELL_UID,
+                SHELL_UID,
+                &mut line.as_bytes(),
+                &alex,
+                home.path(),
+                &mut runner,
+            );
+            assert_eq!(reply["ok"], valid, "{url:?}");
+            assert_eq!(runner.launched.len(), usize::from(valid));
+            if let Some(command) = runner.launched.first() {
+                assert_eq!(runner.launch_output, [app::LaunchOutput::Discard]);
+                assert_eq!(command.program, "/usr/bin/gio");
+                assert_eq!(command.args, ["open", "--", url]);
+                assert!(
+                    command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == "WAYLAND_DISPLAY" && v.as_deref().is_some_and(|s| !s.is_empty()))
+                );
+                assert!(
+                    command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == "HOME" && v.as_deref() == home.path().to_str())
+                );
+                assert!(
+                    !command
+                        .env
+                        .iter()
+                        .any(|(k, v)| k == crowbar_ipc::root_helper::ENV_THREAD_ID && v.is_some())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn launch_with_file_and_link_args_passes_separator_and_validates_bounds() {
         let home = Home::new();
         let backlight = TempDir::new().unwrap();
@@ -2513,9 +2723,11 @@ mod tests {
             json!({"op": "launcher_entries"}),
             json!({"op": "launch_action", "desktop": entry, "action": "new-window"}),
             json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
             json!({"op": "launch", "desktop": entry, "extra": true}),
+            json!({"op": "launch", "desktop": entry, "activation_token": "0123456789abcdef"}),
         ] {
             let mut runner = FakeRunner::new();
             let line = format!("{bad}\n");
@@ -3219,6 +3431,7 @@ mod tests {
             picker_busy: AtomicBool::new(true),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3283,6 +3496,7 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3390,9 +3604,65 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
+    }
+
+    #[test]
+    fn the_shell_hears_the_time_format_at_once_after_each_change_and_after_a_damaged_file() {
+        use crowbar_actions::time_format::{self, TimeFormat, TimeFormatChoice, TimeFormatPaths};
+        use crowbar_protocol::launcher::MAX_TIME_FORMAT_REPLY_BYTES;
+        let home = Home::new();
+        std::fs::remove_dir(home.folder()).unwrap();
+        let paths = TimeFormatPaths::in_dir(home.folder());
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
+        let connect = || {
+            wait_until(
+                || server.in_flight.active.load(Ordering::Acquire) == 0,
+                Duration::from_secs(2),
+            );
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            line::write_json_line(&mut stream, &Request::WatchTimeFormat {}).unwrap();
+            io::BufReader::new(stream)
+        };
+        let next = |reader: &mut io::BufReader<UnixStream>| {
+            let line = line::read_buffered_bounded_bytes(reader, MAX_TIME_FORMAT_REPLY_BYTES, false).unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        let said = |format: TimeFormat| json!({"ok":true,"format":format.name()});
+        let set = |format| time_format::set(&paths, &TimeFormatChoice { format }).unwrap();
+        let mut events = connect();
+        assert_eq!(next(&mut events), said(TimeFormat::TwelveHour));
+        assert!(!home.folder().exists());
+        for format in [
+            TimeFormat::TwentyFourHour,
+            TimeFormat::TwelveHour,
+            TimeFormat::TwentyFourHour,
+        ] {
+            set(format);
+            assert_eq!(next(&mut events), said(format));
+        }
+        let file = home.folder().join("time-format.json");
+        let saved = std::fs::read(&file).unwrap();
+        crowbar_fs::write_private_atomic(&file, b"broken").unwrap();
+        assert_eq!(next(&mut events)["ok"], false);
+        crowbar_fs::write_private_atomic(&file, &saved).unwrap();
+        assert_eq!(next(&mut events), said(TimeFormat::TwentyFourHour));
+        assert_eq!(next(&mut connect())["ok"], false);
+        drop(events);
+        wait_until(
+            || server.time_format_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
+        assert_eq!(next(&mut connect()), said(TimeFormat::TwentyFourHour));
+        accept.join().unwrap();
     }
 
     #[test]
@@ -3584,7 +3854,7 @@ esac
         }
 
         impl CommandRunner for BlockingStatusRunner {
-            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+            fn launch_with_output(&mut self, _command: &mut Command, _output: app::LaunchOutput) -> Result<(), String> {
                 Ok(())
             }
 
@@ -3734,6 +4004,7 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });
@@ -3794,7 +4065,7 @@ esac
         }
 
         impl CommandRunner for SerialCheckRunner {
-            fn launch(&mut self, _command: &mut Command) -> Result<(), String> {
+            fn launch_with_output(&mut self, _command: &mut Command, _output: app::LaunchOutput) -> Result<(), String> {
                 Ok(())
             }
 

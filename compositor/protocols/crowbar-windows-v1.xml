@@ -37,7 +37,8 @@
     an ask, or the lock screen: the shell's windows are never listed, and a
     request that names one is refused not_found. Every request is refused
     locked while the desktop is locked. A thread's request that would change
-    where the person's keys go is refused typing while the person types.
+    where the person's keys go is refused typing while the person types,
+    except activate_window, whose token is the person's own launch.
 
     Version 2 adds starting_app, which the `crowbar` command sends before a
     thread starts an app, so that a window of the person's apps that opens
@@ -59,9 +60,12 @@
 
     Version 7 adds authoritative outer-frame geometry and placement state
     for listed windows on workspaces 1 to 9 with an output.
+
+    Version 8 adds activate_window, which answers the person's launch with a
+    window.
   </description>
 
-  <interface name="crowbar_windows_v1" version="7">
+  <interface name="crowbar_windows_v1" version="8">
     <description summary="arrange the person's windows and workspaces">
       Each request makes an object that is answered exactly once. Window IDs
       are Fulcrum's stable IDs (0x...), as the desktop context gives them.
@@ -128,8 +132,9 @@
         that maps while the person types does not take their keyboard: it
         opens beneath the window their keys go to and wants attention. Once
         the person has stopped typing, such a window takes the keyboard as
-        any new window does. A window on a thread's socket never takes the
-        person's keyboard in any case. Fulcrum answers done, locked or not:
+        any new window does. A window on a thread's socket opens in its
+        Agent's workspace, even from an app the person is using, unless it
+        answers the person's launch. Fulcrum answers done, locked or not:
         this changes no window.
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
@@ -163,9 +168,22 @@
       </description>
       <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
     </request>
+
+    <request name="activate_window" since="8">
+      <description summary="answer the person's launch with a window">
+        Brings a window to the person as xdg_activation_v1.activate does, for
+        an app whose running copy cannot present a token itself. The token is
+        the one Fulcrum gave the shell for the launch, and is spent. Refused
+        invalid_request, with nothing changed, for a token that names no
+        launch, was spent or has expired.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_windows_op_v1"/>
+      <arg name="window" type="string"/>
+      <arg name="token" type="string"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_windows_list_v1" version="7">
+  <interface name="crowbar_windows_list_v1" version="8">
     <description summary="the answer to one list request">
       Fulcrum sends a window event for each window and then done, or sends
       refused, and nothing after.
@@ -253,7 +271,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_windows_op_v1" version="7">
+  <interface name="crowbar_windows_op_v1" version="8">
     <description summary="the answer to one action">
       Fulcrum sends exactly one of done, refused, closed, or still_open.
       closed and still_open answer close_window alone, from version 3.

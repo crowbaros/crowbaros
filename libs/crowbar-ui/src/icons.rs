@@ -45,6 +45,8 @@ catalog! {
     Brightness => "brightness",
     Browser => "browser",
     Calculator => "calculator",
+    Camera => "camera",
+    CameraOff => "camera-off",
     Check => "check",
     ChevronDown => "chevron-down",
     ChevronLeft => "chevron-left",

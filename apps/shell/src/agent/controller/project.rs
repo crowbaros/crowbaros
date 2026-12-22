@@ -27,6 +27,9 @@ pub(crate) enum ProjectPanel {
     Destination {
         new_thread: bool,
     },
+    Launch {
+        message: Option<Arc<str>>,
+    },
     Move {
         thread: String,
         excerpt: Option<Arc<str>>,
@@ -42,6 +45,7 @@ pub(crate) enum ProjectPanel {
         from_draft: bool,
     },
     Add,
+    Hidden,
     Clone(CloneStep),
     Inspect(String),
     Choose {
@@ -54,6 +58,7 @@ pub(crate) enum ProjectPanel {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ProjectFormState {
     pub(crate) saved: Arc<[ProjectSummary]>,
+    pub(crate) hidden: Arc<[ProjectSummary]>,
     pub(crate) received_projects: bool,
     pub(crate) panel: ProjectPanel,
     pub(crate) from_projects: bool,
@@ -97,6 +102,10 @@ impl ProjectFormState {
         self.saved.iter().find(|p| p.id == id)
     }
 
+    pub(crate) fn recoverable(&self, id: &str) -> Option<&ProjectSummary> {
+        self.saved.iter().chain(self.hidden.iter()).find(|p| p.id == id)
+    }
+
     pub(super) fn destination(&self, saved: &ProjectSummary) -> Option<&ProjectSummary> {
         self.get(&saved.id)
             .filter(|project| same_destination(Some(saved), Some(project)))
@@ -123,7 +132,10 @@ impl ProjectFormState {
     }
 
     pub(crate) fn picking_destination(&self) -> bool {
-        matches!(self.panel, ProjectPanel::Destination { .. } | ProjectPanel::Move { .. })
+        matches!(
+            self.panel,
+            ProjectPanel::Destination { .. } | ProjectPanel::Move { .. } | ProjectPanel::Launch { .. }
+        )
     }
 
     pub(crate) fn making(&self) -> bool {
@@ -157,6 +169,7 @@ impl ProjectFormState {
         let was_open = self.is_open();
         *self = Self {
             saved: std::mem::take(&mut self.saved),
+            hidden: std::mem::take(&mut self.hidden),
             received_projects: self.received_projects,
             browse_home: self.browse_home.take(),
             saving: self.saving,

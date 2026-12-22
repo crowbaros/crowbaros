@@ -19,6 +19,28 @@ impl AgentController {
         effects.push(AgentEffect::NotifyDrawer);
     }
 
+    pub(super) fn answer_secret(
+        &mut self,
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        if self.state.configured()
+            && self
+                .pending_ask()
+                .is_some_and(|ask| !ask.collapsed && ask.link.request == request)
+            && let Some(thread) = self.state.begin_secret_answer(&request, values.as_ref())
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::AnswerSecret {
+                thread,
+                request,
+                values,
+            }));
+            effects.push(AgentEffect::SyncAgentView);
+            effects.push(AgentEffect::NotifyDrawer);
+        }
+    }
+
     pub(super) fn answer_question(
         &mut self,
         request: String,
@@ -84,9 +106,9 @@ impl AgentController {
                         .then(|| self.composer.current_draft.clone())
                 })
                 .or_else(|| self.composer.drafts.get(&key).cloned());
-            let saved = self.asks.take_saved_progress(&link);
-            let question_index = saved.as_ref().map_or(0, |s| s.question_index.min(last));
-            let drafts = saved.map_or_default(|s| s.drafts);
+            let saved = self.asks.take_saved_progress(&link).unwrap_or_default();
+            let question_index = saved.question_index.min(last);
+            let drafts = saved.drafts;
             let initial_custom = req
                 .questions
                 .get(question_index)
@@ -95,8 +117,8 @@ impl AgentController {
             self.asks.pending_question = Some(PendingQuestionState {
                 link,
                 question_index,
-                input_notice: None,
-                collapsed: false,
+                input_notice: saved.input_notice,
+                collapsed: saved.collapsed,
                 drafts,
                 stashed_composer_draft: to_stash.map(|s| (key, s)),
             });

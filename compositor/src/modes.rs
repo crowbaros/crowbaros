@@ -116,6 +116,7 @@ impl State {
             self.queue_redraw(output);
         }
         self.queue_redraw_for(surface);
+        self.queue_redraw_for_frame(surface);
     }
 
     /// After an output, or the room its layers leave, changed: each window in
@@ -149,6 +150,7 @@ impl State {
             window.location = (rect.x, rect.y);
             self.configure(surface);
             self.queue_redraw_for(surface);
+            self.queue_redraw_for_frame(surface);
         }
     }
 

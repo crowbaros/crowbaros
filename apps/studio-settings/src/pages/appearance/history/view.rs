@@ -6,27 +6,28 @@ use super::{
     records::{AgentReview, Card, Change, Comparison, Step},
 };
 use crate::{
-    pages::common::{PageAction, page_action_button},
+    pages::common::{PageAction, moment, page_action_button},
     theme::Palette,
 };
 use crowbar_actions::appearance::{
     AppearanceField, ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, TextSize, WallpaperOrigin,
 };
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
-fn time(entry: &HistoryEntry) -> String {
-    entry.local_time.map_or_else(
-        || "Time unavailable".into(),
-        |date| date.format("%b %-d, %Y · %H:%M:%S %:z").to_string(),
-    )
+fn time(entry: &HistoryEntry, format: TimeFormat) -> String {
+    entry
+        .local_time
+        .map_or_else(|| "Time unavailable".into(), |at| moment(&at, format))
 }
 
 fn source(entry: &HistoryEntry) -> String {
     let action = match entry.source {
         ChangeSource::Appearance => "Appearance",
         ChangeSource::Theme => "Theme change",
+        ChangeSource::Profile => "Profile applied",
         ChangeSource::Wallpaper => "Wallpaper change",
         ChangeSource::Restore => "Restore",
         ChangeSource::Undo => "Undo",
@@ -204,15 +205,19 @@ fn choice_lines(page: &Comparison, p: Palette, side: Column) -> impl Iterator<It
     )
 }
 
-fn card(
-    page: &Comparison,
-    current: bool,
-    p: Palette,
-    adjustment_index: usize,
-    window: &Window,
-    focus: bool,
-    shared: bool,
-) -> Div {
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    palette: Palette,
+    format: TimeFormat,
+    window: &'a Window,
+}
+
+fn card(page: &Comparison, current: bool, look: Look<'_>, adjustment_index: usize, focus: bool, shared: bool) -> Div {
+    let Look {
+        palette: p,
+        format,
+        window,
+    } = look;
     let available = super::super::content_width(window, p.text_size());
     let stacked = available < 460.;
     let width = if stacked {
@@ -297,7 +302,7 @@ fn card(
         .child(status(
             p,
             meta_id,
-            format!("{} · {}", time(entry), source(entry)),
+            format!("{} · {}", time(entry, format), source(entry)),
             if entry.pinned { p.focus } else { p.muted },
         ))
         .child(
@@ -744,6 +749,11 @@ impl Browser {
                 && page.current.entry.after.studio == page.selected.entry.after.studio
                 && page.current.entry.after.reduced_motion == page.selected.entry.after.reduced_motion
                 && page.current.entry.after.high_contrast == page.selected.entry.after.high_contrast;
+            let look = Look {
+                palette: p,
+                format: crowbar_ui::time_format::current(cx),
+                window,
+            };
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
             let private = || {
                 div()
@@ -774,9 +784,8 @@ impl Browser {
             let cards = div().flex().gap_3().when(stacked, gpui::Styled::flex_col).child(card(
                 page,
                 true,
-                p,
+                look,
                 self.adjustment_index,
-                window,
                 same && focus,
                 shared,
             ));
@@ -818,9 +827,8 @@ impl Browser {
                     cards.when(stacked, gpui::Styled::flex_col_reverse).child(card(
                         page,
                         false,
-                        p,
+                        look,
                         self.adjustment_index,
-                        window,
                         focus,
                         shared,
                     ))

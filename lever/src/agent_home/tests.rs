@@ -1,0 +1,572 @@
+use super::*;
+use crowbar_protocol::lever::{DefinitionChange, DefinitionContext};
+use git2::{Index, StatusOptions};
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
+use std::path::PathBuf;
+
+const STYLE: &str = "global/instructions/style.md";
+const SKILL: &str = "global/skills/style/SKILL.md";
+const CHECK: &str = "---\nname: style\ndescription: Review the headings.\n---\n\nCheck heading levels.\n";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new() -> Self {
+        let home = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("lever-home-{}", crate::sys::random_hex(8)));
+        fs::create_dir(&home).unwrap();
+        Self(home)
+    }
+
+    fn root(&self) -> PathBuf {
+        self.0.join(DIRECTORY)
+    }
+
+    fn repo(&self) -> Repository {
+        Repository::open(self.root()).unwrap()
+    }
+
+    fn request(&self, request: Request) -> Result<Answer> {
+        run(&self.0, request)
+    }
+
+    fn save(&self, path: &str, expected: Option<&str>, text: &str) -> String {
+        let Answer::Saved { revision, .. } = self.request(edit(path, expected, text)).unwrap() else {
+            panic!()
+        };
+        revision
+    }
+
+    fn read(&self, path: &str, at: Option<&str>) -> String {
+        let Answer::Read { text, .. } = self
+            .request(Request::Read {
+                path: key(path),
+                at: at.map(str::to_owned),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        text
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn key(path: &str) -> DefinitionPath {
+    DefinitionPath::try_from(path.to_owned()).unwrap()
+}
+
+fn edit(path: &str, expected: Option<&str>, text: &str) -> Request {
+    Request::Edit {
+        path: key(path),
+        expected: expected.map(str::to_owned),
+        text: text.to_owned(),
+    }
+}
+
+fn recover(path: &str, expected: Option<&str>, revision: &str) -> Request {
+    Request::Recover {
+        path: key(path),
+        expected: expected.map(str::to_owned),
+        revision: revision.to_owned(),
+    }
+}
+
+#[test]
+fn each_definition_has_readable_history_and_recovery_is_a_new_commit() {
+    let home = Home::new();
+    assert_eq!(
+        home.request(Request::List {}).unwrap(),
+        Answer::List {
+            revision: None,
+            paths: vec![]
+        }
+    );
+    assert!(
+        home.request(Request::Read {
+            path: key(STYLE),
+            at: None
+        })
+        .is_err()
+    );
+    assert!(!home.root().exists());
+    for (path, original) in [(STYLE, "  Use the person’s words.\r\n"), (SKILL, CHECK)] {
+        let first = home.save(path, None, original);
+        let file = home.root().join(path);
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(home.root().metadata().unwrap().mode() & 0o777, 0o700);
+        let next = format!("{original}\nKeep the title short.\n");
+        let second = home.save(path, Some(&first), &next);
+        assert_eq!(home.save(path, Some(&second), &next), second);
+        assert_eq!(home.read(path, Some(&first)), original);
+        assert_eq!(home.read(path, None), next);
+        assert!(home.request(edit(path, Some(&first), "stale")).is_err());
+        let Answer::Saved { revision: removed, .. } = home
+            .request(Request::Remove {
+                path: key(path),
+                expected: second.clone(),
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(!file.exists());
+        assert!(
+            home.request(Request::Read {
+                path: key(path),
+                at: None
+            })
+            .is_err()
+        );
+        assert!(home.request(recover(path, None, &removed)).is_err());
+        let Answer::Saved {
+            revision: recovered, ..
+        } = home.request(recover(path, None, &first)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(home.read(path, None), original);
+        assert_eq!(fs::read_to_string(&file).unwrap(), original);
+        let Answer::History { versions, before } = home
+            .request(Request::History {
+                path: key(path),
+                before: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(before.is_none());
+        assert_eq!(
+            versions.into_iter().map(|v| (v.revision, v.change)).collect::<Vec<_>>(),
+            [
+                (recovered, DefinitionChange::Created),
+                (removed, DefinitionChange::Removed),
+                (second, DefinitionChange::Edited),
+                (first, DefinitionChange::Created)
+            ]
+        );
+        assert!(
+            home.repo()
+                .statuses(Some(StatusOptions::new().include_untracked(true)))
+                .unwrap()
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn only_an_unborn_branch_can_start_without_an_index() {
+    let home = Home::new();
+    fs::DirBuilder::new().mode(0o700).create(home.root()).unwrap();
+    let mut options = git2::RepositoryInitOptions::new();
+    options.initial_head("main").unwrap().external_template(false);
+    Repository::init_opts(home.root(), &options).unwrap();
+    let index = home.root().join(".git/index");
+    assert!(!index.exists());
+    let first = home.save(STYLE, None, "Ready.");
+    assert!(home.repo().statuses(None).unwrap().is_empty());
+    fs::remove_file(&index).unwrap();
+    assert_eq!(
+        home.request(edit(SKILL, None, CHECK)).unwrap_err().code,
+        ErrorCode::Refused
+    );
+    assert!(!index.exists());
+    assert!(!home.root().join(SKILL).exists());
+    assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), first);
+}
+
+#[test]
+fn commits_keep_unrelated_staged_unstaged_and_untracked_work_out_of_every_revision() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Start small.");
+    home.save(SKILL, None, CHECK);
+    let root = home.root();
+    let local = "PRIVATE_ENV PRIVATE_FOLDER PRIVATE_TRUST PRIVATE_PERMISSION PRIVATE_THREAD";
+    let repo = home.repo();
+    let mut config = repo.config().unwrap();
+    config.set_str("user.name", "PRIVATE_PERSON").unwrap();
+    config.set_str("user.email", "private@example.org").unwrap();
+    let mut index = repo.index().unwrap();
+    fs::write(root.join(SKILL), "PRIVATE_STAGED").unwrap();
+    fs::write(root.join(".env"), local).unwrap();
+    index.add_path(Path::new(SKILL)).unwrap();
+    index.add_path(Path::new(".env")).unwrap();
+    index.write().unwrap();
+    let staged = index.get_path(Path::new(SKILL), 0).unwrap().id;
+    fs::write(root.join(SKILL), "PRIVATE_UNSTAGED").unwrap();
+    fs::write(root.join("threads.db"), local).unwrap();
+    fs::write(root.join("global/instructions/draft.md"), "PRIVATE_DRAFT").unwrap();
+    let second = home.save(STYLE, Some(&first), "Keep the first paragraph short.");
+    home.request(recover(STYLE, Some(&second), &first)).unwrap();
+    assert_eq!(home.read(STYLE, None), "Start small.");
+    assert_eq!(home.read(SKILL, None), CHECK);
+    assert_eq!(fs::read_to_string(root.join(SKILL)).unwrap(), "PRIVATE_UNSTAGED");
+    assert_eq!(fs::read_to_string(root.join("threads.db")).unwrap(), local);
+    assert_eq!(
+        fs::read_to_string(root.join("global/instructions/draft.md")).unwrap(),
+        "PRIVATE_DRAFT"
+    );
+    let repo = home.repo();
+    let index = repo.index().unwrap();
+    assert_eq!(index.get_path(Path::new(SKILL), 0).unwrap().id, staged);
+    assert!(index.get_path(Path::new(".env"), 0).is_some());
+    let mut walk = repo.revwalk().unwrap();
+    walk.push_head().unwrap();
+    let mut count = 0;
+    for id in walk {
+        let commit = repo.find_commit(id.unwrap()).unwrap();
+        assert_eq!(commit.author().email().unwrap(), "lever@example.org");
+        assert_eq!(commit.committer().name().unwrap(), "Lever");
+        assert!(!commit.message().unwrap().contains("PRIVATE"));
+        let mut files = Index::new().unwrap();
+        files.read_tree(&commit.tree().unwrap()).unwrap();
+        for entry in files.iter() {
+            let path = std::str::from_utf8(&entry.path).unwrap();
+            assert!(matches!(path, STYLE | SKILL));
+            let blob = repo.find_blob(entry.id).unwrap();
+            let text = std::str::from_utf8(blob.content()).unwrap();
+            assert!([CHECK, "Start small.", "Keep the first paragraph short."].contains(&text));
+        }
+        count += 1;
+    }
+    assert_eq!(count, 4);
+}
+
+#[test]
+fn saving_one_definition_keeps_same_size_edits_to_other_files_visible_to_git() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Start small.");
+    home.save(SKILL, None, CHECK);
+    let root = home.root();
+    let repo = home.repo();
+    let path = Path::new(SKILL);
+    let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::write(root.join(path), "cccc").unwrap();
+    fs::File::open(root.join(path)).unwrap().set_modified(stamp).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(path).unwrap();
+    let mut entry = index.get_path(path, 0).unwrap();
+    let staged = repo.blob(b"bbbb").unwrap();
+    entry.id = staged;
+    index.add(&entry).unwrap();
+    index.write().unwrap();
+    fs::File::open(root.join(".git/index"))
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    let status = || home.repo().status_file(path).unwrap();
+    assert!(status().is_wt_modified());
+    home.save(STYLE, Some(&first), "Check the example.");
+    assert!(status().is_index_modified());
+    assert!(status().is_wt_modified());
+    assert_eq!(home.repo().index().unwrap().get_path(path, 0).unwrap().id, staged);
+    assert_eq!(fs::read(root.join(path)).unwrap(), b"cccc");
+}
+
+#[test]
+fn invalid_updates_and_dirty_targets_cannot_replace_a_persons_work() {
+    let home = Home::new();
+    for text in [
+        "",
+        "  ",
+        "\0",
+        "a\rb",
+        "\u{1b}[2J",
+        &"x".repeat(MAX_DEFINITION_BYTES + 1),
+    ] {
+        assert!(home.request(edit(STYLE, None, text)).is_err());
+    }
+    for text in [
+        "body",
+        &CHECK.replace("name: style", "name: test"),
+        &CHECK.replace("description:", "allowed-tools:"),
+        &CHECK.replace("Check heading levels.", ""),
+    ] {
+        assert_eq!(
+            home.request(edit(SKILL, None, text)).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    assert!(!home.root().exists());
+    let first = home.save(STYLE, None, "First.");
+    let second = home.save(STYLE, Some(&first), "Second.");
+    let file = home.root().join(STYLE);
+    let remove = |revision: &str| Request::Remove {
+        path: key(STYLE),
+        expected: revision.to_owned(),
+    };
+    for request in [
+        edit(STYLE, Some(&second), " "),
+        edit(STYLE, None, "Accidental replacement"),
+        remove(&first),
+        recover(STYLE, Some(&first), &first),
+        recover(STYLE, Some(&second), "HEAD~1"),
+        recover(STYLE, Some(&second), &"f".repeat(40)),
+        recover(SKILL, None, &first),
+    ] {
+        assert!(home.request(request).is_err());
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "Second.");
+    fs::write(&file, "Hand edit").unwrap();
+    let operations = [
+        edit(STYLE, Some(&second), "Third."),
+        remove(&second),
+        recover(STYLE, Some(&second), &first),
+    ];
+    for request in &operations {
+        assert!(home.request(request.clone()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Hand edit");
+    }
+    let repo = home.repo();
+    let mut index = repo.index().unwrap();
+    index.add_path(Path::new(STYLE)).unwrap();
+    index.write().unwrap();
+    fs::write(&file, "Second.").unwrap();
+    for request in operations {
+        assert!(home.request(request).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Second.");
+    }
+    assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), second);
+}
+
+#[test]
+fn a_failed_branch_update_leaves_the_file_index_and_saved_revision_intact() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Reviewed.");
+    let repo = home.repo();
+    let mut config = repo.config().unwrap();
+    config.set_str("core.logallrefupdates", "not-a-boolean").unwrap();
+    let index = home.root().join(".git/index");
+    let original = fs::read(&index).unwrap();
+    for request in [
+        edit(STYLE, Some(&first), "Replacement."),
+        edit(SKILL, None, CHECK),
+        Request::Remove {
+            path: key(STYLE),
+            expected: first.clone(),
+        },
+    ] {
+        assert!(home.request(request).is_err());
+        assert_eq!(fs::read_to_string(home.root().join(STYLE)).unwrap(), "Reviewed.");
+        assert!(!home.root().join(SKILL).exists());
+        assert_eq!(fs::read(&index).unwrap(), original);
+        assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), first);
+    }
+    config.set_bool("core.logallrefupdates", true).unwrap();
+    home.save(STYLE, Some(&first), "Replacement.");
+}
+
+#[test]
+fn links_and_git_locks_do_not_redirect_or_partially_publish_an_edit() {
+    let home = Home::new();
+    let guidance = home.0.join("AGENTS.md");
+    fs::write(&guidance, "Repository rules.").unwrap();
+    symlink(&home.0, home.root()).unwrap();
+    assert!(home.request(edit(STYLE, None, "Unexpected")).is_err());
+    fs::remove_file(home.root()).unwrap();
+    let first = home.save(STYLE, None, "Saved.");
+    let lock = home.root().join(".git/index.lock");
+    fs::write(&lock, "Someone else's lock").unwrap();
+    assert!(home.request(edit(STYLE, Some(&first), "Blocked")).is_err());
+    assert_eq!(fs::read_to_string(&lock).unwrap(), "Someone else's lock");
+    fs::remove_file(lock).unwrap();
+    assert_eq!(fs::read_to_string(home.root().join(STYLE)).unwrap(), "Saved.");
+    let file = home.root().join(STYLE);
+    fs::remove_file(&file).unwrap();
+    symlink(&guidance, &file).unwrap();
+    assert!(home.request(edit(STYLE, Some(&first), "Blocked")).is_err());
+    assert_eq!(fs::read_link(&file).unwrap(), guidance);
+    symlink(&home.0, home.root().join("project")).unwrap();
+    assert!(
+        home.request(edit("project/p-a/instructions/rules.md", None, "Blocked"))
+            .is_err()
+    );
+    assert!(!home.0.join("p-a").exists());
+    assert_eq!(fs::read_to_string(guidance).unwrap(), "Repository rules.");
+    assert_eq!(home.repo().head().unwrap().target().unwrap().to_string(), first);
+}
+
+#[test]
+fn a_context_keeps_other_projects_and_instances_out_and_kinds_separate() {
+    let home = Home::new();
+    home.save(STYLE, None, "Default.");
+    home.save(SKILL, None, CHECK);
+    home.save("machine/desk/instructions/style.md", None, "Here.");
+    home.save("harness/one/instructions/style.md", None, "For one.");
+    home.save("project/p-a/instructions/style.md", None, "For A.");
+    home.save("project/p-b/instructions/book.md", None, "For B.");
+    for (harness, project, expected) in [
+        ("one", "p-a", "project/p-a/instructions/style.md"),
+        ("two", "p-a", "project/p-a/instructions/style.md"),
+        ("one", "p-b", "harness/one/instructions/style.md"),
+        ("two", "p-b", "machine/desk/instructions/style.md"),
+    ] {
+        let context = DefinitionContext {
+            machine: Some("desk".into()),
+            harness: Some(harness.into()),
+            project: Some(project.into()),
+        };
+        let Answer::Resolved { definitions, .. } = home.request(Request::Resolve { context }).unwrap() else {
+            panic!()
+        };
+        let selected: Vec<_> = definitions.iter().map(|d| d.selected.to_string()).collect();
+        assert!(selected.contains(&SKILL.to_owned()));
+        assert!(selected.contains(&expected.to_owned()));
+        assert_eq!(
+            selected.contains(&"project/p-b/instructions/book.md".to_owned()),
+            project == "p-b"
+        );
+        assert_eq!(selected.len(), if project == "p-b" { 3 } else { 2 });
+    }
+}
+
+#[test]
+fn a_full_home_can_resolve_every_source_and_replace_but_not_add_a_definition() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Start small.");
+    let repo = home.repo();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = parent.author();
+    let mut update = git2::build::TreeUpdateBuilder::new();
+    let id = repo.blob(b"Check the examples.").unwrap();
+    for n in 1..MAX_DEFINITIONS {
+        update
+            .upsert(format!("global/instructions/item-{n}.md"), id, git2::FileMode::Blob)
+            .unwrap();
+    }
+    let tree = repo
+        .find_tree(update.create_updated(&repo, &parent.tree().unwrap()).unwrap())
+        .unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "More instructions", &tree, &[&parent])
+        .unwrap();
+    let Answer::Resolved { definitions, .. } = home
+        .request(Request::Resolve {
+            context: DefinitionContext::default(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(definitions.len(), MAX_DEFINITIONS);
+    assert!(home.request(edit(SKILL, None, CHECK)).is_err());
+    assert!(!home.root().join(SKILL).exists());
+    home.save(STYLE, Some(&first), "Read first.");
+    assert_eq!(home.read(STYLE, None), "Read first.");
+}
+
+#[test]
+fn a_manually_committed_invalid_skill_is_never_selected_or_recovered() {
+    let home = Home::new();
+    let path = "project/p-a/skills/style/SKILL.md";
+    let good = home.save(path, None, CHECK);
+    let repo = home.repo();
+    let mut index = repo.index().unwrap();
+    let malformed = CHECK.replace("---\n\n", "allowed-tools: all\n---\n\n");
+    let oversized = vec![b'x'; MAX_DEFINITION_BYTES + 1];
+    let at_limit = vec![b'z'; 1024 * 1024];
+    for invalid in [malformed.as_bytes(), &[0xff], oversized.as_slice(), at_limit.as_slice()] {
+        fs::write(home.root().join(path), invalid).unwrap();
+        index.add_path(Path::new(path)).unwrap();
+        index.write().unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+        let author = parent.author();
+        let bad = repo
+            .commit(Some("HEAD"), &author, &author, "Manual edit", &tree, &[&parent])
+            .unwrap()
+            .to_string();
+        let resolve = |id: &str| {
+            home.request(Request::Resolve {
+                context: DefinitionContext {
+                    project: Some(id.into()),
+                    ..Default::default()
+                },
+            })
+        };
+        assert!(resolve("p-b").is_ok());
+        let error = resolve("p-a").unwrap_err();
+        assert!(error.message.contains(path));
+        assert_eq!(error.code, ErrorCode::Refused);
+        for request in [
+            Request::Read {
+                path: key(path),
+                at: None,
+            },
+            recover(path, Some(&bad), &bad),
+        ] {
+            assert_eq!(home.request(request).unwrap_err().code, ErrorCode::Refused);
+        }
+        assert_eq!(fs::read(home.root().join(path)).unwrap(), invalid);
+        let local = vec![b'y'; invalid.len()];
+        fs::write(home.root().join(path), &local).unwrap();
+        assert_eq!(
+            home.request(recover(path, Some(&bad), &good)).unwrap_err().code,
+            ErrorCode::Refused
+        );
+        assert_eq!(fs::read(home.root().join(path)).unwrap(), local);
+        fs::write(home.root().join(path), invalid).unwrap();
+        home.request(recover(path, Some(&bad), &good)).unwrap();
+        assert!(resolve("p-a").is_ok());
+        assert_eq!(home.read(path, None), CHECK);
+    }
+    let current = home.repo().head().unwrap().target().unwrap().to_string();
+    let large = vec![b'z'; 1024 * 1024 + 1];
+    fs::write(home.root().join(path), &large).unwrap();
+    let err = home.request(recover(path, Some(&current), &good)).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Refused);
+    assert!(err.message.contains("1 MiB"));
+    assert_eq!(fs::read(home.root().join(path)).unwrap(), large);
+}
+
+#[test]
+fn history_can_continue_across_a_page_of_unrelated_commits() {
+    let home = Home::new();
+    let first = home.save(STYLE, None, "Original.");
+    let repo = home.repo();
+    let mut previous = repo.head().unwrap().peel_to_commit().unwrap();
+    let tree = previous.tree().unwrap();
+    let author = git2::Signature::now("Lever", "lever@example.org").unwrap();
+    let unreferenced = repo
+        .commit(None, &author, &author, "Outside history", &tree, &[])
+        .unwrap();
+    for _ in 0..256 {
+        let next = repo
+            .commit(Some("HEAD"), &author, &author, "Other work", &tree, &[&previous])
+            .unwrap();
+        previous = repo.find_commit(next).unwrap();
+    }
+    let page = |before| {
+        let Answer::History { versions, before } = home
+            .request(Request::History {
+                path: key(STYLE),
+                before,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        (versions, before)
+    };
+    let (versions, before) = page(None);
+    assert!(versions.is_empty());
+    assert!(before.is_some());
+    let (versions, before) = page(before);
+    assert!(before.is_none());
+    assert_eq!(versions.len(), 1);
+    assert_eq!(versions[0].revision, first);
+    assert!(
+        home.request(recover(STYLE, Some(&first), &unreferenced.to_string()))
+            .is_err()
+    );
+    assert_eq!(home.read(STYLE, None), "Original.");
+}

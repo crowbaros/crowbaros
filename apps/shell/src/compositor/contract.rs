@@ -55,6 +55,7 @@ fn the_desk() -> Snapshot {
         title: "Example Domain".into(),
         workspace: Workspace { id: AGENT_WORKSPACE },
         thread: Some(THREAD.into()),
+        agent: true,
         ..Client::default()
     };
     Snapshot {
@@ -122,6 +123,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         "clear_window_placement",
         "configure_window_app",
         "minimize_window",
+        "follow_window",
         "move_window",
         "close_window",
         "show_agent_workspace",
@@ -161,7 +163,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     assert_eq!(compositor.snapshot().unwrap(), the_desk());
     assert_eq!(
         format!("{:?}", compositor.prepare_screenshot().unwrap()),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]] }"#
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]], window_ids: ["0x1"] }"#
     );
     compositor.focus_workspace(2).unwrap();
     compositor.focus_window(PERSONS_WINDOW).unwrap();
@@ -174,6 +176,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
         .configure_window_app(serde_json::to_value(opt_out.request()).unwrap())
         .unwrap();
     compositor.minimize_window(PERSONS_WINDOW).unwrap();
+    compositor.follow_window(Some(PERSONS_WINDOW)).unwrap();
     compositor.move_window(PERSONS_WINDOW, 3).unwrap();
     compositor.close_window(PERSONS_WINDOW).unwrap();
     compositor.show_agent_workspace(THREAD).unwrap();
@@ -256,9 +259,12 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
         | ("unlocked", Event::Lock(false))
         | ("screenshot", Event::Screenshot)
         | ("edit_last_screenshot", Event::EditLastScreenshot)
+        | ("record_screen", Event::RecordScreen)
+        | ("recording_menu", Event::RecordingMenu)
         | ("clipboard", Event::Picker(Kind::History))
         | ("characters", Event::Picker(Kind::Characters))
         | ("terminal", Event::Terminal)
+        | ("browser", Event::Browser)
         | ("theme_switcher", Event::ThemeSwitcher)
         | ("background_switcher", Event::BackgroundSwitcher)
         | ("appearance_settings", Event::AppearanceSettings)
@@ -291,6 +297,18 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
                     from_clipboard: true,
                     empty: true,
                     ..QuoteGesture::default()
+                }
+        }
+        ("window_bounds", Event::WindowBounds(window)) => {
+            *window
+                == WindowBounds {
+                    id: PERSONS_WINDOW.into(),
+                    output: DISPLAY.into(),
+                    bounds: Some([48, 48, 400, 300]),
+                    displays: vec![DisplayBounds {
+                        output: DISPLAY.into(),
+                        bounds: [0, 0, 1280, 800],
+                    }],
                 }
         }
         ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],
@@ -349,9 +367,12 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "unlocked",
         "screenshot",
         "edit_last_screenshot",
+        "record_screen",
+        "recording_menu",
         "clipboard",
         "characters",
         "terminal",
+        "browser",
         "theme_switcher",
         "background_switcher",
         "appearance_settings",
@@ -366,6 +387,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "stop_agent",
         "put_agent_away",
         "outputs",
+        "window_bounds",
         "display_scale",
         "shares_changed",
         "share_take",
@@ -400,6 +422,7 @@ fn the_shell_asks_once_per_connection_and_falls_back_to_colors_on_old_or_unknown
         &[r#"{"reply":"frame_capabilities","version":1,"shadows":true}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":"yes"}"#],
         &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"cursor":"yes"}"#],
+        &[r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"agent":"yes"}"#],
     ] {
         let (compositor, peer) = scripted(vec![
             (contract!("frame_capabilities", ".request"), reply),
@@ -480,7 +503,7 @@ fn changing_glass_effects_reuses_the_connection_and_restores_shadows_without_blu
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":0,"opacity":100,"icons":"outline",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),
@@ -526,7 +549,7 @@ fn the_shell_sends_only_the_effective_treatment_to_a_peer_that_supports_icons() 
         ),
         (
             r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58",
-              "background":"#11161c","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
+              "background":"#11161c","agent":"#e781d2","border":1,"radius":10,"shadow":8,"opacity":100,"icons":"duotone",
               "cursor_family":"outline","cursor_size":24}"##,
             &[contract!("set_frame_style", ".reply")],
         ),

@@ -8,16 +8,18 @@
 
 use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_shell_v1;
 
-pub use crate::model::scene::{FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
+pub use crate::model::scene::{FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
 use crate::{
     State,
     geometry::{Rect, TreePlacement, subtract_rect},
+    identity::CaptureOwner,
     image::Image,
     model::{
         cursor::Cursor,
         ids::SurfaceId,
+        layer::{LayerSurface, Viewer, kept_from},
         modes::Mode,
-        scene::{Element, FrameTheme, OutputView, Scene},
+        scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene},
         windows::Window,
     },
     surface::MAX_SUBSURFACE_DEPTH,
@@ -49,6 +51,30 @@ pub(crate) const AGENT_POINTER_HOTSPOT: (i32, i32) = (1, 1);
 const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 /// High-contrast inner rim colour for the Agent's pointer sprite.
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
+
+/// How much of what an output shows a scene of it holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// All of it.
+    Live,
+    /// The desktop, whether or not idle art covers it.
+    Desktop,
+    /// The desktop as a recording holds it: less the asks, and the layers
+    /// kept from [`Viewer::Recording`].
+    Recording,
+    /// All of it, as an app may picture it: less the layers kept from
+    /// [`Viewer::App`].
+    App,
+}
+
+impl View {
+    fn audience(self) -> Audience {
+        match self {
+            Self::Live | Self::Desktop | Self::Recording => Audience::Person,
+            Self::App => Audience::App,
+        }
+    }
+}
 
 impl State {
     pub(crate) fn ask_tone(&self) -> crate::model::ask::AskTone {
@@ -104,6 +130,7 @@ impl State {
             window.icon = icon;
             window.icon_serial = serial;
             self.queue_redraw_for(surface);
+            self.queue_redraw_for_frame(surface);
         }
     }
 
@@ -115,29 +142,27 @@ impl State {
     /// bar and the dock, and nothing else the shell draws: it and every
     /// window above it go between the top layers and the overlay.
     pub(crate) fn scene(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, true)?;
+        let scene = self.logical_scene(number, View::Live)?;
         Some(self.in_pixels(number, scene))
     }
 
     pub(crate) fn scene_without_idle_art(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, false)?;
+        let scene = self.logical_scene(number, View::Desktop)?;
         Some(self.in_pixels(number, scene))
     }
 
     /// The same, in the output's logical units: what the scene is before it
     /// is scaled to the output's pixels.
-    fn logical_scene(&self, number: u64, include_idle_art: bool) -> Option<Scene> {
+    fn logical_scene(&self, number: u64, view: View) -> Option<Scene> {
         let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
         let mut elements = Vec::new();
         // When locked, render only the lock screen (or blank if none, see `lock.rs`).
         if self.locked() {
-            for layer in self
-                .layers
-                .iter()
-                .filter(|layer| layer.output == number && layer.mapped && self.is_lock_screen(layer.surface))
-            {
+            for layer in self.layers.iter().filter(|layer| {
+                layer.output == number && layer.mapped && self.is_lock_screen(layer.surface) && !self.lock_screen_held()
+            }) {
                 self.push_placed_tree(
                     layer.surface,
                     self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
@@ -152,7 +177,7 @@ impl State {
                 elements,
             });
         }
-        if include_idle_art && self.showing_idle_art() {
+        if matches!(view, View::Live | View::App) && self.showing_idle_art() {
             if let Some(surface) = self.idle_view(number) {
                 self.push_tree(surface, (0, 0), &mut elements, 0);
             }
@@ -163,12 +188,17 @@ impl State {
                 elements,
             });
         }
+        let kept_out = |layer: &LayerSurface| match view {
+            View::Live | View::Desktop => false,
+            View::Recording => kept_from(Viewer::Recording, &layer.namespace),
+            View::App => kept_from(Viewer::App, &layer.namespace),
+        };
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
-                for layer in self
-                    .layers
-                    .iter()
-                    .filter(|layer| layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer))
+                let stacked = self.stacked_layers(*kind);
+                for layer in stacked
+                    .into_iter()
+                    .filter(|layer| layer.output == number && !kept_out(layer))
                 {
                     self.push_placed_tree(
                         layer.surface,
@@ -194,7 +224,7 @@ impl State {
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, output_bounds, true, elements);
+                self.push_window(window, focused, origin, output_bounds, view.audience(), elements);
             }
         };
         layers(
@@ -273,6 +303,13 @@ impl State {
         push_agent_pointers(&showing[split..], &mut elements);
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
+            if self
+                .layer_of_popup(popup)
+                .and_then(|layer| self.layer_of(layer))
+                .is_some_and(kept_out)
+            {
+                continue;
+            }
             if let Some(corner) = self.xdg_location(popup, 0) {
                 let geometry = self.window_geometry(popup);
                 self.push_tree(
@@ -320,7 +357,9 @@ impl State {
             }
         }
         // Draw trusted asks last above everything except the human cursor, and exclude them from captures.
-        if let Some((scrim_rect, card)) = self.ask_scene_elements(number) {
+        if view != View::Recording
+            && let Some((scrim_rect, card)) = self.ask_scene_elements(number)
+        {
             elements.push(Element::Scrim {
                 rect: scrim_rect,
                 colour: crate::ask::ASK_SCRIM,
@@ -333,26 +372,21 @@ impl State {
             }
         }
         Some(Scene {
-            output: Some(OutputView::Live(number)),
+            output: Some(match view {
+                View::Live | View::Desktop => OutputView::Live(number),
+                View::Recording | View::App => OutputView::Capture(number),
+            }),
             size: output_logical,
             background: self.theme_colors.background(),
             elements,
         })
     }
 
-    /// Whether a layer surface must be omitted from visual captures: the
+    /// Whether a thread's capture of a display leaves a layer out: the
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
-    /// colour), the Agent's surface, floating mark overlay, lock
-    /// screen, global Quote overlays, and any ask cards.
-    fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
-        layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
-            || layer.namespace == crate::agent::AGENT_NAMESPACE
-            || layer.namespace == crate::agent::MARK_NAMESPACE
-            || layer.namespace == crate::lock::LOCK_NAMESPACE
-            || layer.namespace == crate::clipboard::QUOTE_NAMESPACE
-            || layer.namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE
-            || layer.namespace == crate::agent::ASK_NAMESPACE
-            || layer.namespace.starts_with(crate::agent::ASK_NAMESPACE_PREFIX)
+    /// colour), and those kept from [`Viewer::Thread`].
+    fn is_capture_excluded_layer(&self, layer: &LayerSurface) -> bool {
+        layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND || kept_from(Viewer::Thread, &layer.namespace)
     }
 
     /// Whether `surface` is on the active workspace and intersects at least one
@@ -386,7 +420,7 @@ impl State {
             | Element::Frame { .. }
             | Element::Cursor { .. }
             | Element::Icon { .. }
-            | Element::CloseGlyph { .. }
+            | Element::Glyph { .. }
             | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
@@ -408,12 +442,11 @@ impl State {
         let mut elements = Vec::new();
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
-                for layer in self.layers.iter().filter(|layer| {
-                    layer.output == number
-                        && layer.mapped
-                        && layer.layer() == *kind
-                        && !self.is_capture_excluded_layer(layer)
-                }) {
+                let stacked = self.stacked_layers(*kind);
+                for layer in stacked
+                    .into_iter()
+                    .filter(|layer| layer.output == number && !self.is_capture_excluded_layer(layer))
+                {
                     self.push_placed_tree(
                         layer.surface,
                         self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
@@ -441,7 +474,7 @@ impl State {
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus));
         let windows = |windows: &[&Window], elements: &mut Vec<Element>| {
             for window in windows {
-                self.push_window(window, focused, origin, output_bounds, false, elements);
+                self.push_window(window, focused, origin, output_bounds, Audience::Thread, elements);
             }
         };
         // Omit BACKGROUND wallpaper layers so display captures show the flat canvas background.
@@ -482,16 +515,61 @@ impl State {
         (pixel_scene.size.0 > 0 && pixel_scene.size.1 > 0).then_some(pixel_scene)
     }
 
-    /// Whether the lock holds a capture of a window: every window but a
-    /// thread's own, which only its thread reaches (`thread_can_see_window`).
-    fn capture_held_by_lock(&self, surface: SurfaceId) -> bool {
-        self.locked() && self.window_thread(surface).is_none()
+    /// The pixels of an output a recording of it, or of a region of it in its
+    /// logical coordinates, holds. `None` where the region is wholly outside.
+    pub(crate) fn recorded_area(&self, number: u64, region: Option<Rect>) -> Option<Rect> {
+        let output = self.outputs().iter().find(|output| output.number == number)?;
+        let whole = Rect::new(0, 0, output.size.0, output.size.1);
+        let area = region.map_or(whole, |region| {
+            let (width, height) = output.logical_size();
+            let inside = region.intersection(&Rect::new(0, 0, width, height));
+            scale_rect(inside, output.scale_120).intersection(&whole)
+        });
+        (!area.is_empty()).then_some(area)
     }
 
-    /// Native pixel dimensions of a capturable non-Agent window, bounded to
+    /// What a recording of an output, or of a region of it, holds now: what
+    /// the output shows, less the asks and the layers left out by name.
+    pub(crate) fn recording_scene(&self, number: u64, region: Option<Rect>, paint_cursors: bool) -> Option<Scene> {
+        if self.locked() {
+            return None;
+        }
+        let area = self.recorded_area(number, region)?;
+        let scene = self.logical_scene(number, View::Recording)?;
+        let scene = if paint_cursors {
+            self.with_output_cursor_in_pixels(number, scene)
+        } else {
+            self.in_pixels(number, scene)
+        };
+        Some(scene.cropped(area))
+    }
+
+    /// Whether a capture of a window is refused to its owner. The lock holds
+    /// every window from a thread but its own, which only it reaches
+    /// (`thread_can_see_window`), and every window from the recorder. The
+    /// Agent's popped-out surface is the person's to record, never a thread's.
+    fn window_capture_refused(&self, surface: SurfaceId, owner: CaptureOwner) -> bool {
+        match owner {
+            CaptureOwner::Thread(_) => {
+                (self.locked() && self.window_thread(surface).is_none()) || self.is_agent_window(surface)
+            }
+            CaptureOwner::Recorder => self.locked(),
+        }
+    }
+
+    /// Whether the pointer is over a window or a popup of it, with nothing
+    /// above it there.
+    fn pointer_is_in(&self, window: SurfaceId) -> bool {
+        let (x, y) = self.pointer_at();
+        self.surface_under(x, y)
+            .and_then(|(surface, _)| self.window_of_focus(surface))
+            == Some(window)
+    }
+
+    /// Native pixel dimensions of a window `owner` may capture, bounded to
     /// [`MAX_CAPTURE_EDGE`] so an oversized geometry cannot exhaust memory.
-    pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId) -> Option<(i32, i32)> {
-        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
+    pub(crate) fn window_capture_pixel_size(&self, surface: SurfaceId, owner: CaptureOwner) -> Option<(i32, i32)> {
+        if self.window_capture_refused(surface, owner) {
             return None;
         }
         let window = self.window_stack().iter().find(|w| w.surface == surface)?;
@@ -509,11 +587,16 @@ impl State {
         Some((dst_w as i32, dst_h as i32))
     }
 
-    /// Offscreen scene for capturing a single non-Agent window (its surface
-    /// tree and mapped popups) at its native pixel resolution.
-    /// Returns the pixel scene and its `scale_120`.
-    pub(crate) fn window_capture_scene_native(&self, surface: SurfaceId, paint_cursors: bool) -> Option<(Scene, u32)> {
-        if self.capture_held_by_lock(surface) || self.is_agent_window(surface) {
+    /// Offscreen scene for capturing a single window (its surface tree and
+    /// mapped popups) at its native pixel resolution. The person's pointer is
+    /// in a recording only while it is in the window itself.
+    pub(crate) fn window_capture_scene_native(
+        &self,
+        surface: SurfaceId,
+        owner: CaptureOwner,
+        paint_cursors: bool,
+    ) -> Option<Scene> {
+        if self.window_capture_refused(surface, owner) {
             return None;
         }
         let window = self.window_stack().iter().find(|w| w.surface == surface)?;
@@ -541,7 +624,11 @@ impl State {
                 );
             }
         }
-        if paint_cursors && !self.locked() && self.window_is_shown(surface) {
+        if paint_cursors
+            && !self.locked()
+            && self.window_is_shown(surface)
+            && (owner != CaptureOwner::Recorder || self.pointer_is_in(surface))
+        {
             elements.extend(self.window_cursor_elements(rect));
         }
         let scale_120 = self
@@ -565,7 +652,7 @@ impl State {
                 | Element::Frame { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
                 | Element::Icon { rect: r, .. }
-                | Element::CloseGlyph { rect: r, .. }
+                | Element::Glyph { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
@@ -580,20 +667,19 @@ impl State {
                 | Element::Frame { rect, .. }
                 | Element::Cursor { rect, .. }
                 | Element::Icon { rect, .. }
-                | Element::CloseGlyph { rect, .. }
+                | Element::Glyph { rect, .. }
                 | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
             };
             rect.overlaps(&bounds)
         });
-        let scene = Scene {
+        Some(Scene {
             output: None,
             size: (dst_w as i32, dst_h as i32),
             background: self.theme_colors.background(),
             elements,
-        };
-        Some((scene, scale_120))
+        })
     }
 
     /// A scene in an output's logical units, scaled to its pixels. Each
@@ -617,7 +703,7 @@ impl State {
                     | Element::Frame { rect, .. }
                     | Element::Cursor { rect, .. }
                     | Element::Icon { rect, .. }
-                    | Element::CloseGlyph { rect, .. }
+                    | Element::Glyph { rect, .. }
                     | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
@@ -629,16 +715,16 @@ impl State {
         scene
     }
 
-    /// A window, its frame, its popups, and (on live output scenes) its
-    /// standing Agent use outline and Agent pointer when an Agent thread is
-    /// working in it.
+    /// A window, its frame and its popups, with what `audience` is told of
+    /// the Agent: the ring and sign of a thread's window, and the standing
+    /// outline of one a thread is using.
     fn push_window(
         &self,
         window: &Window,
         focused: Option<SurfaceId>,
         origin: (i32, i32),
         output_bounds: Rect,
-        include_agent_overlays: bool,
+        audience: Audience,
         elements: &mut Vec<Element>,
     ) {
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
@@ -654,7 +740,10 @@ impl State {
         let (x, y) = to_output((rect.x, rect.y));
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
-        let agent_owner = include_agent_overlays
+        let palette = self.frame_palette();
+        let agent =
+            (audience == Audience::Person && self.is_threads_window(window.surface)).then(|| self.theme_colors.agent());
+        let agent_owner = (audience != Audience::Thread)
             .then(|| self.window_owner(window.surface))
             .flatten();
         let first = elements.len();
@@ -670,10 +759,9 @@ impl State {
             let height = self.bar_height(window.surface);
             let outer = crate::model::frame::outer(rect, height);
             if height == 0 {
-                push_border(elements, outer, FRAME_WIDTH, colour);
+                push_rings(elements, outer, FRAME_WIDTH, colour, agent);
             } else {
                 let bar = Rect::new(outer.x, outer.y, outer.width, height);
-                let palette = self.frame_palette();
                 let mut style = self.theme_colors.style();
                 if bar.width < crate::model::frame::MIN_TILE_WIDTH {
                     style.radius = 0;
@@ -686,9 +774,24 @@ impl State {
                     }
                 }
                 if style.radius > 0 || style.shadow > 0 {
-                    style.decorate(outer, height, colour, palette.surface, elements);
+                    if let Some(agent) = agent {
+                        let own = style.border.min(FRAME_WIDTH - AGENT_RING);
+                        let ring = FrameStyle {
+                            border: own + AGENT_RING,
+                            ..style
+                        };
+                        ring.decorate(outer, height, agent, palette.surface, elements);
+                        style = FrameStyle {
+                            border: own,
+                            shadow: 0,
+                            ..style
+                        };
+                    }
+                    if agent.is_none() || style.border > 0 {
+                        style.decorate(outer, height, colour, palette.surface, elements);
+                    }
                 } else {
-                    push_border(elements, outer, style.border, colour);
+                    push_rings(elements, outer, style.border, colour, agent);
                     elements.push(Element::Solid {
                         rect: bar,
                         colour: palette.surface,
@@ -701,14 +804,15 @@ impl State {
                     });
                 }
                 let (px, py) = self.pointer_at();
-                let hover = if include_agent_overlays && bar.contains(px as i32 - origin.0, py as i32 - origin.1) {
+                let hover = if audience != Audience::Thread && bar.contains(px as i32 - origin.0, py as i32 - origin.1)
+                {
                     self.frame_under_pointer()
                         .filter(|(id, _)| *id == window.surface)
                         .map(|(_, part)| part)
                 } else {
                     None
                 };
-                push_titlebar(elements, window, bar, hover, palette);
+                push_titlebar(elements, window, bar, hover, palette, agent);
             }
         }
         for popup in &self.popups {
@@ -727,8 +831,14 @@ impl State {
         }
         if fullscreen {
             // Keep focus frame on fullscreen edges even during agent ownership so keyboard focus stays visible.
-            for side in frame_inside(rect) {
-                elements.push(Element::Solid { rect: side, colour });
+            match agent {
+                Some(agent) => {
+                    let inside = push_ring_inside(rect, AGENT_RING, agent, elements);
+                    push_ring_inside(inside, FRAME_WIDTH - AGENT_RING, colour, elements);
+                }
+                None => {
+                    push_ring_inside(rect, FRAME_WIDTH, colour, elements);
+                }
             }
         }
         if agent_owner.is_some() {
@@ -763,8 +873,23 @@ impl State {
     /// What an output shows, with the pointer's image above it, for a
     /// backend that draws the pointer.
     pub(crate) fn scene_with_cursor(&self, number: u64) -> Option<Scene> {
-        let scene = self.logical_scene(number, true)?;
+        let scene = self.logical_scene(number, View::Live)?;
         Some(self.with_output_cursor_in_pixels(number, scene))
+    }
+
+    /// What a client's own picture of an output shows, with or without the
+    /// pointer's image.
+    pub(crate) fn screencopy_scene(&self, number: u64, cursor: bool, audience: Audience) -> Option<Scene> {
+        let view = match audience {
+            Audience::Person => View::Live,
+            Audience::App | Audience::Thread => View::App,
+        };
+        let scene = self.logical_scene(number, view)?;
+        Some(if cursor {
+            self.with_output_cursor_in_pixels(number, scene)
+        } else {
+            self.in_pixels(number, scene)
+        })
     }
 
     fn with_output_cursor_in_pixels(&self, number: u64, mut scene: Scene) -> Scene {
@@ -818,7 +943,7 @@ impl State {
     pub(crate) fn draw_scene(&self, scene: &Scene) -> Image {
         let mut image = Image::new(scene.size.0, scene.size.1);
         let mut frames = std::collections::HashMap::new();
-        let mut close_glyphs = std::collections::HashMap::new();
+        let mut glyphs = std::collections::HashMap::new();
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
@@ -843,14 +968,14 @@ impl State {
                         image.draw_scaled(w.icon.image(), *rect);
                     }
                 }
-                Element::CloseGlyph { rect, colour } => {
+                Element::Glyph { rect, colour, glyph } => {
                     if rect.width > 0 && rect.height > 0 {
-                        let glyph = close_glyphs
-                            .entry((rect.width, rect.height, *colour))
+                        let piece = glyphs
+                            .entry((rect.width, rect.height, *colour, *glyph))
                             .or_insert_with(|| {
-                                crate::model::frame::close_glyph_image(rect.width, rect.height, *colour)
+                                crate::model::frame::glyph_image(*glyph, rect.width, rect.height, *colour)
                             });
-                        image.draw(glyph, (rect.x, rect.y));
+                        image.draw(piece, (rect.x, rect.y));
                     }
                 }
                 Element::AgentPointer { rect, accent } => {
@@ -1001,7 +1126,7 @@ impl State {
             | Element::Frame { rect, .. }
             | Element::Cursor { rect, .. }
             | Element::Icon { rect, .. }
-            | Element::CloseGlyph { rect, .. }
+            | Element::Glyph { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
@@ -1266,15 +1391,30 @@ fn push_titlebar(
     bar: Rect,
     hover: Option<crate::model::frame::Part>,
     palette: crate::model::frame::Palette,
+    agent: Option<u32>,
 ) {
     use crate::model::frame::{Part, buttons};
-    if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
+    let slot = |index: i32| {
+        let rect = Rect::new(bar.x + 10 + index * 24, bar.y + 7, 16, 16);
+        let end = rect.x + rect.width;
+        (bar.x + bar.width >= end + 10 && buttons(bar, window.mode).all(|(_, r)| r.x >= end + 6)).then_some(rect)
+    };
+    let sign = agent.map(|agent| palette.sign(agent)).and_then(|colour| {
+        let rect = slot(1).or_else(|| slot(0))?;
+        Some(Element::Glyph {
+            rect,
+            colour,
+            glyph: Glyph::Agent,
+        })
+    });
+    if let Some(rect) = slot(0).filter(|_| sign.is_none() || slot(1).is_some()) {
         elements.push(Element::Icon {
-            rect: Rect::new(bar.x + 10, bar.y + 7, 16, 16),
+            rect,
             surface: window.surface,
             serial: window.icon_serial,
         });
     }
+    elements.extend(sign);
     for (part, rect) in buttons(bar, window.mode) {
         let (fill, ink) = palette.control(part, hover == Some(part));
         if fill != palette.surface {
@@ -1302,10 +1442,28 @@ fn push_titlebar(
                     line(x + 1, y + 1, 7, 7, fill);
                 }
             }
-            Part::Close => elements.push(Element::CloseGlyph { rect, colour: ink }),
+            Part::Close => elements.push(Element::Glyph {
+                rect,
+                colour: ink,
+                glyph: Glyph::Close,
+            }),
             Part::Move | Part::Resize(_) => {}
         }
     }
+}
+
+/// Pushes a frame's border outside `rect`, with the Agent's ring outside it
+/// on a thread's window. Together they stay within [`FRAME_WIDTH`].
+fn push_rings(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32, agent: Option<u32>) {
+    let own = match agent {
+        Some(agent) => {
+            let own = width.min(FRAME_WIDTH - AGENT_RING);
+            push_border(elements, rect, own + AGENT_RING, agent);
+            own
+        }
+        None => width,
+    };
+    push_border(elements, rect, own, colour);
 }
 
 fn push_border(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32) {
@@ -1320,10 +1478,6 @@ fn push_border(elements: &mut Vec<Element>, rect: Rect, width: i32, colour: u32)
     ] {
         elements.push(Element::Solid { rect, colour });
     }
-}
-
-fn frame_inside(rect: Rect) -> [Rect; 4] {
-    frame_inside_width(rect, FRAME_WIDTH)
 }
 
 /// Four sides of thickness `width` just inside a rectangle, clamped safely for

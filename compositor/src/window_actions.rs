@@ -21,7 +21,8 @@
 //!   thread's request that would change where the person's keys go is then
 //!   refused `typing`; one that leaves the keyboard where it is goes ahead.
 //!   A close always may move it, since the app may answer with a window of
-//!   its own.
+//!   its own. `activate_window` is never refused for it, since its token is
+//!   the person's own launch.
 //!   The person's own call is their own hand, and is never refused for it.
 //! - **A close says what became of the window.** From version 3, Fulcrum
 //!   answers a close once the window goes, once its app opens a window whose
@@ -157,6 +158,52 @@ fn attribute(cgroup_file: Option<&str>, threads: &str) -> Option<String> {
     }
 }
 
+/// Lever's control group, which holds the group of its threads: every group
+/// under it belongs to the person's account, so a thread's process can move
+/// itself to any of them.
+fn levers_group(threads: &str) -> &str {
+    let threads = threads.trim_end_matches('/');
+    match threads.rsplit_once('/') {
+        Some((lever, _)) if !lever.is_empty() => lever,
+        _ => threads,
+    }
+}
+
+/// The path on the one `0::` line of a `/proc/<pid>/cgroup` file, or `None`
+/// where the file is not what the kernel writes.
+fn unified_group(cgroup_file: &[u8]) -> Option<&[u8]> {
+    let mut unified = None;
+    for line in cgroup_file
+        .strip_suffix(b"\n")
+        .unwrap_or(cgroup_file)
+        .split(|byte| *byte == b'\n')
+    {
+        let mut fields = line.splitn(3, |byte| *byte == b':');
+        let (id, controllers, path) = (fields.next()?, fields.next()?, fields.next()?);
+        if id.is_empty() || !id.iter().all(u8::is_ascii_digit) || !path.starts_with(b"/") {
+            return None;
+        }
+        if id == b"0" && (!controllers.is_empty() || unified.replace(path).is_some()) {
+            return None;
+        }
+    }
+    unified
+}
+
+/// Whether a `/proc/<pid>/cgroup` file puts its process in Lever's control
+/// group or anywhere under it, given the group of Lever's threads. A file
+/// that could not be read or understood counts as under it.
+fn is_under_lever(cgroup_file: Option<&[u8]>, threads: &str) -> bool {
+    let Some(group) = cgroup_file.and_then(unified_group) else {
+        return true;
+    };
+    group
+        .strip_suffix(b" (deleted)")
+        .unwrap_or(group)
+        .strip_prefix(levers_group(threads).as_bytes())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
+}
+
 /// What a caller whose control group could not be read is called.
 const UNATTRIBUTED: &str = "(unattributed)";
 
@@ -212,19 +259,35 @@ impl State {
         }
     }
 
+    /// Whether a process of the person's is on the Agent's side: anywhere in
+    /// Lever's control group, or where that cannot be told. Never where
+    /// nothing says where threads' groups are.
+    pub(crate) fn is_agents_process(&self, pid: Option<u32>) -> bool {
+        self.window_actions.thread_cgroups().is_some_and(|threads| {
+            let file = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/cgroup")).ok());
+            is_under_lever(file.as_deref(), &threads)
+        })
+    }
+
+    /// The thread whose control group holds a process of the person's, or
+    /// whose control group could not be read. `None` where the process is the
+    /// person's own, or nothing says where threads' groups are.
+    fn thread_of_process(&self, pid: Option<u32>) -> Option<String> {
+        let threads = self.window_actions.thread_cgroups()?;
+        let file = pid.and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
+        attribute(file.as_deref(), &threads)
+    }
+
     /// Reads the control group of a new client on the person's actions
     /// socket, and holds it to a thread's rules where it is a thread's.
     pub(crate) fn attribute_person_client(&mut self, client_id: ClientId) {
-        let Some(threads) = self.window_actions.thread_cgroups() else {
-            return;
-        };
+        let thread = self
+            .client(client_id)
+            .and_then(|client| self.thread_of_process(client.pid));
         let Some(client) = self.client_mut(client_id) else {
             return;
         };
-        let file = client
-            .pid
-            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok());
-        client.acting_thread = attribute(file.as_deref(), &threads);
+        client.acting_thread = thread;
         if let Some(thread) = &client.acting_thread {
             let pid = client.pid.map_or_else(|| "unknown".to_string(), |pid| pid.to_string());
             log::info!("person's actions socket: pid {pid} acts for thread {thread}");
@@ -376,6 +439,33 @@ impl State {
         log::debug!("window close requested surface={surface}");
         if let Some(client) = self.client_mut(client_id) {
             client.send(object, xdg_toplevel::Event::Close);
+        }
+    }
+
+    /// Lever says a thread has long been idle: each of the `named` windows
+    /// still in its Agent's workspace is asked to close, unless the person is
+    /// there. A dialog goes with the window it belongs to.
+    pub(crate) fn close_unseen_windows(&mut self, thread: &str, named: &str) {
+        let Some(workspace) = self.agent_workspace_of(thread) else {
+            return;
+        };
+        if self.workspace_is_showing(workspace) {
+            return;
+        }
+        let unseen: Vec<SurfaceId> = self
+            .window_stack()
+            .iter()
+            .filter(|window| window.workspace == workspace && window.thread.as_deref() == Some(thread))
+            .map(|window| window.surface)
+            .filter(|surface| self.lineage(*surface).nth(1).is_none())
+            .filter(|surface| named.lines().any(|id| id == window_id(*surface)))
+            .collect();
+        for window in unseen {
+            log::info!(
+                "windows: idle thread {thread} leaves {}, asked to close",
+                window_id(window)
+            );
+            self.close_toplevel(window);
         }
     }
 
@@ -632,6 +722,30 @@ impl State {
         Ok(())
     }
 
+    /// The person's launch is answered by a window of an app whose running
+    /// copy cannot present the launch's token itself (`activation.rs`).
+    fn activate_window(
+        &mut self,
+        client_id: ClientId,
+        version: u32,
+        id: NewId,
+        window: &str,
+        token: &str,
+    ) -> Result<(), ProtocolError> {
+        let object = self.make_windows_op(client_id, version, id, None)?;
+        let result = if self.locked() {
+            Err(LOCKED)
+        } else {
+            self.window_argument(window).and_then(|window| {
+                self.answer_launch(token, window)
+                    .then_some(())
+                    .ok_or((Refusal::Invalid, "no launch is waiting with that token"))
+            })
+        };
+        self.answer_windows_op(client_id, object, result);
+        Ok(())
+    }
+
     /// Handles a request on `crowbar_windows_v1`.
     pub(crate) fn windows_request(
         &mut self,
@@ -642,6 +756,9 @@ impl State {
         use crowbar_windows_v1::Request;
         let (id, action) = match request {
             Request::Destroy => return Ok(()),
+            Request::ActivateWindow { id, window, token } => {
+                return self.activate_window(client_id, version, id, &window, &token);
+            }
             Request::List { id } => return self.list_windows(client_id, version, id),
             Request::StartingApp { id } => return self.starting_app(client_id, version, id),
             Request::InhibitIdle { id } => {
@@ -704,6 +821,65 @@ mod tests {
         assert_eq!(thread_of_cgroup("0::/user.slice\n", threads), None);
         assert_eq!(thread_of_cgroup("1:name=x:/crowbar-lever/threads/t-1\n", threads), None);
         assert_eq!(thread_of_cgroup("0::/crowbar-lever/threads/t-1\n", ""), None);
+    }
+
+    #[test]
+    fn a_process_is_under_lever_exactly_where_its_path_begins_with_levers_segments() {
+        const SEGMENTS: [&str; 6] = ["crowbar-lever", "crowbar-lever-other", "threads", "lever", "t-1", "x"];
+        let mut paths = vec![Vec::new()];
+        for depth in 0..4 {
+            let longer: Vec<Vec<&str>> = paths
+                .iter()
+                .filter(|path| path.len() == depth)
+                .flat_map(|path| SEGMENTS.map(|segment| [&path[..], &[segment]].concat()))
+                .collect();
+            paths.extend(longer);
+        }
+        for (threads, lever) in [
+            ("/crowbar-lever/threads", &["crowbar-lever"][..]),
+            ("/crowbar-lever/threads/", &["crowbar-lever"][..]),
+            ("/x/crowbar-lever/threads", &["x", "crowbar-lever"][..]),
+            ("/threads", &["threads"][..]),
+        ] {
+            for path in &paths {
+                let written = format!("/{}", path.join("/"));
+                for file in [
+                    format!("0::{written}\n"),
+                    format!("0::{written} (deleted)\n"),
+                    format!("12:cpu,cpuacct:/crowbar-lever\n1:name=systemd:/\n0::{written}\n"),
+                ] {
+                    assert_eq!(
+                        is_under_lever(Some(file.as_bytes()), threads),
+                        path.starts_with(lever),
+                        "{file:?} beside {threads}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_control_group_that_cannot_be_read_or_understood_counts_as_under_lever() {
+        let threads = "/crowbar-lever/threads";
+        assert!(is_under_lever(None, threads));
+        for file in [
+            &b""[..],
+            b"\n",
+            b"0::\n",
+            b"0::user.slice\n",
+            b"0::/user.slice\n0::/user.slice\n",
+            b"0:cpu:/user.slice\n",
+            b"1:cpu:/user.slice\n",
+            b"0::/user.slice\nnot a line\n",
+            b"0::/crowbar-lever/\xff\n",
+        ] {
+            assert!(
+                is_under_lever(Some(file), threads),
+                "{:?}",
+                String::from_utf8_lossy(file)
+            );
+        }
+        assert!(!is_under_lever(Some(b"0::/user.slice/\xff\n"), threads));
     }
 
     #[test]

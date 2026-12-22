@@ -2,8 +2,7 @@
 
 Each of the three recipes Base ships was installed, started, listed, and
 removed on Base in the graphical guest, with `crowbar-install`, against its
-vendor's real release ([issue #463](https://github.com/crowbaros/crowbaros/issues/463),
-[ADR 0040](../adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)).
+vendor's real release ([issue #463](https://github.com/crowbaros/crowbaros/issues/463)).
 
 There were two runs, each on its own image. In the first, Codex installed but
 did not start. Its recipe was then changed in #489 to take Codex's package, and

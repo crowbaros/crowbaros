@@ -221,6 +221,7 @@ pub(super) fn answers() -> Vec<RequestAnswer> {
 pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
     let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
     ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -407,6 +408,7 @@ pub(super) fn request_act_thread() -> ResumedThread {
     );
     first.acts = vec![act("a1", "other", "crowbar_apps_start", ActState::Pending, None)];
     first.requests = vec![Request {
+        secret: None,
         id: "r1".into(),
         act: Some("a1".into()),
         subagent: None,
@@ -454,6 +456,7 @@ pub(super) fn request_thread() -> ResumedThread {
     ));
     first.requests = vec![
         Request {
+            secret: None,
             id: "r1".into(),
             act: Some("a2".into()),
             subagent: None,
@@ -468,6 +471,7 @@ pub(super) fn request_thread() -> ResumedThread {
             sending: None,
         },
         Request {
+            secret: None,
             id: "r2".into(),
             act: Some("a3".into()),
             subagent: None,
@@ -770,6 +774,10 @@ pub(super) fn timeline_thread() -> ResumedThread {
     first.tasks = vec![
         TaskSummary {
             tools: None,
+            recovery: None,
+            waiting: false,
+            group_stopped: false,
+            return_pending: false,
             independent: false,
             id: "rev-done".into(),
             kind: TaskKind::Review,
@@ -790,12 +798,18 @@ pub(super) fn timeline_thread() -> ResumedThread {
             ended: Some(now - 310),
             error: None,
             activity: None,
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: Some("Score: 9/10. Retry cap and jitter look solid.".into()),
             at: None,
             seq: None,
         },
         TaskSummary {
             tools: None,
+            recovery: None,
+            waiting: false,
+            group_stopped: false,
+            return_pending: false,
             independent: false,
             id: "rev-wait".into(),
             kind: TaskKind::Review,
@@ -816,6 +830,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             ended: None,
             error: None,
             activity: Some("Waiting on scope clarification".into()),
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
             seq: None,
@@ -1402,6 +1418,7 @@ pub(super) fn moved_thread() -> ResumedThread {
         ),
     ];
     ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -1719,7 +1736,7 @@ pub(super) fn project_list(concurrent: bool) -> Vec<AgentEvent> {
         connected(None),
         home(),
         instances(),
-        AgentEvent::Projects(vec![book, photos, old], Some(HOME.to_owned())),
+        AgentEvent::Projects(vec![], vec![book, photos, old], Some(HOME.to_owned())),
         AgentEvent::Threads {
             threads,
             finished: false,

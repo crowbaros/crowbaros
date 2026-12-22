@@ -7,9 +7,9 @@ related_targets: []
 
 # CrowbarOS first desktop shell
 
-Mode: Operate. Native Linux, Rust/GPUI on Hyprland. Extend the approved desktop
+Mode: Operate. Native Linux, Rust/GPUI on Fulcrum. Extend the approved desktop
 composition and Studio Settings controls. User explicitly requests a working bar,
-dock, launcher, RPM, and visible VM validation. This is an implementation slice
+dock, launcher, and visible VM validation. This is an implementation slice
 of an established design, not a new identity or concept-selection exercise.
 
 ## Direction contract

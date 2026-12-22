@@ -153,6 +153,14 @@ for line in sys.stdin:
             result = {"requiresOpenaiAuth": True, "userId": "fixture-user",
                       "account": {"type": "chatgpt", "email": "fixture@example.org", "planType": "team"},
                       "workspaceRouting": {"chatgptAccountId": (home / "workspace").read_text()}}
+        if not owner and i == 1 and (home / "fail-account").exists():
+            send(id=i, error={"code": -32000, "message": "Unavailable"})
+            continue
+        if not owner and i == 1 and (home / "hold-account").exists() and not (home / "checking-account").exists():
+            (home / "checking-account").touch()
+            while (home / "hold-account").exists():
+                time.sleep(0.01)
+            (home / "answered-account").touch()
     elif method == "model/list":
         if not params.get("cursor"):
             result = {"data": [], "nextCursor": "page-two"}
@@ -383,6 +391,9 @@ for line in sys.stdin:
             assert bridge["args"] == ["mcp-bridge"]
         if method == "thread/resume":
             assert params["threadId"] == sid
+            if review and (home / "defer-rollout").exists() and not (home / f"{sid}.rollout").exists():
+                send(id=i, error={"code": -32600, "message": f"no rollout found for thread id {sid}"})
+                continue
             if (home / "busy").exists():
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
@@ -475,6 +486,8 @@ for line in sys.stdin:
             assert params["model"] == "fixture" and params["effort"] == "high"
             assert policy == "readOnly" and params["sandboxPolicy"]["networkAccess"] is False
             assert params["approvalPolicy"] == "never"
+            if (home / "defer-rollout").exists():
+                (home / f"{sid}.rollout").touch()
             with (home / "reviews").open("a") as out:
                 print(text, file=out)
         if text == "restart the harness":
@@ -494,6 +507,10 @@ for line in sys.stdin:
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())
+        elif review and (home / "fail-finding").exists():
+            done("", status="failed")
+        elif review and (home / "partial-finding").exists():
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=(home / "partial-finding").read_text())
         elif review and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)
@@ -540,6 +557,8 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
+        elif review and text == "long command":
+            emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "check", "command": "cargo test"})
         elif text == "run":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": "pwd"})
             send(id="command", method="item/commandExecution/requestApproval",

@@ -666,7 +666,7 @@ def run_theme_apps(session, theme):
 
 SETTINGS_PAGES = (
     ('', 'displays'), ('0', 'windows'), ('a', 'network'), ('b', 'sound'), ('c', 'bluetooth'), ('d', 'input'),
-    ('e', 'power'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
+    ('e', 'power'), ('e0', 'date-time'), ('f', 'defaults'), ('g', 'about'), ('h', 'storage'),
 )
 
 
@@ -823,7 +823,65 @@ def appearance_drafts(session, settings, *, review=False):
         session.check('Editor uses Nullkeel Dark and the desktop keeps Nullkeel Light',
                       saved['theme_id'] == 'nullkeel-light' and editor['choice'] == 'always-dark'
                       and editor['available'] and editor['theme_id'] == 'nullkeel-dark')
+        saved = appearance_profiles(session, settings, saved)
     return settings, saved
+
+
+def appearance_profiles(session, settings, light):
+    def save(name, count):
+        settings_key(session, f'profiles-ready count={count} named=false', 'ctrl', 'p')
+        session.type(name)
+        settings_key(session, f'profiles-ready count={count + 1} named=false', 'ret')
+        settings_key(session, 'profiles-closed', 'esc')
+
+    def compare():
+        settings_key(session, 'profiles-ready count=2 named=false', 'ctrl', 'p')
+        session.key('ret')
+        session.key('ret')
+        session.key('down')
+        settings_key(session, 'profiles-ready count=2 named=true', 'ret')
+
+    def choices(desktop):
+        return {key: value for key, value in desktop.items()
+                if key not in ('revision', 'background_revision', 'wallpaper_revision')}
+
+    def change(event, *keys):
+        offset = settings_key(session, event, *keys)
+        session.wait('Settings refreshes the comparison after ' + event,
+                     lambda: 'STUDIO event=profiles-ready count=2 named=true' in session.app_log()[offset:])
+        return session.preferences()
+
+    save('Day', 0)
+    session.check('Naming Day leaves the Light desktop unchanged', session.preferences() == light)
+    session.key('ctrl', 'f')
+    session.key('ret')
+    settings_key(session, 'preview theme=WarmPaper ', 'right')
+    settings_key(session, 'saved theme=WarmPaper ', 'ctrl', 's')
+    paper = session.preferences()
+    session.check('The second desktop uses Warm Paper and keeps the Editor preference',
+                  paper['theme'] == 'warm-paper' and paper['apps']['editor']['choice'] == 'always-dark')
+    save('Paper', 1)
+    compare()
+    preview = json.loads(session.run(session.crowbar_command('profile', 'compare', 'Paper', 'Day', '--json')))
+    session.check('The two saved profiles resolve to the same choices in Settings and crowbar',
+                  choices(preview['from']['appearance']) == choices(paper)
+                  and choices(preview['to']['appearance']) == choices(light)
+                  and any(diff['label'] == 'Theme' for diff in preview['differences']))
+    appearance_frame(session, settings, '09-profile-comparison', 'warm-paper', 'warm-paper')
+    settings_key(session, 'profiles-closed', 'esc')
+    session.check('Comparing and cancelling leave the desktop revision and choices untouched',
+                  session.preferences() == paper)
+    compare()
+    applied = change('profile-applied revision=', 'ctrl', 'ret')
+    session.check('Applying Day creates one revision with the reviewed choices',
+                  applied['revision'] == paper['revision'] + 1 and choices(applied) == choices(light))
+    appearance_frame(session, settings, '10-profile-applied', 'light', 'light')
+    undone = change('profile-undone', 'ctrl', 'z')
+    session.check('Undo restores the previous choices and wallpaper together',
+                  undone == dict(paper, revision=applied['revision'] + 1))
+    appearance_frame(session, settings, '11-profile-undone', 'warm-paper', 'warm-paper')
+    settings_key(session, 'profiles-closed', 'esc')
+    return undone
 
 
 def studio_settings_pages_flow(session, settings, built):
@@ -867,6 +925,9 @@ def check_settings_page(session, page, log_offset):
     elif page == 'power':
         session.check('Settings Power page loads live idle timers from Fulcrum',
                       'STUDIO event=power-loaded live=true' in log)
+    elif page == 'date-time':
+        session.check('Settings Date & Time page reads the zone and the zones to choose from',
+                      bool(re.search(r'STUDIO event=date-time-loaded zones=[1-9][0-9]{2}', log)))
     elif page == 'defaults':
         session.check('Settings Default Apps page loads all six categories',
                       'STUDIO event=defaults-loaded count=6' in log)
@@ -883,7 +944,7 @@ def check_settings_page(session, page, log_offset):
 def check_sound_controls(session, log_offset):
     person = session.person()[0]
     update_before = session.app_log()[log_offset:].count('STUDIO event=sound-updated ')
-    for _ in range(7):
+    for _ in range(8):
         session.key('tab')
     session.key('left')
     session.wait('Settings Sound volume key updates PipeWire',

@@ -4,6 +4,7 @@ use crate::appearance::drafts::{
 };
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::install::{ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
+use crate::appearance::profiles::{ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
@@ -11,6 +12,7 @@ use crate::appearance::{
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
+use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::git::GitCloneArgs;
 use crate::idle_art::{IdleArtDisableArgs, IdleArtGetArgs, IdleArtSetArgs};
 use crate::input::{InputGetArgs, InputSetArgs};
@@ -22,6 +24,7 @@ use crate::software::{
 };
 use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
+use crate::time_format::{TimeFormatChoice, TimeFormatGetArgs};
 use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
@@ -76,8 +79,25 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
         ActionId::SpellingSet => args_type::<SpellingSetArgs>(),
         ActionId::SpellingAdd | ActionId::SpellingRemove => args_type::<SpellingWordArgs>(),
+        ActionId::TimeFormatGet => args_type::<TimeFormatGetArgs>(),
+        ActionId::TimeFormatSet => args_type::<TimeFormatChoice>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
+        ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
+        ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),
+        ActionId::RecordStart => args_type::<crate::record::RecordStartArgs>(),
+        ActionId::RecordStop => args_type::<crate::record::RecordStopArgs>(),
+        ActionId::RecordStatus => args_type::<crate::record::RecordStatusArgs>(),
+        ActionId::RecordPause => args_type::<crate::record::RecordPauseArgs>(),
+        ActionId::RecordResume => args_type::<crate::record::RecordResumeArgs>(),
+        ActionId::RecordDiscard => args_type::<crate::record::RecordDiscardArgs>(),
+        ActionId::TimeZoneGet => args_type::<crate::time_zone::TimeZoneGetArgs>(),
+        ActionId::TimeZoneList => args_type::<crate::time_zone::TimeZoneListArgs>(),
+        ActionId::TimeZoneSet => args_type::<crate::time_zone::TimeZoneSetArgs>(),
+        ActionId::ClockStatus => args_type::<crate::time_zone::ClockStatusArgs>(),
+        ActionId::ZoneSuggestionsGet => args_type::<crate::zone_suggestions::ZoneSuggestionsGetArgs>(),
+        ActionId::ZoneSuggestionsSet => args_type::<crate::zone_suggestions::ZoneSuggestionsSetArgs>(),
         ActionId::PowerGet => args_type::<PowerGetArgs>(),
         ActionId::PowerSet => args_type::<PowerSetArgs>(),
         ActionId::IdleArtGet => args_type::<IdleArtGetArgs>(),
@@ -117,6 +137,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
         ActionId::ThemeList => args_type::<ThemeListArgs>(),
+        ActionId::ProfileList => args_type::<ProfileListArgs>(),
+        ActionId::ProfileSave => args_type::<ProfileSaveArgs>(),
+        ActionId::ProfileCompare => args_type::<ProfileCompareArgs>(),
+        ActionId::ProfileApply => args_type::<ProfileApplyArgs>(),
         ActionId::ThemeDrafts => args_type::<ThemeDraftsArgs>(),
         ActionId::ThemeCreate => args_type::<ThemeCreateArgs>(),
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),
@@ -732,4 +756,19 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
     ] {
         assert_eq!(shortest_match(pattern, "a test"), shortest, "{pattern}");
     }
+}
+
+#[test]
+fn the_catalog_keeps_recording_for_the_person() {
+    assert_eq!(
+        super::describe().person_only,
+        [
+            "record start",
+            "record stop",
+            "record status",
+            "record pause",
+            "record resume",
+            "record discard"
+        ]
+    );
 }

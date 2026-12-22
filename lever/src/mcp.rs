@@ -534,9 +534,6 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
     let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS,
         "description":"Short public label for the drawer. Name the work. Keep private context in the brief."});
-    let task = json!({
-        "type":"object", "properties":{"task":name}, "required":["task"], "additionalProperties":false
-    });
     let read = json!({"readOnlyHint":true,"openWorldHint":false});
     let change = json!({"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true});
     vec![
@@ -589,8 +586,9 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
-            "description":"Stop one active assignment owned by this thread. Other work continues.",
-            "inputSchema":task,
+            "description":"Stop one attached assignment with its task ID, or all unfinished attached assignments in one group with the group ID from the receipt. A group Stop also cancels its pending automatic return. Completed answers and independent threads stay available.",
+            "inputSchema":{"type":"object","properties":{"task":name,"group":name},
+                "minProperties":1,"maxProperties":1,"additionalProperties":false},
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         }),
     ]
@@ -749,7 +747,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1877,7 +1875,13 @@ mod tests {
         assert_eq!(offset["minimum"], 0);
         assert_eq!(offset["maximum"], u32::MAX);
         assert!(offset["description"].as_str().unwrap().contains("next_task_result"));
-        assert!(schema(TOOL_CANCEL_TASK)["properties"].get("offset").is_none());
+        let stop = schema(TOOL_CANCEL_TASK);
+        assert!(stop["properties"].get("offset").is_none());
+        assert_eq!(stop["properties"]["group"]["type"], "string");
+        assert_eq!(stop["properties"]["task"]["type"], "string");
+        assert_eq!(stop["minProperties"], 1);
+        assert_eq!(stop["maxProperties"], 1);
+        assert_eq!(stop["additionalProperties"], false);
     }
 
     #[test]

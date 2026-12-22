@@ -16,6 +16,7 @@ mod events;
 mod fulcrum_link;
 mod harness_gone;
 mod harness_io;
+mod idle_windows;
 mod instance_resolve;
 mod instances;
 mod journal;
@@ -393,7 +394,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_recovery_finishes_an_assigned_stale_subagent() {
+    fn losing_a_stale_subagent_interrupts_the_assignment_and_preserves_the_completed_turn() {
         let dir = std::env::temp_dir().join(format!("crowbar-lever-assigned-subagent-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -443,15 +444,17 @@ mod tests {
                 .unwrap(),
             "interrupted"
         );
-        assert_eq!(
-            db.query_row(
-                "SELECT state FROM tasks WHERE id='task' AND ended_at IS NOT NULL",
+        let outcome: (String, String, String, Option<i64>) = db
+            .query_row(
+                "SELECT t.state, c.state, g.delivery, g.return_turn FROM tasks t
+                 JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                 JOIN task_groups g ON g.id=t.group_id
+                 WHERE t.id='task' AND t.ended_at IS NOT NULL",
                 [],
-                |row| row.get::<_, String>(0)
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .unwrap(),
-            "done"
-        );
+            .unwrap();
+        assert_eq!(outcome, ("interrupted".into(), "done".into(), "manual".into(), None));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -595,6 +598,7 @@ use crate::probe::InstanceProber;
 use crate::settings::SettingsManager;
 use crate::store::Store;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use std::collections::BTreeSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -752,7 +756,18 @@ impl Service {
             settings_mgr.apply_legacy_default_mode_if_no_file(&legacy_mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();
-        let instances = instances::InstanceCoordinator::new(settings_mgr, prober, keyring, last_pick, true, true);
+        let instances = instances::InstanceCoordinator::new(
+            settings_mgr,
+            prober,
+            keyring,
+            last_pick,
+            true,
+            true,
+            #[cfg(any(test, feature = "test-support"))]
+            harness_factory
+                .isolate_stores_for_test()
+                .then(|| store.path().with_file_name("home")),
+        );
         let mut svc = Self::build(
             store,
             instances,
@@ -857,6 +872,14 @@ impl Service {
     /// Whether a thread has an act as root waiting on the person.
     fn has_root_ask(&self, thread_id: &str) -> bool {
         self.root_asks.has_work_for_thread(thread_id)
+    }
+
+    /// Whether an act as root of the thread's is kept, or whether one is
+    /// cannot be read.
+    fn may_have_root_ask(&self, thread: &str) -> bool {
+        self.store
+            .root_asks()
+            .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
     }
 
     fn waiting_on_person(&self, thread: &str) -> bool {
@@ -1008,6 +1031,42 @@ impl Service {
                     .is_some_and(crate::harness::Harness::has_background_archive);
             self.harnesses.note_active(&key, active);
         }
+    }
+
+    fn threads_with_unseen_windows(&self) -> BTreeSet<String> {
+        self.fulcrum.threads_with_unseen_windows()
+    }
+
+    /// The threads whose windows are due to be asked to close, given which
+    /// threads keep theirs.
+    fn idle_windows_due(&mut self, busy: &BTreeSet<String>) -> Vec<String> {
+        let in_turn = self.turns.agents_turns();
+        self.fulcrum.idle_windows_due(busy, &in_turn)
+    }
+
+    fn ask_idle_windows_to_close(&mut self, thread: &str, log: &mut Log) {
+        let count = self.fulcrum.close_idle_windows(thread);
+        if count > 0 {
+            let _ = log.write(
+                Event::Harness,
+                &format!("asked {count} unseen window(s) of idle {thread} to close"),
+            );
+        }
+    }
+
+    pub(super) fn next_idle_windows_wait(&self) -> Option<Duration> {
+        self.fulcrum.next_idle_windows_wait()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_idle_windows_timeout_for_test(&mut self, timeout: Duration) {
+        self.fulcrum.set_idle_windows_timeout(timeout);
+    }
+
+    /// The windows that closed while the thread was idle because Lever had
+    /// them asked, as `desktop_context` tells the thread's next turn.
+    pub(super) fn windows_closed_while_idle(&self, thread: &str) -> &[fulcrum::DesktopWindow] {
+        self.fulcrum.windows_closed_while_idle(thread)
     }
 
     /// The harness processes Lever has running, a title's run among them:
@@ -1576,6 +1635,14 @@ impl Service {
     fn cancel_peer_work(&mut self, peer_id: u64, why: &str) {
         self.captures.cancel_for_peer(peer_id, why);
         self.pending_actions.cancel_peer(peer_id);
+    }
+
+    pub(crate) fn set_person_home(&mut self, home: PathBuf) {
+        self.pending_actions.set_person_home(home);
+    }
+
+    fn agent_home(&mut self, peer: u64, request: crowbar_protocol::lever::AgentHomeRequest) -> wire::RequestOutcome {
+        self.pending_actions.agent_home(peer, request)
     }
 
     fn store_dir(&self) -> Option<PathBuf> {

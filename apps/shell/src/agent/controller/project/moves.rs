@@ -8,7 +8,11 @@ impl ProjectFormState {
     fn location(&self, project: Option<&str>, cwd: Option<&str>) -> Option<ThreadLocation> {
         let (primary, folder_identity) = match project {
             Some(id) => {
-                let p = self.get(id)?;
+                let p = if cwd.is_some() {
+                    self.recoverable(id)?
+                } else {
+                    self.get(id)?
+                };
                 (p.primary.as_str(), Some(p.folder_identity(cwd.unwrap_or(&p.primary))?))
             }
             None => (self.browse_home.as_deref()?, None),
@@ -103,6 +107,10 @@ impl ProjectFormState {
             };
             Box::new(request.clone())
         };
+        if request.to.project.as_deref().is_some_and(|id| self.get(id).is_none()) {
+            self.error = Some("Restore the project before moving this conversation back.".into());
+            return;
+        }
         if request.from == request.to {
             self.error = Some("This conversation is already here. Choose a different destination.".into());
             return;
@@ -128,15 +136,16 @@ impl ProjectFormState {
             .threads()
             .iter()
             .find(|row| state.thread() == Some(&row.thread))
-            .and_then(|row| self.get(row.project.as_deref()?))
+            .and_then(|row| self.recoverable(row.project.as_deref()?))
             .is_some_and(|project| !project.folder_identities.is_empty())
     }
 
     fn recovery(&self, id: &str, path: &str) -> Option<RecoverProjectFolder> {
-        let identity = self.get(id)?.folder_identities.get(path)?;
+        let identity = self.recoverable(id)?.folder_identities.get(path)?;
         let shared = self
             .saved
             .iter()
+            .chain(self.hidden.iter())
             .filter(|p| p.id != id && p.folder_identities.get(path) == Some(identity))
             .map(|p| p.id.clone())
             .collect();
@@ -154,6 +163,15 @@ impl ProjectFormState {
             return None;
         }
         let project = state.draft_project()?;
+        if self
+            .hidden
+            .iter()
+            .any(|p| super::same_destination(Some(p), Some(project)))
+        {
+            return self
+                .recovery(&project.id, &project.primary)
+                .map(|r| DraftRecovery::Folder(Box::new(r)));
+        }
         if self.destination(project).is_none() {
             return Some(DraftRecovery::ChooseDestination(project.id.clone()));
         }
@@ -252,7 +270,10 @@ impl ProjectFormState {
         let changed = *from_draft
             && !state
                 .draft_project()
-                .and_then(|project| self.destination(project))
+                .and_then(|project| {
+                    self.recoverable(&project.id)
+                        .filter(|p| super::same_destination(Some(p), Some(project)))
+                })
                 .is_some_and(|project| project.id == request.project && project.primary == request.path);
         if changed
             || !self

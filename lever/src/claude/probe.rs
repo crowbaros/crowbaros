@@ -6,7 +6,7 @@ use super::protocol::initialize_request;
 use super::transport::{prepare_spawn_env, probe_args};
 use crate::harness::AccountProbe;
 use crate::sys::{self, WorkerChild};
-use crowbar_protocol::lever::CLAUDE_CONFIG_DIR_ENV;
+use crowbar_protocol::lever::{CLAUDE_CONFIG_DIR_ENV, HarnessInstanceConfig};
 use serde_json::Value;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
@@ -90,12 +90,12 @@ pub(crate) fn detect_claude_code_signin(
 /// when a valid `control_response` arrives within `timeout`.
 pub(crate) fn probe_claude_account(
     program: &Path,
-    extra_args: &[String],
+    instance: &HarnessInstanceConfig,
     env: &[(String, String)],
     timeout: Duration,
 ) -> Option<AccountProbe> {
     let mut args = probe_args();
-    args.extend(extra_args.iter().cloned());
+    args.extend(instance.args.iter().cloned());
     let (env_set, env_remove) = prepare_spawn_env(env, None, None, true);
 
     let mut worker = {
@@ -163,6 +163,7 @@ pub(crate) fn probe_claude_account(
                 .and_then(Value::as_str)
                 .and_then(sanitize_account_label);
             Some(Some(AccountProbe {
+                identity: None,
                 authenticated,
                 signed_in_as,
                 version,

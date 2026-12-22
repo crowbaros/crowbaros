@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, draft_key};
-use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
+use super::{
+    AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, Visit, draft_key,
+};
+use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState, ThreadSource};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -38,6 +40,7 @@ impl AgentController {
         self.in_hand.clear_results();
         self.in_hand.cancel_delete();
         self.in_hand.review.promotion = None;
+        self.in_hand.review.repeat = None;
         self.project.close();
         self.unfolded.fold_all();
         self.slash_menu.drawer_reset();
@@ -82,8 +85,29 @@ impl AgentController {
         }
     }
 
+    fn recover_launch(&mut self, mut recovery: super::launch::Recovery, effects: &mut Vec<AgentEffect>) {
+        if let Some(mut draft) = recovery.draft {
+            if self.composer_visible()
+                && !self.project.is_open()
+                && self.asks.pending_question.is_none()
+                && self.current_draft().is_empty()
+                && recovery.owner == self.current_draft_key()
+            {
+                self.set_composer_text(draft.text, effects);
+            } else {
+                draft.id = self.composer.allocate_unsent();
+                self.composer.unsent_threads.insert(0, draft);
+                recovery.reason.push_str(" Find the draft in Threads.");
+            }
+        }
+        self.refuse(recovery.reason, effects);
+    }
+
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        if let AgentEvent::History(delivery) = event {
+            return vec![AgentEffect::History(delivery)];
+        }
         let selection_changed = matches!(
             event,
             AgentEvent::Threads { .. }
@@ -95,6 +119,13 @@ impl AgentController {
                 | AgentEvent::Recovered(_)
         );
         let mut effects = match event {
+            AgentEvent::LaunchFinished { key, outcome } => {
+                let mut effects = vec![AgentEffect::NotifyDrawer];
+                if let Some(recovery) = self.in_hand.launch.finish(&key, outcome) {
+                    self.recover_launch(recovery, &mut effects);
+                }
+                effects
+            }
             AgentEvent::Forked { key, thread, origin } => {
                 let mut effects = vec![AgentEffect::NotifyDrawer];
                 let resolved = self.in_hand.forks.resolved(&key, &origin, &self.state);
@@ -255,7 +286,7 @@ impl AgentController {
         if let Some(thread) = thread {
             self.acknowledge_message(&thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
-                self.show_thread(thread, false, &mut effects);
+                self.show_thread(ThreadSource::Conversation(thread), false, &mut effects);
                 self.reconcile_ui(&mut effects);
             } else if active {
                 self.apply_action(ThreadAction::Open(thread), &mut effects);
@@ -276,6 +307,41 @@ impl AgentController {
         }
         effects.extend([AgentEffect::SyncAgentView, AgentEffect::RefreshWindows]);
         effects
+    }
+
+    fn return_history(
+        &mut self,
+        source: Option<Box<super::super::types::ResumedThread>>,
+        effects: &mut Vec<AgentEffect>,
+    ) {
+        let destination = source
+            .zip(self.history_return())
+            .filter(|(s, link)| link.thread == s.thread);
+        let Some(Visit::Search {
+            origin: (_, place),
+            activity,
+            request,
+            ..
+        }) = self.in_hand.before_visit.as_mut()
+        else {
+            return;
+        };
+        let Some((source, link)) = destination else {
+            self.apply_action(ThreadAction::List, effects);
+            self.in_hand.before_list = None;
+            return;
+        };
+        let activity = activity.take();
+        let request = request.take();
+        if let Some(place) = *place {
+            self.in_hand.remember(source.thread.clone(), place);
+        }
+        self.project.close();
+        self.show_thread(ThreadSource::Returned(link.thread), true, effects);
+        self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
+        self.asks.restore_place(request.as_ref(), &self.state, &source);
+        effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
+        effects.extend(self.update_event(AgentEvent::Resumed(*source)));
     }
 
     fn update_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
@@ -338,7 +404,7 @@ impl AgentController {
             self.unfolded.changes = None;
         }
         self.shares
-            .check_destinations(&self.state, &self.project.saved, &event, &mut effects);
+            .check_destinations(&self.state, &self.project, &event, &mut effects);
         match event {
             AgentEvent::Changes {
                 thread,
@@ -362,11 +428,12 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
                 return effects;
             }
-            AgentEvent::Projects(mut projects, home) => {
+            AgentEvent::Projects(hidden, mut projects, home) => {
+                self.project.hidden = hidden.into();
                 if home.is_some() {
                     self.project.browse_home = home;
                 }
-                self.in_hand.history.refresh(&mut projects);
+                self.in_hand.history.refresh(&mut projects, &self.project.hidden);
                 self.state.refresh_project_label(&projects);
                 for draft in &mut self.composer.unsent_threads {
                     if let Some(saved) = &mut draft.project {
@@ -374,8 +441,15 @@ impl AgentController {
                     }
                 }
                 self.project.saved = projects.into();
+                if self.project.panel == super::ProjectPanel::Hidden && self.project.hidden.is_empty() {
+                    self.project.open(super::ProjectPanel::Add, &mut effects);
+                }
                 self.project.received_projects = true;
-                self.composer.refresh_projects(&self.project, &self.state);
+                let visiting = match &mut self.in_hand.before_visit {
+                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
+                    _ => None,
+                };
+                self.composer.refresh_projects(&self.project, &self.state, visiting);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;
@@ -473,7 +547,26 @@ impl AgentController {
         {
             self.composer.restore_selection(&mut self.state, &draft);
         }
-        let leaving_thread = matches!(event, AgentEvent::Lifecycle { .. }) && !self.state.list_view();
+        let missing_thread = self.state.thread().is_some()
+            && match &event {
+                AgentEvent::Connected {
+                    resumed: None,
+                    preserved_thread: None,
+                    ..
+                } => {
+                    self.visiting_history()
+                        || !self.current_draft().is_empty()
+                        || self.composer.has_current_content(&self.state)
+                }
+                AgentEvent::Error {
+                    code: ErrorCode::NoThread,
+                    request: None,
+                    ..
+                } => self.visiting_history(),
+                _ => false,
+            };
+        let leaving_thread =
+            (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
@@ -595,6 +688,9 @@ impl AgentController {
                 key: self.state.review_targets_key(),
             }));
         }
+        if missing_thread {
+            self.state.enter_list_view();
+        }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);
         }
@@ -708,6 +804,7 @@ impl AgentController {
         }
 
         if is_disconnected {
+            effects.push(AgentEffect::History(HistoryDelivery::Disconnected));
             self.composer.checking_receipt = false;
             if self.composer.pending_key().is_none() || self.composer.waiting_for_save.take().is_some() {
                 self.composer.submitted = None;
@@ -907,6 +1004,8 @@ impl AgentController {
                 AgentIntent::Enter
                     | AgentIntent::AskToggleCollapsed
                     | AgentIntent::AnswerWaiting(_)
+                    | AgentIntent::AnswerSecret { .. }
+                    | AgentIntent::OpenSecretUrl(_)
                     | AgentIntent::AnswerRequest { .. }
                     | AgentIntent::AnswerShare { .. }
                     | AgentIntent::QuestionAdvance { .. }
@@ -938,6 +1037,24 @@ impl AgentController {
     }
 
     fn update_intent(&mut self, intent: AgentIntent) -> Vec<AgentEffect> {
+        if matches!(
+            intent,
+            AgentIntent::DraftChanged(_)
+                | AgentIntent::BrowseCommands
+                | AgentIntent::Enter
+                | AgentIntent::PickerOpened
+                | AgentIntent::Pick(_)
+                | AgentIntent::Action(
+                    ThreadAction::Open(_)
+                        | ThreadAction::OpenDraft(_)
+                        | ThreadAction::New
+                        | ThreadAction::NewInProject(_)
+                        | ThreadAction::SetDestination(_)
+                        | ThreadAction::LauncherPrompt { .. }
+                )
+        ) {
+            self.fetches.reading_history = false;
+        }
         if !matches!(
             intent,
             AgentIntent::RememberPlace { .. }
@@ -1179,6 +1296,8 @@ impl AgentController {
                     effects.push(AgentEffect::NotifyDrawer);
                 } else if self.in_hand.confirm_delete() {
                     self.apply_action(ThreadAction::CancelDelete, &mut effects);
+                } else if self.confirming_repeat() {
+                    self.apply_action(ThreadAction::CancelRepeat, &mut effects);
                 } else if self.confirm_promotion() {
                     self.apply_action(ThreadAction::CancelPromotion, &mut effects);
                 } else if self.project_form_open() {
@@ -1213,6 +1332,11 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopGroup { parent, group } => {
+                if self.drawer_up && self.state.connected() && self.state.configured() && !self.state.list_view() {
+                    self.stop_group(parent, group, &mut effects);
+                }
+            }
             AgentIntent::StopParent { child, parent } => {
                 if self.composer.active_key(&self.state) == child
                     && let Some(record) = self.in_hand.review.parent(&self.state)
@@ -1230,9 +1354,24 @@ impl AgentController {
                         &mut effects,
                     );
                 }
+                if self.confirming_repeat() {
+                    self.apply_action(ThreadAction::CancelRepeat, &mut effects);
+                }
                 self.in_hand.stop_all();
                 self.sync_stopping(&mut effects);
                 self.stop_all_hands(&mut effects);
+            }
+            AgentIntent::AnswerSecret { request, values } => {
+                self.answer_secret(request, values, &mut effects);
+            }
+            AgentIntent::OpenSecretUrl(request) => {
+                if let Some(ask) = self.pending_ask()
+                    && ask.link.request == request
+                    && let Some(url) = ask.private_request().and_then(|secret| secret.url.as_deref())
+                    && crowbar_protocol::launcher::web_url_host(url).is_some()
+                {
+                    effects.push(AgentEffect::OpenUrl(url.to_owned()));
+                }
             }
             AgentIntent::AnswerRequest { request, answer } => {
                 self.answer_request(request, answer, &mut effects);
@@ -1278,6 +1417,17 @@ impl AgentController {
                 self.state.select_thread(None);
             }
             AgentIntent::Action(ThreadAction::OpenRequest(_)) if !self.drawer_up => {}
+            AgentIntent::Action(ThreadAction::DismissLaunch(key)) => {
+                if !self.state.is_busy() {
+                    self.unfolded.header_menu = false;
+                    if let Some(recovery) = self.in_hand.launch.dismiss(&key, &mut effects) {
+                        self.recover_launch(recovery, &mut effects);
+                        self.reconcile_ui(&mut effects);
+                    } else {
+                        effects.push(AgentEffect::NotifyDrawer);
+                    }
+                }
+            }
             AgentIntent::Action(ThreadAction::StopWaitingTurn) => {
                 self.unfolded.header_menu = false;
                 if self.state.configured()
@@ -1556,6 +1706,24 @@ impl AgentController {
                     crate::agent::slash::Run::SetFreeModels { instance, enabled },
                     &mut effects,
                 );
+            }
+            AgentIntent::VisitHistory { link, source } => {
+                if self.drawer_up
+                    && self.can_open_from_launcher()
+                    && self.state.connected()
+                    && link.thread == source.thread
+                    && self.state.threads().iter().any(|row| link.matches(row))
+                {
+                    self.fetches.reading_history = true;
+                    self.visit_history(link, &source, &mut effects);
+                    effects.extend(self.update_event(AgentEvent::Resumed(*source)));
+                }
+            }
+            AgentIntent::ReturnHistory(source) => {
+                if self.drawer_up && self.can_open_from_launcher() {
+                    self.fetches.reading_history = true;
+                    self.return_history(source, &mut effects);
+                }
             }
             AgentIntent::MenuOpened => {
                 self.unfolded.header_menu = false;

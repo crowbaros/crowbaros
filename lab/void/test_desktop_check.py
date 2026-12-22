@@ -16,7 +16,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size
+from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size, time_format
 import stub_model
 import test_guest
 
@@ -172,7 +172,7 @@ class NotificationCardsReadTheirOwnLog(unittest.TestCase):
 
 
 class StudioSettingsNavigation(unittest.TestCase):
-    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'defaults', 'about', 'storage']
+    pages = ['displays', 'windows', 'network', 'sound', 'bluetooth', 'input', 'power', 'date-time', 'defaults', 'about', 'storage']
 
     def setUp(self):
         self.enterContext(patch.object(apps.time, 'sleep'))
@@ -194,10 +194,10 @@ class StudioSettingsNavigation(unittest.TestCase):
     def visits(self, theme):
         prefix = '05' if theme == 'light' else '06'
         steps = []
-        for suffix, page in zip(['', *'0abcdefgh'], self.pages, strict=True):
+        for suffix, page in zip(['', *'0abcde', 'e0', *'fgh'], self.pages, strict=True):
             steps.extend(['ctrl+l', 'tab', 'ret', f'{prefix}{suffix}-settings-{page}-{theme}'])
             if theme == 'light' and page == 'sound':
-                steps.extend(['tab'] * 7 + ['left', 'tab', 'spc'])
+                steps.extend(['tab'] * 8 + ['left', 'tab', 'spc'])
         return steps
 
     def test_windows_route_checks_all_participating_programs_before_input(self):
@@ -259,7 +259,7 @@ class StudioSettingsNavigation(unittest.TestCase):
             'network-loaded ethernet=1 wifi=unavailable', 'sound-loaded sinks=1 sources=0',
             'sound-synced sinks=1 sources=0', 'sound-updated id=1 op=volume', 'sound-updated id=1 op=mute',
             'bluetooth-loaded state=unavailable devices=0', 'input-loaded live=true',
-            'power-loaded live=true', 'defaults-loaded count=6', 'system-loaded hostname=example',
+            'power-loaded live=true', 'date-time-loaded zones=419', 'defaults-loaded count=6', 'system-loaded hostname=example',
             'storage-loaded volumes=1',
         ])
 
@@ -341,7 +341,7 @@ class StudioSettingsNavigation(unittest.TestCase):
             for down in (True, False)])
         self.session.key.assert_not_called()
 
-    def test_appearance_alone_visits_eight_states_by_keyboard(self):
+    def test_appearance_alone_visits_eleven_states_by_keyboard(self):
         programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
         built = {name: f'digest-{name}' for name in programs}
         self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
@@ -351,7 +351,17 @@ class StudioSettingsNavigation(unittest.TestCase):
         changed = dict(saved, theme_id='nullkeel-light', apps={
             'editor': {'choice': 'always-dark', 'theme_id': 'nullkeel-dark', 'available': True},
         })
-        self.session.preferences.side_effect = [None, saved, saved, saved, saved, saved, changed]
+        changed['revision'] = 2
+        paper = dict(changed, theme='warm-paper', theme_id='warm-paper', revision=3,
+                     selected_background='paper.png', wallpaper_revision='paper')
+        applied = dict(changed, revision=4, wallpaper_revision='light')
+        undone = dict(paper, revision=5)
+        self.session.preferences.side_effect = [
+            None, saved, saved, saved, saved, saved, changed, changed, paper, paper, applied, undone,
+        ]
+        preview = {'from': {'appearance': paper}, 'to': {'appearance': changed}, 'differences': [{'label': 'Theme'}]}
+        self.session.run.side_effect = [self.session.run.return_value, json.dumps(preview)]
+        self.session.type.side_effect = lambda name: self.actions.append('type ' + name)
         self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
         windows = iter([opened, reopened])
 
@@ -372,6 +382,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
             desktop_check.ONLY['appearance'](self.session, built)
         unlock.assert_called_once_with(self.session)
+        self.session.crowbar_command.assert_called_once_with('profile', 'compare', 'Paper', 'Day', '--json')
         self.assertEqual(self.actions, [
             'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
             'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'light'),
@@ -381,6 +392,11 @@ class StudioSettingsNavigation(unittest.TestCase):
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
             'ctrl+shift+a', 'ret', 'down', 'ret', ('07-editor-dark-draft', 'light', 'light'),
             'ctrl+s', ('08-editor-dark-saved', 'light', 'light'),
+            'ctrl+p', 'type Day', 'ret', 'esc', 'ctrl+f', 'ret', 'tap right', 'ctrl+s',
+            'ctrl+p', 'type Paper', 'ret', 'esc',
+            'ctrl+p', 'ret', 'ret', 'down', 'ret', ('09-profile-comparison', 'warm-paper', 'warm-paper'), 'esc',
+            'ctrl+p', 'ret', 'ret', 'down', 'ret', 'ctrl+ret', ('10-profile-applied', 'light', 'light'),
+            'ctrl+z', ('11-profile-undone', 'warm-paper', 'warm-paper'), 'esc',
         ])
 
     def test_program_checks_reject_a_partial_digest_match(self):
@@ -1527,8 +1543,57 @@ class PortalScenario(unittest.TestCase):
     def test_only_portal_runs_the_portal_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['portal'], desktop_check.run_portal)
 
+    def test_only_date_time_runs_the_clock_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['date-time'], desktop_check.run_date_time)
+
     def test_only_text_size_runs_the_text_size_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
+
+    def time_format_session(self, clock, *, turns=False):
+        """A session whose timer ticks at every look, and whose clock shows `clock(choice)`."""
+        state = {'choice': '12-hour', 'looks': 0, 'date': 600_010}
+
+        def run(command, timeout=20):
+            if command.startswith('date '):
+                state['date'] += 1
+                now = state['date'] + 60 * (turns and state['looks'] > 0)
+                return f'{now}\n'
+            if ' set ' in command:
+                state['choice'] = command.split()[-1]
+            return json.dumps({'format': state['choice']})
+
+        def region(name, x, y, width, height, head=0):
+            state['looks'] += 1
+            row = bytearray(1280)
+            row[400:440] = bytes([state['looks'] % 251]) * 40
+            row[580:700] = bytes([clock(state['choice'], state['looks'])]) * 120
+            return bytes(row[x:x + width])
+
+        def wait(name, probe, timeout=40):
+            for _ in range(5):
+                if value := probe():
+                    return value
+            raise TimeoutError(name)
+
+        session = Mock(spec=desktop_session.DesktopSession)
+        session.run.side_effect = run
+        session.region.side_effect = region
+        session.wait.side_effect = wait
+        session.check.side_effect = lambda name, condition, detail='': self.assertTrue(condition, name)
+        session.person.return_value = ('alex', '/home/alex')
+        return session
+
+    def test_the_time_format_check_needs_the_clock_itself_to_follow(self):
+        with patch.object(time_format.time, 'sleep'):
+            follows = self.time_format_session(lambda choice, look: len(choice) + (choice == '24-hour'))
+            time_format._set(follows, '24-hour', 1280)
+            with self.assertRaises(TimeoutError):
+                time_format._set(self.time_format_session(lambda choice, look: 7), '24-hour', 1280)
+            with self.assertRaisesRegex(AssertionError, 'no minute turning'):
+                time_format._set(self.time_format_session(lambda choice, look: look, turns=True), '24-hour', 1280)
+
+    def test_only_time_format_runs_the_time_format_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['time-format'], desktop_check.run_time_format)
 
     @staticmethod
     def window(width, height, text):

@@ -15,7 +15,8 @@
       "minimized": false,
       "placement": "focused",
       "output": "DP-1",
-      "thread": null
+      "thread": null,
+      "agent": false
     },
     {
       "id": "0x4",
@@ -27,7 +28,8 @@
       "minimized": false,
       "placement": "unavailable",
       "output": "",
-      "thread": "t-0123456789ab"
+      "thread": "t-0123456789ab",
+      "agent": true
     }
   ]
 }

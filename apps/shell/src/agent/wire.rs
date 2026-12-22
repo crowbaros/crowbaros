@@ -12,8 +12,8 @@ use crowbar_protocol::lever::{
 use std::os::unix::net::UnixStream;
 
 use super::types::{
-    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, Note, Queued, Request, RequestState, ResumedThread,
-    ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
+    Act, ActState, AgentEvent, Compaction, EffortInfo, ErrorCode, HistoryDelivery, Note, Queued, Request, RequestState,
+    ResumedThread, ShareRequest, StatusInfo, Steer, Subagent, SubagentState, Thought, Turn, TurnState, calm_turn_error,
 };
 
 /// Protocol version spoken on Lever's surface socket.
@@ -104,6 +104,7 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
 
 pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     ResumedThread {
+        needs_history: resumed.needs_history,
         suggestion: resumed.suggestion,
         parent: resumed.parent,
         side: resumed.side,
@@ -203,6 +204,18 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Text(slice) if matches!(slice.text, TurnText::Act | TurnText::SubagentAct) => {
             Some(AgentEvent::ActSlice(slice))
         }
+        WireReply::HistoryResults { request, page } => {
+            Some(AgentEvent::History(HistoryDelivery::Results { request, page }))
+        }
+        WireReply::HistorySource {
+            request,
+            source,
+            passage,
+        } => Some(AgentEvent::History(HistoryDelivery::Source {
+            request,
+            passage,
+            source: source.map(|s| Box::new(resumed_from_wire(*s))),
+        })),
         WireReply::RequestSource { link, source } => Some(AgentEvent::RequestSource {
             link,
             source: source.map(|s| Box::new(resumed_from_wire(*s))),
@@ -244,7 +257,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             warning,
             announced: false,
         }),
-        WireReply::Projects { projects, home } => Some(AgentEvent::Projects(projects, home)),
+        WireReply::Projects { projects, home, hidden } => Some(AgentEvent::Projects(hidden, projects, home)),
         WireReply::ProjectSaved { project } => Some(AgentEvent::ProjectSaved(project)),
         WireReply::ProjectMade { thread, cwd, created } => Some(AgentEvent::ProjectMade { thread, cwd, created }),
         WireReply::Dirs(listing) => Some(AgentEvent::Dirs(listing)),
@@ -287,6 +300,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ProjectCopies { copies, before } => Some(AgentEvent::ProjectCopies { copies, before }),
         WireReply::ReviewTargets { .. }
         | WireReply::TitleModel { .. }
+        | WireReply::AgentHome(_)
         | WireReply::CapabilityStatus(_)
         | WireReply::ThreadImageStatus(_)
         | WireReply::GeneratedImage(_)
@@ -327,7 +341,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::ProjectScript(_) | WireEvent::CapabilityStatus(_) => None,
-        WireEvent::Projects { projects } => Some(AgentEvent::Projects(projects, None)),
+        WireEvent::Projects { projects, hidden } => Some(AgentEvent::Projects(hidden, projects, None)),
         WireEvent::ThreadChanges {
             threads,
             removed,
@@ -611,6 +625,7 @@ fn request_from_wire(r: RequestWire) -> Request {
         path: r.path,
         answers: r.answers,
         questions: r.questions,
+        secret: r.secret,
         state,
         answer: r.answer,
         sending: None,

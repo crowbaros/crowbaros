@@ -487,3 +487,108 @@ fn enter_follows_the_highlight_when_a_project_leaves_the_list(cx: &mut TestAppCo
         ProjectPanel::Inspect("one".into())
     );
 }
+
+#[gpui::test]
+fn removing_a_project_identifies_the_folder_and_starts_on_cancel(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    win.simulate_keystrokes("ctrl-l menu");
+    assert!(has(win, Role::MenuItem, "Remove project…"));
+    click_drawer_control(&view, win, "thread-menu:remove-project");
+    assert!(has(win, Role::Label, "Remove work/Books?"));
+    assert!(has(win, Role::Label, "/work/Books"));
+    assert!(has(win, Role::Label, "Files and threads stay."));
+    assert!(has(win, Role::MenuItem, "Remove from Lever"));
+    win.simulate_keystrokes("enter");
+    assert!(!has(win, Role::Menu, "Project"));
+    win.simulate_keystrokes("menu down down down down down enter");
+    assert!(has(win, Role::MenuItem, "Cancel"));
+    win.simulate_keystrokes("down enter");
+    assert!(!has(win, Role::Menu, "Project"));
+}
+
+#[gpui::test]
+fn a_missing_project_is_only_offered_for_recovery(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    let mut list = projects();
+    let mut missing = list["projects"].as_array_mut().unwrap().remove(1);
+    missing["folder_identities"] = json!({"/other/Books":"1:3"});
+    list["hidden"] = json!([missing]);
+    deliver(&view, win, list);
+    win.simulate_keystrokes("ctrl-l");
+    assert!(control_bounds(&view, win, "project-options:two").is_none());
+    assert!(control_bounds(&view, win, "project-options:one").is_some());
+    win.simulate_keystrokes("ctrl-p");
+    assert!(!has(win, Role::Button, "Books, /other/Books"));
+    win.simulate_keystrokes("up enter");
+    assert!(has(win, Role::Button, "Books, /other/Books"));
+    win.simulate_keystrokes("enter");
+    assert!(has(win, Role::Button, "Recover folder, /other/Books"));
+    assert!(!has(win, Role::Button, "New thread in Books, /other/Books"));
+}
+
+#[gpui::test]
+fn a_removed_project_leaves_its_threads_in_reach_without_a_stale_heading(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[
+            {"thread":"kept","project":"one","title":"Keep this","cwd":"/work/Books"}
+        ]}),
+    );
+    win.simulate_keystrokes("ctrl-l");
+    assert!(control_bounds(&view, win, "project-heading:one").is_some());
+    let mut list = projects();
+    list["projects"].as_array_mut().unwrap().remove(0);
+    deliver(&view, win, list);
+    assert!(control_bounds(&view, win, "project-heading:one").is_none());
+    assert!(control_bounds(&view, win, "project-heading:two").is_some());
+    assert!(has(win, Role::Button, "Other threads"));
+    assert!(control_bounds(&view, win, "thread:kept").is_some());
+}
+
+#[gpui::test]
+fn a_hidden_choice_requires_a_fresh_selection_before_enter(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Shared","cwd":"/shared","project_choices":["one","two"]}]}),
+    );
+    win.simulate_keystrokes("ctrl-shift-p down up");
+    assert!(has(win, Role::Dialog, "Choose project"));
+    let mut list = projects();
+    let removed = list["projects"].as_array_mut().unwrap().remove(0);
+    list["hidden"] = json!([removed]);
+    deliver(&view, win, list);
+    win.simulate_keystrokes("enter");
+    assert!(has(
+        win,
+        Role::Status,
+        "The selected project is no longer listed. Choose another."
+    ));
+    assert!(!view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+    win.simulate_keystrokes("down enter");
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+}
+
+#[gpui::test]
+fn a_hidden_project_keeps_its_recovery_button_on_existing_threads(cx: &mut TestAppContext) {
+    let (view, win) = project_menu(cx);
+    deliver(&view, win, json!({"reply":"sent","thread":"first","turn":1}));
+    deliver(
+        &view,
+        win,
+        json!({"event":"threads","threads":[{"thread":"first","title":"Kept","cwd":"/work/Books","project":"one"}]}),
+    );
+    let mut list = projects();
+    let mut removed = list["projects"].as_array_mut().unwrap().remove(0);
+    removed["folder_identities"] = json!({"/work/Books":"1:3"});
+    list["hidden"] = json!([removed]);
+    deliver(&view, win, list);
+    assert!(has(win, Role::Button, "Project Books, /work/Books"));
+    click_drawer_control(&view, win, "project:one");
+    assert!(has(win, Role::Button, "Recover folder, /work/Books"));
+    assert!(!has(win, Role::Button, "New thread in Books, /work/Books"));
+}

@@ -21,7 +21,7 @@ use extras::{Control, Extras};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
-pub(crate) use setup::{HARNESS_SPEC, builtin_instance, plausible_account_key};
+pub(crate) use setup::{HARNESS_SPEC, builtin_instance, configured_store, plausible_account_key};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::time::{Duration, Instant};

@@ -34,6 +34,25 @@ impl fmt::Display for FileUriError {
 
 impl std::error::Error for FileUriError {}
 
+pub const URI_LIST_MIME: &str = "text/uri-list";
+pub const KDE_CUT_MIME: &str = "application/x-kde-cutselection";
+pub const GNOME_FILES_MIME: &str = "x-special/gnome-copied-files";
+
+/// What a program puts on the clipboard so that file managers and browsers
+/// paste these files: each MIME type and its contents.
+pub fn file_selection<'a>(paths: impl IntoIterator<Item = &'a Path>, cut: bool) -> [(&'static str, Vec<u8>); 3] {
+    let uris: Vec<_> = paths
+        .into_iter()
+        .map(|path| format!("file://{}", percent_encode_path(path)))
+        .collect();
+    let (act, mark) = if cut { ("cut", "1") } else { ("copy", "0") };
+    [
+        (URI_LIST_MIME, format!("{}\r\n", uris.join("\r\n")).into_bytes()),
+        (KDE_CUT_MIME, mark.into()),
+        (GNOME_FILES_MIME, format!("{act}\n{}", uris.join("\n")).into_bytes()),
+    ]
+}
+
 fn has_uri_scheme(bytes: &[u8]) -> bool {
     let Some(colon) = bytes.iter().position(|&b| b == b':') else {
         return false;

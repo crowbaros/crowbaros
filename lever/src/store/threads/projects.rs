@@ -3,7 +3,7 @@ mod copies;
 mod moves;
 
 use super::{HistoryAccess, LaunchProject, Store, ThreadSummary};
-use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker};
+use crate::project::{Folder, PreparedProject, ProjectError, ProjectMaker, ProjectPaths};
 use crate::sys;
 use crowbar_protocol::lever::{DirectoryIdentity, ProjectIcon, ProjectStart, ProjectSummary, SetProjectStart};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,14 +35,15 @@ fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), 
     .ok_or_else(|| ProjectError::Invalid("Choose an existing project.".into()))
 }
 
-fn projects(conn: &Connection) -> Result<Vec<ProjectSummary>, ProjectError> {
+fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
         "SELECT p.id,p.name,f.path,f.main,f.identity,p.pinned,p.icon,
                 p.default_instance,p.default_model,p.default_effort,p.default_mode
          FROM projects p JOIN project_folders f ON f.project=p.id
+         WHERE ?1 IS NULL OR (p.visibility='visible')=?1
          ORDER BY p.rowid,f.main DESC,f.rowid",
     )?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query([visible])?;
     let mut list: Vec<ProjectSummary> = Vec::new();
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
@@ -96,7 +97,7 @@ fn register(conn: &Connection, folder: &Folder, add_to: Option<&str>) -> Result<
             0 => {}
             _ => {
                 return Err(ProjectError::Invalid(
-                    "Several projects share this folder. Choose one in the list.".into(),
+                    "Several projects share this folder. Choose a listed project or use Recover projects to restore a hidden one.".into(),
                 ));
             }
         }
@@ -132,6 +133,14 @@ fn candidates<'a>(
         }
     }
     Ok(matches.into_iter().collect())
+}
+
+fn visible_project(conn: &Connection, id: &str) -> Result<bool, ProjectError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND visibility='visible')",
+        [id],
+        |row| row.get(0),
+    )?)
 }
 
 fn saved_working_folders(conn: &Connection) -> Result<BTreeSet<String>, ProjectError> {
@@ -262,7 +271,7 @@ impl Store {
             "UPDATE projects SET default_instance=?2,default_model=?3,default_effort=?4,default_mode=?5 WHERE id=?1",
             params![change.project, start.instance, start.model, start.effort, start.mode],
         )?;
-        let saved = projects(&tx)?;
+        let saved = projects(&tx, Some(true))?;
         tx.commit()?;
         Ok(saved)
     }
@@ -276,13 +285,23 @@ impl Store {
         self.starting_project(requested, folders)
     }
 
+    pub(crate) fn outside_projects(&self, folders: &[Folder]) -> Result<bool, ProjectError> {
+        Ok(candidates(&self.conn, folders)?.is_empty())
+    }
+
     pub(crate) fn starting_project(
         &self,
         requested: Option<&str>,
         folders: &[Folder],
     ) -> Result<crate::store::ThreadProject, ProjectError> {
         let Some(id) = requested else {
-            return candidates(&self.conn, folders).map(crate::store::ThreadProject::Matched);
+            let mut ids = candidates(&self.conn, folders)?;
+            if let [id] = ids.as_slice()
+                && !visible_project(&self.conn, id)?
+            {
+                ids.clear();
+            }
+            return Ok(crate::store::ThreadProject::Matched(ids));
         };
         self.chosen_project(id, folders.first(), true)
     }
@@ -296,7 +315,8 @@ impl Store {
         if let Some(root) = folder
             && self.conn.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_folders
-                 WHERE project=?1 AND path=?2 AND identity=?3 AND (main OR NOT ?4))",
+                 WHERE project=?1 AND path=?2 AND identity=?3 AND (main OR NOT ?4)
+                 AND project IN (SELECT id FROM projects WHERE visibility='visible'))",
                 params![id, root.path, root.identity, primary],
                 |row| row.get::<_, bool>(0),
             )?
@@ -357,7 +377,83 @@ impl Store {
     }
 
     pub(crate) fn projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
-        projects(&self.conn)
+        projects(&self.conn, Some(true))
+    }
+
+    pub(crate) fn hidden_projects(&self) -> Result<Vec<ProjectSummary>, ProjectError> {
+        projects(&self.conn, Some(false))
+    }
+
+    pub(crate) fn remove_project(&self, id: &str) -> Result<(), ProjectError> {
+        if self.conn.execute(
+            "UPDATE projects SET visibility='removed' WHERE id=?1 AND visibility!='removed'",
+            [id],
+        )? == 0
+        {
+            return Err(ProjectError::Invalid("This project is no longer listed.".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn project_paths(&self) -> Result<BTreeMap<String, ProjectPaths>, ProjectError> {
+        let mut query = self.conn.prepare_cached(
+            "SELECT project,path,identity,visibility='missing',missing FROM project_folders JOIN projects ON id=project
+             WHERE visibility!='removed' ORDER BY project,path",
+        )?;
+        let mut paths = BTreeMap::<String, ProjectPaths>::new();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let project = paths.entry(row.get(0)?).or_default();
+            project.folders.push(Folder {
+                path: row.get(1)?,
+                identity: row.get(2)?,
+            });
+            project.missing = row.get(3)?;
+            if row.get::<_, bool>(4)? {
+                project.missing_paths.insert(row.get(1)?);
+            }
+        }
+        Ok(paths)
+    }
+
+    pub(crate) fn update_missing_projects(
+        &self,
+        checked: BTreeMap<String, ProjectPaths>,
+    ) -> Result<bool, ProjectError> {
+        let current = self.project_paths()?;
+        let tx = self.conn.unchecked_transaction()?;
+        let mut changed = false;
+        let mut restored = false;
+        for (id, project) in checked {
+            let Some(saved) = current.get(&id).filter(|saved| saved.folders == project.folders) else {
+                continue;
+            };
+            for path in saved.missing_paths.symmetric_difference(&project.missing_paths) {
+                let missing = project.missing_paths.contains(path);
+                tx.execute(
+                    "UPDATE project_folders SET missing=?3 WHERE project=?1 AND path=?2",
+                    params![id, path, missing],
+                )?;
+                restored |= !missing;
+            }
+            let visibility = if project.missing { "missing" } else { "visible" };
+            if tx.execute(
+                "UPDATE projects SET visibility=?2 WHERE id=?1 AND visibility!='removed' AND visibility!=?2",
+                params![id, visibility],
+            )? != 0
+            {
+                changed = true;
+                restored |= !project.missing;
+            }
+        }
+        if restored {
+            tx.execute(
+                "UPDATE threads SET project_state='pending' WHERE project_state='unavailable'",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(changed || restored)
     }
 
     pub(crate) fn agent_project_folders(&self, thread: &str) -> Result<BTreeSet<String>, ProjectError> {
@@ -370,19 +466,27 @@ impl Store {
         project: Option<&str>,
         path: Option<&str>,
     ) -> Result<LaunchProject, ProjectError> {
+        self.resolve_project(project, path, None)
+    }
+
+    pub(crate) fn resolve_project(
+        &self,
+        project: Option<&str>,
+        path: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<LaunchProject, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
-                    p.default_mode,p.default_workspace
+                    p.default_mode,p.default_workspace,p.visibility='visible' OR p.id IS ?3
              FROM projects p JOIN project_folders f ON p.id=f.project
              WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
                     AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2) LIMIT 2",
         )?;
-        let mut rows = query.query(params![project, path])?;
-        let Some(row) = rows.next()? else {
-            return Err(ProjectError::Invalid(
-                "Choose an existing project or one of its registered folders.".into(),
-            ));
-        };
+        let mut rows = query.query(params![project, path, owner])?;
+        let unavailable =
+            || ProjectError::Invalid("Choose an existing project or one of its registered folders.".into());
+        let row = rows.next()?.ok_or_else(unavailable)?;
+        let available: bool = row.get(9)?;
         let start = LaunchProject {
             id: row.get(0)?,
             name: row.get(1)?,
@@ -397,6 +501,9 @@ impl Store {
             return Err(ProjectError::Invalid(
                 "Several projects match. Choose one by its project ID.".into(),
             ));
+        }
+        if !available {
+            return Err(unavailable());
         }
         if Path::new(&start.folder.path).starts_with(self.copies_directory()?) {
             return Err(ProjectError::Invalid(
@@ -439,7 +546,28 @@ impl Store {
 
     pub(crate) fn open_project(&self, folder: &Folder, project: Option<&str>) -> Result<String, ProjectError> {
         let tx = self.conn.unchecked_transaction()?;
-        let id = register(&tx, folder, project)?;
+        if let Some(id) = project
+            && !visible_project(&tx, id)?
+        {
+            return Err(ProjectError::Invalid("Choose a project in the list.".into()));
+        }
+        let restore = if project.is_none() {
+            tx.query_row(
+                "SELECT project FROM project_folders JOIN projects ON id=project
+                 WHERE main AND path=?1 AND identity=?2 AND visibility!='visible'",
+                params![folder.path, folder.identity],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let id = register(&tx, folder, project.or(restore.as_deref()))?;
+        tx.execute(
+            "UPDATE project_folders SET missing=0 WHERE project=?1 AND path=?2",
+            params![id, folder.path],
+        )?;
+        tx.execute("UPDATE projects SET visibility='visible' WHERE id=?1", [&id])?;
         tx.execute(
             "UPDATE threads SET project_state='pending'
              WHERE project_state='unavailable'",
@@ -483,6 +611,9 @@ impl Store {
             (None, Some(owners.join(",")), "matched")
         } else {
             let project = register(&tx, &destination.folder, None)?;
+            if !agent {
+                tx.execute("UPDATE projects SET visibility='visible' WHERE id=?1", [&project])?;
+            }
             let chosen = !agent || (current.state == "chosen" && current.owner.as_ref() == Some(&project));
             (Some(project), None, if chosen { "chosen" } else { "matched" })
         };
@@ -497,7 +628,7 @@ impl Store {
             "UPDATE threads SET project_state=?2,project_id=?3,project_choices=?4,copy_id=NULL WHERE id=?1",
             params![thread, next_state, project, choices],
         )?;
-        let saved = projects(&tx)?;
+        let saved = projects(&tx, Some(true))?;
         tx.commit()?;
         Ok((saved, reset))
     }
@@ -535,7 +666,8 @@ impl Store {
             )?;
             if opening {
                 let project = match folders.first().map(|f| register(&tx, f, None)).transpose() {
-                    Ok(project) => project,
+                    Ok(Some(id)) if visible_project(&tx, &id)? => Some(id),
+                    Ok(_) => None,
                     Err(err @ ProjectError::Storage(_)) => return Err(err),
                     Err(_) => None,
                 };
@@ -554,7 +686,9 @@ impl Store {
             };
             changed |= tx.execute(
                 "UPDATE threads SET project_id=?1,project_choices=?2,project_state='matched'
-                 WHERE cwd=?3 AND project_state='pending' AND (project_id IS NULL OR project_id=?1
+                 WHERE cwd=?3 AND project_state='pending'
+                 AND (?1 IS NULL OR ?1 IN (SELECT id FROM projects WHERE visibility='visible'))
+                 AND (project_id IS NULL OR project_id=?1
                  OR instr(',' || ?2 || ',', ',' || project_id || ',')>0)
                  AND (project_choices IS NULL OR ?2 IS NOT NULL)
                  AND (project_id IS NOT ?1 OR project_choices IS NOT ?2)",
@@ -590,7 +724,10 @@ impl Store {
         };
         if let Some(id) = project {
             let current = candidates(&tx, folders)?;
-            if !offered.split(',').any(|item| item == id) || !current.iter().any(|item| item == id) {
+            if !visible_project(&tx, id)?
+                || !offered.split(',').any(|item| item == id)
+                || !current.iter().any(|item| item == id)
+            {
                 return Err(ProjectError::Filesystem(
                     "The folder or its projects changed. Check the choices again.".into(),
                 ));

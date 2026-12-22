@@ -75,13 +75,14 @@ directory to return to it later.
 
 | Part | What it is |
 | --- | --- |
-| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `starship`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv` for playback, `ffmpeg6` for Viewer’s frame and stream readers, `vips` with `libvips-heif` and `libvips-jxl` for large photos, `poppler` and `qpdf` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
+| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `chrony`, `iproute2`, `ripgrep`, `starship`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv` for playback, `ffmpeg6` for Viewer’s frame and stream readers, `vips` with `libvips-heif` and `libvips-jxl` for large photos, `poppler` and `qpdf` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
 | Desktop | Fulcrum (`compositor/`), the shell, Files, Editor, Monitor, Viewer, Studio Settings, Lever (`lever/`), the desktop's helpers ([`helpers/`](helpers/README.md)), the launcher ([`launcher/`](launcher/README.md)), the library those two share for the person's account and the apps' environment ([`person/`](person/README.md)), the portal's appearance backend ([`portal/`](portal/README.md)), the person's notification service ([`notify/`](notify/README.md)), and the `crowbar` command ([`crowbar-actions/cli`](../libs/crowbar-actions/cli/README.md)), which links the vendor-app installer ([`crowbar-vendor-apps`](../libs/crowbar-vendor-apps/README.md)) and installs from [`crowbar-actions`](../libs/crowbar-actions/README.md)'s recipes in `/usr/share/crowbaros/recipes`, built in a Void build root of their own so they link Void's libraries, with Rust's own release of Rust 1.100.1, pinned by SHA-256 in `config.json` (`rust_url`, `rust_sha256`), since Void's `rust` package can trail the Rust our copy of GPUI needs, plus the pinned official OpenCode 2.x binary (`opencode`, verified by SHA-256), in `/usr/local/bin`. Base also installs `/etc/gitconfig` (`system/gitconfig`, wiring GitHub and Gist HTTPS credentials to `gh auth git-credential` while leaving `user.name`/`user.email` unset) and read-only OS skills in `/usr/share/crowbaros/skills/` ([`crowbaros`](desktop/skills/crowbaros/SKILL.md) and [`council`](desktop/skills/council/SKILL.md), linked into `~/.agents/skills/` when the person has no entry of that name). Their runit services are in [`desktop/`](desktop/) |
 | Disk | GPT. An ESP holds a standalone GRUB at `\EFI\BOOT\BOOTX64.EFI`, the path any UEFI firmware boots without a boot entry. The root is Btrfs, labelled `crowbaros-root` |
 | Boot | GRUB finds Btrfs by label and reads `/boot/grub/crowbar-system.cfg` in the selected system root, keeping the single-entry menu hidden unless Esc or F4 is pressed during a 1 s timeout. The kernel and initramfs are the ones xbps built. The kernel's command line adds `nvidia-drm.modeset=1 nvidia-drm.fbdev=1`, and `efi_pstore.pstore_disable=0` ([When something fails](#when-something-fails)) |
 | Locale | The one Void's `/etc/locale.conf` sets, `en_US.UTF-8`, uncommented in `/etc/default/libc-locales` and generated by `glibc-locales`, so glibc has it. Every app the launcher starts gets it as `LANG` |
+| Time zone | `/etc/localtime`, a link to `/usr/share/zoneinfo/UTC` until the person chooses another ([Clock and time zone](#clock-and-time-zone)) |
 | Machine ID | None in the image. Each machine writes a random one to `/etc/machine-id` on its first boot, before services start, and `/var/lib/dbus/machine-id` links to it ([`system/05-crowbar-machine-id.sh`](system/05-crowbar-machine-id.sh), a runit core service) |
-| Services | runit, with gettys on the consoles and the serial port, `dhcpcd`, `sshd`, `dbus`, `iwd`, `bluetoothd`, `seatd`, the system's log (`socklog` and `nanoklogd`, kept in `/var/log/socklog`), and the desktop's nine: the compositor on virtual terminal 2, the shell, the launcher, the unlock helper, the root helper, Lever, the service report's publisher, PipeWire (which spawns WirePlumber and `pipewire-pulse` as the person), and the service that reboots for Ctrl+Alt+Del, each with a log service that keeps its output in `/var/log/crowbar-<service>` ([When something fails](#when-something-fails)). Root logs in over SSH with a key made for the lab, and has no password; the person's account takes the same key. SSH takes keys only |
+| Services | runit, with gettys on the consoles and the serial port, `dhcpcd`, `chronyd`, `sshd`, `dbus`, `iwd`, `bluetoothd`, `seatd`, the system's log (`socklog` and `nanoklogd`, kept in `/var/log/socklog`), and the desktop's nine: the compositor on virtual terminal 2, the shell, the launcher, the unlock helper, the root helper, Lever, the service report's publisher, PipeWire (which spawns WirePlumber and `pipewire-pulse` as the person), and the service that reboots for Ctrl+Alt+Del, each with a log service that keeps its output in `/var/log/crowbar-<service>` ([When something fails](#when-something-fails)). Root logs in over SSH with a key made for the lab, and has no password; the person's account takes the same key. SSH takes keys only |
 
 ### Murmuration idle art
 
@@ -320,8 +321,9 @@ whole, so a build that stops leaves the last whole image there, or none.
 serial console and for SSH, and then checks in the guest: that it is Void, that
 the running kernel is the one in the boot menu, that the boot menu stays hidden
 unless asked for, that the root is the Btrfs volume and writable, that it booted
-under UEFI, the hostname, that runit is PID 1, that `sshd`, `dhcpcd`, and the
-serial getty run, that SSH takes keys and
+under UEFI, the hostname, that runit is PID 1, that `sshd`, `dhcpcd`, `chronyd`, and the
+serial getty run, that chrony answers the person and `/etc/localtime` links to a
+zone the system has, that SSH takes keys and
 no passwords, that `dbus`, `iwd`, and `bluetoothd` run, that a service's message and a
 kernel message both reach the system's log, that the root has grown to fill a
 disk larger than the image, that swap is one zram device of the smaller of
@@ -583,6 +585,61 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
   keeps it when the thread is archived. The person's own Chromium starts with
   neither. The compositor check and the desktop check hold both.
+- Google Chrome is a vendor app, and its recipe's `[start]` names
+  [`/usr/local/lib/crowbaros/start/google-chrome`](desktop/google-chrome-start).
+  The `google-chrome` command and the launcher entry both run it. The
+  person's Chrome starts with the arguments given and nothing more. A
+  thread's gets the flags a thread's Chromium does and a profile of its own,
+  `~/.local/state/crowbaros/threads/<thread>/google-chrome`, so it is a
+  separate process whichever starts first. The person can sign in there, and
+  that sign-in lasts as long as the thread.
+  An installed Chrome gets this when it next updates or is installed again.
+- A thread may name another profile for either browser with
+  `--user-data-dir=FOLDER`. The start scripts refuse any other spelling, a
+  folder the browser could not write, and the person's own or the Agent's
+  saved one, by that name or through a link. They also refuse a thread's own
+  folder that is a link. Chrome answers most of those by
+  opening the person's profile
+  ([`desktop/thread-profile.sh`](desktop/thread-profile.sh)).
+- The Agent's Google Chrome windows, a thread's and the one below, have the
+  app ID `google-chrome-agent`. The shell names them Google Chrome for the
+  Agent, and a click on Google Chrome never goes to one. Their crash reports,
+  and those of a thread's Chromium, go beside their own profiles through
+  `BREAKPAD_DUMP_LOCATION`, since each browser writes those to the person's
+  folder whatever profile it runs. The person's own profile is never read,
+  copied or changed. Every Chrome in a home shares the certificate store in
+  `~/.local/share/pki/nssdb`, so a client certificate the person imported may
+  be offered in the Agent's too.
+- **Sign in for the Agent**, an action on Google Chrome's launcher entry,
+  opens a Chrome kept for the Agent in
+  `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person has
+  closed every window of it, its cookies and site storage are saved and a
+  notification says so. Any thread that opens Google Chrome for the first time
+  after that starts with a copy, so every thread can use those sign-ins.
+  Passwords, history, extensions and Chrome sync are not copied, and nothing
+  returns from a thread. Cookies that end with the browser session are not
+  kept, and a site may still ask a thread to sign in. The copy is limited to
+  512 MiB; past that, the one saved before stays.
+  Signing in again while it is being saved or cleared waits up to 90 seconds.
+  In that folder, `run.lock` is held from a sign-in's start until its save
+  ends, `work.lock` while something is saved, cleared or about to start, and
+  `lock` while the saved copy is read or replaced. A start holding `work.lock`
+  only tries `run.lock` and never waits for it, so a save can wait for
+  `work.lock` while it holds `run.lock`.
+  When Chrome restarts itself, the save waits for the new one to close. A new
+  one that takes more than two seconds to start can miss that save, and its
+  changes are saved after the next Sign in for the Agent.
+- **Clear the Agent's sign-ins** asks in a terminal window
+  first. It then deletes the Agent's Chrome, bookmarks
+  and history included, and the saved copy. A thread that already copied the
+  sign-ins keeps them until it is deleted. A site's own list of signed-in
+  devices, where it has one, can end those sooner. Removing Google Chrome
+  leaves the saved sign-ins, and says where they are and how to delete them.
+- A thread is refused both actions, by its `CROWBAR_THREAD_ID` and its control
+  group. That guards the normal route and is not a boundary: a thread runs as
+  the person's account, so its processes can read and write those files.
+  That a copied cookie opens with a real keyring is not yet proven. It was
+  tested only with Chrome's own basic password store.
 - Base also installs a built-in Chromium/Chrome `Quote` extension
   ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
   [`host/pack-crx3.py`](host/pack-crx3.py) into
@@ -651,7 +708,8 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   (`snapshots create`, `snapshots restore`), and service (`services start`,
   `services stop`, `services restart`) acts, `diagnostics core`, which
   copies a core to the person, and a thread's explicit commands, run only on
-  the person's yes at Fulcrum's ask. Its `services stop`
+  the person's yes at Fulcrum's ask, as `time-zone set` does for a thread.
+  The person's own `time-zone set` on the desktop needs none. Its `services stop`
   and `services restart` refuse a service Base keeps up: the desktop's own and
   what they stand on, listed in
   [its README](helpers/README.md#the-services-base-keeps-up). The person's own
@@ -787,6 +845,128 @@ engine, for certificate-pinned LocalSend registration, and
 `crowbar-vendor-apps`, for installer downloads. Only the service links
 the LocalSend engine.
 
+## Screen recording
+
+runit starts [`crowbar-recorder`](recorder/) through
+[`desktop/recorder-run`](desktop/recorder-run), as the person in the apps'
+environment, as it starts Transfer. It records one display, window or region at
+a time, with desktop sound, the microphone and the camera where they are
+wanted, to
+`~/Videos/Recordings`. It listens on
+`/run/crowbar-recorder/surface` for the shell and on
+[`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
+for the person's programs, such as
+[`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
+refuses every caller in Lever's control group.
+
+Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
+serves the recorder alone. The folder belongs to the group `crowbar-recorder`,
+which has no member: `recorder-run` gives it to the service, so no other
+program of the person's can open the socket. FFmpeg inherits it, so the script
+also keeps the person's own folders out of the service's `PATH` and gives it an
+empty `HOME`, `/var/empty`. A machine from an image without the group gets it
+from `crowbar_dev.py apply`. Until then nothing can record and the rest of the
+desktop is unaffected. The video is H.264 High in BT.709 at a constant 60
+frames a second, at most 3840x2160, or 2160x3840 when it is taller than wide.
+On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to NVENC, and
+FFmpeg only writes the file. On any other, the service gives FFmpeg each
+picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
+fails while nothing in the file plays gives way to the next, even once the
+recording has started, and so does one that took five seconds of video and
+wrote nothing that plays. The last one left is kept. With the next one the
+clock starts again and only what came before is missing. A start is answered
+within 30 seconds. When nothing on the screen changes, the last picture is
+repeated. A window that changes size is fitted inside the size it started at,
+with black around it.
+
+An encoder that falls behind loses pictures first. One that cannot write
+60 frames a second even so may be two seconds behind. It then shows fewer
+pictures, each still where it was captured, so that it keeps step with the
+sound. The sound waits with it. Past two seconds what is owed is cut from both,
+which makes the video that much shorter. The log gives the pictures captured,
+repeated and dropped and the frames cut for each recording.
+
+Sound comes from `pw-record`, one process for each source, which PipeWire
+shows as `crowbar-recorder-desktop` and `crowbar-recorder-microphone`. The
+recorder mixes them at 48 kHz, bends peaks below full scale and hands FFmpeg
+one stereo track, encoded as AAC at 192 kbit/s. The first tenth of a second is
+silent, because FFmpeg writes the head of the file only once it has that much
+sound. A source that ends, or gives nothing for five seconds, is lost: a
+notification says which, and the recording goes on. Desktop sound is looked
+for again every two seconds. The microphone is not, so that no other one takes
+its place unasked. It is the one that was the default when it was turned on,
+by its name, also after a pause. PipeWire names no default for a moment when it
+chooses again, so there is none only once it has named none for half a second.
+Each is opened once the recording has started, since nothing shows it before. A
+recording that was never to have sound has no sound track, or a silent one if the
+recorder was interrupted.
+
+A camera is read through an `ffmpeg` of its own from its node in `/dev`. The
+nodes belong to the group `video`, which no login has and `recorder-run` gives
+the service, so no other program of the person's can open one. The group keeps
+the camera's nodes from those programs, and nothing more: one that may trace the
+recorder or its `ffmpeg`, as programs of one account may trace each other, could
+read the frames there. The frames come from `ffmpeg` on a socket, since a pipe
+could be opened through `/proc` with no tracing. The recorder lists what
+`/sys/class/video4linux` and udev call a camera and opens none to do so. It asks
+for compressed frames of 1280 by 720 at 30 a second, and of a camera that has
+none for plain ones near 640 by 480. A camera that MIPI and not USB connects
+gives frames only through `libcamera`, which the recorder does not use. A camera
+with no serial number counts as another one each time it is plugged in. One that
+another program has, that ends, or that gives nothing for three seconds, or for
+eight when it is opened, is lost. A notification says which, and the recording
+goes on. It is not tried again unasked.
+
+A recording ends when it is stopped, the desktop locks, its window closes, its
+display goes away, the disk runs low or something fails. The frames still owed
+get four seconds, and the rest are cut. An encoder that stopped reading gets
+four more to close the file. Each ending saves what there is. The shell's card
+says why it ended and offers the file. A notification says where the file is
+when no shell follows the recorder, and why when nothing was saved. Recording needs 1 GiB free to start and stops
+below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so the file
+plays up to its last half second or so if the recorder is killed. A recording
+that ends in the ordinary way is rewritten with its index first, without
+encoding the picture again. Its sound is made evenly loud, with its peaks 2 dB
+below full scale, or copied when that fails. If the rewrite fails or the disk has no room for a second copy, the
+fragmented file is kept.
+
+The service's next run gives a name to a file left by a recorder that was
+killed. It does the same for one that could not be given its name, which stays
+hidden in the folder until then. Only a file with nothing to play is removed.
+When runit stops the service, the recording is saved within 5.5 seconds, and
+one of more than 64 MiB is not rewritten. Before a suspend,
+[`zzz-lock`](desktop/zzz-lock) locks the desktop, which ends a recording, and
+waits up to five seconds for it to be saved.
+
+Each socket has 32 places of its own, and 16 programs can follow the recorder
+through each. A caller has two seconds to send its
+request. A thread is refused before it sends one and takes no place, so nothing
+on the person's socket keeps the shell from stopping a recording.
+
+## Clock and time zone
+
+[chrony](https://chrony-project.org/) keeps the clock right. It is Void's
+package and runit service (`chronyd`) with its default configuration, so it
+asks the servers of `pool.ntp.org`. It sets a clock that is more than a second
+off in its first three updates after it starts, and after that corrects it
+gradually. After a suspend [`zzz-clock`](desktop/zzz-clock) starts it again, so
+a clock that went wrong while the machine slept is set as at boot. The hook
+does not wait for it. The hardware clock stays on UTC.
+
+The time zone is the link at `/etc/localtime`. The image ships it at UTC. The
+person changes it in Studio Settings under **Date & Time**, with **Time Zone**
+in the launcher, or with `crowbar time-zone set Europe/Paris`. Only the
+[root helper](helpers/README.md) writes the link. An open program follows a
+new zone the next time it draws a time. A program that reads the zone once,
+at its start, shows the old one until it is started again.
+
+The link is part of the system, so going back to a snapshot brings back the
+zone of that time.
+
+`crowbar clock status` says whether the clock follows a time server that still
+answers, and when one last set or confirmed it. `crowbar time-zone get` and `crowbar time-zone
+list` read the zone and the ones to choose from.
+
 ## Vendor-app updates
 
 runit starts [`crowbar-vendor-updates`](vendor-updates/) through
@@ -817,6 +997,59 @@ it went. Each further card in a row that goes unseen waits twice as long, up to
 service starts again counts as unseen. The schedule and what the person was told
 are kept in `$XDG_STATE_HOME/crowbaros/vendor-updates.json` (mode `0600`,
 default root `~/.local/state`).
+
+## Time zone suggestions
+
+runit starts [`crowbar-zone-suggestions`](zone-suggestions/) through
+[`desktop/zone-suggestions-run`](desktop/zone-suggestions-run), as the person
+in the apps' environment. When the machine joins a network whose clocks show
+another time, it sends one notification, such as "Switch to Paris time?",
+with both times in the person's
+[time format](../libs/crowbar-actions/README.md#time-format), **Switch** and
+**Keep**.
+
+- **Switch** changes the time zone through `time-zone set`, if the machine is
+  still on that network and its time zone has not changed since. Otherwise a
+  card says why nothing changed.
+- **Keep** is remembered for that network and that pair of time zones.
+- A card that times out or is clicked away changes nothing. It comes back
+  once the machine has been on another network, or the service starts again.
+  A card dropped unseen, as while the screen is locked or when the shell or
+  the notification service starts again, is sent again after 1 minute, then
+  twice as long each time, up to 15 minutes. Each network has a wait of its
+  own, which starts afresh once another network has been joined.
+
+**What leaves the machine.** One HTTPS request to `https://ipapi.co/timezone/`
+for each new network, with no key and a plain `curl` user agent. The service
+sees the machine's public address. Its answer is used only if it is a time
+zone in `/usr/share/zoneinfo`. A lookup that fails is tried again after 5
+minutes, then twice as long each time, up to a day.
+
+**Turning it off.** `crowbar zone-suggestions set off` stops a lookup under
+way and makes no more. The setting is
+`~/.config/crowbaros/zone-suggestions.json`, and one that cannot be read
+counts as off. An image with the lab account ships with suggestions off, so
+no check calls the service.
+
+**What counts as a new network.** The service follows the kernel's route
+and link changes and waits until they have been still for 5 seconds, or for a minute
+at most. It asks the kernel which link and gateway would carry traffic to the
+internet. A gateway on Ethernet or Wi-Fi, or a bridge, VLAN or bond over them,
+is a network. A VPN, a tunnel or a mobile modem is not, for IPv4 or IPv6
+traffic, and gets no lookup. An IPsec VPN with no link of its own is not
+recognised, so the network under it is looked up from the VPN's public
+address. A network with no IPv4 gateway gets no suggestion.
+
+**What is kept.** `$XDG_STATE_HOME/crowbaros/zone-networks.json` (mode `0600`,
+default root `~/.local/state`) holds up to 64 networks. Each is a hash of the
+gateway's address and link address, salted for this machine, with its time
+zone and the choices to keep. The file has no address or network name. While
+a network has no time zone yet, it has when the lookup may next be tried, from
+which the last try follows. The service's log, `/var/log/crowbar-zone-suggestions`,
+dates each lookup without naming the network. The network joined longest ago
+goes first when there are more than 64. A phone's hotspot that keeps its gateway while it travels counts as
+the network it was first, so it keeps the zone found there. Deleting the file
+and restarting the service forgets every network.
 
 ## Offline spelling
 
@@ -1051,7 +1284,7 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   rewrites `/boot/grub/grub.cfg`, which the boot does not read: the GRUB
   image carries its own.
 - The initramfs is dracut's generic one, about 200 MB.
-- No time zone, and no installer.
+- No installer.
 
 ## The service report
 

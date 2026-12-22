@@ -4,6 +4,7 @@ mod position;
 mod requests;
 use crowbar_protocol::lever::{ForkMessage, ForkPoint, UpdateProject};
 use gpui::{prelude::FluentBuilder as _, *};
+pub(super) use menu::search::SearchHit;
 pub(super) use requests::control_id as request_control;
 use std::collections::{HashMap, HashSet};
 
@@ -12,6 +13,7 @@ use super::{
     focus::activate_button,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
     style, tracked,
+    waits::wait_title,
 };
 use crate::{
     agent::{self, AgentIntent, AgentRenderSnapshot, CopyWhat, ThreadAction, display_folder_path},
@@ -26,6 +28,9 @@ pub(super) struct Navigation {
     pub(super) focus_first: bool,
     pub(super) settings_return: Option<String>,
     chooser: Option<requests::Chooser>,
+    pub(super) thread_menu: Option<ThreadMenu>,
+    search: Option<menu::search::Search>,
+    return_focus: Option<menu::search::ReturnFocus>,
     pressed_activity: Option<(requests::Kind, std::rc::Rc<[rows::ActivityTarget]>)>,
     activity_focus: [Option<FocusHandle>; requests::Kind::ALL.len()],
     activity_height: std::rc::Rc<std::cell::Cell<Pixels>>,
@@ -142,6 +147,7 @@ pub(crate) enum Rename {
 pub(crate) struct ThreadMenu {
     id: String,
     kind: RowKind,
+    removing_project: bool,
     reply: Option<u64>,
     message: Option<ForkPoint>,
     query: Option<String>,
@@ -516,6 +522,7 @@ impl AgentSurface {
         let renaming = !draft && matches!(&self.renaming, Some(Rename::Thread(key)) if key == id);
         let kind = if draft { RowKind::Draft } else { RowKind::Thread };
         let menu_open = self
+            .navigation()
             .thread_menu
             .as_ref()
             .is_some_and(|menu| menu.id == id && menu.kind == kind);
@@ -641,7 +648,7 @@ impl AgentSurface {
                 }),
             )
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
-                if this.renaming.is_some() || this.thread_menu.is_some() {
+                if this.renaming.is_some() || this.navigation().thread_menu.is_some() {
                     return;
                 }
                 let key = event.keystroke.key.as_str();
@@ -874,7 +881,19 @@ impl AgentSurface {
             }));
         if !place.draft {
             for wait in place.state.waits_of(place.id) {
-                detail = detail.child(div().w_full().child(wait.what.clone()));
+                let title = wait_title(
+                    wait,
+                    chrono::Local::now().date_naive(),
+                    crowbar_ui::time_format::current(cx),
+                );
+                detail = detail.child(
+                    div()
+                        .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
+                        .role(Role::Label)
+                        .aria_label(title.clone())
+                        .w_full()
+                        .child(title),
+                );
             }
             for child in place
                 .state
@@ -959,7 +978,33 @@ impl AgentSurface {
         }
     }
 
+    pub(crate) fn thread_menu_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.navigation().search_open() {
+            self.search_key(key, window, cx)
+        } else {
+            self.row_menu_key(key, window, cx)
+        }
+    }
+
+    pub(super) fn thread_menu_layer(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Deferred> {
+        if self.navigation().search_open() {
+            let activity = self.search_activity(p, window, cx);
+            self.search_layer(activity, p, window, cx)
+        } else {
+            self.row_menu_layer(controller, p, window, cx)
+        }
+    }
+
     pub(super) fn focus_list_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation().search_open() {
+            return;
+        }
         if std::mem::take(&mut self.navigation_mut().dirty) {
             self.save_position(window, cx);
         }
@@ -1069,7 +1114,11 @@ impl AgentSurface {
                 let project = if let Some(index) = focused {
                     self.navigation().rows[index].project.clone()
                 } else {
-                    self.model.read(cx).agent.selected_project().map(str::to_owned)
+                    let agent = &self.model.read(cx).agent;
+                    agent
+                        .selected_project()
+                        .filter(|id| agent.project().get(id).is_some())
+                        .map(str::to_owned)
                 };
                 project.map_or(
                     ThreadAction::FindDestination { new_thread: true },
@@ -1337,7 +1386,7 @@ impl AgentSurface {
         if !expanded && let Some((id, current)) = &group.current {
             let title = format!("Current · {current}");
             let number = group
-                .title_hints(agent::unix_now())
+                .title_hints(agent::unix_now(), crowbar_ui::time_format::current(cx))
                 .get(id)
                 .map(|hint| format!("#{}", hint.number));
             let label = number
@@ -1506,7 +1555,7 @@ impl AgentSurface {
             let hints = self.navigation().expanded(group.key()).then(|| {
                 let pages = self.navigation().pages.get(group.key()).copied().unwrap_or(0);
                 let targets = targets.get(group.key()).map_or(&[][..], Vec::as_slice);
-                let hints = group.title_hints(now);
+                let hints = group.title_hints(now, crowbar_ui::time_format::current(cx));
                 group.page(query.is_empty().then_some(pages), targets, restoring);
                 hints
             });
@@ -1651,7 +1700,7 @@ impl AgentSurface {
                 this.navigation_mut().save_pending = false;
                 if this.navigation().choosing_request()
                     || this.model.read(cx).agent.visiting_activity()
-                    || this.thread_menu.is_some()
+                    || this.navigation().thread_menu.is_some()
                     || this.renaming.is_some()
                 {
                     return;

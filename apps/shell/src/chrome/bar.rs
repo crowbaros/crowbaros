@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};
-use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
+use layout::{APP, CHIP, Face, Group, Layout, SHIELD, THREAD, TOOL};
 
 use crate::{
     agent, agent_workspaces, appearance, calendar, compositor,
@@ -22,7 +22,19 @@ use crate::{
 
 const CONTROL: f32 = 20.;
 const CLOCK_EMS: f32 = 3.4;
+const CLOCK_WITH_PERIOD_EMS: f32 = 5.2;
 const TIMER_EMS: f32 = 3.2;
+
+pub(crate) use layout::recording_width;
+
+/// The space a bar keeps for the recording mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Slot {
+    pub(crate) left: f32,
+    pub(crate) width: f32,
+    pub(crate) height: Pixels,
+    pub(crate) small: bool,
+}
 
 /// Whether a numbered workspace has visible windows, only minimized windows, or none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -434,6 +446,18 @@ impl Bar {
         px(fit.pad + fit.left - SHIELD / 2.)
     }
 
+    /// Where a bar `width` wide keeps the space for the recording mark, if it has the room.
+    pub(crate) fn recording_slot(m: &Model, width: Pixels) -> Option<Slot> {
+        let fit = Workspaces::read(m).layout(m, f32::from(width));
+        let p = display_palette(m.palette(), width.into());
+        (fit.record > 0.).then(|| Slot {
+            left: fit.pad + fit.left + fit.gap + fit.clock + fit.gap,
+            width: fit.record,
+            height: p.grow(f32::from(m.surface_style().bar_height)),
+            small: fit.small_record,
+        })
+    }
+
     fn tools(&self, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
         let m = self.model.read(cx);
         let state = m.agent.state();
@@ -455,6 +479,16 @@ impl Bar {
             .items_center()
             .justify_end()
             .gap(px(fit.tools_gap))
+            .when(fit.record > 0., |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "Recording space".into())
+                        .flex_none()
+                        .w(px(fit.record))
+                        .h(p.grow(CONTROL))
+                        .when(after.is_none(), Styled::mr_auto),
+                )
+            })
             .when_some(after, |d, timer| d.child(timer.mr_auto()))
             .when_some(sign, |d, sign| {
                 d.child(
@@ -598,10 +632,16 @@ impl Render for Bar {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| menu::toggle(this.model.clone(), cx)))
         };
-        let time = if fit.clock >= 120. {
-            m.clock.clone()
+        let digits = m.lock_time.split(' ').next().unwrap_or_default();
+        let time = match fit.face {
+            Face::Dated => m.clock.clone(),
+            Face::Time => m.lock_time.clone(),
+            Face::Digits => digits.to_owned(),
+        };
+        let ems = if time.len() > digits.len() {
+            CLOCK_WITH_PERIOD_EMS
         } else {
-            m.lock_time.clone()
+            CLOCK_EMS
         };
         div()
             .debug_selector(|| "Desktop bar surface".to_string())
@@ -665,15 +705,15 @@ impl Render for Bar {
                             .aria_label(format!("Calendar, {}", m.clock))
                             .font_weight(p.interface.emphasis())
                             .whitespace_nowrap()
-                            .when(fit.clock <= 42., |d| {
-                                d.text_size(p.interface.px(11.5).min(px(fit.clock / CLOCK_EMS)))
+                            .when(fit.face != Face::Dated, |d| {
+                                d.text_size(p.interface.px(11.5).min(px(fit.clock / ems)))
                             })
                             .when(stacked, |d| {
                                 d.h(half)
                                     .line_height(half)
-                                    .text_size(p.interface.px(10.).min(px(fit.clock / CLOCK_EMS)))
+                                    .text_size(p.interface.px(10.).min(px(fit.clock / ems)))
                             })
-                            .child(time)
+                            .child(div().debug_selector(|| "Bar time".into()).flex_none().child(time))
                             .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
                     )
                     .when_some(below, |d, t| d.child(t.h(half).line_height(half))),

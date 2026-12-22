@@ -1698,6 +1698,274 @@ fn a_subagent_the_harness_launches_under_a_held_stop_before_it_says_anything_is_
 }
 
 #[test]
+fn a_nested_child_after_its_stopped_launcher_is_stopped_without_a_request() {
+    check_late_nested_stop(LateLauncher::Stopped, false, false);
+}
+
+#[test]
+fn an_earlier_run_does_not_let_a_child_escape_a_later_stop() {
+    check_late_nested_stop(LateLauncher::ReturningChild, false, false);
+}
+
+#[test]
+fn stopping_a_turn_catches_late_children_of_a_launcher_that_already_finished() {
+    check_late_nested_stop(LateLauncher::Finished, false, false);
+    check_late_nested_stop(LateLauncher::EndOnly, false, false);
+}
+
+#[test]
+fn a_whole_thread_stop_catches_late_children_of_stopped_and_finished_launchers() {
+    check_late_nested_stop(LateLauncher::Stopped, true, false);
+    check_late_nested_stop(LateLauncher::Finished, true, true);
+}
+
+enum LateLauncher {
+    Stopped,
+    ReturningChild,
+    Finished,
+    EndOnly,
+}
+
+fn check_late_nested_stop(launcher: LateLauncher, whole_thread: bool, gate_on_newer: bool) {
+    let dir = TempDir::new();
+    let mut steps = Vec::new();
+    let first_title = if matches!(launcher, LateLauncher::EndOnly) {
+        "Subagent"
+    } else {
+        steps.push(json!({ "kind": "subagent_start", "id": "ses_first", "title": "First", "prompt": "First" }));
+        "First"
+    };
+    let returning = matches!(launcher, LateLauncher::ReturningChild);
+    let launcher = match launcher {
+        LateLauncher::Stopped | LateLauncher::ReturningChild => "ses_slow",
+        LateLauncher::Finished | LateLauncher::EndOnly => "ses_first",
+    };
+    let mut after = vec![
+        json!({ "kind": "subagent_end", "subagent": "ses_first", "status": "completed" }),
+        json!({ "kind": "text", "text": "First reported." }),
+    ];
+    let slow = json!({ "kind": "subagent_start", "id": "ses_slow", "title": "Slow", "prompt": "Slow" });
+    if gate_on_newer {
+        after.push(slow);
+    } else {
+        steps.push(slow);
+    }
+    if returning {
+        steps.extend([
+            json!({ "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": launcher }),
+            json!({ "kind": "subagent_end", "subagent": "ses_nested", "status": "completed" }),
+        ]);
+    }
+    after.extend([
+        json!({ "kind": "subagent_stall", "subagent": "ses_slow" }),
+        json!({ "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": launcher }),
+        json!({ "kind": "subagent_ask", "subagent": "ses_nested", "id": "call_nested", "tool_kind": "read",
+                "title": "Read /tmp/example", "raw_input": { "path": "/tmp/example" }, "output": "example" }),
+        json!({ "kind": "subagent_stall", "subagent": "ses_nested" }),
+    ]);
+    if !whole_thread {
+        after.extend([
+            json!({ "kind": "subagent_end", "subagent": "ses_nested", "status": "interrupted" }),
+            json!({ "kind": "text", "text": "Still working." }),
+        ]);
+    }
+    let script = write_script(&dir.0, &json!({"turns": [{"steps": steps, "after": after}]}));
+    let stub = Stub::new(&script).lever_args(&["--stop-timeout-ms", "1000", "--wake-quiet-ms", "5000"]);
+    let mut lever = stub.start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let (thread, first_turn) = send(&mut peer, None, "Go");
+    let newer_turn = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness")["turn"]
+        .as_u64()
+        .unwrap();
+    assert!(newer_turn > first_turn);
+    let mut control = handshake(&lever.person);
+    let mut stop = json!({ "op": "stop", "thread": thread });
+    if !whole_thread {
+        stop["turn"] = json!(first_turn);
+    }
+    assert_eq!(ask_lever(&mut control, stop)["reply"], "ok");
+
+    let mut slow_stopped = false;
+    loop {
+        let frame = read_frame(&mut peer).unwrap();
+        if frame["event"] == "request" && frame["state"] == "waiting" {
+            panic!("a stopped nested child raised a request: {frame}");
+        }
+        if frame["event"] == "subagent" && frame["title"] == "Slow" && frame["state"] == "stopped" {
+            slow_stopped = true;
+        }
+        if frame["event"] == "subagent" && frame["title"] == "Nested" && frame["state"] == "stopped" {
+            assert!(
+                slow_stopped,
+                "nested child was stopped before its launcher event: {frame}"
+            );
+            assert_eq!(
+                frame["turn"], first_turn,
+                "nested child was assigned to the wrong turn: {frame}"
+            );
+            break;
+        }
+    }
+    if !whole_thread {
+        read_until(&mut peer, |frame| {
+            assert!(!(frame["event"] == "subagent" && frame["title"] == "Nested"), "{frame}");
+            assert!(!(frame["event"] == "request" && frame["state"] == "waiting"), "{frame}");
+            frame["event"] == "text" && frame["text"] == "Still working." && frame["turn"] == newer_turn
+        });
+    }
+    let mut inspector = handshake(&lever.person);
+    let record = resume(&mut inspector, &thread);
+    let waiting = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|turn| turn["requests"].as_array().unwrap())
+        .filter(|request| request["state"] == "waiting")
+        .count();
+    assert_eq!(waiting, 0, "stopped nested child left a waiting request: {record}");
+    let first = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|turn| turn["turn"] == first_turn)
+        .expect("stopped turn in resumed record");
+    let subagents = first["subagents"].as_array().unwrap();
+    assert_eq!(
+        subagents.iter().find(|sub| sub["title"] == first_title).unwrap()["state"],
+        "done"
+    );
+    let slow_turn = if gate_on_newer { newer_turn } else { first_turn };
+    let slow = record["turns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["turn"] == slow_turn)
+        .unwrap()["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sub| sub["title"] == "Slow")
+        .unwrap();
+    assert_eq!(slow["state"], "stopped");
+    assert_eq!(
+        subagents.iter().find(|sub| sub["title"] == "Nested").unwrap()["state"],
+        "stopped"
+    );
+    if !whole_thread {
+        let newer = record["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|turn| turn["turn"] == newer_turn)
+            .expect("newer turn in resumed record");
+        assert_eq!(
+            newer["state"], "working",
+            "the newer turn did not keep working: {record}"
+        );
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[derive(Clone, Copy, Debug)]
+enum FirstRun {
+    Direct,
+    Nested,
+    NestedEndingLate,
+}
+
+#[test]
+fn a_resumed_launcher_can_ask_and_launch_children_before_or_after_its_report() {
+    for finished in [false, true] {
+        for first in [FirstRun::Direct, FirstRun::Nested, FirstRun::NestedEndingLate] {
+            check_resumed_launcher(first, finished);
+        }
+    }
+}
+
+fn check_resumed_launcher(first: FirstRun, finished: bool) {
+    let dir = TempDir::new();
+    let launch = json!({ "kind": "subagent_start", "id": "ses_outer", "title": "Outer", "prompt": "Outer" });
+    let mut initial = vec![launch.clone()];
+    let mut ends = Vec::new();
+    let mut steps = Vec::new();
+    if matches!(first, FirstRun::NestedEndingLate) {
+        steps.extend([
+            json!({"kind":"subagent_text","subagent":"ses_outer","text":"Last update."}),
+            json!({"kind":"subagent_end","subagent":"ses_outer","status":"interrupted"}),
+        ]);
+    } else {
+        ends.push(json!({"kind":"subagent_stall","subagent":"ses_outer"}));
+    }
+    if !matches!(first, FirstRun::Direct) {
+        initial[0]["launched_by"] = json!("ses_first");
+        initial.insert(
+            0,
+            json!({"kind":"subagent_start", "id":"ses_first", "title":"First", "prompt":"First"}),
+        );
+        ends.push(json!({"kind":"subagent_stall","subagent":"ses_first"}));
+    }
+    steps.extend([
+        launch,
+        json!({ "kind": "subagent_ask", "subagent": "ses_outer", "id": "call_outer", "tool_kind": "read",
+                "title": "Read outer", "raw_input": { "path": "/tmp/outer" }, "output": "outer" }),
+    ]);
+    if finished {
+        steps.push(json!({ "kind": "subagent_end", "subagent": "ses_outer", "status": "completed" }));
+    }
+    steps.extend([
+            json!({ "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": "ses_outer" }),
+            json!({ "kind": "subagent_ask", "subagent": "ses_nested", "id": "call_nested", "tool_kind": "read",
+                  "title": "Read nested", "raw_input": { "path": "/tmp/nested" }, "output": "nested" }),
+            json!({ "kind": "subagent_stall", "subagent": "ses_nested" }),
+        ]);
+    let script = write_script(
+        &dir.0,
+        &json!({"turns":[
+            {"match":"Start", "steps":initial, "after":ends},
+            {"match":"Resume", "steps":steps}
+        ]}),
+    );
+    let stub = Stub::new(&script);
+    let mut lever = stub.start(&dir.0, my_uid());
+    let mut peer = handshake(&lever.person);
+    let mut control = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "Start");
+    assert_eq!(turn_events(&mut peer, &thread, turn).last().unwrap()["event"], "done");
+    assert_eq!(
+        ask_lever(&mut control, json!({"op":"stop","thread":thread,"turn":turn}))["reply"],
+        "ok"
+    );
+    for _ in &ends {
+        read_until(&mut peer, |f| f["event"] == "subagent" && f["state"] == "stopped");
+    }
+    send(&mut peer, Some(&thread), "Resume");
+    if matches!(first, FirstRun::NestedEndingLate) {
+        read_until(&mut peer, |f| {
+            f["event"] == "subagent" && f["title"] == "Outer" && f["state"] == "stopped"
+        });
+    }
+    for title in ["Read outer", "Read nested"] {
+        let event = read_until(&mut peer, |f| {
+            (f["event"] == "request" && f["state"] == "waiting")
+                || (f["event"] == "subagent" && f["state"] == "stopped")
+        });
+        assert_eq!(event["title"], title, "first={first:?}, finished={finished}: {event}");
+        assert_eq!(event["state"], "waiting");
+        assert_eq!(
+            ask_lever(
+                &mut control,
+                json!({"op":"answer", "thread":thread,
+                "request":event["request"], "answer":"once"})
+            )["reply"],
+            "ok"
+        );
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn() {
     let dir = TempDir::new();
     let script = write_script(
@@ -1712,7 +1980,8 @@ fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn
                 "after": [
                     { "kind": "subagent_end", "subagent": "ses_first", "status": "completed" },
                     { "kind": "text", "text": "First reported." },
-                    { "kind": "pause_ms", "ms": 300 },
+                    { "kind": "subagent_start", "id": "ses_newer", "title": "Newer", "prompt": "Newer" },
+                    { "kind": "subagent_stall", "subagent": "ses_newer" },
                     { "kind": "subagent_start", "id": "ses_nested", "title": "Nested", "prompt": "Nested", "launched_by": "ses_older" },
                     { "kind": "subagent_ask", "subagent": "ses_nested", "id": "call_child", "tool_kind": "read",
                       "title": "Read /tmp/example", "raw_input": { "path": "/tmp/example" }, "output": "example" },
@@ -1729,10 +1998,18 @@ fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn
     let (thread, turn) = send(&mut peer, None, "Go");
     let woke = read_until(&mut peer, |v| v["event"] == "message" && v["origin"] == "harness");
     let newer = woke["turn"].as_u64().unwrap();
+    let started = read_until(&mut peer, |v| v["event"] == "subagent" && v["title"] == "Newer");
+    assert_eq!(started["turn"], newer);
+    let mut control = handshake(&lever.person);
     assert_eq!(
-        ask_lever(&mut peer, json!({ "op": "stop", "thread": thread, "turn": newer }))["reply"],
+        ask_lever(&mut control, json!({ "op": "stop", "thread": thread, "turn": newer }))["reply"],
         "ok"
     );
+    let stopped = read_until(&mut peer, |v| {
+        (v["event"] == "subagent" && v["title"] == "Newer" && v["state"] == "stopped") || v["event"] == "request"
+    });
+    assert_eq!(stopped["event"], "subagent");
+    assert_eq!(stopped["turn"], newer);
     let got = read_until(&mut peer, |v| {
         (v["event"] == "subagent" && v["title"] == "Nested" && v["state"] == "stopped")
             || (v["event"] == "request" && v["state"] == "waiting")
@@ -1742,6 +2019,32 @@ fn a_nested_subagent_of_an_older_turns_subagent_is_not_stopped_with_a_newer_turn
         "the newer Stop cancelled an older turn's nested subagent: {got}"
     );
     assert_eq!(got["turn"], turn);
+    let mut inspector = handshake(&lever.person);
+    let saved = resume(&mut inspector, &thread);
+    let older = &saved["turns"][0];
+    assert_eq!(older["turn"], turn);
+    assert!(
+        older["subagents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|sub| sub["title"] == "Nested" && sub["state"] == "working")
+    );
+    assert!(
+        older["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|request| request["request"] == got["request"] && request["state"] == "waiting")
+    );
+    assert_eq!(saved["turns"][1]["turn"], newer);
+    assert!(
+        saved["turns"][1]["subagents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|sub| sub["title"] == "Newer" && sub["state"] == "stopped")
+    );
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

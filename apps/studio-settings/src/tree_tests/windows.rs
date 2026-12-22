@@ -206,10 +206,12 @@ fn installed_apps_use_the_observed_wayland_id_once_with_its_exact_spelling(cx: &
         let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
         resize(cx, 980., 720.);
         click_control(cx, Role::Button, "Add app override…");
+        focused(cx, Role::Button, "Lever · com.crowbaros.Agent");
+        keypress(cx, "down");
         focused(cx, Role::Button, &format!("Writer · {id}"));
         keypress(cx, "down");
         focused(cx, Role::Button, "Cancel");
-        keypress(cx, "home");
+        keypress(cx, "up");
         keypress(cx, "enter");
         keypress(cx, "right");
         keypress(cx, "enter");
@@ -225,16 +227,18 @@ fn a_saved_wayland_alias_keeps_its_installed_name_without_an_open_window(cx: &mu
     let dir = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&dir);
     let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
-    placement::set_with(
-        &storage,
-        &PlacementSetArgs {
-            app_id: Some("legacywriter".into()),
-            mode: Some("app_default".into()),
-            ..Default::default()
-        },
-        &SocketFulcrumBridge::disabled(),
-    )
-    .unwrap();
+    for app in ["legacywriter", "com.crowbaros.Agent"] {
+        placement::set_with(
+            &storage,
+            &PlacementSetArgs {
+                app_id: Some(app.into()),
+                mode: Some("app_default".into()),
+                ..Default::default()
+            },
+            &SocketFulcrumBridge::disabled(),
+        )
+        .unwrap();
+    }
     let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
     resize(cx, 980., 720.);
     assert!(
@@ -268,10 +272,12 @@ fn add_opt_out_and_remove_an_app_without_changing_the_global_default(cx: &mut Te
             .find(Role::Button, "Lever Settings · com.crowbaros.LeverSettings")
             .is_none()
     );
+    keypress(cx, "down");
     focused(cx, Role::Button, "Writer · org.example.Writer");
     keypress(cx, "escape");
     focused(cx, Role::Button, add);
     keypress(cx, "enter");
+    keypress(cx, "down");
     keypress(cx, "enter");
     focused(cx, Role::Button, "Set with guide window… for Writer");
     keypress(cx, "end");
@@ -457,6 +463,7 @@ fn a_compact_guide_edits_only_the_named_override_and_the_row_stays_reachable(cx:
     keypress(cx, "tab");
     keypress(cx, "end");
     keypress(cx, "enter");
+    keypress(cx, "down");
     keypress(cx, "enter");
     let open = "Set with guide window… for Writer";
     focused(cx, Role::Button, open);
@@ -491,4 +498,36 @@ fn a_compact_guide_edits_only_the_named_override_and_the_row_stays_reachable(cx:
         keypress(cx, "up");
         focused(cx, Role::Button, open);
     }
+}
+
+#[gpui::test]
+fn lever_takes_an_override_from_the_guide_without_being_installed_or_listed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    let storage = WindowsPaths::in_dir(paths.config_dir().to_owned());
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new_at_page(paths, backends, PageId::Windows, w, cx));
+    resize(cx, 980., 720.);
+    let parent = cx.windows()[0];
+    click_control(cx, Role::Button, "Add app override…");
+    click_control(cx, Role::Button, "Lever · com.crowbaros.Agent");
+    let guide = "Set with guide window… for Lever";
+    focused(cx, Role::Button, guide);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Use an open window… for Lever")
+            .is_none()
+    );
+    keypress(cx, "enter");
+    let handle = cx.windows().into_iter().find(|w| *w != parent).unwrap();
+    let mut placed = VisualTestContext::from_window(handle, cx);
+    visible(&mut placed, Role::Heading, "Set opening default for Lever");
+    placed.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let saved = placement::load_saved(&storage).unwrap().unwrap();
+    assert_eq!(saved.apps.keys().collect::<Vec<_>>(), ["com.crowbaros.Agent"]);
+    assert!(saved.global.is_none());
+    focused(cx, Role::Button, guide);
+    keypress(cx, "right");
+    focused(cx, Role::Switch, "Apply default size for Lever");
 }

@@ -228,6 +228,37 @@ impl AgentState {
         Some(thread)
     }
 
+    pub(crate) fn begin_secret_answer(
+        &mut self,
+        request: &str,
+        values: Option<&BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+    ) -> Option<String> {
+        if !self.connected {
+            return None;
+        }
+        let thread = self.thread.clone()?;
+        let turn = self
+            .turns
+            .iter_mut()
+            .find(|turn| turn.requests.iter().any(|r| r.id == request))?;
+        let req = turn.requests.iter_mut().find(|r| r.id == request)?;
+        if !req.private() || request_view(&turn.state, req) != RequestView::Waiting {
+            return None;
+        }
+        let fields = &req.secret.as_ref()?.fields;
+        if let Some(values) = values
+            && (values.keys().any(|key| !fields.iter().any(|field| &field.name == key))
+                || fields.iter().any(|field| {
+                    let value = values.get(&field.name).map_or("", |v| v.as_str());
+                    !crowbar_protocol::lever::valid_secret_field(value) || (!field.optional && value.is_empty())
+                }))
+        {
+            return None;
+        }
+        req.sending = Some(if values.is_some() { "provided" } else { "declined" }.into());
+        Some(thread)
+    }
+
     /// The person answered a structured question request.
     pub(crate) fn begin_answer_question(
         &mut self,

@@ -25,6 +25,12 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
 
+GPUI sends a toplevel's tree, its controls' acts and its available
+commands with the frame it draws on Fulcrum. Without `crowbar_app_tree_v1`
+it uses the accessibility bus. The [adapter tests](tests/gpui_copy/app_tree.rs)
+exercise both paths with synthetic windows. See the
+[GPUI patch](../../third_party/gpui/patches/README.md#app-tree).
+
 [FontBook](src/typography.rs) checks the optional families on a background
 thread at startup. For Regular, Semibold and Bold it checks the family
 match, line metrics, printable ASCII and `é·…`. A monospace face also
@@ -52,9 +58,12 @@ like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 Studio Settings and Lever Settings call `settings_navigation::acquire_or_forward`
 before opening a window. The first process holds an advisory lock and accepts
 one bounded request at a time on its private socket. Later invocations forward
-the requested page or focus the existing window. `SettingsNavigation` delivers
-requests on the window thread so each app can protect its drafts. A disconnected
-listener leaves a socket that the next lock holder can replace.
+the requested page, then show the existing window with
+`crowbar_actions::windows::show_running_app`. A launch from the shell brings
+it to the person, with the token Fulcrum gave for the launch. Any other start,
+or a token Fulcrum does not take, focuses it where it is. `SettingsNavigation`
+delivers requests on the window thread so each app can protect its drafts. A
+disconnected listener leaves a socket that the next lock holder can replace.
 
 ## Visual attachments
 
@@ -128,6 +137,17 @@ If the document scan is still pending, call `set_word_pending(true)` to
 hold the default choice. Start `lookup` when a word is ready or call
 `set_word_pending(false)` if there is no word at the target. This keeps an
 early Enter press from choosing Cut while corrections are loading.
+
+## Time format
+
+An app that shows a time calls `time_format::follow` once at startup with a
+way to open its subscription. The [actions](../crowbar-actions/README.md#time-format)
+supply `TimeFormatWatcher::for_user`. The shell calls `time_format::install`
+with the choices it takes from the
+[launcher](../../base/launcher/README.md#time-format). Read
+`time_format::current` while rendering and give it to the shared formatter.
+A change redraws every window. The last choice stays through an outage.
+`time_format::observe` runs a callback for text kept outside a render.
 
 ## Choosing a file
 

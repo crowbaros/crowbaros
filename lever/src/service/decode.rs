@@ -225,11 +225,14 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::SearchHistory(_)
+        | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::AskSide(_)
         | ClientRequest::SideParent { .. }
         | ClientRequest::PromoteSide { .. }
         | ClientRequest::ReviewParent { .. }
+        | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
         | ClientRequest::ReviewEvidence { .. }
         | ClientRequest::Recheck { .. }
@@ -244,6 +247,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
         | ClientRequest::AnswerSecret { .. }
@@ -258,6 +262,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::RemoveProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -283,6 +288,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
+        | ClientRequest::AgentHome(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -529,8 +535,13 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
+        "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
+        "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::AgentHome(_)) => request,
+            _ => return refused("Check the definition path, scope and action."),
+        },
         "capability-status" => ClientRequest::CapabilityStatus,
         "thread-image-status" => ClientRequest::ThreadImageStatus { thread: thread(value)? },
         "project-capability-status" | "set-project-capabilities" => {
@@ -612,6 +623,38 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "search-history" => {
+            let Ok(ClientRequest::SearchHistory(query)) = serde_json::from_value(value.clone()) else {
+                return refused("Enter text to find in saved messages.");
+            };
+            if query.text.len() > crowbar_protocol::lever::HistoryQuery::MAX_BYTES
+                || query.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
+                || query.cursor.is_some_and(|cursor| cursor.record <= 0)
+            {
+                return refused("Check the project and search text.");
+            }
+            ClientRequest::SearchHistory(query)
+        }
+        "open-history" => {
+            let Ok(ClientRequest::OpenHistory { request, link }) = serde_json::from_value(value.clone()) else {
+                return refused("Choose a thread or message.");
+            };
+            if link.thread.is_empty()
+                || link.project.as_ref().is_some_and(|id| id.is_empty() || id.len() > 256)
+                || link.position.is_some() != link.point.is_some()
+                || link.position.as_ref().is_some_and(|position| {
+                    position.text.is_empty()
+                        || position.text.len() > 4 * crowbar_protocol::lever::HistoryQuery::MAX_BYTES
+                        || i64::try_from(position.offset).is_err()
+                })
+                || link
+                    .point
+                    .is_some_and(|point| point.turn == 0 || i64::try_from(point.turn).is_err())
+            {
+                return refused("Choose a thread or message.");
+            }
+            ClientRequest::OpenHistory { request, link }
+        }
         "open-request" => {
             let Ok(ClientRequest::OpenRequest { link }) = serde_json::from_value(value.clone()) else {
                 return refused("Choose a waiting request.");
@@ -644,6 +687,19 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
+        "recover-tasks" => {
+            let Ok(ClientRequest::RecoverTasks(request)) = serde_json::from_value(value.clone()) else {
+                return refused("Choose an assignment or group and how to continue.");
+            };
+            if request.thread.trim().is_empty()
+                || request.group.trim().is_empty()
+                || !(1..=i64::MAX as u64).contains(&request.revision)
+                || request.action.task().is_some_and(|task| task.trim().is_empty())
+            {
+                return refused("Choose the current version of a group in its parent thread.");
+            }
+            ClientRequest::RecoverTasks(request)
+        }
         "promote" => {
             let Some(task) =
                 filled(value, "task").filter(|_| value.as_object().is_some_and(|fields| fields.len() == 3))
@@ -718,6 +774,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             key: draft_key(&value["key"])?,
         },
         "send" => send(value)?.into(),
+        "stop-group" => {
+            let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one group ID and its parent thread.");
+            };
+            ClientRequest::StopGroup {
+                thread: thread(value)?,
+                group: group.into(),
+            }
+        }
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
             turn: match value.get("turn") {
@@ -857,6 +922,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         },
         "projects"
         | "open-project"
+        | "remove-project"
         | "add-project-folder"
         | "choose-project"
         | "move-to-project"
@@ -1512,6 +1578,21 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
+                request: 1,
+                text: "summer".into(),
+                project: some("p-1"),
+                cursor: Some(crowbar_protocol::lever::HistoryCursor { record: 2, part: 1 }),
+            }),
+            ClientRequest::OpenHistory {
+                request: 2,
+                link: crowbar_protocol::lever::HistoryLink {
+                    thread: thread(),
+                    project: None,
+                    position: None,
+                    point: None,
+                },
+            },
             ClientRequest::OpenRequest {
                 link: crowbar_protocol::lever::RequestLink {
                     thread: thread(),
@@ -1538,6 +1619,12 @@ mod tests {
             },
             ClientRequest::SideParent { thread: thread() },
             ClientRequest::ReviewParent { thread: thread() },
+            ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
+                thread: thread(),
+                group: "group".into(),
+                revision: 1,
+                action: crowbar_protocol::lever::RecoveryAction::ResumeRemaining {},
+            }),
             ClientRequest::Promote {
                 thread: thread(),
                 task: "task".into(),
@@ -1702,6 +1789,10 @@ mod tests {
                 thread: thread(),
                 turn: None,
             },
+            ClientRequest::StopGroup {
+                thread: thread(),
+                group: "g-1".into(),
+            },
             ClientRequest::StopAll,
             ClientRequest::Answer {
                 thread: thread(),
@@ -1752,6 +1843,9 @@ mod tests {
             ClientRequest::Seen { thread: thread() },
             ClientRequest::Transcript { thread: thread() },
             ClientRequest::Projects { watch: false },
+            ClientRequest::RemoveProject {
+                project: "p-book".into(),
+            },
             ClientRequest::ListProjects(Default::default()),
             ClientRequest::RunProjectScript(crowbar_protocol::lever::RunProjectScript {
                 project: "p-book".into(),
@@ -2065,6 +2159,7 @@ mod tests {
             ClientRequest::SetTitleModel {
                 titles: TitleModel::default(),
             },
+            ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
             ClientRequest::CapabilityStatus,
             ClientRequest::ThreadImageStatus { thread: "t1".into() },
             ClientRequest::ProjectCapabilityStatus(ProjectCapabilityQuery::folder("/work".into())),
@@ -2274,6 +2369,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn recovery_requires_a_specific_current_choice_without_permission_or_prompt_overrides() {
+        let mut frame = json!({"op":"recover-tasks","thread":"parent","group":"g","revision":1,
+            "action":{"kind":"resume","task":"t"}});
+        assert!(request("recover-tasks", &frame).is_ok());
+        for invalid in [
+            json!({"kind":"resume"}),
+            json!({"kind":"resume","task":" "}),
+            json!({"kind":"send-again","task":""}),
+            json!({"kind":"send-again","task":"t","brief":"Different prompt"}),
+            json!({"kind":"resume-remaining","task":"t"}),
+            json!({"kind":"return-results","mode":"full-access"}),
+            json!({"kind":"retry"}),
+        ] {
+            frame["action"] = invalid;
+            assert!(request("recover-tasks", &frame).is_err(), "{frame}");
+        }
+        frame["action"] = json!({"kind":"return-results"});
+        for revision in [json!(0), json!(-1), json!(1.5), json!(u64::MAX), json!(null)] {
+            frame["revision"] = revision;
+            assert!(request("recover-tasks", &frame).is_err(), "{frame}");
+        }
+        frame["revision"] = json!(1);
+        frame["instance"] = json!("other");
+        assert!(request("recover-tasks", &frame).is_err());
     }
 
     #[test]

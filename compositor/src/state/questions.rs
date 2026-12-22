@@ -14,12 +14,15 @@ use crate::{
     geometry::Rect,
     identity::Identity,
     model::{
-        agent::{AGENT_APP_ID, AGENT_NAMESPACE, MARK_NAMESPACE},
+        agent::{AGENT_APP_ID, AGENT_NAMESPACE},
         capture::WindowVisMeta,
         cursor::Cursor,
         grabs::Grab,
         ids::{BufferId, ClientId, SurfaceId},
-        layer::{CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface},
+        layer::{
+            CAPTURE_NAMESPACE, LAUNCHER_NAMESPACE, LayerSurface, RECORDING_CAMERA_NAMESPACE, floats_over_fullscreen,
+            marks_a_recording,
+        },
         lock::LOCK_NAMESPACE,
         modes::Mode,
         output::Output,
@@ -41,6 +44,7 @@ impl State {
             .iter()
             .any(|layer| layer.mapped && layer.namespace == CAPTURE_NAMESPACE)
             || self.captures.active_stream_sessions().next().is_some()
+            || self.captures.is_recording()
             || !self.capture_outline_targets().is_empty()
     }
 
@@ -154,6 +158,11 @@ impl State {
         self.captures.has_active_window_session(surface)
     }
 
+    /// Whether the person's recorder is recording this window.
+    pub(crate) fn is_window_recorded(&self, surface: SurfaceId) -> bool {
+        self.captures.records_window(surface)
+    }
+
     /// Where the person's pointer is on the desktop.
     pub(crate) fn pointer_at(&self) -> (f64, f64) {
         self.pointer
@@ -246,16 +255,42 @@ impl State {
                         && other.current.keyboard == zwlr_layer_surface_v1::keyboard_interactivity::EXCLUSIVE
                 });
         }
-        if layer.namespace != MARK_NAMESPACE {
-            return true;
-        }
-        let workspace = self.workspace_on_output(layer.output);
+        !floats_over_fullscreen(&layer.namespace) || self.shows_fullscreen(layer.output)
+    }
+
+    /// Whether an output shows a fullscreen window.
+    fn shows_fullscreen(&self, output: u64) -> bool {
+        let workspace = self.workspace_on_output(output);
         self.windows.iter().any(|window| {
             window.mode == Mode::Fullscreen
                 && !window.minimized
                 && window.workspace == workspace
-                && self.output_at_window_corner(window) == Some(layer.output)
+                && self.output_at_window_corner(window) == Some(output)
         })
+    }
+
+    /// The shell's layers of this kind that are shown, back to front, as they
+    /// are drawn and clicked. The camera's preview is over the bar and the
+    /// windows, a fullscreen one too, and right under the recording's marks.
+    pub(crate) fn stacked_layers(&self, kind: u32) -> Vec<&LayerSurface> {
+        let is_preview = |layer: &LayerSurface| layer.namespace == RECORDING_CAMERA_NAMESPACE;
+        let kind_of = |layer: &LayerSurface| {
+            if is_preview(layer) && !self.shows_fullscreen(layer.output) {
+                zwlr_layer_shell_v1::layer::TOP
+            } else {
+                layer.layer()
+            }
+        };
+        let shown = || {
+            self.layers
+                .iter()
+                .filter(|layer| self.layer_is_shown(layer) && kind_of(layer) == kind)
+        };
+        let mut stacked: Vec<_> = shown().filter(|layer| !is_preview(layer)).collect();
+        let mark = stacked.iter().position(|layer| marks_a_recording(&layer.namespace));
+        let under = mark.unwrap_or(stacked.len());
+        stacked.splice(under..under, shown().filter(|layer| is_preview(layer)));
+        stacked
     }
 
     /// Layers that still have a client and an output to receive input on.
@@ -357,6 +392,12 @@ impl State {
             .and_then(|window| window.thread.as_deref())
     }
 
+    /// Whether a window is some thread's: one a thread opened, or a dialog
+    /// of one, as a portal's picker is.
+    pub(crate) fn is_threads_window(&self, surface: SurfaceId) -> bool {
+        self.lineage(surface).any(|at| self.window_thread(at).is_some())
+    }
+
     /// Whether `thread` opened the window `surface`, which it then sees and
     /// uses with no share.
     pub(crate) fn thread_owns_window(&self, thread: &str, surface: SurfaceId) -> bool {
@@ -390,6 +431,12 @@ impl State {
         self.lock.locked()
     }
 
+    /// Whether the displays stay blank though there is a lock screen, for the
+    /// recorder to let go of the microphone (see `lock.rs`).
+    pub fn lock_screen_held(&self) -> bool {
+        self.lock.screen_held()
+    }
+
     /// Whether a surface belongs to the lock screen: the shell's layer
     /// surface of the lock namespace, or one of its subsurfaces.
     pub(crate) fn is_lock_screen(&self, surface: SurfaceId) -> bool {
@@ -408,17 +455,20 @@ impl State {
     /// Whether a window is the Agent's surface: the shell's own, with the
     /// Agent's app ID. An app cannot make one, whatever it calls its window.
     pub(crate) fn is_agent_window(&self, surface: SurfaceId) -> bool {
-        let from_shell = self
-            .surfaces
-            .get(&surface)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .xdg
-                .get(&surface)
-                .is_some_and(|xdg| xdg.mapped && xdg.toplevel.app_id == AGENT_APP_ID)
+        self.is_agent_toplevel(surface)
+            && self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped)
             && self.windows.iter().any(|window| window.surface == surface)
+    }
+
+    pub(crate) fn is_agent_toplevel(&self, surface: SurfaceId) -> bool {
+        self.xdg.get(&surface).is_some_and(|xdg| {
+            matches!(xdg.role, XdgRole::Toplevel { .. })
+                && xdg.toplevel.app_id == AGENT_APP_ID
+                && self
+                    .clients
+                    .get(&xdg.client)
+                    .is_some_and(|client| client.identity.is_shell())
+        })
     }
 
     /// The Agent's surface, while it is shown: the drawer, or the window it
@@ -561,6 +611,30 @@ impl State {
         self.window_actions.placement_mut()
     }
 
+    pub(crate) fn launches_mut(&mut self) -> &mut crate::model::launches::Launches {
+        self.window_actions.launches_mut()
+    }
+
+    /// Whether a toplevel that is not mapped yet answers the person's launch.
+    pub(crate) fn answers_a_launch(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_opening(surface, std::time::Instant::now())
+    }
+
+    /// Whether a toplevel that is not mapped yet was marked as one the person
+    /// opens from another window.
+    pub(crate) fn is_marked_following(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_following(surface, std::time::Instant::now())
+    }
+
+    /// Whether a thread said a little while ago that it was starting an app.
+    pub(crate) fn an_app_is_starting(&self) -> bool {
+        self.window_actions.an_app_is_starting()
+    }
+
     /// Whether the person is typing now.
     pub fn person_is_typing(&self) -> bool {
         self.window_actions.person_is_typing()
@@ -586,7 +660,7 @@ impl State {
         if self.thread_owns_window(thread, meta.surface) {
             return true;
         }
-        if self.locked() {
+        if self.locked() || self.is_agent_window(meta.surface) {
             return false;
         }
         self.shares.is_capture_authorized_wayland(

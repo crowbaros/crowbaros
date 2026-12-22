@@ -19,6 +19,7 @@ log = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }
 [dev-dependencies]
+proptest = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

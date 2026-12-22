@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+mod activation;
 pub mod agent;
 mod agent_answers;
 mod agent_context;
@@ -99,7 +100,9 @@ pub use model::human_holds::HUMAN_HOLD_DURATION;
 pub use model::output::Output;
 pub use model::shares::InputSource;
 pub use model::xdg::ToplevelRequests;
-pub use scene::{CAPTURE_OUTLINE_INNER, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH};
+pub use scene::{
+    CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, FRAME_WIDTH,
+};
 pub use shm::MAX_POOL_SIZE;
 pub use state::State;
 pub use surface::MAX_SUBSURFACE_DEPTH;

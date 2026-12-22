@@ -908,6 +908,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "add-provider",
+                "agent-home",
                 "answer",
                 "archive",
                 "cancel-project-copy",
@@ -926,6 +927,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "make-project",
                 "models",
                 "move-to-project",
+                "open-history",
                 "promote",
                 "project-capability-status",
                 "project-copies",
@@ -933,12 +935,14 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "read-text",
                 "read-turns",
                 "recover-project-folder",
+                "recover-tasks",
                 "research",
                 "resolve-draft",
                 "resume",
                 "review",
                 "review-targets",
                 "tasks",
+                "search-history",
                 "send",
                 "set-capabilities",
                 "set-default-mode",
@@ -950,6 +954,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-project-start",
                 "status",
                 "stop",
+                "stop-group",
                 "unqueue",
                 "watch",
                 "waits",
@@ -964,6 +969,7 @@ fn lever_speaks_every_message_documented_in_readme() {
         BTreeSet::from(
             [
                 "activity",
+                "agent-home",
                 "changes",
                 "commands",
                 "default-mode",
@@ -976,6 +982,8 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "free-models",
                 "forked",
                 "fork-folder",
+                "history-results",
+                "history-source",
                 "list",
                 "mode-set",
                 "model-set",
@@ -1449,6 +1457,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     let available = ask_lever(&mut caller, json!({"op":"review-targets","thread":parent_id}));
     assert_eq!(available["capacity"], json!({"active":0,"limit":3,"available":3}));
     record(available, &mut seen_replies, &mut seen_events);
+    std::fs::write(group_fixture.0.join("hold-review"), "").unwrap();
     let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
     for assignment in group["assignments"].as_array_mut().unwrap() {
         assignment["instance"] = json!("fixture");
@@ -1463,6 +1472,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     let results = crate::codex::tool_results(&mut caller, &parent_id, n);
     let group_receipt = &results["replies"][0];
     assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
+    let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
+    stop["thread"] = json!(parent_id);
+    stop["group"] = group_receipt["group"].clone();
+    let stopped = ask_lever(&mut caller, stop);
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    std::fs::remove_file(group_fixture.0.join("hold-review")).unwrap();
     let book = TempDir::new();
     std::fs::create_dir(book.0.join("notes")).unwrap();
     std::fs::write(book.0.join("notes/private"), "skip").unwrap();
@@ -1548,6 +1563,57 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     record(list_after_a_missed_change(), &mut seen_replies, &mut seen_events);
     let example = |op: &str| blocks.iter().find(|block| block["op"] == op).unwrap().clone();
+    let mut drawer = handshake(&lever.surface);
+    let mut search = example("search-history");
+    search["project"] = opened["project"].clone();
+    let hits = ask_lever(&mut drawer, search);
+    let mut expected = blocks.iter().find(|b| b["reply"] == "history-results").unwrap().clone();
+    let link = &mut expected["page"]["matches"][0]["link"];
+    assert_eq!(*link, example("open-history")["link"]);
+    link["project"] = opened["project"].clone();
+    link["thread"] = sent["thread"].clone();
+    assert_eq!(hits, expected);
+    let mut open = example("open-history");
+    let stale = ask_lever(&mut drawer, open.clone());
+    assert_eq!(&stale, blocks.iter().find(|b| b["reply"] == "history-source").unwrap());
+    open["link"] = hits["page"]["matches"][0]["link"].clone();
+    let source = ask_lever(&mut drawer, open);
+    assert_eq!(source["reply"], "history-source");
+    assert_eq!(source["source"]["thread"], sent["thread"]);
+    assert_eq!(
+        source["source"]["turns"][0]["message"],
+        hits["page"]["matches"][0]["excerpt"]
+    );
+    assert_eq!(source["passage"], json!({"offset":0,"text":"Ask first","bytes":9}));
+    record(hits, &mut seen_replies, &mut seen_events);
+    record(stale, &mut seen_replies, &mut seen_events);
+    let resolved = ask_lever(&mut person, example("agent-home"));
+    assert_eq!(
+        &resolved,
+        blocks.iter().find(|block| block["reply"] == "agent-home").unwrap()
+    );
+    record(resolved, &mut seen_replies, &mut seen_events);
+    {
+        let fixture = TempDir::new();
+        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
+        let mut request = example("review");
+        request["thread"] = json!(owner);
+        request["instance"] = json!("fixture");
+        request["model"] = json!("fixture");
+        request["brief"] = json!("restart the harness");
+        let receipt = ask_lever(&mut peer, request);
+        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        let mut recover = example("recover-tasks");
+        recover["thread"] = json!(owner);
+        recover["group"] = receipt["group"].clone();
+        wait_until("the interrupted assignment", || {
+            let history = ask_lever(&mut peer, json!({"op":"tasks","thread":owner}));
+            recover["revision"] = history["tasks"][0]["recovery"]["revision"].clone();
+            history["tasks"][0]["recovery"]["state"] == "uncertain"
+        });
+        let sent = ask_lever(&mut peer, recover);
+        assert_eq!(sent["reply"], "ok", "{sent}");
+    }
     for op in ["add-provider", "set-capabilities"] {
         let result = ask_lever(&mut person, example(op));
         assert_eq!(result["reply"], "capability-status", "{result}");

@@ -2,13 +2,11 @@
 #[cfg(test)]
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crowbar_actions::displays::{DisplayMode, OutputDraft, OutputInfo};
+pub(crate) use crowbar_actions::displays::{MAX_SCALE, MIN_SCALE, SCALE_STEP, logical_size, scale_percent};
 use std::cmp::Reverse;
 #[cfg(test)]
 use std::path::Path;
 
-pub(crate) const MIN_SCALE: i32 = 120;
-pub(crate) const MAX_SCALE: i32 = 360;
-pub(crate) const SCALE_STEP: i32 = 6;
 pub(crate) const SCALE_PRESETS: [i32; 4] = [MIN_SCALE, 150, 180, 240];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,10 +72,6 @@ impl DisplayError {
     }
 }
 
-pub(crate) fn scale_percent(scale_120: i32) -> i64 {
-    (i64::from(scale_120) * 100 + 60) / 120
-}
-
 pub(crate) fn format_scale(scale_120: i32) -> String {
     format!("{}%", scale_percent(scale_120))
 }
@@ -122,12 +116,6 @@ pub(crate) fn format_refresh(mode: DisplayMode, modes: &[DisplayMode]) -> String
     } else {
         format!("{} Hz", hz(mode.refresh))
     }
-}
-
-pub(crate) fn logical_size(width: i32, height: i32, scale_120: i32) -> (i32, i32) {
-    let scale = i64::from(if scale_120 > 0 { scale_120 } else { 120 });
-    let logical = |pixels: i32| ((i64::from(pixels) * 120 + scale / 2) / scale).max(1) as i32;
-    (logical(width), logical(height))
 }
 
 pub(crate) struct ModeChoices {

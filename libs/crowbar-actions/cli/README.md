@@ -23,6 +23,10 @@ returns the new folder. Leave credentials out of the address. Ctrl+C
 cancels a running clone. Use **Add project** in the drawer to open a
 checkout as a project.
 
+[Display commands](../README.md#displays) list the connected displays and set
+a mode, place or scale. A new mode lasts 15 seconds unless you run the
+`crowbar displays keep` command it prints.
+
 [Viewer commands](../README.md#viewer) read images, PDFs and media without
 a display, save pages or frames to new PNGs, open or compare files and
 jump to a cited page or time.
@@ -30,6 +34,9 @@ jump to a cited page or time.
 [Spelling commands](../README.md#spelling) read and set the preference
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.
+
+[Time format commands](../README.md#time-format) read and set whether times
+show in 12-hour or 24-hour, for example `crowbar time-format set 24-hour`.
 
 Use [theme releases](../README.md#install-a-theme) in stages. `crowbar theme download` saves an archive pinned by GitHub
 commit and SHA-256. `crowbar theme install` checks a download ID, local

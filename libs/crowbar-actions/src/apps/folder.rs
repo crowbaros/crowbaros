@@ -1,14 +1,14 @@
 use super::launch::{launch_for_thread, notify_start, request_launch, start_for};
 use super::{
-    Caller, Launch, MAX_DESKTOP_ENTRY_BYTES, MAX_START_ARG_BYTES, PERSONAL_APPLICATIONS, PERSONAL_MIMEAPPS,
-    SYSTEM_MIMEAPPS, StartFor, current_locale, default_launcher_socket_path, default_terminal, discover_system_in,
-    main_group_pairs, merge_entries, read_personal_entries_in, read_personal_entry_text, system_application_dirs,
-    try_exec_runs,
+    Caller, DesktopEntry, Launch, MAX_DESKTOP_ENTRY_BYTES, MAX_START_ARG_BYTES, PERSONAL_APPLICATIONS,
+    PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, StartFor, current_locale, default_browser, default_launcher_socket_path,
+    default_terminal, discover_system_in, main_group_pairs, merge_entries, read_personal_entries_in,
+    read_personal_entry_text, system_application_dirs, try_exec_runs,
 };
 use crate::error::ActionError;
 use crate::windows::SocketWindows;
 pub use crowbar_protocol::launcher::FolderApp;
-use crowbar_protocol::launcher::{FolderLaunch, PersonRequest};
+use crowbar_protocol::launcher::{ActivationToken, FolderLaunch, Request};
 use crowbar_protocol::lever::DirectoryIdentity;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -48,16 +48,35 @@ pub struct FolderCommand {
 
 impl FolderApps {
     pub fn terminal(&self, path: &OsStr, locale: &str) -> Result<PathBuf, String> {
-        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
-        let personal = read_personal_entries_in(&self.home, Path::new(PERSONAL_APPLICATIONS), self.uid, locale, runs);
-        let system = discover_system_in(&self.system_applications, locale, runs);
-        let installed = merge_entries(&personal, system.clone(), locale);
-        let preferences = read_personal_entry_text(&self.home, Path::new(PERSONAL_MIMEAPPS), self.uid);
-        let defaults = std::fs::read_to_string(&self.system_mimeapps).ok();
+        let [installed, system] = self.entries(path, locale);
+        let [preferences, defaults] = self.mimeapps();
         default_terminal(preferences.as_deref(), defaults.as_deref(), &installed)
             .or_else(|| default_terminal(None, None, &system))
             .map(|entry| entry.path.clone())
             .ok_or_else(|| "No terminal is installed".into())
+    }
+
+    /// The person's default web browser.
+    pub fn browser(&self, path: &OsStr, locale: &str) -> Result<DesktopEntry, String> {
+        let [installed, _] = self.entries(path, locale);
+        let [preferences, defaults] = self.mimeapps();
+        default_browser(preferences.as_deref(), defaults.as_deref(), &installed)
+            .cloned()
+            .ok_or_else(|| "No web browser is installed".into())
+    }
+
+    fn entries(&self, path: &OsStr, locale: &str) -> [Vec<DesktopEntry>; 2] {
+        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
+        let personal = read_personal_entries_in(&self.home, Path::new(PERSONAL_APPLICATIONS), self.uid, locale, runs);
+        let system = discover_system_in(&self.system_applications, locale, runs);
+        [merge_entries(&personal, system.clone(), locale), system]
+    }
+
+    fn mimeapps(&self) -> [Option<String>; 2] {
+        [
+            read_personal_entry_text(&self.home, Path::new(PERSONAL_MIMEAPPS), self.uid),
+            std::fs::read_to_string(&self.system_mimeapps).ok(),
+        ]
     }
 
     pub fn prepare(&self, folder: &FolderLaunch, path: &OsStr, locale: &str) -> Result<FolderCommand, String> {
@@ -119,8 +138,20 @@ fn location(path: &str, app: FolderApp) -> Result<FolderLaunch, ActionError> {
     })
 }
 
-pub fn open_folder_at(socket: &Path, folder: FolderLaunch) -> Result<(), ActionError> {
-    request_launch(socket, &PersonRequest::OpenFolder { folder })
+/// Asks Base's launcher service at `socket` to open a folder. Only the shell's
+/// socket takes an `activation_token`.
+pub fn open_folder_at(
+    socket: &Path,
+    folder: FolderLaunch,
+    activation_token: Option<ActivationToken>,
+) -> Result<(), ActionError> {
+    request_launch(
+        socket,
+        &Request::OpenFolder {
+            folder,
+            activation_token,
+        },
+    )
 }
 
 pub fn open_folder(args: &OpenFolderArgs) -> Result<OpenFolderResult, ActionError> {
@@ -156,7 +187,7 @@ pub fn open_folder(args: &OpenFolderArgs) -> Result<OpenFolderResult, ActionErro
         )?;
     } else {
         notify_start(&caller, &windows)?;
-        open_folder_at(&launcher_socket, folder)?;
+        open_folder_at(&launcher_socket, folder, None)?;
     }
     Ok(result)
 }

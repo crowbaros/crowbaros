@@ -6,7 +6,7 @@ pub(crate) use drafts::{DraftArchive, RecheckDraft, Submission};
 pub(crate) use navigation::{DrawerHistory, Selection};
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use super::super::types::{
     AgentCommand, Mark, Request, RequestQuestion, ShareRequest, human_app_name, is_terminal_app,
@@ -102,9 +102,7 @@ impl VisualShareMode {
     }
 }
 
-/// The app ID of the Agent's surface as a window. Fulcrum takes a window
-/// with it for the Agent's surface only from the shell.
-pub(crate) const WINDOW_APP_ID: &str = "com.crowbaros.Agent";
+pub(crate) use crowbar_protocol::settings_bridge::AGENT_APP_ID as WINDOW_APP_ID;
 
 /// One live non-Agent window available for visual sharing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,11 +220,15 @@ pub(crate) enum ThreadAction {
         up: bool,
     },
     RecentProjects,
+    RemoveProject(String),
     UpdateProject(Box<crowbar_protocol::lever::UpdateProject>),
     FindDestination {
         new_thread: bool,
     },
     SetDestination(Option<String>),
+    LaunchIn(Option<Box<crowbar_protocol::lever::ProjectSummary>>),
+    RetryLaunch(String),
+    DismissLaunch(String),
     Open(String),
     VisitActivity(String),
     OpenRequest(crowbar_protocol::lever::RequestLink),
@@ -238,6 +240,7 @@ pub(crate) enum ThreadAction {
     },
     Archive,
     AddProject,
+    HiddenProjects,
     CloneProject,
     ReviewClone,
     ConfirmClone,
@@ -333,8 +336,12 @@ pub(crate) enum ThreadAction {
     },
     /// Close the right-side native subagent pane.
     CloseSubagent,
+    LoadHistory(crowbar_protocol::lever::HistoryLink),
     EarlierTurns,
     ReviewDetails(String),
+    AskRepeat(crowbar_protocol::lever::RecoverTasks),
+    CancelRepeat,
+    RecoverTasks(crowbar_protocol::lever::RecoverTasks),
     AskPromotion(String),
     ConfirmPromotion(String),
     CancelPromotion,
@@ -449,6 +456,9 @@ impl QuoteSource {
             return None;
         }
         let lower = raw.to_ascii_lowercase();
+        if lower == crate::catalog::AGENT_CHROME {
+            return Some(crate::catalog::unlisted_name(&lower).to_string());
+        }
         if lower.starts_with("google-chrome") || lower == "chrome" {
             return Some("Chrome".to_string());
         }
@@ -934,6 +944,15 @@ pub(crate) struct PendingAskSnapshot {
 }
 
 impl PendingAskSnapshot {
+    pub(crate) fn private_request(&self) -> Option<&crowbar_protocol::lever::SecretRequest> {
+        match &self.kind {
+            PendingAskKind::Request {
+                request, sending: None, ..
+            } if request.private() && !self.collapsed => request.secret.as_ref(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn same_request(&self, other: &Self) -> bool {
         self.link == other.link && self.kind == other.kind
     }
@@ -976,6 +995,11 @@ pub(crate) struct ReadingPlace {
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
+    VisitHistory {
+        link: crowbar_protocol::lever::HistoryLink,
+        source: Box<super::super::types::ResumedThread>,
+    },
+    ReturnHistory(Option<Box<super::super::types::ResumedThread>>),
     DrawerOpened,
     DrawerClosed,
     ThreadCovered(bool),
@@ -1007,11 +1031,20 @@ pub(crate) enum AgentIntent {
         child: String,
         parent: String,
     },
+    StopGroup {
+        parent: String,
+        group: String,
+    },
     /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
     StopAllFromMark,
     /// Fulcrum reported the global stop key binding (`Super+Escape`), which already
     /// halted Fulcrum's Agent input; Lever still needs `stop-all`.
     StopAllFromCompositor,
+    AnswerSecret {
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
+    },
+    OpenSecretUrl(String),
     AnswerRequest {
         request: String,
         answer: String,
@@ -1171,6 +1204,7 @@ pub(crate) enum RootOp {
 /// runtime and GPUI view to carry out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEffect {
+    History(super::super::types::HistoryDelivery),
     CloneRepository(super::super::types::CloneJob),
     SaveDrafts(std::sync::Arc<DraftArchive>),
     SendLeverCommand(AgentCommand),
@@ -1224,6 +1258,7 @@ pub(crate) enum AgentEffect {
     },
     /// Opens a local file path in the default desktop app via the launcher service.
     OpenFile(String),
+    OpenUrl(String),
     /// Puts text on the person's clipboard.
     Copy(String),
     AgentKeyboard(bool),

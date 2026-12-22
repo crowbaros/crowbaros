@@ -1,7 +1,11 @@
 # Delivering projects in Lever
 
+These are the deliveries for the [projects plan](lever-projects.md).
 [Tracker #1318](https://github.com/crowbaros/crowbaros/issues/1318) holds
-the implementation issues for the [projects plan](lever-projects.md).
+most of them, as stage 4 of the [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046).
+Copies are in [stage 2](https://github.com/crowbaros/crowbaros/issues/1670) and paired
+machines in [stage 7](https://github.com/crowbaros/crowbaros/issues/1674), beside the
+delegated work that uses them.
 Each row gives a change a person can use, what it needs and the evidence
 that would close it. The seven stages group related outcomes. Follow the
 dependencies for each row. P numbers refer to project decisions. L numbers
@@ -134,7 +138,7 @@ separately for the restarts and interrupted sends in steps 5–7.
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | [#1324](https://github.com/crowbaros/crowbaros/issues/1324) **2a. Organize and focus** | 1c, 1d | Pin, reorder, rename and identify projects. Keep five recent rows plus the selection and requests without duplicates. Page through older work. Enter and leave a focused project with the keyboard. Background updates leave the target under the pointer or focus in place. |
-| [#1325](https://github.com/crowbaros/crowbaros/issues/1325) **2b. Find a message and return** | 2a, 1e | Use Ctrl+K to find a project, action and passage on an older page. Open the exact message, then return to results. Compare scoped and global searches with no Model running. Remove stale excerpts on archive, move and deletion. |
+| [#1325](https://github.com/crowbaros/crowbaros/issues/1325) **2b. Find a message and return** | 2a, 1e | Use Ctrl+K to find a project, action and passage on an older page. Open the exact message, then return to results. Compare scoped and global searches with no Model running. Remove stale excerpts on archive, move and deletion. [An answer in progress](lever-project-search-answers-2026-12-22.md), [a withdrawn request](lever-project-search-withdrawal-2026-12-22.md), [returning to Stop](lever-project-search-stop-2026-12-22.md), [keeping a request choice](lever-project-search-decisions-2026-12-22.md), [restoring keyboard focus](lever-project-search-focus-2026-12-22.md), [keeping a follow-up](lever-project-search-follow-up-2026-12-22.md), [returning to a request](lever-project-search-request-2026-12-22.md), [returning to Side](lever-project-search-side-2026-12-22.md), [folder changes and timings](lever-project-search-folder-2026-12-21.md), [terminal history](lever-project-search-titles-2026-12-21.md), [retrying a read](lever-project-search-retry-2026-12-21.md) and [earlier checks](lever-project-search-retry-2026-12-21.md#earlier-checks). |
 | [#1326](https://github.com/crowbaros/crowbaros/issues/1326) **2c. Finish, archive, restore and undo** | 2a | Finish and reopen a thread with a message. Preview a project archive with running work, waits, a schedule and a pending request. Cancel it, then confirm. Check [archive and restore](../../lever/README.md#archive-and-delete) without restarting any work. Undo reversible changes and discarded drafts. Verify files and unique work survive. |
 | [#1327](https://github.com/crowbaros/crowbaros/issues/1327) **2d. Move work and recover a missing folder** | 1c, 1e | Compare moving an idle thread with starting fresh from an excerpt. Recheck search visibility, prior links, handoff, waits, new rules and revoked allowances. Test a replaced folder, a disconnected drive and an interrupted move. Preserve history and require a deliberate destination. |
 
@@ -166,6 +170,9 @@ Confirm the source draft, pending requests, shares and root allowance
 stay with the source. Check that neither action changes files or Git
 branches and that selecting a separate copy still works once 5a lands.
 
+For **4c**, see the [drawer walkthrough](lever-project-launch-2026-12-21.md)
+and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.md).
+
 ## 5. Concurrent work
 
 [P21, P32–33, P51](lever-projects.md#working-on-the-same-files)
@@ -173,12 +180,13 @@ branches and that selecting a separate copy still works once 5a lands.
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | [#1334](https://github.com/crowbaros/crowbaros/issues/1334) **5a. Choose where to work** | 1b, project copy facility from #737 | Show simultaneous writers and potential overlap. Exercise Git and ordinary copies, intended uncommitted edits, exclusions, several roots and an existing copy. Cancel creation or exhaust space. The original remains intact. Verify the actual location and applicable limits before launch. |
-| [#1335](https://github.com/crowbaros/crowbaros/issues/1335) **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
+| [#1082](https://github.com/crowbaros/crowbaros/issues/1082), [#1083](https://github.com/crowbaros/crowbaros/issues/1083), [#1085](https://github.com/crowbaros/crowbaros/issues/1085) **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
 
 Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).
 The project work supplies independent threads and the common operations.
-L32 includes placement and launch (L33). L34–38 exercise alternatives,
-integration, selective undo at every scope and retention. System copies remain with L39.
+L32 attaches a copy to an assignment and includes the choice of place (L33). Integration (L35), undo (L36) and
+cleanup (L38) are each built once for every managed copy, so 5b has no
+issue of its own. System copies remain with L39.
 
 ## 6. Desktop integration
 

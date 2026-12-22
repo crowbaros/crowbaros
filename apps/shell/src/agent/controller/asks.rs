@@ -10,6 +10,13 @@ const DEFAULT_COMPOSER_PLACEHOLDER: &str = "Ask the Agent. / for commands";
 const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional message";
 
 #[derive(Debug)]
+pub(super) struct RequestPlace {
+    link: RequestLink,
+    chosen: bool,
+    collapsed: bool,
+}
+
+#[derive(Debug)]
 pub(super) struct Asks {
     pub(super) pending_question: Option<PendingQuestionState>,
     pub(super) chosen: Option<RequestLink>,
@@ -165,6 +172,8 @@ impl Asks {
                 prev.link,
                 SavedQuestionProgress {
                     question_index: prev.question_index,
+                    collapsed: prev.collapsed,
+                    input_notice: prev.input_notice,
                     drafts: prev.drafts,
                     resume_answer: true,
                 },
@@ -237,11 +246,36 @@ impl Asks {
         }
     }
 
+    pub(super) fn place(&self, state: &AgentState) -> Option<RequestPlace> {
+        let link = self.queue(state).first()?.link(state);
+        let chosen = self.chosen.as_ref() == Some(&link);
+        let collapsed = self.collapsed.as_ref() == Some(&link);
+        (chosen || collapsed).then_some(RequestPlace {
+            link,
+            chosen,
+            collapsed,
+        })
+    }
+
+    pub(super) fn restore_place(
+        &mut self,
+        place: Option<&RequestPlace>,
+        state: &AgentState,
+        source: &crate::agent::types::ResumedThread,
+    ) {
+        let Some(place) = place.filter(|p| waiting_in_record(&p.link, source) && state.request_waits(&p.link)) else {
+            return;
+        };
+        self.chosen = place.chosen.then(|| place.link.clone());
+        self.collapsed = place.collapsed.then(|| place.link.clone());
+    }
+
     pub(super) fn choose(&mut self, request: Option<RequestLink>) {
         if let Some(link) = &request
             && let Some(saved) = self.saved_question_progress.get_mut(link)
         {
             saved.resume_answer = true;
+            saved.collapsed = false;
         }
         self.chosen = request;
     }
@@ -468,9 +502,11 @@ impl QueuedAsk<'_> {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct SavedQuestionProgress {
     pub(super) question_index: usize,
+    pub(super) collapsed: bool,
+    pub(super) input_notice: Option<String>,
     pub(super) drafts: HashMap<String, PendingQuestionDraft>,
     resume_answer: bool,
 }

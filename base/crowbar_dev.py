@@ -86,10 +86,15 @@ SERVICE_RESTARTS = {
     ),
     "crowbar-lever": ("crowbar-lever",),
     "crowbar-transfer": ("crowbar-transfer",),
+    "crowbar-recorder": ("crowbar-recorder",),
     "crowbar-vendor-updates": ("crowbar-vendor-updates",),
+    "crowbar-zone-suggestions": ("crowbar-zone-suggestions",),
     "crowbar-notify": ("pkill:crowbar-notify",),
     "crowbar-portal": ("pkill:crowbar-portal",),
 }
+
+# Groups image.sh makes that a machine installed from an older image lacks.
+SERVICE_GROUPS = ("crowbar-recorder",)
 
 DISRUPTIVE_SERVICES = frozenset(
     {"crowbar-compositor", "crowbar-launcher", "crowbar-pipewire", "crowbar-apps"}
@@ -334,6 +339,7 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
     system_desktop_files = {
         "base/desktop/sudoers",
         "base/desktop/zzz-lock",
+        "base/desktop/zzz-clock",
         "base/desktop/power",
         "base/desktop/crowbar-session.sh",
     }
@@ -361,6 +367,8 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
                     chosen_programs[prog_name] = proj_dir
             if path.startswith(("compositor/wire/", "compositor/protocols/", "compositor/Cargo.toml")):
                 seed_pkgs.add("fulcrum-wire")
+            if path == "compositor/protocols/crowbar-app-tree-v1.xml":
+                seed_pkgs |= gpui_pkgs
             continue
 
         if path.startswith("base/system/") or path in system_desktop_files:
@@ -446,7 +454,9 @@ def collect_service_targets(programs, layers):
             "crowbar-shell",
             "crowbar-lever",
             "crowbar-transfer",
+            "crowbar-recorder",
             "crowbar-vendor-updates",
+            "crowbar-zone-suggestions",
             "crowbar-unlock",
             "crowbar-ctrl-alt-del",
             "crowbar-root-helper",
@@ -1136,6 +1146,14 @@ def run_detached_restart(
     return 1 if failed else 0
 
 
+def ensure_service_groups():
+    """Make each group the services' run scripts name that this machine lacks."""
+    for group in SERVICE_GROUPS:
+        if subprocess.run(["getent", "group", group], stdout=subprocess.DEVNULL, check=False).returncode:
+            subprocess.run(["groupadd", "-r", group], check=True)
+            print(f"{group}: made the group", flush=True)
+
+
 def run_apply_root(plan_path):
     """Execute the privileged half of an apply or revert plan."""
     plan = json.loads(Path(plan_path).read_text(encoding="utf-8"))
@@ -1184,6 +1202,8 @@ def run_apply_root(plan_path):
         append_log(store, f"apply packages ({len(packages)}) {stamp}")
 
     install_modes = [m for m in layers if m in ("system", "services", "assets", "skills", "spelling", "opencode")]
+    if "services" in install_modes:
+        ensure_service_groups()
     if install_modes:
         env = dict(os.environ)
         env["REPO_ROOT"] = str(repo_root)

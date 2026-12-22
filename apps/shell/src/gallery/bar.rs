@@ -81,6 +81,7 @@ pub(super) fn bar_snapshot(scene: &str) -> Snapshot {
         minimized: false,
         output: "Virtual-1".into(),
         thread: thread.map(str::to_string),
+        agent: thread.is_some(),
     };
     let mut foot = window("0x2", "foot", "foot — ~/src", 1, None);
     if scene == "minimized" {
@@ -208,7 +209,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
         let scene = options.scene.clone();
         model.update(cx, |m, _| {
             m.snapshot = bar_snapshot(&scene);
-            m.clock = "Fri, Dec 4 · 09:15".into();
+            m.clock = "Fri, Dec 4 · 9:15 AM".into();
             if let Some(themes) = initial_themes {
                 m.themes = Some(themes);
             }

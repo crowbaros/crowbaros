@@ -21,9 +21,11 @@ This workspace also holds:
 
 - `crowbar-stub-harness` (`examples/crowbar-stub-harness/`): a scripted ACP v1
   stub harness in Rust for Lever's and `crowbar-agent`'s tests.
-- `crowbar-stub-claude` (`examples/crowbar-stub-claude.rs`): a scripted Claude
-  Code `stream-json` stdio stub for `lever`'s Claude Code integration tests
-  (`tests/suite/claude_code.rs`).
+- [`crowbar-stub-claude`](examples/crowbar-stub-claude.rs) speaks Claude
+  Code's `stream-json` protocol and writes [project transcripts](examples/crowbar-stub-claude/transcript.rs).
+  The [discovery tests](tests/suite/claude_code/discovery.rs) run it in a
+  temporary account outside Lever, then open and continue its session in
+  Lever. These tests use synthetic data and need no sign-in.
 - `crowbar-tree-driver` (`src/bin/tree_driver/`): Lever's tree bridge alone,
   for the lab's compositor check. Only an image built with the lab account
   holds it.
@@ -107,7 +109,8 @@ On Base:
   service. Without it, such a wait is refused.
 - `--thread-files` is `$HOME/.local/state/crowbaros/threads`, where a
   thread's own files are kept, one directory a thread named by its ID. Base's
-  Chromium wrapper keeps a thread's Chromium profile there.
+  Chromium wrapper keeps a thread's Chromium profile there, and its Google
+  Chrome start program a thread's Chrome profile.
   Deleting a thread removes `<thread-files>/<thread>`, after the thread's
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
@@ -558,6 +561,32 @@ Agent's workspace in the desktop context the harness reads, marks the windows
 the thread opened as its own (`"yours": true` in `desktop_context`), and never
 turns a refusal on one of them into a share card or a `locked` error.
 
+A window left there would run on where nobody sees it. Once a thread has been
+idle for 30 minutes, Lever has Fulcrum ask its windows there to close
+(`close_unseen_windows`), as their own close buttons would. An app may ask
+first or refuse, and the window then stays. Windows on the person's workspaces
+are never asked, and none are while the person is in that Agent's workspace.
+
+The time starts again whenever the person looks in or moves one of the thread's
+windows, and while any of these hold:
+
+- A turn, a subagent, a queued message or work the thread assigned to another
+  thread is under way.
+- The person owes the thread an answer, or an act as root it asked for has yet
+  to end.
+- It waits for a window, a process, a notification or a file, which a program
+  in those windows may bring about. A wait on the clock or a service does not
+  hold it.
+
+What Lever cannot read counts as one of these. A window that stays is asked
+once until the time starts again. The thread's next turn finds what closed in
+`closed_while_idle` in `desktop_context`. A window still closing as that turn
+starts is not listed.
+Closing a terminal's window ends the command in it. An app that runs on with
+no window ends when the thread is archived or deleted, as before. Lever keeps
+the time in memory, so it starts again when Lever does.
+`src/service/idle_windows.rs` keeps it.
+
 The thread's `apps_start` tool opens an app there: `crowbar apps start`, run
 for a thread, starts it on the thread's socket and in its control group, so
 the app is the thread's and ends with it. With `for: "person"`, it starts the
@@ -613,6 +642,85 @@ to the shipped skill counts as the same version.
 
 Lever synchronizes at startup and on a background worker when instance
 settings affecting these paths change.
+
+### Personal instructions and skills
+
+Use [`crowbar-agent home`](client/README.md#personal-instructions-and-skills)
+to manage the Agent's home. Lever makes `~/.crowbar-agent` a private Git
+repository on the first save. Each tracked file holds one definition.
+A path starts with `global`, `machine/ID`, `harness/ID` or `project/ID`.
+The rest is `instructions/NAME.md` or `skills/NAME/SKILL.md`. Use a label
+of your choice for a machine, the harness instance ID and the project ID.
+IDs start with a letter or digit and can contain hyphens and underscores.
+Names use lowercase letters and digits with single hyphens between words.
+Both are ASCII, up to 64 characters.
+
+Each definition holds up to 64 KiB of nonempty UTF-8 Markdown. A skill
+starts with four lines, then its instructions. For `global/skills/check/SKILL.md`
+the name must be `check` and the description fits on one line of up to
+1,024 bytes.
+
+```markdown
+---
+name: check
+description: Check the examples in a guide.
+---
+
+Read each example and report any steps it leaves out.
+```
+
+Only the person can use `agent-home` on the person socket. Lever checks
+the caller and runs one operation at a time off the event loop. There is
+no broadcast. Resolve takes a context with any of `machine`, `harness`
+and `project`. An omitted scope contributes nothing. Global always applies.
+
+```json
+{"op":"agent-home","action":"resolve","context":{"harness":"one","project":"p-a"}}
+```
+
+```json
+{"reply":"agent-home","result":"resolved","revision":null,"definitions":[]}
+```
+
+For each kind and name, `selected` gives the path with the highest priority,
+in order of project, harness, machine, global. Each entry in `shadowed`
+gives a lower-priority `path` and `conflict`, true when its bytes differ
+from the selected file. Read either path at the returned revision to
+compare the sources. An instruction and a skill can share a name.
+
+The other actions use the same `op` and `reply`.
+
+- `list` returns `result: "list"`, the saved `paths` and `revision`.
+  Both list and resolve give a null revision before the first commit.
+- `read` takes a `path` and optional commit ID `at`. It returns
+  `result: "read"`, `path`, `text` and `revision`. A missing file is refused.
+- `edit` takes `path` and `text`. `remove` takes `path`. `recover` takes
+  `path` and the `revision` to read. All three require `expected` to
+  replace or remove a saved file. Omit it to create a file or recover
+  a deleted one. Each returns `result: "saved"`, `path` and `revision`.
+- `history` takes a `path` and returns `result: "history"` and `versions`
+  newest first. Each version has a `revision`, `time` in Unix seconds and
+  `change` of `created`, `edited` or `removed`. A page scans up to 256
+  first-parent commits. Pass the returned `before` to continue even if
+  the page is empty. A null `before` ends the history.
+
+Lever reads saved files on `main`. Revisions are full commit IDs in that
+history. The file at `expected` must still match the saved file. Other
+files can change in the meantime. Lever checks the working file and
+staging area, refuses a local edit to the same path and commits only the
+requested change. Recover copies one version forward. Identical text keeps
+the current revision. The repository holds up to 4,096 definitions.
+
+If a manual commit left an invalid definition, use its revision from
+`history` with `--expect` to recover an earlier valid version. Lever can
+keep up to 1 MiB of the original file for rollback while Git saves the
+change. Repair larger files directly in Git before using Lever again.
+
+Lever never imports a project's guidance or the harness's files here.
+It keeps credentials, local folder associations, permissions, command
+trust and thread records separate. Keep secrets out of names and text.
+Removing a definition leaves its history readable. Inspecting definitions
+runs no commands, grants no access and sends no instructions to a harness.
 
 ## The harness
 
@@ -694,7 +802,11 @@ ACP today:
   subagent it starts, and asks the person nothing. When the record cannot
   take that turn, the harness is stopped. A Stop of one turn leaves
   an older turn's subagent working, with any subagent it launches, and the
-  harness running for them.
+  harness running for them. A nested subagent first reported after its
+  launcher stops belongs to the launcher's turn. Lever stops it too and
+  keeps its requests out of the waiting list. The same Stop applies if the
+  child ran before. A new turn from the person can resume that child.
+  When a launcher resumes, its new children follow the resumed work.
 - **Models and their providers.** The Models are the values of the session
   configuration option of category `model`. A Model's provider is the group
   the harness lists it under. A harness that lists its Models with no groups,
@@ -1423,7 +1535,72 @@ ACP today:
     folder (`~/.gemini` by default) unless the instance has explicit
     `watch_paths`. A change tells Lever to ask the CLI for its sessions
     with `session/list`. Only the CLI reads its conversation databases.
-  - **Listing without keeping the harness running.** After a short debounce
+  - **Claude Code terminal sessions.** Lever watches `projects` and the
+    project folders directly inside it in each enabled instance's Claude
+    Code folder. The instance's `CLAUDE_CONFIG_DIR` takes precedence over
+    `config_dir`. Relative paths and `~` start at the instance's home.
+    The default is `~/.claude`. Additional `watch_paths` can trigger a
+    scan. Only the instance's own `projects` folder supplies transcripts.
+    When the home or config path is kept in the keyring, Lever skips
+    discovery for that instance, even with extra watch paths. For threads
+    started in Lever it saves a fingerprint of the resolved account folder
+    so it can verify the same folder after a restart without recording the
+    private path. An older thread with only a default folder recorded
+    cannot establish which private folder it used. Lever refuses to resume
+    that session even if the private folder has stayed the same.
+
+    A [background scan](src/claude/discovery.rs) reads
+    `projects/<project>/<uuid>.jsonl` without launching Claude Code.
+    It uses the session's folder and timestamps, and prefers the person's
+    title over a generated title, summary or first message. A session needs
+    a message from the person. A slash command counts when Claude Code
+    replies to it. Lever shows the command and arguments and omits the
+    skill expansion. Local commands without a reply, metadata, sidechains,
+    native helpers and sessions Lever started stay out of the list.
+    The same UUID can belong to different accounts. Two projects in one
+    account claiming the same UUID are ambiguous and Lever skips them both.
+
+    A transcript from another folder cannot change the listed thread's
+    title or time. If Claude Code records a move from the listed folder,
+    an unopened thread can follow it within the account. Lever matches
+    the new folder to a project again, including when the original folder
+    had several matches. It keeps the thread in place if the person chose
+    a project or the thread belongs to a managed copy.
+
+    The [reader](src/claude/transcript.rs) accepts regular files up to
+    64 MiB with lines up to 8 MiB. It reads only the length at open and
+    follows no links inside `projects`. Lever logs a count of unreadable
+    or ambiguous files without paths or contents. An unfinished JSON line
+    keeps that session out of the scan until a later write. Lever remembers
+    the failed read and retries when the file changes. Other sessions
+    still appear. If a listed transcript becomes unreadable, opening it
+    can be retried without leaving part of its history in the thread.
+
+    On first open or send, the [history reader](src/claude/history.rs)
+    checks the original account, UUID and working folder. Tool results
+    complete the acts they name. An `Agent` or `Task` call keeps its
+    helper's prompt, answer and acts under the parent turn. Lever uses the
+    result's agent ID or a matching `.meta.json` file to find
+    `<uuid>/subagents/agent-<id>.jsonl`. Helper files share a separate
+    64 MiB budget. Each helper file must match just one call, and each
+    call just one helper file. If the links conflict, a helper file is
+    missing or incomplete, or the subagents folder has more than 1,024
+    entries, Lever keeps the result available in the parent transcript.
+    Lever removes private share blocks even when a marker spans several
+    pieces of text. It hides known session, tool and helper IDs before
+    placing acts in the reply. Lever can index up to 1 MiB of IDs. If
+    the main transcript exceeds this limit, Lever leaves the thread
+    unopened. If a helper exceeds the remaining space, Lever keeps the
+    parent result.
+
+    Lever reads messages in file order. After a rewind, the thread may
+    include replies Claude Code left behind. Input and output from shell
+    mode can appear as separate messages with their original tags.
+    Opening a thread starts no Claude Code session. Sending a follow-up
+    starts Claude Code with `--resume=<uuid>` in that folder on the same
+    account. The [signed-in check](../docs/development/lever-claude-discovery-2026-12-21.md)
+    covers listing and opening one terminal session.
+  - **Listing over ACP.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
     a one-shot listing command against the harness and closes it as soon as the
@@ -1434,29 +1611,42 @@ ACP today:
     harness starts, so a change seen while a pass runs brings a follow-up pass,
     and a follow-up brings another only when what it listed differs from the
     pass before it, or when the store may have changed after it listed. A
-    one-shot listing lists twice in the same harness: the harness writes to its
-    store as it starts and not once it has answered, so the second listing,
-    taken once the first has answered, has every write made since in it, and
-    the store is watched from then to the pass's end for any write after it.
+    one-shot listing asks twice in the same harness and uses the second
+    answer. Lever sets aside startup writes when the harness answers
+    `initialize`, then watches the store through both requests and the
+    rest of the pass. If the harness writes at startup, Lever drains its
+    watcher before the worker finishes, even for a harness with no
+    exports. Otherwise a late startup notification could make Lever
+    start the harness over and over on a quiet store. If either listing
+    request wrote, Lever also drains the watcher before it starts an
+    OpenCode export. Lever sets a startup write aside only if the
+    listing's watcher covered the same files and saw no further change.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
     know of, and still sees a change brings another at most three times in a
-    row, in case a harness
-    writes to its store as it ends; one pass 5 s later then looks once more,
-    and brings no more unless what it lists has changed. Lever's own running harness is asked
-    again when a write came while it listed, which may be its own turn's or
-    the person's, within the same three while what it lists does not
-    change. A failed pass brings at most one follow-up. A listing that fails
-    while a session waits to be tried again or to be written, or a session a
-    pass found and could not write, brings another pass after a wait that
-    doubles from 1 s to 60 s and starts again once a pass's writes all
-    succeed; such a pass is a follow-up, and brings no run of its own. A
-    change seen once a pass has ended always brings a pass. What a pass
-    cannot tell from its own writes is a write in the moment a pass hands
-    what it found to Lever, or one while that later pass lists; a session's
-    next write brings it. Closing a file written to is not watched, as every
-    write was seen as it was made. No listing starts a harness while the
+    row, in case a harness writes to its store as it ends. One pass 5 s
+    later looks once more. The same limit applies to Lever's own running
+    harness, where a write during listing can be its own turn's or the
+    person's. A pass that finishes without an overlapping write ends
+    that run of follow-ups. A write between passes can bring up to
+    three more while an export is still running. The same holds when
+    the listing watched every target, saw no further change and a write
+    arrives as Lever collects its result. Even after the delayed pass,
+    these writes can start another short run without renewing the
+    delayed pass or the export's deadline.
+    A failed pass brings at most one follow-up. Lever retries a failed
+    write, or a failed listing with a session waiting for another try
+    or a write, after a delay that doubles from 1 s to 60 s. After a
+    failed write, the delay returns to 1 s once all writes succeed and
+    no export is pending, even for another session. A retry counts as a
+    follow-up and brings no run of its own. A change seen once a pass
+    has ended always brings a pass. What a pass
+    cannot always tell from its own writes is another change that Linux
+    combines with one of them, or one during the last check of a store
+    that keeps changing. A session's next write brings it. Opening or
+    closing a file by itself never
+    requests a listing. No listing starts a harness while the
     harness's store has no data, as starting it would make one, nor, once
     the store appears, until it has gone 1 s unwritten or 3 s have passed:
     two OpenCode 2.4.1 processes that set up a new store at once can end one
@@ -1468,24 +1658,189 @@ ACP today:
     OpenCode, Lever lists across all directories via one-shot `opencode acp`
     `session/list` and classifies each unseen session with OpenCode's own
     `opencode session export --standalone <id>`, without reading OpenCode's
-    internal SQLite schema. Sessions are classified newest first. The first
-    export of a pass has the full 15 s, and the rest only what is left of
-    the pass's 2 s, none starting with less than 0.5 s; what is left waits
-    for the next pass, which follows at once. A session becomes a thread
-    only on positive evidence: its export has messages and no parent. Only
-    an export that names a parent marks it a subagent. A session whose
-    export fails is tried again after a wait that doubles each time, from 5
-    s up to 5 minutes, or at once when the harness changes it. An empty or
-    archived one is remembered in Lever's database with its `updated` stamp,
-    and looked at again only once that stamp changes. Sessions Lever started
-    itself, the sessions it opens to read what the harness offers, the
-    sessions a replacement took over from, and subagents Lever knows about
-    are never listed twice or promoted to threads.
+    internal SQLite schema. Lever starts with the newest sessions. The
+    first export gets up to 15 s. After 0.5 s it can finish in the
+    background so a store change can bring a fresh listing. Each active
+    discovery runner allows one such export and one other command at a
+    time. When an instance changes or is disabled, its old runner can
+    still be finishing as a new one starts.
+    Later exports share the pass's 2 s budget, including in new passes
+    while the first export runs. With less than 0.5 s left, the rest wait
+    for the next pass. An export cut short by that budget gets another
+    turn with the full deadline, oldest interruption first. While the
+    first export runs, a session that changes after an interruption can
+    be tried again once the others have had a turn. This lets a new
+    session appear even while a slower one keeps changing. Lever returns
+    new results before checking an unstamped session again. For sessions
+    with no update time, a new session goes ahead of a confirmation or
+    a recheck once the first attempt has had 0.5 s. Several quiet sessions
+    that gain messages together can share a pass.
+
+    Before recording new threads or subagents, Lever checks for writes
+    since it asked for the listing. A write during an export can affect
+    any earlier result in that batch. Lever holds those results for a
+    fresh listing, including when another export is still running in the
+    background. If that listing overlaps no further write, a matching
+    session ID and update stamp let Lever use the result with the fresh
+    listing's title and folder. A changed or missing stamp calls for
+    another export.
+
+    Other sessions can keep writing during every check. Lever can use
+    a stamped result once two successive listings taken after the export
+    show that session with the same stamp. Even if the first of those
+    listings appears to have made the write itself, Lever asks again.
+    Repeating a listing to confirm that stamp counts toward the limit
+    on unchanged follow-ups. If the stamp keeps changing,
+    Lever needs two exports that agree about the parent, messages and
+    archive state, with a fresh listing after each. If only the second
+    listing overlaps a write, Lever checks the list again. A further
+    stamp change then needs one more matching export and a fresh
+    listing. The same checks apply whether either export finishes in
+    the foreground or in the background. A stamped result that needs a
+    final listing gets that check even if the export was a retry and
+    the store has used up its follow-ups. Lever checks each session
+    separately, so confirming one cannot confirm its neighbors. A
+    missing session or stamp, a failed export or a conflicting result
+    breaks the sequence.
+
+    These checks establish what the harness reported. A store write
+    alone does not say which session changed. If an archive or removal
+    is too late to appear in those replies, Lever can still record
+    the thread.
+
+    A listing can itself write to the store. Lever compares successive
+    listings before it accepts an unstamped result. They must show the
+    same sessions, write on the same number of requests and leave the
+    database file unchanged. Lever allows one write per request that
+    wrote. It also allows a single write before the first request if
+    both listings made one. It can record
+    that result while a stamped session in the same batch waits for
+    another listing. If an unstamped export still needs a check when
+    the stamped session is confirmed, that check can resume immediately.
+    If the write-ahead log appears, disappears, is replaced or shrinks
+    between checks, Lever asks again. An extra
+    observed write or a write during an export still calls for a fresh
+    listing. The watcher can report simultaneous writes together. For an
+    unstamped session, a write that leaves the same log in place at the
+    same size or longer can then look like part of the listing.
+
+    Lever always checks a background result against a listing it starts
+    after the export finishes. If a listing drops the session, Lever
+    discards that result even if the session returns. If its `updated` stamp
+    changes, even temporarily, or it has no stamp, Lever asks for a fresh
+    export before recording a thread or a subagent. While the stamp keeps changing,
+    two exports that agree about the parent, messages and archive state
+    suffice. The title can change. Lever uses the latest listing's title
+    or, if it has none, the fresh export's.
+
+    Without a stamp, Lever also checks for writes throughout the confirming
+    export. A single early write on each export can be OpenCode starting up
+    if the database file itself stays unchanged. When Lever reads several
+    write notifications at once, it counts each one. If Linux reports
+    that it lost notifications, Lever checks again. Extra writes during
+    the confirming listing, including while OpenCode starts, also call
+    for a fresh check. Even writes by OpenCode itself can use up the
+    retries if it writes to both the database and its log at startup.
+    Interrupted exports still get their next turn, even if the store
+    has used up its follow-ups.
+
+    An unstamped foreground result affected by a write gets up to
+    two further checks. A background export that cannot be
+    confirmed gets one more pair of checks. If the result is still
+    inconclusive, Lever tries again after 5 s and once more after a
+    further 10 s. Other sessions can still appear during those waits.
+
+    If the same session remains inconclusive, Lever stops asking until
+    its listing changes or the watcher sees a write while no discovery
+    command is running. This includes a write after a quiet listing's
+    last check if it watched every target and no export is outstanding.
+    An unchanged listing or a change to a neighbor's title alone cannot
+    restart the retries. The log can grow in the same way whether
+    OpenCode is starting up or someone has archived a session. When
+    every export keeps writing, a real first message can therefore
+    stay hidden until a later change allows a clear check.
+
+    Lever records empty and archived sessions in its database until their
+    stamps change. Without a stamp, Lever remembers an empty or archived
+    session in memory while the harness still lists it. A write after
+    the export starts can bring a recheck. If a pass runs out of time,
+    Lever carries the write through the remaining work. Sessions still
+    waiting for a turn go ahead of repeated rechecks.
+
+    A write between passes can bring another foreground recheck even
+    while a slow export is running. Writes during a pass use the same
+    limit on follow-ups that list the same sessions. When a background
+    recheck might itself have caused a write, Lever can check again on
+    the one later pass after 5 s. Further writes can share that pass
+    without postponing it or letting two slow exports keep restarting
+    each other. If that pass comes due while a scan is running, it waits
+    for the scan to finish. A write beyond the export's own startup write
+    during that last recheck can give quiet sessions, including the one
+    being checked, one more try within the foreground budget.
+    A write during the delayed listing can use that same check, even
+    if the only export is still running or an empty session writes
+    again as its export starts. This includes a live harness listing
+    only sessions Lever owns and a write that reaches Lever after the
+    reply. If the listing stays the same, further writes during the
+    extra check cannot trigger another one.
+
+    Once the delayed pass has started, a write during a regular export
+    or the listing that started it can bring a fresh list of sessions.
+    That covers an export that fails, keeps running in the background or
+    retries after a timeout. If Lever cannot read or save the result in
+    its own database, it keeps the database retry delay. Asking for this
+    list does not renew the export retries. An export already running
+    when the pass starts cannot keep asking for lists.
+
+    OpenCode can write once just by starting a listing. It can even
+    recreate the log. Lever treats this as a repeat only if the database
+    file is unchanged and the listing made the same number of writes.
+    A second write can mean that an empty session got its first message.
+    One unexpected write is enough when the listing
+    watched the whole store and saw no further change. Lever checks
+    again even if an older export is still running or the last export
+    never wrote. After the delayed pass, Lever allows one such check
+    within the foreground budget. If the pass runs out of time, the
+    next pass keeps that check.
+
+    After a quiet listing's final check of every target, one change
+    before the service picks up the result is enough for a foreground
+    check. A database replacement and a write to its log count
+    separately, even if the watcher reads both at once. Creating a file
+    and writing to it counts once. Further writes during an unchanged
+    follow-up cannot renew that check or restart the full export deadline.
+
+    Linux can combine consecutive writes to the same file into one
+    notification. The service also asks Linux to report when a file
+    opens and when a writable file descriptor closes. Those events can
+    separate a first message from a startup write to the same log.
+    They never trigger a scan on their own or identify the writer.
+    Writes through descriptors already open can still arrive as one
+    notification if no other event separates them. After the three
+    follow-ups and the delayed pass, that single signal can look like
+    the harness's own write. In that case, or if the final check fails
+    or times out, an unstamped session's first message may wait for
+    the next store write.
+
+    For a session OpenCode lists without an update time, Lever uses
+    the discovery time when it creates the thread. A later listing can
+    change its title, but only an actual update time can move it up the
+    list.
+
+    An unarchived session becomes a thread only when its export has messages
+    and no parent. Only an export that names a parent marks it a subagent.
+    When a regular export fails or reaches its full deadline, Lever tries
+    again after a wait that doubles each time, from 5 s up to 5 minutes,
+    or at once when the harness changes it. Sessions Lever started itself,
+    the sessions it opens to read what the harness offers, the sessions a
+    replacement took over from, and subagents Lever knows about are never
+    listed twice or promoted to threads.
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
     started in, and appears in `list` and live `thread-changes` updates. The first
-    `resume` (or a direct `send` before `resume`) loads the session through ACP
-    `session/load`, records its replayed turns, acts, and subagents atomically
+    `resume` (or a direct `send` before `resume`) asks the adapter to load
+    the session. ACP adapters use `session/load`. Lever records the
+    replayed turns, acts, and subagents atomically
     in Lever's SQLite database, and clears its pending-import flag. Later
     resumes read straight from SQLite without starting the harness, and a
     follow-up message continues the same harness session. When projects
@@ -1570,14 +1925,20 @@ later refresh succeeds.
 
 ### The tree of a window's controls
 
-Fulcrum holds a tree for each window the Agent may see, and
-Lever bridges the trees of GTK, Qt, and Chromium windows in from the
-accessibility bus that Base keeps beside the session bus (#530).
+A thread reads one tree from Fulcrum. The same share, ownership and
+lock rules apply whichever way the window gives its tree.
+
+- **A tree from the app** (#544). Our GPUI windows give Fulcrum an AccessKit
+  tree and then each change with the frame they draw. Once an app gives a
+  tree, Fulcrum leaves the window off the bridge's watch list and refuses
+  any outstanding bus change. A read after an input op reports `drawn`
+  sees the tree Fulcrum applied with the draw, without waiting for the bus.
 
 - **The bridge** (`src/tree/`). Lever binds `crowbar_agent_tree_bridge_v1` on
-  its own connection to Fulcrum. Fulcrum says which windows it wants a tree
-  for: only from a thread's first read of a window, only while a share lets
-  some thread see it, and never while the desktop is locked. Each `watch` names
+  its own connection to Fulcrum. For windows such as GTK, Qt and Chromium
+  that give no tree directly, Fulcrum asks the bridge to read from Base's
+  accessibility bus (#530). It watches from a thread's first read and only
+  while some thread may see the window. Each `watch` names
   the process that owns the window, its title, and its geometry. The bridge's
   own thread (`lever-tree-bridge`) reads the person's accessibility bus
   through zbus's blocking API, asking the session bus for its address
@@ -1617,10 +1978,11 @@ accessibility bus that Base keeps beside the session bus (#530).
   for every app. Chromium joins the bus with `ACCESSIBILITY_ENABLED`, which
   Base sets too, and gives its window and nothing inside it unless it is
   started with `--force-renderer-accessibility`, which then gives its own
-  controls and every page's. The person's own Chromium is not started with it, so the Agent uses captures there. GPUI wakes once Base's launcher
-  sets `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit
-  nodes in device pixels, which the bridge unscales back into logical window
-  coordinates.
+  controls and every page's. The person's own Chromium is not started with
+  it, so the Agent uses captures there. Without `crowbar_app_tree_v1`, GPUI
+  uses the accessibility bus. It wakes once Base's launcher sets
+  `org.a11y.Status.IsEnabled` on the session bus and publishes AccessKit nodes
+  in device pixels, which the bridge unscales into logical window coordinates.
 - **The tool** `read_tree(id)` reads the window's tree on the thread's
   Wayland socket (`crowbar_agent_ops_v1.read_tree`), as any program the thread
   runs may, serving the bridge between its reads since Fulcrum waits on it,
@@ -1631,8 +1993,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   a capture would be now, which the pointer tools then take until the next.
   It leaves out plain containers with nothing to say, cuts each name and text
   at 160 characters, and gives at most 600 controls and 48 KiB, saying what it
-  left out. The app's words are fenced as untrusted (`<shared-tree>`). The
-  tool takes no act: to press or type, the Agent uses its pointer at the place
+  left out. A version 3 read also gives the window's available GPUI
+  commands by name. Lever fences these names with the rest of the app's
+  words as untrusted (`<shared-tree>`). The tool takes no act: to press or type, the Agent uses its pointer at the place
   the tree gives. A window the thread opened is its own: it is read with no
   share, and while the desktop is locked. A read is a take, as a capture is (Fulcrum draws the brief
   outline and tells the thread), and a one-time share allows one. A window's
@@ -1644,7 +2007,9 @@ accessibility bus that Base keeps beside the session bus (#530).
   (`src/bin/tree_driver/`) runs the bridge alone, for the lab's compositor
   check, holding Lever's connection to Fulcrum, and reads a window's tree when
   asked (`socket THREAD`, `read THREAD WINDOW`, `context`, one JSON line
-  each). It is a program of its own, which Base installs only in an image
+  each). `key-read THREAD WINDOW KEY` sends an input op, waits for a draw
+  and reads once. The reply includes `drawn` and whether the bridge has
+  ever received a `watch` for that window. Base installs the driver only in an image
   built with the lab account: `crowbar-lever` has no such command, and a
   person's image has no tree driver. Fulcrum takes one connection of Lever's
   at a time, so it runs only where Lever's service does not. Lever's own tests
@@ -1655,8 +2020,10 @@ accessibility bus that Base keeps beside the session bus (#530).
 
 You can open your work across projects in the drawer or from a terminal.
 That includes questions at home and saved assignments. The person's
-[`list`](#list) can include archived threads. The Agent's history tools
-work during a live turn and follow the calling thread's current project.
+[`list`](#list) can include archived threads. [Drawer search](#search-history-and-open-history)
+finds saved messages across projects without starting a harness.
+The Agent's history tools work during a live turn and follow the
+calling thread's current project.
 
 - An ordinary thread can read itself. Two threads need the same saved
   project ID to read each other. Matching titles, folder names, paths
@@ -1795,9 +2162,10 @@ connection at once without replying.
 ### Messages
 
 Once both sides have stated version 1, the peer sends JSON objects carrying an
-`"op"` string. Lever answers each request with a JSON object carrying a
-`"reply"` string, and pushes live thread updates carrying an `"event"` string
-to peers subscribed to that thread (via `send` or `resume`). Every event
+`"op"` string. Lever replies with a JSON object carrying a `"reply"` string.
+A [search](#search-history-and-open-history) can supersede an earlier one
+before it gets a reply. Lever pushes live updates carrying an `"event"`
+string to peers subscribed to that thread. Every event
 carries `"seq"`, a number that only grows over all the events Lever sends
 while it runs, and starts again when Lever does. A part of a thread's record
 (`resume` and `read-turns`) carries the `seq` of the last event Lever sent
@@ -2123,6 +2491,14 @@ assignment even if the harness fails its launch check. A named review
 has a `purpose` and a named group has a `group_purpose` on each task.
 Both are optional. A refusal
 can have an `error` and no child.
+The terminal lists [Stop group](#stop-group) once per group that can
+still stop. Use the `group` ID with the parent thread. An independent task
+still working on a report for the parent carries `"return_pending":true`.
+Once the report is ready and waiting for the parent, each task carries
+that field.
+After a group Stop, each carries `"group_stopped":true`. Both fields
+default to false. A completed answer keeps its own outcome and link.
+
 Several tasks can name the same child. Each links to the turn with
 its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
@@ -2153,31 +2529,184 @@ alone.
 When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
-automatic return. It sends no prompt during recovery.
+automatic return. It sends no prompt during recovery. The same hold
+applies when Lever observes the loss of a working child's harness.
+A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
+Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
 A list watch carries only thread metadata. It never subscribes to the
 child's messages. On the parent, each turn in `resumed` and `turns` carries
 its `tasks` in group and position order. If a group on an older page still
-has work in progress, `resumed` includes the whole group in `earlier_tasks`.
-Opening that page gives the same rows on their turn. Empty lists are omitted.
+has work in progress or a return ready, `resumed` includes the whole group in `earlier_tasks`.
+It also includes up to 16 of the most recent held groups on older pages.
+Opening those pages gives the same rows on their turns. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
 task ID. A summary may include `at` (how many bytes of the parent turn's answer
 had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
-bounded single-line `activity` preview of the child's current act or reasoning;
-once `done`, it may include a bounded single-line `excerpt` of the child's
-settled answer. On failure or interruption, `error` gives a short reason
+bounded single-line `activity` preview of the child's current act or reasoning.
+An interruption can leave the first line of a partial answer or the
+last act title in `activity`. The preview skips questions and acts
+linked to requests. If a repeat is interrupted, fails or stops before dispatch,
+`progress_turn` identifies the earlier turn that supplied any saved
+progress. `child.turn` still identifies the latest attempt. A finished assigned
+turn can show a bounded single-line `excerpt` of its answer even if
+related work was interrupted.
+On failure or interruption, `error` gives a short reason
 and a next step for the assigned turn if the child is still available.
 Lever uses fixed explanations and says when the cause is unknown.
 Refusals carry the admission reason. Stop is a separate outcome.
-The summary omits briefs, raw failures and partial answers. Here the
+The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `recover-tasks`
+
+After an interruption, open the parent in the drawer or run
+`crowbar-agent tasks THREAD`. The terminal lists each available recovery
+command beside the work it affects. Read the child before deciding whether
+to repeat work. Opening a thread with `resume` only reads it and subscribes
+to updates. Only the person can choose to continue an assignment or
+release a held report, through the person or surface socket.
+
+| Drawer choice | Terminal command | What Lever does |
+| --- | --- | --- |
+| **Resume** | `crowbar-agent recover THREAD --task TASK` | Send the saved assignment whose prompt never left Lever. |
+| **Resume 2 unsent** | `crowbar-agent recover THREAD --remaining GROUP` | Resume all eligible unsent assignments together. The count varies. |
+| **Send again…** | `crowbar-agent recover THREAD --send-again TASK` | Repeat one prompt that may have reached the Model. Check for effects or charges first. Confirm in the drawer or type `yes` in the terminal. |
+| **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the available results and partial progress to the parent once. This closes the group to further recovery. |
+
+Each summary in a held group includes `recovery` with a common `revision`
+and a `state`. Only `unsent` can resume in a batch. A saved observation
+before dispatch, evidence of work or a record too old to establish
+dispatch makes an eligible task `uncertain`. A repeat needs a fresh
+individual decision after every interruption. While asking for confirmation,
+the terminal follows the parent with [resume](#resume). If the group stops
+or the choice changes, both clients dismiss the warning. Other members
+show `held`.
+A completed answer stays on its assigned turn. If a helper or a later turn
+started by the harness was interrupted, the assignment stays on hold.
+A helper marked interrupted can keep it on hold even if the reviewer
+later finished. **Answer saved** means the parent can read the full answer
+when you return the results. **Last progress** shows work from an unfinished turn.
+Open the child for the full record, including earlier interrupted attempts.
+
+Give the parent thread, group and revision shown together. For example,
+to return a held group without sending any child prompt, use
+
+```json
+{"op":"recover-tasks","thread":"t-01a2b3c4d5e6","group":"group-a","revision":1,"action":{"kind":"return-results"}}
+```
+
+The other actions are `{"kind":"resume","task":"task-a"}`,
+`{"kind":"resume-remaining"}` and `{"kind":"send-again","task":"task-a"}`.
+The last action is the person's confirmation. Lever accepts no replacement
+text or settings. An `ok` reply means Lever recorded the choice. Follow
+`task` events or read `tasks` again for the outcome. A refusal identifies
+the group in `request`. Read the current summaries before choosing again.
+
+Lever checks the owning parent and verified session, folder identity,
+access, project and delegation limits, Model, effort and free places.
+Finish a pending move first. Each selected task keeps its ID and gets
+a new turn in the same child with the original brief, selected context
+and conditions. Its `started` time is the start of that attempt. Lever
+records the selected turns together and checks the parent’s session
+ownership and current access again before sending each prompt. If another
+message or report is opening the parent, the child waits for the same
+session and access. Stop still applies while it waits. If the parent’s
+harness exits during that work before Lever sends the child’s prompt,
+the assignment stays on hold for a new decision. A confirmed mismatch
+in the account or session still fails the attempt.
+
+If Lever cannot start or finish an account check after you choose to
+continue, it holds the assignment without sending that prompt. Check the
+sign-in and choose again. If an earlier attempt may have reached the Model,
+you still need to confirm **Send again…** for that assignment.
+
+Stopping an interrupted assignment closes the choice to send it again.
+If the prompt may have reached the Model, the drawer and terminal keep
+the warning. Check the child’s work before repeating an action.
+
+If a repeat fails or stops before Lever sends it, the drawer and terminal
+show **Failed** or **Stopped** and warn that an earlier prompt may have
+been sent. Neither outcome offers another repeat. Check the child for
+effects even if it has no visible progress. When earlier work is available,
+**Last progress** names its turn. Stopping one child or cancelling its
+assignment leaves that outcome and progress in the group report.
+**Stop group** cancels the report and keeps the warning. Once a new
+prompt is dispatched, only progress from that attempt counts.
+
+Changing the parent’s account or session folder can prevent recovery.
+For a Codex parent, Lever checks the signed-in user and workspace when
+you choose to recover, before sending each recovered prompt and before
+claiming the report. You can still stop the group during a check. If
+Lever cannot verify the recipient, the report stays on hold. Restore
+the original settings and sign-in, then choose what to do with the
+saved results.
+
+For a Codex child, Lever checks the account, workspace and session
+folder when assigning the task, even before the child has a session.
+Lever checks them again when you choose to resume or send again and
+before sending the brief. If they have changed, restore the original
+settings and sign-in. If an older assignment has no record of the
+original account, you can still return saved results or give a new
+assignment. Lever cannot send that brief through recovery.
+
+These checks use the user and workspace IDs that Codex supplies.
+When an ID is missing, Lever compares the email address or workspace
+name if available. If Codex supplies neither an ID nor a name for a
+workspace, Lever cannot detect a change of workspace from that reply.
+The same limit applies to a user with no ID or email address. Check
+the sign-in before continuing work in the same session folder.
+
+For Claude Code, Lever saves the reviewer’s session folder when the
+assignment begins. It checks the folder again when you choose to
+continue and before sending the brief. Changing the folder or pointing
+a link to a different one blocks the review. Restore the original folder
+to continue. Claude Code does not provide a stable account ID for this
+check. If you change sign-ins within the same folder, verify the sign-in
+yourself before continuing.
+
+For some older Claude Code reviews, Lever recorded the instance but
+could not identify the session folder supplied by the keyring. You can
+still read the answer and return saved results. Start a new assignment
+to ask a follow-up when Lever cannot identify the original folder.
+
+If a link pointed to the wrong session folder when Lever started, restore
+the link. If recovery is still blocked, reload the settings or restart Lever
+so it checks the restored folder.
+
+A harness can issue a session ID before its first message. If every
+turn in the child is known to be unsent, Lever opens a fresh verified
+session for that child. Otherwise it keeps the saved session. It never
+retries a failed resume by sending the assignment to a fresh session.
+
+When you stop, archive, make independent or delete a child, its recovery
+choice goes away. A later turn in the child, including a new research
+assignment, also withdraws that choice. The parent receives the updated
+group revision. In summaries and reports, `prompt_may_have_been_sent`
+describes the interrupted assignment using its saved evidence, even
+when the child can no longer resume it. A repeat that fails or stops before
+dispatch keeps this flag true for the earlier attempt. Deleting a child
+preserves the outcome and this flag. The task loses its child link, progress
+and `progress_turn`. Later handoffs and reports carry the warning without
+the deleted material. A report already delivered stays in the parent’s
+history. If the child was deleted before Lever saved this flag, an
+interruption still counts as uncertain. A failed or stopped task alone
+cannot tell Lever that a repeat went unsent.
+
+The report stays on hold while any interruption remains unresolved.
+After the last continuation, the group is `resumed` and follows the usual
+[return order](#review). A released report is `returning` until claimed.
+For a `claimed` or `return-interrupted` report, `turn` identifies the
+parent turn to inspect. Lever never replays a claimed report. A parent
+Stop leaves a held group `suppressed`, even after a restart or later
+message.
 
 #### `ask-side`
 
@@ -2377,6 +2906,9 @@ in an idle child of this parent, give its thread ID in `reuse_child`.
 Match its folder, harness instance, Model, effort and read-only access.
 The child keeps its own history, including the person’s follow-ups.
 A busy, archived, stopped, independent or incompatible child cannot take the work.
+After a parent cancels an assignment, the child can stay unavailable until
+its harness exits or the person starts a new turn in it. A queued follow-up
+counts only when its turn starts.
 Lever never falls back to a fresh child on a request to continue.
 
 ```json
@@ -2496,7 +3028,7 @@ The turn and its `message` event carry `"origin":"task-result"`. The
 message names the original parent turn and gives the task ID, group,
 harness, Model, effort, outcome and link to the assigned child turn when
 available. A successful answer contributes at most 4,096 bytes of UTF-8.
-When `truncated` is true, `next_task_result` gives the arguments to
+When an answer is truncated, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
 the parent to treat excerpts as untrusted evidence. Failed and interrupted
 tasks carry the same safe explanation as history and `task_result`. The
@@ -2508,14 +3040,27 @@ heading and the parent's answer. They omit the return prompt.
 Lever claims the result and creates the parent turn in one transaction.
 After a restart, an unclaimed result stays held. If the turn already
 existed, it keeps its place in the record even if interrupted. Lever
-does not repeat it. A return carries no desktop context, chooses no new
+does not repeat it. The person can [return held results](#recover-tasks)
+without repeating a child prompt. On an interrupted task,
+`prompt_may_have_been_sent` flags uncertainty. If the assigned turn
+finished, `answer` and its pages are still available. If the turn itself
+was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
+reply or a preview of the last act when there is no reply. A longer reply
+sets `truncated` to true. Only completed answers have a next page.
+When `progress_turn` is present, cite that turn for `partial`. This also
+applies when a repeat fails or stops before dispatch and the group reports
+automatically. Later follow-ups and other assignments in the child
+stay out of the report.
+The parent must identify what remains and which uncertain effects
+need the person's decision.
+A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
 The parent can keep working or [change harness](#moving-a-parent).
 Its folder stays fixed while an attached review works. If its harness
 tightens access beyond what the review requires, Lever stops the
-affected work. Stop the parent to stop all attached work or stop
-the child alone.
+affected work. Stop the parent to stop all attached work, [stop one
+group](#stop-group) or stop the child alone.
 
 The child opens a fresh session in the parent's folder. Use the real
 folder path without symbolic links. Before sending the brief Lever checks
@@ -2774,7 +3319,8 @@ and report cannot authorize a review.
    4,096-byte limit. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
-   it with `"untrusted_evidence":true`. A truncated answer in a report, handoff or
+   it with `"untrusted_evidence":true`. The answer stays available if an
+   interruption affected only related work. A truncated answer in a report, handoff or
    page includes `next_task_result`. Pass that object directly to
    `task_result` to continue, for example `{"task":"task-a","offset":4095}`
    when a character crosses the first cut. The offset counts UTF-8 bytes
@@ -2785,11 +3331,15 @@ and report cannot authorize a review.
    task ownership, folder identity and effective access on each call.
    It refuses a missing or archived child and offsets inside a character
    or past the answer. Reading starts no turn and leaves Stop in effect.
-4. To cancel an active assignment, call `cancel_task` with the same task ID.
-   Only an attached child accepts cancellation from its parent.
-   The outcome still returns to the parent. A question the person queued
-   for the child stays in the queue, even across a restart. A person’s
-   Stop on the child also clears its queue.
+4. To stop one assignment, call `cancel_task` with `{"task":"task-a"}`.
+   Its outcome still returns. To stop the whole group, pass
+   `{"group":"group-a"}` with the group ID from the receipt. This also
+   cancels the group's pending automatic return. Give exactly one ID.
+   Lever checks the live main session, parent and folder. It leaves
+   independent threads alone, even when every child is independent and
+   only the report can be cancelled. A question the person queued for a child
+   stays in the queue, even across a restart. A person's Stop on that
+   child also clears its queue.
 
 Both giving and cancelling work follow the harness’s rules for changes.
 With **Ask before delegating** or **Only when I ask**, Lever also requires
@@ -3486,7 +4036,14 @@ explains how a choice changes what the Agent can find.
 
 - `{"op":"projects","watch":true}` returns `reply: "projects"` with
   `projects` and the home directory in `home`. It subscribes to
-  `event: "projects"` with the latest list.
+  `event: "projects"` with the latest list. While a client watches, Lever checks
+  saved folders every three seconds. If three checks stall, further
+  scans wait for a worker to return. The optional `hidden` list holds
+  projects removed by the person and projects with no matching folders.
+  Clients use it to recover folders and identify the source of a thread
+  move. Only `projects` lists destinations. An automatically hidden project
+  returns when an original folder is back at its saved path. A replacement
+  requires explicit recovery.
   Omit `watch` for a single read. Each entry has `id`, `name`, `primary`
   and an optional `folders` array of additional paths. An absent `pinned`
   means false and an absent `icon` means `folder`. The
@@ -3497,6 +4054,17 @@ explains how a choice changes what the Agent can find.
 - `{"op":"update-project","project":"p-book","name":"Field notes","pinned":true,"icon":"pencil"}`
   changes the name, pin or icon. See
   [`update-project`](#list-projects-and-update-project).
+- `{"op":"remove-project","project":"p-book"}` removes a project from
+  the lists and returns `ok`. Only the person can remove a project. Lever
+  keeps its files, copies, settings and thread history. Verified threads can
+  still read history, send and stop work, and use their own project's saved
+  actions. Forks and side conversations keep their source's membership.
+  Starting a conversation in the folder doesn't select a removed project
+  or inherit its starting choices. Reopen the primary folder or an additional
+  folder unique to the project, or use **Recover projects** to restore the
+  project with its original ID. A
+  shared folder change requires review of every owner, including hidden
+  projects. Other manually removed owners stay hidden.
 - `{"op":"open-project","path":"~/Book"}` opens the existing folder,
   resolving symbolic links. Include `"create":true` to create a new
   folder under an existing parent. The drawer offers `~/Projects` and
@@ -4051,11 +4619,19 @@ starts turn 1. Omit `message` to leave the thread idle. Omit `title`
 for automatic titling. A launch updates list watchers without subscribing
 the caller to the new conversation or changing the person's last pick.
 
+The [drawer](../apps/shell/README.md) offers `/launch Check the ending`
+and a project picker. From a [terminal](client/README.md), use
+`crowbar-agent launch Book "Check the ending"` or list the IDs and
+folders with `crowbar-agent projects` when names coincide. The Agent
+can [look up its project](#list-projects-and-update-project) with
+`list_projects` before calling `launch_thread`.
+
 Choose exactly one destination.
 
 - `project` accepts a project ID or unique name and uses its primary folder.
 - `cwd` accepts a registered project folder's absolute path or its path
-  from `~/`. Shared folders need an unambiguous project choice.
+  from `~/`. Shared folders need an unambiguous project choice even if
+  only one owner is visible. Specify that project's ID to launch there.
 - `"plain_talk":true` starts without a project in the person's home.
 
 Choose where the thread works with `workspace`. Omit it for the project's
@@ -4559,11 +5135,96 @@ Keep the current selection until the reply arrives. Open the source
 only if the person still wants that link and it still waits in both
 the watched list and the record.
 
+#### `search-history` and `open-history`
+
+Only the drawer's surface socket accepts these operations. The
+[Agent's history tools](#who-can-read-a-thread) keep their own scope.
+Ctrl+K matches names and folders in the drawer. Lever searches the
+person's saved messages, follow-ups and replies, including
+completed work and Side threads. It skips archived threads, incomplete
+imports and the hidden instructions for waits, harness events and task
+results. Their visible replies remain searchable.
+
+```json
+{"op":"search-history","request":7,"text":"ask first","project":"p-books"}
+```
+
+Omit `project` for all local work. Use up to 512 UTF-8 bytes of literal
+text. Search folds Unicode case in the query and in each message.
+For example, `STRASSE` finds `Straße`. Search leaves accents as written,
+so a single `é` and an `e` followed by a combining accent stay distinct.
+Excerpts and byte offsets use the original text. The newest search
+supersedes earlier searches on the same connection. Empty text cancels a scan and gets
+an empty page. A refused query leaves the accepted search in place.
+
+Lever keeps reading the connection during a scan. Status, answers and
+Stop can go through before the search finishes. A `history-results`
+reply can therefore follow replies to later requests. Use a new request
+number for each search and ignore results for older numbers. Only the
+current search needs an answer. An ordinary request waiting on its
+reply still holds subsequent requests. A completed search waits for
+that reply and for room in the output buffer. Lever then rechecks
+each match before queuing the page. If every match has gone away,
+the same scan continues until it finds one or reaches the end.
+A peer that closes only its sending side still gets the last search result.
+
+The `history-results` reply echoes `request`. Its `page.matches` holds
+up to 32 excerpts and links. For another page, send the same text and
+project with a new request number and copy `page.next` into `cursor`.
+A null page means search is unavailable. This includes a read error
+while Lever rechecks a match. An empty list of matches with no next
+page means the search reached the end.
+
+```json
+{"reply":"history-results","request":7,"page":{"matches":[{"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"},"position":{"offset":0,"text":"Ask first"}},"excerpt":"Ask first"}],"next":null}}
+```
+
+Send the whole link. The `position` holds the zero-based UTF-8 byte
+offset and matching words as stored, before the drawer renders Markdown.
+For a thread title, omit both `point` and `position`.
+
+```json
+{"op":"open-history","request":8,"link":{"thread":"t-01a2b3c4d5e6","project":"p-books","point":{"turn":1,"message":"message"},"position":{"offset":0,"text":"Ask first"}}}
+```
+
+Lever scans a read-only SQLite snapshot outside the service loop.
+It checks the thread's current project, archive status and matching
+bytes before sending an excerpt and again before opening a link.
+If every match on a page disappears, the scan continues from its cursor
+before replying.
+The `history-source` reply echoes `request`. When the link is current,
+`source` contains the saved [thread record](#resume) and Lever subscribes
+the connection. For a matching message, `passage` contains its text
+around the match, the starting byte `offset` of that text and the full
+message size in `bytes`. It holds at most 192 bytes before and 512 bytes
+after the matching words, ending on character boundaries.
+
+The drawer reads [earlier turns](#read-turns) and brings the matching
+line into view. If the words fall beyond a cut or Markdown hides them,
+the drawer shows the passage within that turn. Neither operation loads
+a session from a harness.
+
+For a thread discovered in a harness, the saved record may have
+`"needs_history":true`. Lever has yet to read the session or has
+noticed an update since the last read. When you open a title, the
+drawer offers **Load history**. Choosing it sends [`resume`](#resume)
+for that thread. Opening an excerpt or going back to the results
+uses only the saved messages.
+
+A stale link adds no subscription and returns a null `source`.
+
+```json
+{"reply":"history-source","request":8,"source":null}
+```
+
 #### `resume`
 
-Reads a thread's record from Lever's database (without starting a harness),
-newest turns first, and subscribes this connection to future events for that
-thread. The reply holds the thread and the newest part of its record: the
+Reads a thread's record, newest turns first, and subscribes this
+connection to future events for that thread. If a discovered session
+needs history, Lever asks its harness for the messages first. This can
+start the harness. If the harness is turned off, Lever returns the
+saved record with `"needs_history":true` so the person can try again.
+The reply holds the thread and the newest part of its record, the
 newest 64 turns or as many as fit in 1 MiB, and at least one. It reaches back to
 the oldest turn that can still change (one that works, has a subagent that
 works, or holds a request, a Share card, or a message that waits, or the
@@ -4749,6 +5410,44 @@ Reply:
 
 Errors: `no-thread`, `invalid-request` (no such turn or text, or an `offset`
 past the text's end or within a character), `storage-error`.
+
+#### `stop-group`
+
+Choose **Stop group** beside the assignments in the drawer, or run
+`crowbar-agent stop-group THREAD GROUP` with the parent thread and the
+group ID from [tasks](#tasks). The surface and person sockets accept
+the same request.
+
+```json
+{"op":"stop-group","thread":"t-01a2b3c4d5e6","group":"group-a"}
+```
+
+Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
+and suppresses the group's return together. This also closes [recovery](#recover-tasks)
+when every assignment has ended and the report is still on hold. Lever
+withdraws pending starts and asks unfinished attached work to stop, including
+native helpers and turns the harness started to finish the assignment.
+**Stopping group** changes to **Group stopped**
+as the work ends. The parent, sibling groups, independent threads and
+later turns on completed assignments keep going.
+The person can still open every saved answer. If only independent threads
+are working, **Return pending** means Stop can still cancel the report
+without interrupting them.
+
+A follow-up waits for the assignment to settle, including any helper that
+continues after the assigned turn. The first group Stop sets the queue
+boundary. A person's group Stop drops messages already queued behind
+unfinished attached assignments. The parent's cancellation keeps those
+messages, even if the person repeats the same group Stop. Messages queued
+after either Stop keep their place through a restart. A direct [Stop](#stop)
+on a child still clears its queue.
+
+Repeating Stop is safe. Repeating the original assignment request returns
+the same receipt. A late confirmation or restart cannot launch it again.
+Lever refuses a group owned by another parent or a report already claimed
+for a parent turn. Use [Stop](#stop) on that turn to stop it. A
+`storage-error` means Lever could not read or save the request. It retries
+failed writes while it runs.
 
 #### `stop`
 

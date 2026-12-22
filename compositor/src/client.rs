@@ -89,6 +89,11 @@ pub(crate) enum ObjectKind {
     Exported(crate::model::ids::ExportId),
     /// A `zxdg_imported_v2`, for its import.
     Imported(crate::model::ids::ImportId),
+    Activation,
+    /// An `xdg_activation_token_v1`, and whether it was committed.
+    ActivationToken {
+        committed: bool,
+    },
     Presentation,
     PresentationFeedback,
     ExplicitSync,
@@ -109,6 +114,7 @@ pub(crate) enum ObjectKind {
     AgentClipboardRead,
     /// Lever's bridge from the accessibility bus (`crowbar_agent_tree_bridge_v1`).
     AgentTreeBridge,
+    AppTree,
     /// One change to a window's tree, from the bridge (`crowbar_agent_tree_update_v1`).
     AgentTreeUpdate,
     /// One live read of a window's tree on a thread's socket (`crowbar_agent_tree_v1`).
@@ -131,14 +137,16 @@ pub(crate) enum ObjectKind {
     WlrToplevelManager(crate::model::ids::WlrManagerId),
     /// A `zwlr_foreign_toplevel_handle_v1` the compositor made.
     WlrToplevelHandle(crate::model::ids::WlrHandleId),
-    /// `ext_foreign_toplevel_list_v1` bound on a thread's socket.
+    /// `ext_foreign_toplevel_list_v1` bound on a thread's socket or the recorder's.
     ForeignToplevelList(crate::model::ids::ToplevelListId),
-    /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket.
+    /// `ext_foreign_toplevel_handle_v1` emitted on a thread's socket or the recorder's.
     ForeignToplevelHandle(crate::model::ids::ToplevelHandleId),
     /// `ext_output_image_capture_source_manager_v1`.
     OutputCaptureSourceManager,
     /// `ext_foreign_toplevel_image_capture_source_manager_v1`.
     ToplevelCaptureSourceManager,
+    /// `crowbar_recorder_source_manager_v1`, on the recorder's socket.
+    RecorderSourceManager,
     /// `ext_image_capture_source_v1`.
     CaptureSource(crate::model::ids::CaptureSourceId),
     XdgOutputManager,

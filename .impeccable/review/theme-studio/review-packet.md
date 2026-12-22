@@ -37,8 +37,8 @@ Review source in apps/theme-studio/src/ui.rs and apps/shell/src/theme_switcher.r
 alongside the shared tokens and these captures. The generated palette uses
 contrast guarantees; the saved custom palette's borders are more prominent
 than the built-ins, so assess that result against the established world.
-PRODUCT.md and DESIGN.md have pre-existing substrate-era wording; the current
-vision and ADRs govern behavior. Preserve those system files.
+The vision and the architecture guide govern behavior. Preserve PRODUCT.md and
+DESIGN.md.
 
 ## Concept provenance and scope
 

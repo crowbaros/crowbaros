@@ -4,6 +4,7 @@ mod generated_images;
 mod launches;
 mod projects;
 mod promotion;
+mod repeat;
 mod resume;
 mod sides;
 mod thread_reads;
@@ -389,12 +390,12 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
 
     assert!(
         store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 98, false)
             .unwrap()
     );
     assert!(
         !store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97, false)
+            .update_discovered_thread("t-ext1", "/tmp/work", Some("Terminal chat"), 97, false)
             .unwrap()
     );
 
@@ -420,12 +421,33 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some("Inspect".to_string()),
+                answer: "Read the manifest".to_string(),
+                at: Some(5),
+                after_acts: Some(1),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-1".to_string(),
+                    kind: "read".to_string(),
+                    title: "Cargo.toml".to_string(),
+                    state: "done".to_string(),
+                    detail: Some("Contents".to_string()),
+                    at: Some(4),
+                }],
             }],
             origin: None,
         }],
         model: Some("stub/stub-1".to_string()),
         effort: Some("high".to_string()),
     };
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER refused BEFORE INSERT ON subagent_acts BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    assert!(store.import_thread_history("t-ext1", &history, None, 105).is_err());
+    assert!(store.thread_meta("t-ext1").unwrap().unwrap().needs_history);
+    assert!(store.get_thread("t-ext1").unwrap().unwrap().turns.is_empty());
+    store.conn.execute_batch("DROP TRIGGER refused").unwrap();
     store.import_thread_history("t-ext1", &history, None, 105).unwrap();
 
     let meta = store.thread_meta("t-ext1").unwrap().unwrap();
@@ -465,7 +487,14 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     assert_eq!(rec.turns[0].acts.len(), 1);
     assert_eq!(rec.turns[0].acts[0].title, "ls");
     assert_eq!(rec.turns[0].subagents.len(), 1);
-    assert_eq!(rec.turns[0].subagents[0].title, "Helper");
+    let helper = &rec.turns[0].subagents[0];
+    assert_eq!(helper.title, "Helper");
+    assert_eq!(helper.at, Some(5));
+    assert!(helper.seq > rec.turns[0].acts[0].seq);
+    assert_eq!(helper.messages[0].text, "Inspect");
+    assert_eq!(helper.messages[1].text, "Read the manifest");
+    assert_eq!(helper.acts[0].title, "Cargo.toml");
+    assert_eq!(helper.acts[0].at, Some(4));
 
     let (_, ignored_after) = store.known_harness_sessions("opencode").unwrap();
     assert!(ignored_after.contains("ses-sub-2"));
@@ -668,6 +697,17 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
                 state: "done".to_string(),
                 error: None,
                 prompt: Some(format!("inspect {png_b64}")),
+                answer: format!("look at {png_b64}"),
+                acts: vec![ImportedAct {
+                    harness_call_id: "call-child".to_string(),
+                    kind: "read".to_string(),
+                    title: format!("open {png_b64}"),
+                    state: "done".to_string(),
+                    detail: Some(format!("output={png_b64}")),
+                    at: Some(4),
+                }],
+                at: Some(0),
+                after_acts: None,
             }],
             origin: None,
         }],
@@ -1028,7 +1068,13 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
     store
-        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111, false)
+        .update_discovered_thread(
+            "t-r3-disc",
+            "/tmp",
+            Some(&format!("disc-upd {png_lit_escaped}")),
+            111,
+            false,
+        )
         .unwrap();
 
     store.close().unwrap();
@@ -1880,6 +1926,64 @@ fn zero_turn_thread_initializes_session_instance_only_on_first_turn_or_discovery
         disc.session_continuation_key.as_deref(),
         Some("claude:home:/home/p/.claude")
     );
+}
+
+#[test]
+fn a_relocation_respects_the_original_store_folder_and_persons_project_choice() {
+    let store = store_in_temp("relocation");
+    store
+        .create_discovered_thread_with_key(&NewDiscoveredThread {
+            id: "t-disc",
+            title: "External",
+            cwd: "/first",
+            harness_instance: Some("claude-code"),
+            session_continuation_key: Some("store-a"),
+            harness_name: Some("Claude Code"),
+            harness_session_id: "session",
+            mode: STARTING_MODE,
+            created: 1,
+            updated: 1,
+        })
+        .unwrap();
+    let relocate = |key: &str, previous: &str, cwd: &str| {
+        store
+            .relocate_discovered_thread("t-disc", key, &[previous.into()], cwd)
+            .unwrap()
+    };
+    assert!(!relocate("store-b", "/first", "/second"));
+    assert!(!relocate("store-a", "/unrelated", "/second"));
+    store
+        .conn
+        .execute(
+            "UPDATE threads SET project_state='matched', project_choices='book,map' WHERE id='t-disc'",
+            [],
+        )
+        .unwrap();
+    assert!(relocate("store-a", "/first", "/second"));
+    let rematching: bool = store
+        .conn
+        .query_row(
+            "SELECT project_state='pending' AND project_choices IS NULL FROM threads WHERE id='t-disc'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(rematching);
+    assert!(!relocate("store-a", "/first", "/second"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='chosen' WHERE id='t-disc'", [])
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    store
+        .conn
+        .execute("UPDATE threads SET project_state='matched' WHERE id='t-disc'", [])
+        .unwrap();
+    store
+        .import_thread_history("t-disc", &SessionHistory::default(), None, 2)
+        .unwrap();
+    assert!(!relocate("store-a", "/second", "/third"));
+    assert_eq!(store.thread_meta("t-disc").unwrap().unwrap().cwd, "/second");
 }
 
 #[test]
@@ -2839,7 +2943,17 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     let store = store_in_temp("task-recovery");
     let path = store.path().to_owned();
     for id in [
-        "parent", "done", "failed", "stopped", "running", "worker", "question", "removed", "again",
+        "parent",
+        "done",
+        "failed",
+        "stopped",
+        "running",
+        "worker",
+        "question",
+        "removed",
+        "again",
+        "lost-helper",
+        "lost-turn",
     ] {
         begin_thread(&store, id, "Review");
         if id != "running" {
@@ -2855,21 +2969,28 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     }
     store.create_turn("done", "Follow up", None, None, 16).unwrap();
     store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
+    for id in ["again", "lost-turn", "done"] {
+        store.create_turn(id, "", None, Some(TurnOrigin::Harness), 16).unwrap();
+    }
     store
-        .create_turn("again", "", None, Some(TurnOrigin::Harness), 16)
+        .finish_turn("lost-turn", 2, &TurnState::Interrupted, None, 18)
         .unwrap();
     store.conn.execute_batch(
         "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-           VALUES ('helper','worker',1,'session','Check','working',12,1);
+           VALUES ('helper','worker',1,'session','Check','working',12,1),
+                  ('lost','lost-helper',1,'lost-session','Check','interrupted',12,2);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
            VALUES ('ask','question',1,'command','Check','[]','waiting',1),
-                  ('later','done',2,'command','Check','[]','waiting',2);
+                  ('continued','again',2,'question','Which part?','[]','waiting',2),
+                  ('later','done',2,'command','Check','[]','waiting',2),
+                  ('unrelated','done',3,'question','Which part?','[]','waiting',3);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
            ('first','parent',1,'a','hash','collecting',NULL,10),
            ('second','parent',1,'b','hash','manual',NULL,10),
            ('third','parent',1,'c','hash','suppressed',NULL,10),
            ('fourth','parent',1,'d','hash','ready',NULL,10),
-           ('fifth','parent',1,'e','hash','delivered',1,10);
+           ('fifth','parent',1,'e','hash','delivered',1,10),
+           ('sixth','parent',1,'f','hash','collecting',NULL,10);
          INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
            ('done','first',0,'one','example','/tmp','read-only','working',10,NULL,'done',1),
            ('failed','first',1,'one','example','/tmp','read-only','starting',10,NULL,'failed',1),
@@ -2879,10 +3000,20 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('question','second',2,'one','example','/tmp','read-only','working',10,NULL,'question',1),
            ('removed','third',0,'one','example','/tmp','read-only','working',10,NULL,'removed',1),
            ('again','third',1,'one','example','/tmp','read-only','working',10,NULL,'again',1),
+           ('lost-helper','sixth',0,'one','example','/tmp','read-only','working',10,NULL,'lost-helper',1),
+           ('lost-turn','sixth',1,'one','example','/tmp','read-only','working',10,NULL,'lost-turn',1),
            ('saved','fourth',0,'one','example','/tmp','read-only','done',10,18,NULL,NULL),
            ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
+    for task in store.task_history("parent", None).unwrap().tasks {
+        assert_eq!(
+            task.waiting,
+            matches!(task.id.as_str(), "question" | "again"),
+            "{}",
+            task.id
+        );
+    }
     store.conn.execute_batch(
         "CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;"
     ).unwrap();
@@ -2894,13 +3025,13 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(pending, 8);
+    assert_eq!(pending, 10);
     db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
     drop(db);
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
         let history = store.task_history("parent", None).unwrap();
-        assert_eq!(history.tasks.len(), 10);
+        assert_eq!(history.tasks.len(), 12);
         for task in history.tasks {
             let (state, ended) = match task.id.as_str() {
                 "done" | "failed" | "stopped" => (task.id.as_str(), 15),
@@ -2927,9 +3058,41 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered"]);
+        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered", "held"]);
         drop(statement);
         assert_eq!(store.get_thread("parent").unwrap().unwrap().turns.len(), 1);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn upgrading_suppressed_returns_does_not_invent_a_group_stop() {
+    let store = store_in_temp("suppressed-group");
+    let path = store.path().to_owned();
+    begin_thread(&store, "parent", "Review");
+    store.finish_turn("parent", 1, &TurnState::Done, None, 12).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE task_groups DROP COLUMN stopped;
+         ALTER TABLE tasks DROP COLUMN stop_queue_through;
+         DROP INDEX ready_task_groups;
+         UPDATE meta SET value='46' WHERE key='schema_version';
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','parent',1,'key','hash','suppressed',10);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+           VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,11);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    for now in [20, 30] {
+        let store = Store::open(&path, now).unwrap();
+        let tasks = store.task_history("parent", None).unwrap().tasks;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].state.as_str(), "done");
+        assert!(!tasks[0].group_stopped && !tasks[0].return_pending);
+        assert!(store.group_to_stop("parent", "group", true).unwrap().is_none());
         store.close().unwrap();
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -3167,10 +3330,8 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
     assert_eq!(store.access_config("parent").unwrap(), None);
 }
 
-#[test]
-fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+fn three_assignments_with_queued_questions() -> Store {
     let store = store_in_temp("cancel-assignment");
-    let path = store.path().to_owned();
     for id in ["parent", "one", "two", "three"] {
         begin_thread(&store, id, "Read");
     }
@@ -3187,6 +3348,72 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
            SELECT id,child_thread,child_turn,'A later question','queued',11 FROM tasks;",
         )
         .unwrap();
+    store
+}
+
+#[test]
+fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_prompts() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "DROP INDEX held_task_groups;
+         ALTER TABLE turns DROP COLUMN review_admission;
+         ALTER TABLE task_groups DROP COLUMN recovery_version;
+         UPDATE meta SET value='47' WHERE key='schema_version';
+         UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
+           VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
+                  ('lost','parent',1,'lost','hash','held',0,12);
+         UPDATE tasks SET stop_scope='task',stop_queue_through=(SELECT max(seq) FROM queued) WHERE id='first';
+         UPDATE tasks SET group_id='cancelled',position=0,stop_scope='task' WHERE id='second';
+         UPDATE tasks SET group_id='lost',position=0,state='interrupted',ended_at=14 WHERE id='third';
+         UPDATE turns SET origin='review',mode='read-only',state='interrupted',ended_at=14 WHERE thread_id='three';
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+           SELECT child_thread,child_thread,child_turn,'After Stop','queued',15 FROM tasks WHERE stop_scope='task';",
+    )
+    .unwrap();
+    drop(old);
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        let version: String = store
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, schema::SCHEMA_VERSION.to_string());
+        assert!(version.parse::<u32>().unwrap() > 47);
+        for (id, group, state) in [("one", "group", "dropped"), ("two", "cancelled", "queued")] {
+            let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
+            assert!(store.stop_group(&stop, now).unwrap().is_empty());
+            let saved = store.group_tasks("parent", group).unwrap();
+            assert!(saved[0].group_stopped);
+            assert!(!saved[0].return_pending);
+            assert_eq!(saved[0].state.as_str(), "stopped");
+            let queue = store.queued_of(id, true).unwrap();
+            assert_eq!(queue.len(), 2);
+            assert_eq!(queue[0].1.state.as_str(), state);
+            assert_eq!(queue[1].1.state.as_str(), "queued");
+        }
+        let cutoffs: (Option<i64>,Option<i64>) = store.conn.query_row(
+            "SELECT a.stop_queue_through,b.stop_queue_through FROM tasks a, tasks b WHERE a.id='first' AND b.id='second'",
+            [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(cutoffs, (Some(3), None));
+        let legacy = store.group_tasks("parent", "lost").unwrap();
+        assert_eq!(
+            legacy[0].recovery.unwrap().state,
+            crowbar_protocol::lever::RecoveryState::Uncertain
+        );
+        assert!(!legacy[0].group_stopped);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
     for id in ["one", "two", "three"] {
         if id == "two" {
             store.stop_tasks(Some(id), None, None).unwrap();
@@ -3220,6 +3447,34 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
         }
         store.close().unwrap();
     }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_thread_stop_on_either_side_of_group_stop_still_drops_the_whole_queue() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.stop_tasks(Some("two"), None, None).unwrap();
+    store.conn.execute("UPDATE queued SET state='steering'", []).unwrap();
+    let group = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    store.stop_group(&group, 11).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+         SELECT child_thread,child_thread,child_turn,'After Stop','queued',11 FROM tasks",
+        )
+        .unwrap();
+    store.stop_tasks(Some("three"), None, None).unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 30).unwrap();
+    for (id, later) in [("one", "queued"), ("two", "dropped"), ("three", "dropped")] {
+        let messages = store.queued_of(id, true).unwrap();
+        assert_eq!(messages.len(), 2, "{id}");
+        assert_eq!(messages[0].1.state.as_str(), "dropped", "{id}");
+        assert_eq!(messages[1].1.state.as_str(), later, "{id}");
+    }
+    store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 

@@ -169,7 +169,7 @@ impl std::fmt::Display for Bypass {
 
 /// Single source of truth listing every page or app covered by OS actions.
 ///
-/// Each later settings or app slice (#580 displays, #581 default apps,
+/// Each later settings or app slice (#581 default apps,
 /// #582 sound, #583 network, #584 Bluetooth, #585-#589 apps/windows/services/
 /// software) appends its entry here.
 const COVERED_SURFACES: &[ParityRule] = &[
@@ -208,6 +208,53 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Screen recording",
+        actions: &[
+            "RecordStart",
+            "RecordStop",
+            "RecordStatus",
+            "RecordPause",
+            "RecordResume",
+            "RecordDiscard",
+        ],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["Command::new(\"crowbar-recorder\")"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Time zone and clock",
+        actions: &["TimeZoneGet", "TimeZoneList", "TimeZoneSet", "ClockStatus"],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &[
+                "crowbar_actions::time_zone::TimeZonePaths::system",
+                "crowbar_actions::time_zone::clock_status",
+                "crowbar_actions::time_zone::set",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["/etc/localtime", "/usr/share/zoneinfo", "chronyc"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Time zone suggestions",
+        actions: &["ZoneSuggestionsGet", "ZoneSuggestionsSet"],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &[
+                "crowbar_actions::zone_suggestions::get",
+                "crowbar_actions::zone_suggestions::set",
+            ],
+        )],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["zone-suggestions.json", "ipapi.co"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
         required_calls: &[
@@ -237,6 +284,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearancePin",
             "AppearanceRemove",
             "AppearanceRestore",
+            "ProfileList",
+            "ProfileSave",
+            "ProfileCompare",
+            "ProfileApply",
             "ThemeUndo",
             "ThemeList",
             "ThemeApply",
@@ -250,6 +301,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::appearance::save_checked",
                     "crowbar_actions::appearance::theme_catalog",
                     "crowbar_actions::appearance::save_catalog_checked",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/profiles.rs",
+                &[
+                    "crowbar_actions::appearance::profiles::list",
+                    "crowbar_actions::appearance::profiles::save",
+                    "crowbar_actions::appearance::profiles::compare",
+                    "crowbar_actions::appearance::profiles::apply",
                 ],
             ),
             (
@@ -285,6 +345,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "APPEARANCE_LOCK",
                     "active.json",
                     "appearance.lock",
+                    "appearance-profiles.json",
+                    "save_profile(",
+                    "apply_profile(",
+                    "ThemeStore::appearance_profiles",
                 ],
             ),
             (
@@ -332,6 +396,39 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["spelling.json", "spelling.lock"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Time format",
+        actions: &["TimeFormatGet", "TimeFormatSet"],
+        required_calls: &[
+            (
+                "base/launcher/src/time_format.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::spawn_with"],
+            ),
+            (
+                "apps/files/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/studio-settings/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/studio-settings/src/date_time.rs",
+                &["crowbar_actions::time_format::set"],
+            ),
+            (
+                "apps/transfer/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/viewer/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+        ],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["time-format.json", "time-format.lock"])],
         forbidden_files: &[],
         only_options: &[],
     },
@@ -412,6 +509,36 @@ const COVERED_SURFACES: &[ParityRule] = &[
             ),
         ],
         forbidden_files: &["apps/studio-settings/src/input_config.rs"],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Studio Settings — Displays",
+        actions: &["DisplaysList", "DisplaysConfigure", "DisplaysKeep", "DisplaysRevert"],
+        required_calls: &[(
+            "apps/studio-settings/src/fulcrum.rs",
+            &[
+                "crowbar_actions::displays::fetch_outputs",
+                "crowbar_actions::displays::apply_outputs",
+                "crowbar_actions::displays::trial_output",
+                "crowbar_actions::displays::decide_output",
+            ],
+        )],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/studio-settings/src"]),
+            &[
+                "\"outputs\"",
+                "\"configure_output\"",
+                "\"trial_output\"",
+                "\"confirm_output\"",
+                "\"revert_output\"",
+                "ConfigureOutput",
+                "TrialOutput",
+                "ConfirmOutput",
+                "RevertOutput",
+                "exchange_displays",
+            ],
+        )],
+        forbidden_files: &[],
         only_options: &[],
     },
     ParityRule {
@@ -1727,6 +1854,13 @@ mod tests {
             "fn browse() { appearance::history(); appearance::history_scene(); }\n",
             "fn edit() { appearance::pin(); appearance::remove_history(); appearance::restore(); appearance::undo(); }\n",
         );
+        let profiles = "apps/studio-settings/src/pages/appearance/profiles.rs";
+        let profile_calls = concat!(
+            "use crowbar_actions::appearance::profiles;\n",
+            "fn browse() { profiles::list(); profiles::compare(); }\n",
+            "fn edit() { profiles::save(); profiles::apply(); }\n",
+        );
+        fake.write(profiles, profile_calls);
         fake.write(history, history_calls);
         fake.write(page, delegating);
         fake.write(
@@ -1739,6 +1873,14 @@ mod tests {
         fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
         let rule = rule_for("AppearanceSet");
         assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in ["list", "compare", "save", "apply"] {
+            let token = format!("profiles::{call}()");
+            fake.write(profiles, &profile_calls.replace(&token, "local_change()"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
+            assert!(violations[0].contains(&format!("crowbar_actions::appearance::profiles::{call}")));
+        }
+        fake.write(profiles, profile_calls);
         for call in ["history", "history_scene", "pin", "remove_history", "restore", "undo"] {
             let token = format!("appearance::{call}()");
             fake.write(history, &history_calls.replace(&token, "local_change()"));

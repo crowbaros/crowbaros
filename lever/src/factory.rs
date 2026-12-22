@@ -129,11 +129,71 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewVerification {
+    Account,
+    Store,
+}
+
+pub(crate) fn review_verification(kind: HarnessKind) -> Option<ReviewVerification> {
+    match kind {
+        HarnessKind::Codex => Some(ReviewVerification::Account),
+        HarnessKind::ClaudeCode => Some(ReviewVerification::Store),
+        _ => None,
+    }
+}
+
+pub(crate) fn review_store(
+    instance: &HarnessInstanceConfig,
+    resolve: impl FnOnce(&[String]) -> Option<HarnessConfig>,
+) -> Option<String> {
+    if instance.kind != HarnessKind::ClaudeCode {
+        return None;
+    }
+    let variables: Vec<_> = instance
+        .sensitive_env
+        .iter()
+        .filter(|name| claude::account_variable(name))
+        .cloned()
+        .collect();
+    Some(claude::review_store_key(&resolve(&variables)?, &variables))
+}
+
+pub(crate) fn can_resume_parent(
+    instance: &HarnessInstanceConfig,
+    saved: Option<&str>,
+    configured: &str,
+    account: Option<&crate::harness::AccountIdentity>,
+    resolve: impl FnOnce() -> Option<HarnessConfig>,
+) -> bool {
+    match instance.kind {
+        HarnessKind::Codex => account.is_some_and(|identity| {
+            saved == Some(identity.continuation_key.as_str())
+                && if instance.sensitive_env.is_empty() {
+                    identity.store == configured
+                } else {
+                    resolve()
+                        .and_then(|config| codex::configured_store(&config).ok())
+                        .as_ref()
+                        == Some(&identity.store)
+                }
+        }),
+        HarnessKind::ClaudeCode if claude::private_account(&instance.sensitive_env) => {
+            saved.is_some_and(|key| resolve().is_some_and(|config| claude::private_session_matches(&config, key)))
+        }
+        _ => saved.is_none_or(|key| key == configured),
+    }
+}
+
 pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str) -> bool {
     match kind {
         HarnessKind::Codex => codex::plausible_account_key(configured, saved),
         _ => configured == saved,
     }
+}
+
+pub(crate) fn review_key_known(key: &str) -> bool {
+    !key.is_empty() && !claude::instance_only_key(key)
 }
 
 pub(crate) fn private_review_store(key: &str) -> bool {
@@ -238,6 +298,11 @@ pub fn builtin_codex() -> HarnessInstanceConfig {
 pub(crate) struct ProductionHarnessFactory;
 
 impl HarnessFactory for ProductionHarnessFactory {
+    #[cfg(any(test, feature = "test-support"))]
+    fn isolate_stores_for_test(&self) -> bool {
+        false
+    }
+
     fn spawn(
         &mut self,
         config: &HarnessConfig,
@@ -326,7 +391,7 @@ fn discoverer_for_harness_inner(
     if let Some(d) = (registration(config.kind).discoverer)(config, keyring.clone(), sensitive_env.clone()) {
         return Some(d);
     }
-    if !config.watch_paths.is_empty() {
+    if config.kind != HarnessKind::ClaudeCode && !config.watch_paths.is_empty() {
         return acp::discoverer(config, keyring, sensitive_env);
     }
     None

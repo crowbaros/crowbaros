@@ -535,13 +535,16 @@ class StubModelSession:
             timeout=10,
         )
 
-    def write_opencode_cfg(self, include_spare, *, folder=None, allow_spare=False):
+    def write_opencode_cfg(self, include_spare, *, folder=None, allow_spare=False, images=False):
+        stub = {'name': 'Stub One'}
+        if images:
+            stub |= {'attachment': True, 'modalities': {'input': ['text', 'image'], 'output': ['text']}}
         providers = {
             'stub': {
                 'npm': '@ai-sdk/openai-compatible',
                 'name': 'Stub',
                 'options': {'baseURL': f'http://127.0.0.1:{self.port}/v1', 'apiKey': 'stub-key'},
-                'models': {'stub-1': {'name': 'Stub One'}},
+                'models': {'stub-1': stub},
             },
         }
         enabled = ['stub']

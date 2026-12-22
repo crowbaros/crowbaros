@@ -44,7 +44,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(style::BODY_LINE));
                 if range.start == 0 {
                     for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                        body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
+                        body = body.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
                     }
                 }
                 for turn in &parent.turns()[range] {
@@ -192,7 +192,8 @@ impl AgentSurface {
                                 ));
                             }
                             agent::TimelineItem::TaskGroup(group) => {
-                                record = record.child(surface.inline_task_group(&controller, group, p, now, cx));
+                                record =
+                                    record.child(surface.inline_task_group(&controller, &parent, group, p, now, cx));
                             }
                             agent::TimelineItem::InspectViewer(id, presentation) => {
                                 record =
@@ -295,7 +296,13 @@ impl AgentSurface {
                                     super::turn::SubagentStands::Ended => match &sub.state {
                                         agent::SubagentState::Done => sub
                                             .ended
-                                            .and_then(|ended| agent::format_finished_time(ended, now))
+                                            .and_then(|ended| {
+                                                agent::format_finished_time(
+                                                    ended,
+                                                    now,
+                                                    crowbar_ui::time_format::current(cx),
+                                                )
+                                            })
                                             .unwrap_or_else(|| "Done".into()),
                                         other => other.label().into(),
                                     },
@@ -477,6 +484,7 @@ impl AgentSurface {
             .filter(|_| controller.state.can_stop_parent(parent))
             .map(|child| {
                 self.stop_button(
+                    parent,
                     Some("Stop all"),
                     "Stop all work in the parent and its attached threads",
                     AgentIntent::StopParent {

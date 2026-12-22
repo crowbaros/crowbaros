@@ -730,7 +730,13 @@ fn restart_keeps_the_parent_and_the_original_assignment_after_a_move() {
         resume(&mut peer, child)["turns"][1]["state"] == "stopped"
     });
     let record = resume(&mut peer, &parent);
-    assert_eq!(record["turns"][0]["tasks"][0], *original);
+    let stopped = &record["turns"][0]["tasks"][0];
+    assert_eq!(original["recovery"]["state"], "uncertain");
+    assert_eq!(stopped["recovery"]["state"], "suppressed");
+    assert!(stopped["recovery"]["revision"].as_u64().unwrap() > original["recovery"]["revision"].as_u64().unwrap());
+    let mut expected = original.clone();
+    expected["recovery"] = stopped["recovery"].clone();
+    assert_eq!(*stopped, expected);
     assert_eq!(record["turns"].as_array().unwrap().len(), n as usize);
     assert_eq!(prompts(&other.0).len(), 1);
 }

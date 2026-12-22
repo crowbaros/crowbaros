@@ -35,6 +35,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) needs_history: bool,
     pub(crate) suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     pub(crate) parent: Option<Box<TaskParent>>,
     pub(crate) side: Option<Box<crowbar_protocol::lever::SideOrigin>>,
@@ -69,10 +70,35 @@ pub(crate) struct ReviewTargetsKey {
     pub(crate) parent_mode: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HistoryDelivery {
+    Disconnected,
+    Results {
+        request: u64,
+        page: Option<crowbar_protocol::lever::HistoryPage>,
+    },
+    Source {
+        request: u64,
+        source: Option<Box<ResumedThread>>,
+        passage: Option<crowbar_protocol::lever::HistoryPassage>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LaunchOutcome {
+    Started { thread: String, title: String },
+    Refused(String),
+    Unconfirmed,
+}
+
 /// Events sent from the surface-socket client to the shell's UI loop
 /// (carried inside `Event::Agent(Box<AgentEvent>)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentEvent {
+    LaunchFinished {
+        key: String,
+        outcome: LaunchOutcome,
+    },
     Forked {
         key: String,
         thread: String,
@@ -119,6 +145,7 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    History(HistoryDelivery),
     RequestSource {
         link: RequestLink,
         source: Option<Box<ResumedThread>>,
@@ -291,7 +318,7 @@ pub(crate) enum AgentEvent {
         thread: String,
         moved: ThreadMoveWire,
     },
-    Projects(Vec<ProjectSummary>, Option<String>),
+    Projects(Vec<ProjectSummary>, Vec<ProjectSummary>, Option<String>),
     CloneFinished(CloneJob, Result<DirectoryIdentity, crowbar_actions::ActionError>),
     ProjectSaved(Option<String>),
     ProjectMade {
@@ -408,6 +435,22 @@ pub(crate) enum AgentEvent {
 /// Lever sends none by this word.
 pub(crate) const DISCONNECTED: &str = "disconnected";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadSource {
+    Conversation(String),
+    History(crowbar_protocol::lever::HistoryLink),
+    Returned(String),
+}
+
+impl ThreadSource {
+    pub(crate) fn thread(&self) -> &str {
+        match self {
+            Self::Conversation(id) | Self::Returned(id) => id,
+            Self::History(link) => &link.thread,
+        }
+    }
+}
+
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
@@ -424,9 +467,11 @@ pub(crate) enum AgentCommand {
         parent: String,
     },
     Fork(crowbar_protocol::lever::ForkThread),
+    Launch(Box<crowbar_protocol::lever::LaunchThread>),
     ProjectCopies(crowbar_protocol::lever::ProjectCopies),
     CreateProjectCopy(crowbar_protocol::lever::CreateProjectCopy),
     ChooseForkCopy(crowbar_protocol::lever::ChooseForkCopy),
+    RecoverTasks(crowbar_protocol::lever::RecoverTasks),
     Promote {
         thread: String,
         task: String,
@@ -474,9 +519,16 @@ pub(crate) enum AgentCommand {
         thread: String,
         before: u64,
     },
+    SearchHistory(crowbar_protocol::lever::HistoryQuery),
+    LoadHistory(String),
+    OpenHistory {
+        request: u64,
+        link: crowbar_protocol::lever::HistoryLink,
+    },
     OpenRequest(RequestLink),
+    RemoveProject(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
-    RememberThread(String),
+    RememberThread(ThreadSource),
     Select {
         thread: Option<String>,
     },
@@ -573,6 +625,10 @@ pub(crate) enum AgentCommand {
         thread: String,
         turn: Option<u64>,
     },
+    StopGroup {
+        thread: String,
+        group: String,
+    },
     StopAll,
     Answer {
         thread: String,
@@ -583,6 +639,11 @@ pub(crate) enum AgentCommand {
         thread: String,
         request: String,
         responses: BTreeMap<String, String>,
+    },
+    AnswerSecret {
+        thread: String,
+        request: String,
+        values: Option<BTreeMap<String, crowbar_protocol::lever::SecretValue>>,
     },
     AnswerShare {
         thread: String,

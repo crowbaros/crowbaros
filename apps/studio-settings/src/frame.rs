@@ -201,7 +201,13 @@ impl Settings {
             .flex_none()
             .bg(rgb(p.surface));
         let history = self.page == PageId::Appearance && self.pages.appearance.browsing_history();
-        let label = if history { "History" } else { self.page.label() };
+        let label = if history {
+            "History"
+        } else if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
+            "Profiles"
+        } else {
+            self.page.label()
+        };
         if single {
             return row
                 .flex_1()
@@ -301,6 +307,24 @@ impl Settings {
         .when(!selected && !focus.is_focused(w), |tab| {
             tab.border_color(gpui::transparent_black())
         })
+    }
+
+    pub(crate) fn sidebar_tabs(&self, roomy: bool, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let tabs = PageId::ALL.map(|page| {
+            let tab = self.page_tab(page, p, w, cx).h(p.grow(Layout::TAB)).rounded(px(7.));
+            crate::scroll::target(tab, self.sidebar_focus[page.index()].is_focused(w))
+        });
+        let list = div()
+            .flex()
+            .flex_col()
+            .gap(px(if roomy { 4. } else { 1. }))
+            .children(tabs);
+        crate::scroll::follow(list, &self.navigation.scroll, !self.navigation.browsing, None)
+            .id("settings-tabs")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.navigation.scroll)
     }
 
     pub(crate) fn page_list(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Div {
@@ -431,6 +455,7 @@ impl Settings {
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),
             PageId::Power => self.pages.power.state.compact_notice(),
+            PageId::DateTime => self.pages.date_time.compact_notice(),
             PageId::Bluetooth => {
                 bluetooth = self.pages.bluetooth.state.compact_notice();
                 bluetooth.as_deref()

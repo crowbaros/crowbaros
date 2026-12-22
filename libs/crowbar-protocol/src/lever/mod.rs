@@ -5,6 +5,7 @@
 //! formatting helpers.
 
 mod access;
+mod agent_home;
 mod capabilities;
 mod copies;
 mod delegate;
@@ -15,6 +16,7 @@ mod harness;
 mod launch;
 mod messages;
 mod project_actions;
+mod recovery;
 mod serde_helpers;
 mod share_kind;
 mod starts;
@@ -28,6 +30,7 @@ mod words;
 mod tests;
 
 pub use access::*;
+pub use agent_home::*;
 pub use capabilities::*;
 pub use copies::*;
 pub use delegate::*;
@@ -38,6 +41,7 @@ pub use harness::*;
 pub use launch::*;
 pub use messages::*;
 pub use project_actions::*;
+pub use recovery::*;
 pub use share_kind::*;
 pub use starts::*;
 pub use thread::*;

@@ -24,6 +24,7 @@ const CLOSE_ANSWER_VERSION: u32 = 3;
 const MINIMIZE_VERSION: u32 = 4;
 const INHIBIT_IDLE_VERSION: u32 = 5;
 const OWNED_VERSION: u32 = 6;
+const ACTIVATE_VERSION: u32 = 8;
 /// The most windows one list may hold.
 const MAX_LISTED_WINDOWS: usize = 4096;
 const WAIT_SLICE: Duration = Duration::from_millis(100);
@@ -263,6 +264,12 @@ impl WindowsPort for SocketWindows {
                 crowbar_windows_v1::Request::MoveWindow { id, window, workspace }
             }
             WindowOp::FocusWindow { window } => crowbar_windows_v1::Request::FocusWindow { id, window },
+            WindowOp::ActivateWindow { window, token } => {
+                if client.windows_version < ACTIVATE_VERSION {
+                    return Err(ActionError::unavailable("Fulcrum is too old to answer a launch."));
+                }
+                crowbar_windows_v1::Request::ActivateWindow { id, window, token }
+            }
             WindowOp::MinimizeWindow { window } => {
                 if client.windows_version < MINIMIZE_VERSION {
                     return Err(ActionError::unavailable("Fulcrum is too old to minimize windows."));

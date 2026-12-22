@@ -17,6 +17,7 @@ mod fetches;
 mod forks;
 mod fulcrum;
 mod handle;
+mod launch;
 mod project;
 mod questions;
 mod quote_targets;
@@ -40,6 +41,7 @@ use fetches::CatalogFetches;
 #[cfg(test)]
 pub(crate) use fetches::should_reset_offer_on_menu_close;
 pub(crate) use forks::ForkFolders;
+pub(crate) use launch::LaunchNotice;
 #[cfg(test)]
 pub(crate) use project::browse_start_path;
 pub(crate) use project::{
@@ -50,7 +52,7 @@ use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use snapshot::AgentRenderSnapshot;
-use threads_in_hand::ThreadsInHand;
+use threads_in_hand::{ThreadsInHand, Visit};
 pub(crate) use types::*;
 use unfolded::Unfolded;
 pub(crate) use unfolded::{ChangeRead, OpenChanges};
@@ -228,6 +230,10 @@ impl AgentController {
         self.in_hand.before_visit.is_some()
     }
 
+    pub(crate) fn visiting_history(&self) -> bool {
+        matches!(self.in_hand.before_visit, Some(Visit::Search { .. }))
+    }
+
     pub(crate) fn manual_order(&self) -> bool {
         self.in_hand.history.manual()
     }
@@ -238,6 +244,10 @@ impl AgentController {
 
     pub(crate) fn confirm_delete(&self) -> bool {
         self.in_hand.confirm_delete()
+    }
+
+    pub(crate) fn confirming_repeat(&self) -> bool {
+        self.in_hand.review.repeat.is_some()
     }
 
     pub(crate) fn confirm_promotion(&self) -> bool {

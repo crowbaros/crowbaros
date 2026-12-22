@@ -377,6 +377,7 @@ struct Version(&'static str);
 impl InstanceProber for Version {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
+            account: None,
             installed: true,
             state: if !instance.enabled {
                 InstanceState::Off

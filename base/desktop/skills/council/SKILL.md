@@ -63,8 +63,10 @@ Do not poll or submit the group again.
   `next_task_result` if the missing detail matters to a finding.
   The person can open the review from the group in the drawer, answer a
   question, or ask a follow-up there.
-- To stop a named assignment, use `cancel_task` with that task ID. Leave
-  the others running. If the person made the child independent, only
+- To stop one assignment, give `cancel_task` its `task` ID. For the whole
+  group, give it only the `group` ID from the receipt. This cancels the
+  group's automatic return and keeps completed answers available.
+  If the person made the child independent, only
   they can stop that branch. Stopping the parent can suppress the return.
   After a restart, inspect the recorded results before considering a retry.
 

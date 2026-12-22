@@ -170,6 +170,9 @@ fn serve(mut conn: Connection, script: Script, deadline: Instant) -> Vec<String>
                 crowbar_windows_v1::Request::FocusWindow { id, window } => {
                     (format!("focus_window {window}"), id.0, false)
                 }
+                crowbar_windows_v1::Request::ActivateWindow { id, window, token } => {
+                    (format!("activate_window {window} {token}"), id.0, false)
+                }
                 crowbar_windows_v1::Request::CloseWindow { id, window } => {
                     (format!("close_window {window}"), id.0, false)
                 }
@@ -1027,6 +1030,47 @@ fn viewer_help_and_bad_inputs_are_available_without_a_display_or_reader() {
         let mut args = vec!["viewer", "--json"];
         args.extend(input);
         assert_eq!(json_error(&crowbar(&args, &[], None)).0, "invalid-input", "{args:?}");
+    }
+}
+
+#[test]
+fn a_launchs_token_reaches_fulcrum_with_its_window_and_an_older_fulcrum_is_asked_nothing() {
+    use crowbar_actions::windows::{Answer, SocketWindows, WindowOp, WindowsPort};
+    if let Some(answer) = std::env::var_os("ACTIVATE_WINDOW_TEST") {
+        let sent = SocketWindows::from_env().perform(&WindowOp::ActivateWindow {
+            window: "0x1".into(),
+            token: "0123abcd".into(),
+        });
+        match answer.to_str().unwrap() {
+            "done" => assert_eq!(sent.unwrap(), Answer::Done(())),
+            "refused" => assert!(matches!(sent.unwrap(), Answer::Refused(_))),
+            "too_old" => assert_eq!(sent.unwrap_err().kind, crowbar_actions::ErrorKind::Unavailable),
+            _ => panic!(),
+        }
+        return;
+    }
+    let root = TempDir::new("activate");
+    let socket = root.0.join("actions");
+    let refuse = Script::Refuse(crowbar_windows_op_v1::reason::INVALID_REQUEST, "no");
+    let asked: &[&str] = &["activate_window 0x1 0123abcd", "destroy"];
+    for (script, answer, seen) in [
+        (Script::Done(Vec::new()), "done", asked),
+        (refuse, "refused", asked),
+        (Script::Owned(7, Vec::new(), Vec::new()), "too_old", &[]),
+    ] {
+        let peer = Peer::start(&socket, script);
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "windows::a_launchs_token_reaches_fulcrum_with_its_window_and_an_older_fulcrum_is_asked_nothing",
+            ])
+            .env_remove("CROWBAR_THREAD_ID")
+            .env("CROWBAR_ACTIONS_SOCKET", &socket)
+            .env("ACTIVATE_WINDOW_TEST", answer)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+        assert_eq!(peer.requests(), seen, "{answer}");
     }
 }
 

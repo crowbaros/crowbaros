@@ -9,7 +9,8 @@ It runs as root, then as the person. It binds the shell's launcher socket (`/run
 
 It checks peers with `SO_PEERCRED`. Each shell or person request starts with a JSON
 line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
-[spelling watch](#spelling) and native palette watches stream updates.
+[spelling watch](#spelling), [time format watch](#time-format) and native
+palette watches stream updates.
 Other requests receive one reply. Each listener handles up to 16 concurrent
 requests. After decoding, each shell watch has a separate slot and up to
 64 native watches have their own slots. Excess connections are refused. A connected trial
@@ -127,6 +128,16 @@ drop it. Files always pass: `gio launch` hands them to an `Exec=` with no
 field code as `%f`. It passes `--` before the desktop entry path and arguments
 to `gio launch` so a filename starting with `-` is never parsed as an option.
 
+On the shell's socket, `launch`, `launch_action`, `open_folder`,
+`open_terminal`, `open_browser` and `customize_theme` also take an optional
+`activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII
+letters and digits. The launcher puts it in the app's environment as
+`XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`, so an app that hands the
+launch to a copy already running can hand on the token too, and Fulcrum brings
+the right window to the person. A malformed token refuses the launch. The
+person's socket refuses the field, since a start from there, such as an
+Agent's, is not the person's own choice in the shell.
+
 ## The shell's `open_terminal` request
 
 `{"op":"open_terminal"}`, on the shell's socket alone, starts the person's
@@ -139,6 +150,11 @@ hidden foot from the launcher. Only `~/.config/mimeapps.list` is read, never a
 file `XDG_CONFIG_HOME` names, and with the same checks as the person's own
 launcher entries: a regular file they own, with no link along its path. A file
 there that fails them is logged and left unread.
+
+`{"op":"open_browser"}` opens a new window of the person's default browser for
+Super+Shift+Enter. It reads the default for `x-scheme-handler/https` in the
+same way, and starts that entry's `new-window` action, or the entry itself
+where it has none. Base's own `mimeapps.list` names Chromium.
 
 Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
 `/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
@@ -155,6 +171,16 @@ socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 `launch`, `open_folder`, `save_drawer_place`, `theme_trial` and `watch_theme_trial`.
 When `gio launch` fails, the refusal carries the bounded line
 `gio` itself wrote to the apps' log, so callers see what went wrong.
+
+## Open a web link
+
+The shell socket accepts `open_url` with a single `url` for a sign-in
+or token page. The shell and launcher both check for an HTTP or HTTPS
+link with a host and no credentials or control characters. The launcher
+passes the whole URL as one argument to `gio open --` in the person's
+desktop environment. The default browser opens it outside the Agent's
+thread profile. The launcher discards standard output and error for this
+handoff to keep the URL out of the apps' log and the refusal.
 
 ## Open a folder
 
@@ -202,6 +228,17 @@ or a refusal without echoing the word. The shell clears its local checker
 on a refusal from the watch or a lost connection. It reconnects with
 increasing delays and resumes with the latest snapshot. Drafts, checks,
 suggestions and temporary ignores stay in the shell.
+
+## Time format
+
+Only the shell socket accepts `{"op":"watch_time_format"}`. The launcher
+subscribes to the [person's choice](../../libs/crowbar-actions/README.md#time-format)
+and sends a complete `TimeFormatSnapshot` on connection and after each
+change, such as `{"ok":true,"format":"12-hour"}`. A read failure sends a
+refusal and the watch stays open for recovery. Each line is bounded by
+`crowbar_protocol::launcher::MAX_TIME_FORMAT_REPLY_BYTES`. The shell keeps
+the last choice through a refusal or a lost connection, and reconnects with
+increasing delays. It never changes the choice over this socket.
 
 ## Command Launcher history
 
@@ -350,6 +387,13 @@ Editor palette. The shell snapshot and palette watch omit the owner,
 trial ID and personal paths.
 
 ## What it serves the shell
+
+`find_recording`, `recording_stills` and `trash_recording`
+([`recordings.rs`](src/recordings.rs)) take the file name of a recording in
+`~/Videos/Recordings` and never a path. The first says whether it is still
+there. The second has Viewer read its length and up to four stills, and says
+so when the file is missing. The third moves it to the person's Trash. A
+refusal is a failure, and never means that the file is gone.
 
 The shell opens one `watch_appearance` connection. The launcher arms a
 [watch](../../libs/crowbar-theme/src/store/watch.rs) on the published

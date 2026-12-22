@@ -3,6 +3,7 @@ use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
 use crate::storage::{Action, Inventory, StorageReport, Volume};
 use crowbar_actions::snapshots::Snapshot;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Entity, Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, px};
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,7 @@ use std::sync::{Arc, Mutex};
 const LONG_MOUNT: &str = "/media/VolumeWithAVeryLongNameAndNoWordBreaksForTesting";
 const LONG_LABEL: &str = "before-the-upgrade-with-a-long-snapshot-name";
 const DATE: &str = "2026-12-04 12:00:00 +0000";
+const MADE: &str = "Dec 4, 2026 · 12:00:00 PM +00:00";
 
 fn volume(target: &str, available: Option<u64>, total: Option<u64>) -> Volume {
     serde_json::from_value(serde_json::json!({
@@ -40,6 +42,53 @@ pub(super) fn open<'a>(
     resize(cx, 980., 720.);
     click_control(cx, Role::Tab, "Storage");
     (view, cx)
+}
+
+#[gpui::test]
+fn an_open_page_shows_when_snapshots_were_made_in_the_persons_format(app: &mut TestAppContext) {
+    const SHOWN: [(&str, [&str; 2]); 3] = [
+        (
+            "2026-12-04 15:05:09 -0500",
+            ["Dec 4, 2026 · 3:05:09 PM -05:00", "Dec 4, 2026 · 15:05:09 -05:00"],
+        ),
+        (
+            "2026-12-04 00:30:00 +0530",
+            ["Dec 4, 2026 · 12:30:00 AM +05:30", "Dec 4, 2026 · 00:30:00 +05:30"],
+        ),
+        ("2026-12-06 00:00", ["2026-12-06 00:00"; 2]),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (updates, heard) = async_channel::bounded(1);
+    app.update(|cx| crowbar_ui::time_format::install((), heard, cx));
+    let (_, cx) = open(app, &dir, |report| {
+        report.inventory.as_mut().unwrap().snapshots = SHOWN
+            .iter()
+            .enumerate()
+            .map(|(index, (created, _))| Snapshot {
+                label: format!("made-{index}"),
+                created: (*created).into(),
+                exclusive_bytes: None,
+            })
+            .collect();
+    });
+    for (column, format) in [TimeFormat::TwelveHour, TimeFormat::TwentyFourHour]
+        .into_iter()
+        .enumerate()
+    {
+        updates.force_send(format).unwrap();
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        for (index, (_, shown)) in SHOWN.iter().enumerate() {
+            let label = format!("Snapshot made-{index}");
+            let (_, row) = tree
+                .nodes
+                .iter()
+                .find(|(_, node)| node.label() == Some(label.as_str()))
+                .unwrap();
+            let expected = format!("Created {} · Exclusive size unknown", shown[column]);
+            assert_eq!(row.description(), Some(expected.as_str()));
+        }
+    }
 }
 
 fn long_report(report: &mut StorageReport) {
@@ -121,9 +170,9 @@ fn space_and_snapshot_details_keep_the_units_labels_and_unknown_values(cx: &mut 
         ("Volume /archive", "ext4 · Available space unknown · Total size unknown"),
         (
             &*format!("Snapshot {LONG_LABEL}"),
-            &*format!("Created {DATE} · Exclusive size 4 KiB"),
+            &*format!("Created {MADE} · Exclusive size 4 KiB"),
         ),
-        ("Snapshot after", &*format!("Created {DATE} · Exclusive size unknown")),
+        ("Snapshot after", &*format!("Created {MADE} · Exclusive size unknown")),
     ];
     for width in [980., 213.] {
         resize(cx, width, 440.);

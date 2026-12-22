@@ -123,6 +123,8 @@ pub(super) struct LauncherItem {
     pub(super) folded: String,
     pub(super) aliases: String,
     pub(super) metadata: String,
+    /// Its accessible name says the window is the Agent's.
+    pub(super) agent: bool,
 }
 
 pub(super) struct FolderMatch<'a> {
@@ -141,6 +143,7 @@ impl LauncherItem {
             subtitle,
             aliases: aliases.to_lowercase(),
             metadata,
+            agent: false,
             kind,
         }
     }
@@ -326,7 +329,7 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
 }
 
 fn settings(_: &Model, items: &mut Vec<LauncherItem>) {
-    items.extend(super::settings::pages().iter().map(|entry| {
+    items.extend(super::settings::pages().map(|entry| {
         LauncherItem::new(
             entry.uri.to_owned(),
             entry.title.to_owned(),

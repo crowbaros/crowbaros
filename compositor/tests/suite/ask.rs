@@ -84,8 +84,12 @@ pub(super) fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
     (compositor, socket)
 }
 
+/// How long a test waits for what should come. Drawing takes a while on a busy
+/// machine.
+const WAIT: Duration = Duration::from_secs(20);
+
 pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state()) {
             return state;
@@ -96,7 +100,7 @@ pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTe
 }
 
 pub(super) fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestState {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state())
             && state.ready
@@ -109,7 +113,7 @@ pub(super) fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor:
 }
 
 pub(super) fn wait_for_no_ask(compositor: &Compositor) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if compositor.with(|s| s.ask_test_state().is_none()) {
             return;
@@ -2407,5 +2411,63 @@ fn screenshot_pins_leave_thread_asks_available_on_both_agent_surfaces() {
         let mut rh = RootHelperClient::connect(&socket);
         send_thread_ask(&mut rh, "ask-with-pins", THREAD, THREAD_ACT);
         assert_eq!(wait_for_ask(&compositor).id, "ask-with-pins");
+    }
+}
+
+#[test]
+fn a_threads_ask_shows_over_the_persons_picture_of_themselves_on_the_drawer_and_the_popped_out_surface() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{
+        anchor::{LEFT, TOP},
+        keyboard_interactivity::NONE,
+    };
+    for (popped_out, comes_later) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("popped out {popped_out}, a bubble that comes later {comes_later}");
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        let mut agent = if popped_out {
+            compositor.shell()
+        } else {
+            open_drawer(&compositor)
+        };
+        if popped_out {
+            agent
+                .open_toplevel(
+                    "Agent",
+                    crowbar_compositor::agent::AGENT_APP_ID,
+                    (500, 400),
+                    0xff20_6040,
+                )
+                .unwrap();
+            agent.roundtrip().unwrap();
+        }
+        let surface = if popped_out {
+            compositor.with(|s| s.window_rects()[0])
+        } else {
+            drawer_rect()
+        };
+        let mut shell = compositor.shell();
+        let mut show_the_bubble = || {
+            let request = LayerRequest {
+                layer: OVERLAY_LAYER,
+                namespace: "crowbaros-recording-camera",
+                size: ((surface.x + surface.width) as u32, (surface.y + 200) as u32),
+                anchor: TOP | LEFT,
+                exclusive_zone: -1,
+                keyboard: NONE,
+            };
+            shell.open_layer(request, 0xffc8_6410).unwrap();
+            shell.roundtrip().unwrap();
+        };
+        if !comes_later {
+            show_the_bubble();
+        }
+        let mut rh = RootHelperClient::connect(&socket);
+        send_thread_ask(&mut rh, "beside-the-camera", THREAD, THREAD_ACT);
+        assert_eq!(wait_for_ask(&compositor).id, "beside-the-camera", "{case}");
+        if comes_later {
+            show_the_bubble();
+            thread::sleep(Duration::from_millis(200));
+        }
+        let shown = compositor.with(|s| s.ask_test_state());
+        assert_eq!(shown.map(|ask| ask.id), Some("beside-the-camera".into()), "{case}");
     }
 }

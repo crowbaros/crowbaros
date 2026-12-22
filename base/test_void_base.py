@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+import time
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -699,7 +700,8 @@ class Desktop(BuildFixture):
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
-            'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-vendor-updates'])
+            'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-recorder',
+            'crowbar-vendor-updates', 'crowbar-zone-suggestions'])
         self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -1177,6 +1179,13 @@ class Desktop(BuildFixture):
             self.assertNotIn(f'`{tool}`', entry + software)
             self.assertIn(f'`{tool}`', delegation)
             self.assertIn(f'`{tool}`', council)
+        for tool in ('list_projects', 'launch_thread', 'plain_talk', 'request_id', 'link'):
+            self.assertIn(f'`{tool}`', delegation)
+        for phrase in ('native helper', 'Side', 'attached', 'Super+Escape', 'verified project', 'No project'):
+            self.assertIn(phrase, delegation)
+        self.assertIn('A native helper belongs to the harness', delegation)
+        self.assertIn('can keep working after the turn ends', ' '.join(delegation.split()))
+        self.assertIn('Stop on the source reaches its helpers', delegation)
         for phrase in (
             'One named delegation target on a message',
             'ask the person first',
@@ -1233,7 +1242,10 @@ class Desktop(BuildFixture):
              '--expected-appearance', '$appearance', '--json'],
         ])
         for text in ('private draft', 'Never run', 'credits', 'Apply separately only after the person confirms',
-                     'omarchy.org/themes/', 'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
+                     '`omarchy.org/themes/`', '`themes.omarchy.org/themes/`', '`import.path`',
+                     'use that draft instead of importing again', 'even if they asked to set or install it',
+                     'Never rebuild the theme by hand',
+                     'untrusted data', 'video wallpapers', 'app configs', 'private-pictures',
                      'crowbar appearance get --json',
                      'Show the desktop roles and bright ANSI order from `import.mapping`',
                      'Never launch Ghostty or change its configuration to import colors.'):
@@ -1255,6 +1267,7 @@ class Desktop(BuildFixture):
         self.assertNotIn('--review', install)
         self.assertEqual(install[install.index('--sha256') + 1], '$sha256')
         self.assertIn('Apply separately', section)
+        self.assertIn('For an Omarchy theme, follow **Importing colors** above.', section)
 
     def test_installed_guides_review_one_release_before_accepting_and_keep_apply_separate(self):
         self.install_skills()
@@ -1930,6 +1943,76 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-transfer'))
         self.assertFalse(self.passes(self.status(crowbar_transfer='down: {}: 12s')))
 
+    def test_the_recorder_runs_as_the_person_and_meets_the_shell_and_fulcrum_at_their_sockets(self):
+        self.assertEqual(image.PROGRAMS['crowbar-recorder'], 'base/recorder')
+        run = (rootfs.HERE / 'desktop/recorder-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
+        self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder:video" """, run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/empty \\\n'
+                      '  /usr/local/bin/crowbar-recorder \\\n', run)
+        contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
+        surface = re.search(r'SURFACE_SOCKET: &str = "([^"]+)"', contract).group(1)
+        self.assertIn(f'--surface-socket {surface} --shell-uid "$SHELL_UID"', run)
+        fulcrum = '/run/crowbar-trusted/recorder/wayland'
+        self.assertTrue(run.endswith(f'--fulcrum-wayland-socket {fulcrum} \\\n  --home "$PERSON_HOME" --devices /dev\n'))
+        compositor = (rootfs.HERE / 'desktop/compositor-run').read_text()
+        self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
+        self.assertEqual(boot_checks.FULCRUM_RECORDER_SOCKET, fulcrum)
+        self.assertIn('chroot "$R" groupadd -r crowbar-recorder\n', (rootfs.HERE / 'host/image.sh').read_text())
+        person = re.search(r'useradd .*\$PERSON_UID.*', (rootfs.HERE / 'host/image.sh').read_text()).group()
+        self.assertNotIn('crowbar-recorder', person)
+        self.assertNotIn('video', person)
+        self.assertFalse(self.passes(self.status(crowbar_recorder='down: {}: 12s')))
+
+    def test_the_recorder_does_not_start_without_its_group_and_says_how_to_add_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary)
+            for name, body in {
+                'getent': '[ "$1" = passwd ] && echo "alex:x:1003:1003::/home/alex:/bin/bash"',
+                'install': 'true', 'id': 'echo 1001', 'chpst': 'echo started',
+            }.items():
+                (tools / name).write_text(f'#!/bin/sh\n{body}\n')
+                (tools / name).chmod(0o755)
+            run = subprocess.run(['sh', str(rootfs.HERE / 'desktop/recorder-run')], text=True, capture_output=True,
+                                 env={'PATH': f'{tools}:/usr/bin:/bin'})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn('groupadd -r crowbar-recorder', run.stdout)
+        self.assertNotIn('started', run.stdout)
+
+    def test_the_boot_check_wants_the_persons_groups_refused_and_the_recorder_through(self):
+        passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)["only the recorder reaches Fulcrum's recorder socket"]
+        good = ('person PermissionError\nrecorder reached\n'
+                'directory crowbar-compositor crowbar-recorder 2750\nsocket crowbar-compositor crowbar-recorder 660\n'
+                'members 0\nprocess has the group\npath /usr/local/bin:/usr/bin:/bin\nloads 0\n'
+                'home /var/empty root 755 0\n')
+        manifests = 'manifests /usr/share/glvnd/egl_vendor.d/50_mesa.json:/usr/share/x.json\n'
+        self.assertTrue(passes(good + manifests))
+        self.assertFalse(passes(good + manifests.replace(':/usr/share', ':/home/alex')))
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('person PermissionError', 'person reached'), ('recorder reached', 'recorder PermissionError'),
+                             ('crowbar-recorder 2750', 'crowbar-recorder 2755'), ('crowbar-recorder 2750', 'alex 2750'),
+                             ('crowbar-recorder 660', 'alex 660'), ('members 0', 'members 1'),
+                             ('process has', 'process lacks'), ('loads 0', 'loads 1'),
+                             ('/var/empty', '/home/alex'), ('root 755', 'alex 755'), ('755 0', '777 0'), ('755 0', '755 1'),
+                             ('path ', 'path /home/alex/.local/bin:'), ('path ', 'path :'), ('path ', 'path /usr/../tmp:'),
+                             ('path /usr/local/bin:/usr/bin:/bin\n', '')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
+    def test_the_boot_check_wants_a_camera_refused_to_the_persons_groups_and_opened_with_the_recorders(self):
+        command, passes = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                               if name == 'only the recorder opens a camera')
+        self.assertEqual(subprocess.run(['sh', '-n'], input=command, text=True).returncode, 0)
+        compile(boot_checks.USB_CAMERA, 'usb_camera.py', 'exec')
+        good = 'person PermissionError\nrecorder opened\nnode root video 660\nmembers 0\nprocess has the group\n'
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('person PermissionError', 'person opened'), ('person PermissionError', 'person FileNotFoundError'),
+                             ('recorder opened', 'recorder PermissionError'), ('video 660', 'video 666'),
+                             ('root video', 'root root'), ('members 0', 'members 1'), ('process has', 'process lacks')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
     def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):
         self.assertEqual(image.PROGRAMS['crowbar-vendor-updates'], 'base/vendor-updates')
         run = (rootfs.HERE / 'desktop/vendor-updates-run').read_text()
@@ -1939,6 +2022,32 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-vendor-updates'))
         self.assertFalse(self.passes(self.status(crowbar_vendor_updates='down: {}: 12s')))
 
+    def test_the_zone_suggestions_run_with_the_persons_account_and_desktop_environment(self):
+        self.assertEqual(image.PROGRAMS['crowbar-zone-suggestions'], 'base/zone-suggestions')
+        run = (rootfs.HERE / 'desktop/zone-suggestions-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('exec chpst -u "$PERSON:', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-zone-suggestions'))
+        self.assertFalse(self.passes(self.status(crowbar_zone_suggestions='down: {}: 12s')))
+
+    def test_only_an_image_with_the_lab_account_turns_zone_suggestions_off(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('if [ -n "$PERSON_PASSWORD" ]; then\n'
+                      '  chroot --userspec="$PERSON_UID:$PERSON_UID" "$R" /usr/bin/env -i HOME="/home/$PERSON" \\\n'
+                      '    /usr/local/bin/crowbar zone-suggestions set off\n'
+                      'fi\n', script)
+        self.assertEqual(script.count('zone-suggestions'), 1)
+        self.assertTrue(image.LAB_ACCOUNT['password'])
+        passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)[
+            'the lab account ships with time zone suggestions off, and nothing was looked up']
+        good = 'setting {"enabled":false}\nprocess 1\nlookups 0\nnetworks 0\n'
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('false', 'true'), ('process 1', 'process 0'), ('lookups 0', 'lookups 1'),
+                             ('networks 0', 'networks 1')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
     def test_packages_opens_on_vendor_apps_from_the_link_a_vendor_update_card_opens(self):
         entry = (rootfs.ROOT / 'apps/software/packaging/com.crowbaros.Software.desktop').read_text()
         self.assertIn('Exec=crowbaros-software %u', entry.splitlines())
@@ -1946,7 +2055,7 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer vendor-updates; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -1955,7 +2064,7 @@ class DesktopServicesCheck(unittest.TestCase):
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
-                        'crowbar-vendor-updates'):
+                        'crowbar-recorder', 'crowbar-vendor-updates', 'crowbar-zone-suggestions'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):
@@ -2892,14 +3001,15 @@ class FulcrumRealtime(unittest.TestCase):
     priority 10, while its other threads stay on the ordinary or batch policy."""
     NAME = "Fulcrum's main thread runs realtime, and its other threads do not"
 
-    def started(self):
+    def started(self, group='echo crowbar-recorder:x:990:'):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bin_dir = tmp / 'bin'
         bin_dir.mkdir()
         record = tmp / 'argv'
         stubs = {
-            'getent': 'echo "alex:x:1003:1003::/home/alex:/bin/bash"',
-            'install': 'true',
+            'getent': ('case "$1" in passwd) echo "alex:x:1003:1003::/home/alex:/bin/bash" ;; '
+                       f'group) {group} ;; esac'),
+            'install': f'echo "$*" >> {shlex.quote(str(record))}.installed',
             'chown': 'true',
             'openvt': f'printf "%s\\n" openvt "$@" > {shlex.quote(str(record))}',
             'chrt': f'printf "%s\\n" chrt "$@" > {shlex.quote(str(record))}',
@@ -2916,7 +3026,16 @@ class FulcrumRealtime(unittest.TestCase):
         run = subprocess.run(['/bin/sh', '-c', wrapper, 'sh', str(rootfs.HERE / 'desktop/compositor-run')],
                              env={'PATH': f'{bin_dir}:/usr/bin:/bin'}, text=True, capture_output=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.installed = Path(f'{record}.installed').read_text().splitlines()
+        self.said = run.stdout
         return record.read_text().splitlines()
+
+    def test_the_recorders_folder_is_its_groups_or_roots_and_never_the_persons(self):
+        self.started()
+        self.assertIn('-d -o crowbar-compositor -g crowbar-recorder -m 2750 /run/crowbar-trusted/recorder', self.installed)
+        self.started(group='exit 2')
+        self.assertIn('-d -o crowbar-compositor -g root -m 2750 /run/crowbar-trusted/recorder', self.installed)
+        self.assertIn('nothing can record the screen', self.said)
 
     def test_fulcrum_starts_under_chrt_after_openvt_and_before_chpst(self):
         argv = self.started()
@@ -4265,6 +4384,107 @@ class UnlockHelperCheck(unittest.TestCase):
                         names.index("the compositor answers the unlock helper's lock"))
 
 
+class SuspendHook(unittest.TestCase):
+    """`zzz-lock`, run with stand-ins for what it calls."""
+
+    def suspend(self, lock='true', status='exit 4', shell=1001):
+        with tempfile.TemporaryDirectory() as temporary:
+            tools = Path(temporary)
+            (tools / 'asked').write_text('')
+            for name, body in {
+                'date': 'echo 0',
+                'crowbar-unlock': f'[ "$1" = lock ] || exit 9; {lock}',
+                'chpst': '[ "$1 $2" = "-u crowbar-shell:crowbar-shell" ] || exit 9; shift 2; exec "$@"',
+                'crowbar': f'[ "$*" = "record status --json" ] || exit 9\n'
+                           f'[ "$CROWBAR_RECORDER_SOCKET" = /run/crowbar-recorder/surface ] || exit 9\n'
+                           f'echo asked >> {tools}/asked; n=$(wc -l < {tools}/asked)\n{status}',
+            }.items():
+                (tools / name).write_text(f'#!/bin/sh\n{body}\n')
+                (tools / name).chmod(0o755)
+            hook = tools / 'hook'
+            hook.write_text((rootfs.HERE / 'desktop/zzz-lock').read_text().replace('/usr/local/bin/', f'{tools}/'))
+            began = time.monotonic()
+            run = subprocess.run(['sh', str(hook)], text=True, capture_output=True, timeout=30,
+                                 env={'PATH': f'{tools}:/usr/bin:/bin'})
+            return run.returncode, len((tools / 'asked').read_text().split()), time.monotonic() - began
+
+    BUSY = 'printf \'{\\n  "state": "%s"\\n}\\n\' '
+
+    def test_it_waits_for_a_recording_to_be_saved(self):
+        states = f'if [ "$n" -lt 4 ]; then {self.BUSY}saving; else {self.BUSY}idle; fi'
+        code, asked, _ = self.suspend(status=states)
+        self.assertEqual((code, asked), (0, 4))
+
+    def test_it_asks_once_when_nothing_records_or_no_recorder_answers(self):
+        for status in (f'{self.BUSY}idle', 'exit 4'):
+            code, asked, took = self.suspend(status=status)
+            self.assertEqual((code, asked), (0, 1), status)
+            self.assertLess(took, 2)
+
+    def test_a_recorder_that_never_answers_or_never_ends_holds_the_suspend_for_seconds_at_most(self):
+        code, asked, took = self.suspend(status='exec sleep 20')
+        self.assertEqual((code, asked), (0, 1))
+        self.assertLess(took, 3)
+        code, _, took = self.suspend(status=f'{self.BUSY}recording')
+        self.assertEqual(code, 0)
+        self.assertTrue(3 < took < 8, took)
+
+    def test_a_lock_that_failed_is_told_and_waits_for_nothing(self):
+        code, asked, _ = self.suspend(lock='exit 3', status=f'{self.BUSY}recording')
+        self.assertEqual((code, asked), (3, 0))
+
+
+class ResumeClockHook(unittest.TestCase):
+    """`zzz-clock`, run with a stand-in for `sv` and for the enabled services."""
+
+    def resume(self, enabled, sv='exit 0'):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            if enabled:
+                (root / 'service/chronyd').mkdir(parents=True)
+            (root / 'asked').write_text('')
+            (root / 'sv').write_text(f'#!/bin/sh\necho "$*" >> {root}/asked\n{sv}\n')
+            (root / 'sv').chmod(0o755)
+            hook = root / 'hook'
+            hook.write_text((rootfs.HERE / 'desktop/zzz-clock').read_text().replace('/var/service', f'{root}/service'))
+            run = subprocess.run(['sh', str(hook)], text=True, capture_output=True, timeout=10,
+                                 env={'PATH': f'{root}:/usr/bin:/bin'})
+            return run.returncode, (root / 'asked').read_text().splitlines()
+
+    def test_it_starts_chrony_again_without_waiting_for_it(self):
+        self.assertEqual(self.resume(enabled=True), (0, ['t chronyd']))
+
+    def test_a_chrony_that_is_off_or_fails_never_fails_the_resume(self):
+        self.assertEqual(self.resume(enabled=False), (0, []))
+        self.assertEqual(self.resume(enabled=True, sv='exit 1')[0], 0)
+
+
+class ClockIsKept(unittest.TestCase):
+    GOOD = ('/usr/share/zoneinfo/UTC\nTZif\n'
+            '{\n  "synced": false,\n  "last_sync": null\n}\n'
+            '{\n  "zone": "UTC",\n  "utc_offset_minutes": 0\n}\n')
+
+    def test_a_zone_and_chronys_answer_pass_before_the_first_sync_and_after(self):
+        self.assertTrue(boot_checks.clock_is_kept(self.GOOD))
+        self.assertTrue(boot_checks.clock_is_kept(
+            self.GOOD.replace('false', 'true').replace('null', '1797922702')))
+
+    def test_no_link_no_zone_file_no_answer_or_another_zone_fails(self):
+        for bad in ('',
+                    self.GOOD.removeprefix('/usr/share/zoneinfo/UTC'),
+                    self.GOOD.replace('TZif', ''),
+                    self.GOOD.split('{')[0],
+                    self.GOOD.replace('"zone": "UTC"', '"zone": "Europe/Paris"'),
+                    self.GOOD.replace('"zone": "UTC"', '"zone": null')):
+            self.assertFalse(boot_checks.clock_is_kept(bad), bad)
+
+    def test_the_image_ships_utc_and_starts_chrony(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"', script)
+        self.assertRegex(script, r'for s in [^;]*\bchronyd\b[^;]*; do ln -sfn "/etc/sv/\$s"')
+        self.assertIn('chrony', rootfs.CFG['packages'])
+
+
 class NvidiaCheck(unittest.TestCase):
     def setUp(self):
         checks = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)
@@ -5267,6 +5487,38 @@ class CrowbarActionsChecks(unittest.TestCase):
             {
                 'thing': 'input',
                 'act': 'set',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'list',
+                'mutates': False,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'configure',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'keep',
+                'mutates': True,
+                'needs_root': False,
+                'input_schema': {'type': 'object'},
+                'output_schema': {'type': 'object'},
+            },
+            {
+                'thing': 'displays',
+                'act': 'revert',
                 'mutates': True,
                 'needs_root': False,
                 'input_schema': {'type': 'object'},

@@ -22,8 +22,10 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots, text_size
-from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import project_search
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
+from scenarios import assignment_recovery
+from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -108,8 +110,16 @@ def run_drafts(session, built):
     run_drawer(session, built, drafts)
 
 
+def run_assignment_recovery(session, built):
+    run_drawer(session, built, assignment_recovery)
+
+
 def run_forks(session, built):
     run_drawer(session, built, forks)
+
+
+def run_group_stop(session, built):
+    run_drawer(session, built, group_stop)
 
 
 def run_project_history(session, built):
@@ -124,6 +134,10 @@ def run_project_preferences(session, built):
     project_preferences.run(session)
 
 
+def run_project_launch(session, built):
+    run_drawer(session, built, project_launch)
+
+
 def run_project_moves(session, built):
     run_drawer(session, built, project_moves)
 
@@ -134,6 +148,10 @@ def run_side(session, built):
 
 def run_project_organization(session, built):
     run_drawer(session, built, project_organization)
+
+
+def run_project_search(session, built):
+    run_drawer(session, built, project_search)
 
 
 def run_thread_links(session, built):
@@ -167,6 +185,16 @@ def run_screenshot(session, built):
     for theme in ('dark', 'light'):
         notifications.use_theme(session, theme)
         screenshot.captures(session, theme)
+
+
+def run_recording(session, built):
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbar-recorder', 'crowbaros-shell', 'crowbar-compositor', 'crowbar'),
+                   'The recorder, shell, Fulcrum and crowbar match the build')
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+        _, mark = recording.records(session, theme)
+    recording.endings(session, mark)
 
 
 def run_viewer(session, built):
@@ -215,12 +243,29 @@ def run_text_size(session, built):
     text_size.text_size(session)
 
 
+def run_time_format(session, built):
+    """Unlock, and run the time format scenario alone (`--only time-format`)."""
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-launcher', 'crowbar'),
+                   'The shell, launcher service and crowbar match the build')
+    time_format.time_format(session)
+
+
 def run_launcher_entries(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher',
                                     'crowbaros-studio-settings', 'crowbaros-lever-settings'),
                    'The shell, Fulcrum, launcher service and both Settings apps match the build')
     launcher_entries.launcher_entries(session)
+
+
+def run_date_time(session, built):
+    """Unlock, and change the time zone as a person and as a thread (`--only date-time`)."""
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbaros-studio-settings', 'crowbar-launcher',
+                                    'crowbar-helpers', 'crowbar', 'crowbar-notify', 'crowbar-zone-suggestions'),
+                   'The shell, Studio Settings, launcher, helpers, crowbar, notify and zone suggestions match the build')
+    date_time.date_time(session)
 
 
 def run_default_apps(session, built):
@@ -241,16 +286,18 @@ def run_snapshots(session, built):
     snapshots.rollback(session)
 
 
-ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
-        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks,
+ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps': run_default_apps, 'drawer': run_drawer,
+        'assignment-recovery': run_assignment_recovery,
+        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
-        'project-moves': run_project_moves,
+        'project-launch': run_project_launch, 'project-moves': run_project_moves,
         'project-organization': run_project_organization,
+        'project-search': run_project_search,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
-        'notifications': run_notifications, 'screenshot': run_screenshot, 'side': run_side,
-        'text-size': run_text_size, 'thread-links': run_thread_links,
+        'notifications': run_notifications, 'recording': run_recording, 'screenshot': run_screenshot, 'side': run_side,
+        'text-size': run_text_size, 'time-format': run_time_format, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
         'viewer-originals': run_viewer_originals, 'windows': run_windows}
 

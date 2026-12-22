@@ -132,11 +132,12 @@ class Changes(unittest.TestCase):
             'docs/VISION.md': 'The vision, amended\n',
             'README.md': 'CrowbarOS, again\n',
             'lever/client/README.md': 'The terminal client docs\n',
+            'hone/README.md': 'Hone setup\n',
         })
         self.assertEqual(self.needs(cli=True, base=self.first, head=head), {
             'code': 'false', 'lab_scripts': 'false', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false', 'verify_packages': '',
+            'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
 
     def test_the_saved_appearance_journey_runs_for_its_participants_and_inputs(self):
@@ -194,7 +195,7 @@ class Changes(unittest.TestCase):
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
             'rust_packages': ' '.join(sorted(affected - gpui)),
             'interface_packages': ' '.join(sorted(affected & gpui)), 'saved_appearance': 'true',
-            'spelling_desktop': 'true', 'verify_packages': '',
+            'spelling_desktop': 'true', 'verify_packages': '', 'hone': 'false',
         })
 
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
@@ -204,7 +205,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false', 'verify_packages': '',
+            'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
 
     def test_a_lab_script_runs_lab_scripts_alone(self):
@@ -212,8 +213,42 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'false', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false', 'verify_packages': '',
+            'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
+
+    def test_hone_runs_its_own_checks_without_the_desktop_or_a_guest(self):
+        before = self.first
+        for path in ('hone/rescore.py', 'hone/test_rescore.py', 'hone/experiment.toml',
+                     'hone/h0a/test_cases.py', 'hone/h0a/verify.py',
+                     'hone/pyproject.toml', 'hone/uv.lock'):
+            with self.subTest(path=path):
+                head = self.commit({path: 'changed'})
+                needs = self.needs(base=before, head=head)
+                self.assertEqual(needs['hone'], 'true')
+                self.assertEqual(needs['lab_scripts'], 'true' if path.endswith('.py') else 'false')
+                for key in ('boot', 'compositor', 'saved_appearance', 'spelling_desktop'):
+                    self.assertEqual(needs[key], 'false')
+                for key in ('rust_packages', 'interface_packages', 'verify_packages'):
+                    self.assertEqual(needs[key], '')
+                before = head
+        head = self.commit({'lever/src/main.rs': 'a change', 'hone/experiment.toml': 'another change'})
+        needs = self.needs(before=before, after=head)
+        self.assertEqual(needs['hone'], 'true')
+        self.assertEqual(needs['rust_packages'], 'crowbar-lever')
+
+    def test_only_the_hone_job_installs_its_locked_dependencies(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn('hone: ${{ steps.classify.outputs.hone }}', workflow)
+        job = workflow.split('  hone:\n', 1)[1].split('  guardrails:\n', 1)[0]
+        self.assertIn("if: needs.changes.outputs.hone == 'true'", job)
+        cases = 'python3 -m unittest hone.h0a.test_cases'
+        self.assertIn(cases, job)
+        self.assertLess(job.index(cases), job.index('pip --isolated'))
+        self.assertNotIn('hone.h0a.verify', workflow)
+        self.assertIn('sync --project hone --locked --no-build --no-python-downloads', job)
+        self.assertIn('hone/.venv/bin/python -EsB hone/offline.py --test', job)
+        self.assertNotIn('sync --project hone', workflow.replace(job, ''))
+        self.assertNotIn('hone/.venv/', workflow.replace(job, ''))
 
     def test_a_python_fixture_in_a_crate_runs_its_suite_and_the_python_checks(self):
         path = 'lever/tests/suite/driver with spaces.py'
@@ -233,7 +268,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=self.first, head=head), {
             'code': 'true', 'lab_scripts': 'false', 'compositor': 'true',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false', 'verify_packages': '',
+            'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
 
     def test_compositor_wire_and_protocols_run_dependent_rust_and_interface_crates(self):
@@ -247,6 +282,14 @@ class Changes(unittest.TestCase):
                 self.assertNotIn('crowbar-agent', needs['rust_packages'].split())
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
+    def test_the_app_tree_protocol_builds_both_ends(self):
+        _, _, gpui = classify.load_workspace_graph(REPO_ROOT)
+        head = self.commit({'compositor/protocols/crowbar-app-tree-v1.xml': '<protocol/>\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
 
     def test_a_single_gpui_app_runs_interface_and_guardrails_without_the_compositor(self):
         for path, pkg in (
@@ -742,7 +785,7 @@ class Changes(unittest.TestCase):
         self.assertEqual(needs, {
             'code': 'true', 'lab_scripts': 'true', 'compositor': 'false',
             'boot': 'true', 'rust_packages': '', 'interface_packages': '', 'saved_appearance': 'false',
-            'spelling_desktop': 'false', 'verify_packages': '',
+            'spelling_desktop': 'false', 'verify_packages': '', 'hone': 'false',
         })
 
     def test_the_installer_the_crowbar_command_and_a_recipe_each_run_what_builds_on_them(self):
@@ -764,13 +807,15 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.needs(base=recipe, head=readme)['code'], 'false')
 
     def test_a_change_to_ci_runs_lab_scripts_workspace_and_boot(self):
-        for path in ('.github/workflows/ci.yml', '.github/workflows/cache/zstdmt'):
+        for path, hone in (('.github/workflows/ci.yml', 'true'), ('.github/workflows/classify.py', 'true'),
+                           ('.github/workflows/cache/zstdmt', 'false')):
             with self.subTest(path=path):
                 before = self.git('rev-parse', 'HEAD')
                 head = self.commit({path: 'changed'})
                 needs = self.needs(base=before, head=head)
                 self.assertEqual(needs['code'], 'true')
                 self.assertEqual(needs['lab_scripts'], 'true')
+                self.assertEqual(needs['hone'], hone)
                 self.assertEqual(needs['boot'], 'true')
                 self.assertIn('crowbar-lever', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
@@ -827,7 +872,7 @@ class Changes(unittest.TestCase):
         text = WORKFLOW.read_text()
         self.assertIn(f'RUST_PACKAGES_ALL: "{" ".join(expected_rust)}"', text)
         self.assertIn(f'INTERFACE_PACKAGES_ALL: "{" ".join(expected_iface)}"', text)
-        self.assertIn('needs: [changes, check, guardrails, rust, shell, compositor, verify, boot]', text)
+        self.assertIn('needs: [changes, check, hone, guardrails, rust, shell, compositor, verify, boot]', text)
         self.assertIn('key: base-build-${{ steps.name.outputs.desktop }}\n          restore-keys: base-build-\n', text)
 
     def test_a_pull_request_never_boots(self):
@@ -841,6 +886,14 @@ class Changes(unittest.TestCase):
         for name in ('poppler-utils', 'qpdf', 'ffmpeg', 'libheif-examples', 'libheif-plugin-libde265',
                      'libheif-plugin-dav1d', 'libjxl-tools', 'libmpv2'):
             self.assertIn(name, packages)
+
+    def test_the_rust_job_installs_ffmpeg_before_it_tests_the_recorder(self):
+        self.assertIn('ffmpeg', step_script('Install FFmpeg').split())
+        text = WORKFLOW.read_text()
+        rust = text[text.index('\n  rust:\n'):text.index('\n  shell:\n')]
+        self.assertIn("      - name: Install FFmpeg\n"
+                      "        if: contains(steps.selection.outputs.packages, 'crowbar-recorder')\n", rust)
+        self.assertLess(rust.index('- name: Install FFmpeg'), rust.index('- name: Test\n'))
 
     def test_rust_and_interface_jobs_lint_with_all_features_and_cache(self):
         text = WORKFLOW.read_text()
@@ -1344,6 +1397,7 @@ class Changes(unittest.TestCase):
 
     def test_a_push_with_no_commit_before_it_runs_every_job(self):
         needs = self.needs(cli=True, before='0' * 40, after=self.first)
+        self.assertEqual(needs['hone'], 'true')
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
@@ -1356,6 +1410,7 @@ class Changes(unittest.TestCase):
     def test_the_weeks_run_runs_every_job(self):
         head = self.commit({'docs/VISION.md': 'The vision, amended\n'})
         needs = self.needs(cli=True, event='schedule', after=head)
+        self.assertEqual(needs['hone'], 'true')
         self.assertEqual(needs['code'], 'true')
         self.assertEqual(needs['lab_scripts'], 'true')
         self.assertEqual(needs['compositor'], 'true')
@@ -1558,7 +1613,7 @@ class CachedBuildTimes(unittest.TestCase):
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
         for path in ['base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
-                     'Cargo.lock', 'compositor/Cargo.lock',
+                     'Cargo.lock', 'compositor/Cargo.lock', 'compositor/protocols/crowbar-app-tree-v1.xml',
                      'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()

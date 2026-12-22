@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: MIT
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 pub const VIEWER_PROGRAM: &str = "crowbaros-viewer";
 pub const HEADLESS: &str = "--headless";
 pub const INSPECT: &str = "inspect-in-viewer";
 pub const MAX_REPLY: usize = 255 * 1024;
 pub const MAX_VARIANTS: usize = 12;
+/// The most stills one [`Read::Stills`] gives.
+pub const MAX_STILLS: u8 = 4;
+/// The longest edge of a still, in pixels.
+pub const MAX_STILL_EDGE: u32 = 1920;
+/// How long Viewer takes over [`Read::Stills`] before it answers with what it has.
+pub const STILLS_LIMIT: Duration = Duration::from_secs(20);
+/// The longest reply to [`Read::Stills`].
+pub const MAX_STILLS_REPLY: usize = MAX_STILLS as usize * crate::quote::MAX_IMAGE_BASE64_BYTES + 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +49,17 @@ pub struct TextArgs {
     pub search: Option<String>,
 }
 
+/// Pictures from a video, for a program that shows or hands on the video.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StillsArgs {
+    pub path: String,
+    /// How many, spread evenly from the first frame to the last.
+    pub count: u8,
+    /// The most pixels along the longer edge of each.
+    pub edge: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Read {
@@ -47,6 +67,7 @@ pub enum Read {
     Frame(FrameArgs),
     Page(PageArgs),
     Text(TextArgs),
+    Stills(StillsArgs),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -80,6 +101,22 @@ pub enum Report {
     Search {
         matches: Vec<Hit>,
     },
+    Stills(Stills),
+}
+
+/// What [`Read::Stills`] found. A still that could not be made in time is
+/// left out, so there can be none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stills {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub stills: Vec<Still>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Still {
+    pub at_ms: u64,
+    pub png_base64: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

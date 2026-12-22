@@ -292,6 +292,18 @@ impl Store {
         Ok(changed > 0)
     }
 
+    /// The state of a thread turn, if it exists.
+    pub fn turn_state(&self, thread_id: &str, turn: u64) -> Result<Option<TurnState>, String> {
+        self.conn
+            .query_row(
+                "SELECT state FROM turns WHERE thread_id = ?1 AND turn_number = ?2",
+                params![thread_id, turn as i64],
+                |r| Ok(TurnState::from(r.get::<_, String>(0)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not query turn state: {e}"))
+    }
+
     /// The number, state and origin of the thread's newest turn.
     pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.conn

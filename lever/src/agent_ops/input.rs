@@ -20,7 +20,7 @@ use std::{
 
 /// One Agent input operation to send on a thread's `crowbar_agent_ops_v1`.
 #[derive(Debug, Clone)]
-pub(crate) enum ThreadInputOp<'a> {
+pub enum ThreadInputOp<'a> {
     Click {
         window_id: &'a str,
         x: i32,
@@ -89,7 +89,7 @@ fn map_op_refusal(reason: u32, message: String) -> FulcrumError {
 }
 
 /// Sends one Agent input op over `crowbar_agent_ops_v1` on a thread's Wayland socket.
-pub(crate) fn send_input_op_on_socket(
+pub fn send_input_op_on_socket(
     socket_path: &Path,
     op: &ThreadInputOp<'_>,
     timeout: Duration,

@@ -6,6 +6,8 @@ pub(crate) enum Event {
     Toggle,
     /// The person pressed Super+Enter for their default terminal.
     Terminal,
+    /// The person pressed Super+Shift+Enter for a new browser window.
+    Browser,
     ThemeSwitcher,
     YoloSwitch(bool),
     DevicesChanged,
@@ -14,6 +16,13 @@ pub(crate) enum Event {
     ResetAppearance,
     Screenshot,
     EditLastScreenshot,
+    /// The person asked to record the screen, to cancel the countdown or to stop.
+    RecordScreen,
+    RecordingMenu,
+    /// Where the window that is recorded is.
+    WindowBounds(crate::compositor::WindowBounds),
+    /// The recorder service says what it is doing or answers a request.
+    Recorder(crate::recorder::Event),
     Picker(crate::compositor::Kind),
     ClipboardChanged,
     /// The person made the summon gesture.
@@ -54,6 +63,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal through Base's launcher service.
     TerminalLaunch(Result<(), String>),
+    BrowserLaunch(Result<(), String>),
     FolderLaunch(u64, Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
@@ -113,12 +123,15 @@ impl From<crate::compositor::Event> for Event {
         match event {
             Told::Toggle => Event::Toggle,
             Told::Terminal => Event::Terminal,
+            Told::Browser => Event::Browser,
             Told::ThemeSwitcher => Event::ThemeSwitcher,
             Told::BackgroundSwitcher => Event::BackgroundSwitcher,
             Told::AppearanceSettings => Event::AppearanceSettings,
             Told::ResetAppearance => Event::ResetAppearance,
             Told::Screenshot => Event::Screenshot,
             Told::EditLastScreenshot => Event::EditLastScreenshot,
+            Told::RecordScreen => Event::RecordScreen,
+            Told::RecordingMenu => Event::RecordingMenu,
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
             Told::Summon(summon) => Event::Summon(summon),
@@ -134,6 +147,7 @@ impl From<crate::compositor::Event> for Event {
             Told::AsksWaiting(threads) => Event::AsksWaiting(threads),
             Told::RootState(root) => Event::RootState(root),
             Told::ShareTake(take) => Event::ShareTake(take),
+            Told::WindowBounds(bounds) => Event::WindowBounds(bounds),
         }
     }
 }
@@ -152,6 +166,7 @@ impl From<crate::launcher_client::Event> for Event {
             Launched::AgentLaunch(result) => Event::AgentLaunch(result),
             Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
             Launched::TerminalLaunch(result) => Event::TerminalLaunch(result),
+            Launched::BrowserLaunch(result) => Event::BrowserLaunch(result),
             Launched::FolderLaunch(request, result) => Event::FolderLaunch(request, result),
         }
     }
@@ -164,6 +179,12 @@ impl From<crate::notifications::Event> for Event {
             Told::Notification(number, message) => Event::Notification(number, message),
             Told::NotificationsEnded => Event::NotificationsEnded,
         }
+    }
+}
+
+impl From<crate::recorder::Event> for Event {
+    fn from(event: crate::recorder::Event) -> Self {
+        Event::Recorder(event)
     }
 }
 

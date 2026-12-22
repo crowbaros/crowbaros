@@ -22,8 +22,10 @@ use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
 use crowbar_actions::root_helper;
 use crowbar_actions::spelling::SpellingPaths;
+use crowbar_actions::time_format::TimeFormatPaths;
 use crowbar_actions::windows::SocketWindows;
 use crowbar_actions::windows::placement::WindowsPaths;
+use crowbar_actions::zone_suggestions::ZoneSuggestionsPaths;
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
@@ -223,6 +225,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeSuggest
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
+        | ActionId::ProfileList
+        | ActionId::ProfileSave
+        | ActionId::ProfileCompare
+        | ActionId::ProfileApply
         | ActionId::ThemeFavorite
         | ActionId::ThemeApply
         | ActionId::ThemePreview
@@ -241,6 +247,18 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     let spelling_paths = match id {
         ActionId::SpellingGet | ActionId::SpellingSet | ActionId::SpellingAdd | ActionId::SpellingRemove => {
             Some(SpellingPaths::for_user().map_err(|e| (e, json_requested))?)
+        }
+        _ => None,
+    };
+    let time_format_paths = match id {
+        ActionId::TimeFormatGet | ActionId::TimeFormatSet => {
+            Some(TimeFormatPaths::for_user().map_err(|e| (e, json_requested))?)
+        }
+        _ => None,
+    };
+    let zone_suggestions_paths = match id {
+        ActionId::ZoneSuggestionsGet | ActionId::ZoneSuggestionsSet => {
+            Some(ZoneSuggestionsPaths::for_user().map_err(|e| (e, json_requested))?)
         }
         _ => None,
     };
@@ -291,6 +309,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         appearance_paths: appearance_paths.as_ref(),
         input_paths: input_paths.as_ref(),
         spelling_paths: spelling_paths.as_ref(),
+        time_format_paths: time_format_paths.as_ref(),
+        zone_suggestions_paths: zone_suggestions_paths.as_ref(),
         power_paths: power_paths.as_ref(),
         windows_paths: windows_paths.as_ref(),
         idle_art_paths: idle_art_paths.as_ref(),

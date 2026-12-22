@@ -3,8 +3,10 @@
 Each delivery below has one observable outcome. Start at the
 [Lever plan](lever-plan.md) for the eight goals, current behavior and
 65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
-holds the GitHub sub-issues. The [first 16 pieces](lever-plan.md#merged-work)
-are already on main.
+holds all open Lever work in seven stages and gives the order to work in.
+The goals below group the acceptance checks and do not set an order. L50
+keeps its checks in [#1519](https://github.com/crowbaros/crowbaros/issues/1519).
+The [first 16 pieces](lever-plan.md#merged-work) are already on main.
 
 Apply the [Lever defaults](lever-plan.md#defaults-for-building-lever) to
 each delivery. Use deterministic fixtures for what Lever supplies or
@@ -47,7 +49,7 @@ capability each task needs. A whole milestone need not be complete.
 
 | Capability | Milestone | What to check first |
 | --- | --- | --- |
-| Agent’s home | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
+| [Agent’s home](../../lever/README.md#personal-instructions-and-skills) | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
 | Thread workspaces | 6 | Fulcrum must identify a thread’s windows and input and enforce the person’s priority. |
 | Project copies | 8 | Use the [common copy facility](lever-project-issues.md#5-concurrent-work) proposed in [#737](https://github.com/crowbaros/crowbaros/issues/737) for Git and ordinary folders. |
 | Project history | 8 | Keep the project state before a turn and enough evidence to distinguish later contributions. |
@@ -413,6 +415,13 @@ collaboration is available.
 
 [#1060](https://github.com/crowbaros/crowbaros/issues/1060) · **Needs** [B5](lever-plan.md#one-local-assignment), [C3](lever-plan.md#the-first-council) · [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
 
+The [group Stop walkthrough](lever-group-stop-2026-12-21.md) compares
+the drawer and terminal before and after a restart with scripted harnesses.
+The [independent review check](lever-group-stop-independent-2026-12-21.md)
+shows how to stop a pending report while the reviewer keeps working.
+The [terminal check](lever-group-stop-terminal-2026-12-21.md) corrects
+the description of frame 07 and opens the completed answer by child ID.
+
 Let the person or an authorized parent stop one attached group by its
 identity. Preserve completed work and make the scope clear beside child,
 thread and global Stop.
@@ -438,10 +447,24 @@ from a long command. Keep partial work and explain uncertainty.
 - Resume one task and then the remaining group. Recheck policy and ownership,
   never silently repeat an uncertain effect, and ensure a stopped group stays
   stopped.
+- Compare a long command and a pending question with a lost harness.
+  Check the [drawer scenes](../../apps/shell/README.md#assignment-recovery-scenes)
+  and [terminal choices](../../lever/README.md#recover-tasks). Return
+  partial progress and identify what still needs the person's decision.
+
+See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md),
+[Stop, concurrent decisions and upgrades](lever-assignment-recovery-stop-2026-12-21.md),
+[parent startup and workspace changes](lever-assignment-recovery-parent-2026-12-21.md),
+[who receives a recovered assignment](lever-assignment-recovery-destinations-2026-12-21.md),
+[slow account checks and quiet work](lever-assignment-recovery-checks-2026-12-21.md),
+[reading saved progress](lever-assignment-recovery-answers-2026-12-22.md),
+[a repeat that fails before sending](lever-assignment-recovery-repeat-2026-12-22.md),
+[stopping a repeat or deleting its child thread](lever-assignment-recovery-stopped-repeat-2026-12-22.md),
+and [stopping an interrupted assignment](lever-assignment-recovery-warning-2026-12-22.md).
 
 ### L15. Retry only failures known to be safe
 
-[#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately), the failure reason from [#1584](https://github.com/crowbaros/crowbaros/issues/1584) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Bound retries for transient failures and stop on repeated failure. Surface
 usage limits, denials and unavailable choices while independent tasks
@@ -798,7 +821,7 @@ stop. Keep independent reviews read-only.
 
 ### L32. Start a delegated task in a project copy
 
-[#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), the choice of folder or copy from [#1334](https://github.com/crowbaros/crowbaros/issues/1334), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Bind a managed project copy to a child. Verify the working folder and apply
 the original project’s restrictions. Reuse the [project copy facility](lever-project-issues.md#5-concurrent-work)
@@ -851,6 +874,8 @@ Apply only authorized, reversible, conflict-free changes within the
 assignment. Save the state about to change so this integration can be
 recovered. Allow automatic integration when these checks pass. For
 alternatives, wait for the person to select changes from one or more copies.
+The same operation serves copies from threads the person started, with the
+[comparison checks in 5b](lever-project-issues.md#5-concurrent-work).
 
 - Combine two selected changes and keep a later edit in the original.
   Interrupt the integration and recover from the saved state without losing
@@ -894,6 +919,8 @@ recover the undo when practical.
 Show storage and retention choices in Lever Settings. Reclaim disposable
 copies only after safe integration or explicit discard. Coordinate deletion
 with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737).
+Cover copies from threads the person started, with the
+[cleanup checks in 5b](lever-project-issues.md#5-concurrent-work).
 
 - Exercise integrated, discarded, dirty and unpushed work, including a plain
   folder with unique files. Retain every unintegrated change without an

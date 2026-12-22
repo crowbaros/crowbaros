@@ -96,12 +96,18 @@ impl ReplyFrame {
         }
     }
 
-    pub(super) fn for_draft(mut self, key: Option<String>) -> Self {
-        if key.is_some()
-            && let Self::Reply(reply) = &mut self
+    pub(super) fn for_draft(self, key: Option<String>) -> Self {
+        match key {
+            Some(key) => self.for_request(key),
+            None => self,
+        }
+    }
+
+    pub(super) fn for_request(mut self, key: String) -> Self {
+        if let Self::Reply(reply) = &mut self
             && let wire::Reply::Error { request, .. } = reply.as_mut()
         {
-            *request = key;
+            *request = Some(key);
         }
         self
     }
@@ -512,6 +518,7 @@ pub(super) fn resumed_thread(
     part: RecordPart,
 ) -> ResumedWire {
     ResumedWire {
+        needs_history: r.needs_history,
         copy: r.copy.clone(),
         fork: r.fork.clone().map(Box::new),
         suggestion: None,

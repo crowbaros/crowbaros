@@ -383,6 +383,7 @@ impl State {
             return false;
         }
         self.new_window_focus(surface) == NewWindowFocus::TakeKeyboard
+            || (!self.locked() && self.opens_for_the_person(surface))
     }
 
     /// Sends a configure for the surface's role, then its serial.
@@ -532,7 +533,7 @@ impl State {
             || requests.maximized
             || self.parent_output(surface).is_some()
             || requests.app_id == LEVER_SETTINGS_APP_ID
-            || self.client(xdg.client)?.identity != crate::identity::Identity::App
+            || (self.client(xdg.client)?.identity != crate::identity::Identity::App && !self.is_agent_toplevel(surface))
             || self.thread_of_surface_client(surface).is_some()
         {
             return None;
@@ -636,14 +637,20 @@ impl State {
     }
 
     /// Whether a window on a hidden workspace is currently being driven or
-    /// waited on by the Agent, so Fulcrum keeps its output membership and
+    /// waited on by the Agent, or recorded, so Fulcrum keeps its output membership and
     /// progresses its frames off screen.
     pub(crate) fn is_window_offscreen_active(&self, surface: SurfaceId) -> bool {
         // Keep thread windows active off-screen or while locked so long jobs finish.
         if self.window_thread(surface).is_some() {
             return self.locked() || self.outputs_showing(surface).is_empty();
         }
-        if self.locked() || self.agent_input_stopped() || self.window_is_shown(surface) {
+        if self.locked() || self.window_is_shown(surface) {
+            return false;
+        }
+        if self.is_window_recorded(surface) {
+            return true;
+        }
+        if self.agent_input_stopped() {
             return false;
         }
         self.window_owner(surface).is_some()
@@ -792,9 +799,7 @@ impl State {
         if index + 1 < self.window_stack().len() {
             let window = self.windows.remove(index);
             self.windows.push(window);
-            for output in self.outputs_showing(surface) {
-                self.queue_redraw(output);
-            }
+            self.queue_redraw_for_frame(surface);
         }
         self.lift_children(surface);
     }

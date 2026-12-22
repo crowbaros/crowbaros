@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod async_state;
 mod bluetooth;
+mod date_time;
 mod dbus_props;
 mod default_apps;
 mod displays;
@@ -21,9 +22,13 @@ use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use crowbar_actions::watch::{AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, WatchHandle};
-use crowbar_actions::windows::{SocketWindows, focus_app_window};
-use crowbar_protocol::settings::{ControlReply, ControlRequest, NavigateOutcome, SettingsApp};
+use crowbar_actions::watch::{
+    AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, TimeFormatWatcher, WatchHandle,
+};
+use crowbar_actions::windows::{SocketWindows, show_running_app};
+use crowbar_protocol::settings::{
+    ControlReply, ControlRequest, NavigateOutcome, SettingsApp, TIME_ZONE_PICKER, asks_for_time_zone_picker,
+};
 use crowbar_ui::settings_navigation::{AcquireOutcome, acquire_or_forward};
 use crowbar_ui::{
     DraftGuard, FontBook, WindowControlFocus, bind_text_input_keys, bootstrap_app, confirm_bar, sidebar, status_footer,
@@ -51,6 +56,8 @@ actions!(
         Quit,
         CancelClose,
         AppearanceHistory,
+        AppearanceProfiles,
+        ApplyProfile,
         SearchThemes,
         InspectTheme,
         EditStyle,
@@ -216,6 +223,7 @@ impl Settings {
             target,
             trial_invitation,
         } = request;
+        let pick_time_zone = target.as_deref().is_some_and(asks_for_time_zone_picker);
         let requested_page = match target.as_deref() {
             Some(raw) => match PageId::from_arg(raw) {
                 Some(page) => Some(page),
@@ -231,6 +239,7 @@ impl Settings {
         window.activate_window();
         cx.activate(true);
 
+        self.navigation.browsing = false;
         self.navigation.blocked_by_draft = false;
         if self.pages.any_save_busy() || self.close_guard.confirming_close {
             cx.notify();
@@ -243,7 +252,7 @@ impl Settings {
             if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
                 return self.keep_draft(window, cx);
             }
-            self.pages.appearance.leave_history(cx);
+            self.pages.appearance.leave_library(cx);
             self.select_page(PageId::Appearance, window, cx);
             self.pages.appearance.accept_trial_invitation(invitation, cx);
             cx.notify();
@@ -261,6 +270,9 @@ impl Settings {
                 return self.keep_draft(window, cx);
             }
             self.select_page(next, window, cx);
+            if pick_time_zone {
+                self.pages.date_time.pick_time_zone(window, cx);
+            }
             return ControlReply::Ok {
                 outcome: NavigateOutcome::Navigated,
             };
@@ -269,6 +281,9 @@ impl Settings {
         if self.navigation.panel == Some(Panel::Pages) {
             self.navigation.panel = None;
             window.focus(self.page_focus(window), cx);
+        }
+        if pick_time_zone {
+            self.pages.date_time.pick_time_zone(window, cx);
         }
         cx.notify();
         ControlReply::Ok {
@@ -381,7 +396,7 @@ impl Settings {
     fn editing_appearance(&self) -> bool {
         self.page == PageId::Appearance
             && !self.close_guard.confirming_close
-            && !self.pages.appearance.browsing_history()
+            && !self.pages.appearance.browsing_library()
     }
 
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
@@ -427,6 +442,12 @@ impl Settings {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
+            return;
+        }
+        if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
+            if !self.close_guard.confirming_close {
+                self.pages.appearance.undo_profile(window, cx);
+            }
             return;
         }
         if self.pages.active_mut(self.page).undo(cx) {
@@ -577,6 +598,14 @@ impl Settings {
                     d.on_action(cx.listener(Self::save))
                         .on_action(cx.listener(Self::undo))
                         .on_action(cx.listener(Self::reload))
+                        .on_action(cx.listener(|this, _: &AppearanceProfiles, window, cx| {
+                            if this.page == PageId::Appearance
+                                && !this.close_guard.confirming_close
+                                && !this.pages.any_save_busy()
+                            {
+                                this.pages.appearance.toggle_profiles(window, cx);
+                            }
+                        }))
                         .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
                             if this.page == PageId::Appearance
                                 && !this.close_guard.confirming_close
@@ -741,7 +770,7 @@ impl Render for Settings {
         }
         if self.page == PageId::Appearance {
             let page = &mut self.pages.appearance;
-            if !page.browsing_history()
+            if !page.browsing_library()
                 && !page.has_unsaved_edits()
                 && !page.blocks_close()
                 && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
@@ -883,19 +912,27 @@ impl Render for Settings {
                     .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
             )
             .child(scroll::bar(handle, content_palette));
+        let viewport = if self.page == PageId::Appearance {
+            self.pages
+                .appearance
+                .profile_frame(viewport, content_palette, inset, window, cx)
+        } else {
+            viewport
+        };
 
+        let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()
             .gap_1()
+            .when(!roomy, |d| d.py(px(8.)).gap(px(1.)))
             .id("settings-sidebar")
             .role(Role::TabList)
             .aria_label("Settings pages")
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(p.grow(34.)).rounded(px(7.))));
+            .child(self.sidebar_tabs(roomy, p, window, cx));
         let wide_full = window.is_fullscreen();
         nav = nav
-            .child(div().flex_1())
             .when(wide_full, |d| d.child(self.screen_button(p, window, cx)))
-            .when(!wide_full, |d| {
+            .when(!wide_full && roomy, |d| {
                 d.child(
                     div()
                         .text_size(p.interface.px(12.))
@@ -1097,7 +1134,7 @@ impl Render for Settings {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
-    Run { page: Option<PageId> },
+    Run { page: Option<PageId>, pick_time_zone: bool },
     PrintVersion,
     PrintHelp,
     PrintSettings,
@@ -1105,6 +1142,7 @@ enum CliAction {
 
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     let mut page = None;
+    let mut pick_time_zone = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -1113,17 +1151,19 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             "--print-settings" => return Ok(CliAction::PrintSettings),
             "--page" => {
                 let val = iter.next().ok_or(
-                    "--page requires appearance, displays, network, sound, bluetooth, input, power, default-apps, about, or storage",
+                    "--page requires appearance, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage",
                 )?;
                 page = Some(PageId::from_arg(val).ok_or_else(|| {
                     format!(
-                        "unknown page '{val}' (expected appearance, displays, network, sound, bluetooth, input, power, default-apps, about, or storage)"
+                        "unknown page '{val}' (expected appearance, displays, network, sound, bluetooth, input, power, date-time, default-apps, about, or storage)"
                     )
                 })?);
+                pick_time_zone = asks_for_time_zone_picker(val);
             }
             other => {
                 if let Some(parsed) = PageId::from_arg(other) {
                     page = Some(parsed);
+                    pick_time_zone = asks_for_time_zone_picker(other);
                 } else {
                     return Err(format!(
                         "Usage: crowbaros-studio-settings [--version|--print-settings|--page PAGE|crowbar-studio-settings://PAGE] (unexpected '{other}')"
@@ -1132,7 +1172,7 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             }
         }
     }
-    Ok(CliAction::Run { page })
+    Ok(CliAction::Run { page, pick_time_zone })
 }
 
 fn bind_settings_keys(cx: &mut App) {
@@ -1141,6 +1181,9 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("StudioSettings")),
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-p", AppearanceProfiles, Some("StudioSettings")),
+        KeyBinding::new("ctrl-enter", ApplyProfile, Some("AppearanceProfiles")),
+        KeyBinding::new("f5", Reload, Some("AppearanceProfiles")),
         KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
         KeyBinding::new("f5", Reload, Some("AppearanceHistory")),
         KeyBinding::new("f5", Reload, Some("SystemPage")),
@@ -1213,7 +1256,7 @@ fn opening_bounds(
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let requested_page = match parse_cli(&args) {
+    let (requested_page, pick_time_zone) = match parse_cli(&args) {
         Ok(CliAction::PrintVersion) => {
             println!(
                 "crowbaros-studio-settings {} (GPUI 0.3.15; Wayland)",
@@ -1223,7 +1266,7 @@ fn main() -> std::process::ExitCode {
         }
         Ok(CliAction::PrintHelp) => {
             println!(
-                "crowbaros-studio-settings [--version|--print-settings|--page appearance|displays|network|sound|bluetooth|input|power|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
+                "crowbaros-studio-settings [--version|--print-settings|--page appearance|displays|network|sound|bluetooth|input|power|date-time|default-apps|about|storage] [crowbar-studio-settings://PAGE]"
             );
             return std::process::ExitCode::SUCCESS;
         }
@@ -1251,7 +1294,7 @@ fn main() -> std::process::ExitCode {
             }
             return std::process::ExitCode::SUCCESS;
         }
-        Ok(CliAction::Run { page }) => page,
+        Ok(CliAction::Run { page, pick_time_zone }) => (page, pick_time_zone),
         Err(e) => {
             eprintln!("Studio Settings: {e}");
             return std::process::ExitCode::FAILURE;
@@ -1260,7 +1303,11 @@ fn main() -> std::process::ExitCode {
 
     let trial_invitation = std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok();
     let nav_request = ControlRequest::Navigate {
-        target: requested_page.map(|page| page.to_protocol().uri().to_owned()),
+        target: if pick_time_zone {
+            Some(TIME_ZONE_PICKER.uri.to_owned())
+        } else {
+            requested_page.map(|page| page.to_protocol().uri().to_owned())
+        },
         trial_invitation,
     };
     let (_instance_guard, navigation) = match acquire_or_forward(
@@ -1270,7 +1317,11 @@ fn main() -> std::process::ExitCode {
         Ok(AcquireOutcome::Forwarded(reply)) => {
             return match reply {
                 ControlReply::Ok { .. } => {
-                    let _ = focus_app_window(&SocketWindows::from_env(), SettingsApp::StudioSettings.app_id());
+                    let _ = show_running_app(
+                        &SocketWindows::from_env(),
+                        SettingsApp::StudioSettings.app_id(),
+                        std::env::var_os("XDG_ACTIVATION_TOKEN"),
+                    );
                     std::process::ExitCode::SUCCESS
                 }
                 ControlReply::Error { message } => {
@@ -1296,6 +1347,9 @@ fn main() -> std::process::ExitCode {
     let initial_page = requested_page.unwrap_or(PageId::Appearance);
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
+        crowbar_ui::time_format::follow(cx, |updates| {
+            TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+        });
         bind_text_input_keys(cx);
         bind_settings_keys(cx);
         let bounds = Bounds::centered(None, opening_size(), cx);
@@ -1320,6 +1374,9 @@ fn main() -> std::process::ExitCode {
             },
             move |w, cx| {
                 let entity = cx.new(|cx| Settings::new_at_page(paths, Backends::system(), initial_page, w, cx));
+                if pick_time_zone {
+                    entity.update(cx, |this, cx| this.pages.date_time.pick_time_zone(w, cx));
+                }
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |window, cx| {
                     weak.update(cx, |this, cx| this.request_window_close(window, cx))
@@ -1341,7 +1398,13 @@ mod cli_tests {
 
     #[test]
     fn cli_parses_page_flag_uri_and_existing_flags() {
-        assert_eq!(parse_cli(&[]).unwrap(), CliAction::Run { page: None });
+        assert_eq!(
+            parse_cli(&[]).unwrap(),
+            CliAction::Run {
+                page: None,
+                pick_time_zone: false
+            }
+        );
         assert_eq!(parse_cli(&["--version".into()]).unwrap(), CliAction::PrintVersion);
         assert_eq!(
             parse_cli(&["--print-settings".into()]).unwrap(),
@@ -1350,15 +1413,29 @@ mod cli_tests {
         assert_eq!(
             parse_cli(&["--page".into(), "displays".into()]).unwrap(),
             CliAction::Run {
-                page: Some(PageId::Displays)
+                page: Some(PageId::Displays),
+                pick_time_zone: false
             }
         );
         assert_eq!(
             parse_cli(&["crowbar-studio-settings://default-apps".into()]).unwrap(),
             CliAction::Run {
-                page: Some(PageId::DefaultApps)
+                page: Some(PageId::DefaultApps),
+                pick_time_zone: false
             }
         );
+        for args in [
+            vec!["crowbar-studio-settings://time-zone".to_owned()],
+            vec!["--page".to_owned(), "time-zone".to_owned()],
+        ] {
+            assert_eq!(
+                parse_cli(&args).unwrap(),
+                CliAction::Run {
+                    page: Some(PageId::DateTime),
+                    pick_time_zone: true
+                }
+            );
+        }
         assert!(parse_cli(&["--page".into(), "bogus".into()]).is_err());
         assert!(parse_cli(&["crowbar-studio-settings://displays/../about".into()]).is_err());
         assert!(parse_cli(&["crowbar-lever-settings://harnesses".into()]).is_err());

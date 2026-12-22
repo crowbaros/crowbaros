@@ -121,7 +121,7 @@ fn render_list_pane(
         let meta_col = if entry.is_dir {
             fs_model::format_item_count(entry.child_count)
         } else {
-            fs_model::format_size(entry.size)
+            crowbar_ui::file_size(entry.size)
         };
         let date_col = fs_model::format_short_date(entry.modified);
         let entry_open = entry.clone();
@@ -707,7 +707,7 @@ pub(crate) fn render_footer_notice(app: &FilesApp, p: UiPalette, cx: &mut Contex
             .text_color(rgb(p.muted))
             .when_some(ctrl.active_operation, gpui::ParentElement::child)
             .when_some(ctrl.archive_progress.as_ref(), |bar, progress| {
-                bar.child(fs_model::format_size(progress.bytes())).child(
+                bar.child(crowbar_ui::file_size(progress.bytes())).child(
                     div()
                         .id("cancel-archive")
                         .cursor_pointer()

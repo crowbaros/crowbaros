@@ -1,4 +1,5 @@
 mod handoff;
+mod recovery;
 
 use super::*;
 
@@ -332,15 +333,22 @@ fn an_unavailable_member_and_a_failed_session_keep_the_independent_answer() {
     assert!(tasks[1]["child"].is_null());
     assert!(tasks[1]["refusal"].as_str().unwrap().contains("Model"));
     assert!(!receipt.to_string().contains("Withheld"));
+    let mut person = handshake(&lever.person);
+    crate::common::wait_until("the harness to exit and its sibling to answer", || {
+        let group = recovery::tasks(&mut person, &parent);
+        group[0]["state"] == "done" && group[2]["state"] == "interrupted"
+    });
+    let held = recovery::tasks(&mut person, &parent);
+    assert_eq!(held[2]["recovery"]["state"], "uncertain");
+    expect_delivery(&store(&lever), "held");
+    let release = recovery::decision(&parent, &held[2], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut person, release)["reply"], "ok");
     let results = report(&mut peer, &parent, n);
     assert_eq!(results[0]["answer"], "Independent answer");
     assert_eq!(results[1]["state"], "refused");
     assert_eq!(results[1]["model"], "unavailable");
     assert!(results[1]["answer"].is_null());
-    assert!(
-        matches!(results[2]["state"].as_str(), Some("failed" | "interrupted")),
-        "{results:?}"
-    );
+    assert_eq!(results[2]["state"], "interrupted");
     assert!(results[2]["answer"].is_null());
     assert!(
         !std::fs::read_to_string(dir.0.join("reviews"))
@@ -719,6 +727,179 @@ fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_sto
         assert_eq!(turns.iter().filter(|t| t["origin"] == "task-result").count(), 1);
         assert!(!record.to_string().contains(brief));
     }
+}
+
+#[test]
+fn a_late_delegation_approval_cannot_revive_a_stopped_group_with_the_same_key() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut person = handshake(&lever.person);
+    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+    assert_eq!(call(&mut person, settings)["reply"], "ok");
+    let pending = bridge_assignment("inspect", "Withheld brief");
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([pending]));
+    let ask = read_until(&mut peer, |event| event["event"] == "request");
+    assert_eq!(ask["state"], "waiting");
+    let mut assignment = review(&parent, "inspect", "Withheld brief");
+    assignment["turn"] = json!(turn);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let receipt = call(&mut person, assignment);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    crate::common::wait_until("checking access", || dir.0.join("checking-review").exists());
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut person, stop)["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    let yes = json!({"op":"answer","thread":parent,"request":ask["request"],"answer":"once"});
+    assert_eq!(call(&mut person, yes)["reply"], "ok");
+    let result = tool_results(&mut peer, &parent, turn);
+    assert_eq!(result["replies"][0], receipt);
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["state"], "stopped");
+    assert_eq!(tasks["tasks"][0]["group_stopped"], true);
+    expect_delivery(&store(&lever), "suppressed");
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn group_stop_while_checking_access_survives_a_late_confirmation_retry_and_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let request = review(&parent, "one", "Withheld brief");
+    let receipt = call(&mut peer, request.clone());
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
+    let sibling = call(&mut peer, review(&parent, "two", "Private review"));
+    assert_eq!(sibling["reply"], "review-accepted", "{sibling}");
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut peer, stop.clone())["reply"], "ok");
+    std::fs::remove_file(hold).unwrap();
+    drop(peer);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(call(&mut peer, request.clone()), receipt);
+    let stopped = review_ended(&mut drawer, &receipt);
+    assert_eq!(stopped["state"], "stopped");
+    assert_eq!(stopped["group_stopped"], true);
+    assert!(stopped.get("progress_turn").is_none() && stopped.get("prompt_may_have_been_sent").is_none());
+    let report = report(&mut drawer, &parent, 1);
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0]["id"], sibling["task"]);
+    assert!(report[0].get("return_pending").is_none());
+    assert_eq!(report[0]["answer"], "Independent answer");
+    let tasks = json!({"op":"tasks","thread":parent});
+    let saved = call(&mut peer, tasks.clone());
+    assert_eq!(saved["tasks"][0]["state"], "done");
+    assert_eq!(saved["tasks"][1], stopped);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    assert_eq!(call(&mut peer, request), receipt);
+    assert_eq!(call(&mut peer, tasks.clone()), saved);
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+    assert_eq!(record["turns"][0]["tasks"][0], stopped);
+    assert_eq!(record["turns"][1]["origin"], "task-result");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    let child = receipt["child"].as_str().unwrap();
+    call(&mut peer, json!({"op":"instances"}));
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Another question"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    let events = turn_events(&mut peer, child, 2);
+    assert_eq!(text_of(&events), "answered", "{events:?}");
+    assert_eq!(call(&mut peer, tasks), saved);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\nAnother question\n"
+    );
+}
+
+#[test]
+fn a_live_parent_can_stop_one_group_without_losing_a_finding_or_controlling_a_promoted_child() {
+    for briefs in [&["part 1", "part 2"][..], &["part 1", "part 2", "wait"]] {
+        stop_after_promotion(briefs);
+    }
+}
+
+fn stop_after_promotion(briefs: &[&str]) {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.surface);
+    resume(&mut watcher, &parent);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, briefs);
+    let tasks = &receipt["tasks"];
+    crate::common::wait_until("all assignments", || {
+        dir.0.join("ready-1").exists()
+            && dir.0.join("ready-2").exists()
+            && std::fs::read_to_string(dir.0.join("reviews")).is_ok_and(|text| text.lines().count() == briefs.len())
+    });
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let mut first = review_ended(&mut watcher, &tasks[0]);
+    assert_eq!(first["state"], "done");
+    let promote = json!({"op":"promote","thread":tasks[1]["child"],"task":tasks[1]["task"]});
+    assert_eq!(call(&mut peer, promote)["reply"], "ok");
+    let promoted = read_until(&mut watcher, |event| {
+        event["event"] == "task" && event["task"]["id"] == tasks[1]["task"] && event["task"]["independent"] == true
+    });
+    assert_eq!(promoted["task"]["return_pending"], true);
+    let other = call(&mut peer, review(&parent, "other", "part 3"));
+    assert_eq!(other["reply"], "review-accepted", "{other}");
+    crate::common::wait_until("sibling assignment", || dir.0.join("ready-3").exists());
+    let stop = json!({"name":"cancel_task","arguments":{"group":receipt["group"]}});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([stop, stop]));
+    let replies = tool_results(&mut peer, &parent, n);
+    for reply in replies["replies"].as_array().unwrap() {
+        assert_eq!(reply["reply"], "ok", "{replies}");
+    }
+    let stopped = tasks.get(2).map(|task| {
+        let stopped = review_ended(&mut watcher, task);
+        assert_eq!(stopped["state"], "stopped");
+        assert_eq!(stopped["group_stopped"], true);
+        stopped
+    });
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    let independent = review_ended(&mut watcher, &tasks[1]);
+    assert_eq!(independent["independent"], true);
+    assert_eq!(independent["state"], "done");
+    assert_eq!(independent["group_stopped"], true);
+    assert!(independent.get("return_pending").is_none());
+    std::fs::write(dir.0.join("release-3"), "").unwrap();
+    let report = report(&mut peer, &parent, n);
+    assert_eq!(report.len(), 1);
+    assert_eq!(report[0]["id"], other["task"]);
+    let saved = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    first["group_stopped"] = json!(true);
+    assert_eq!(saved["tasks"][1], first);
+    assert_eq!(saved["tasks"][2], independent);
+    assert_eq!(saved["tasks"].get(3), stopped.as_ref());
+    let read = json!({"name":"task_result","arguments":{"task":tasks[0]["task"]}});
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([read]));
+    let result = tool_results(&mut peer, &parent, turn);
+    assert_eq!(result["replies"][0]["answer"], "Finding 1");
+    assert_eq!(result["replies"][0]["group_stopped"], true);
+    let record = resume(&mut peer, &parent);
+    assert_eq!(
+        record["turns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["origin"] == "task-result")
+            .count(),
+        1
+    );
 }
 
 #[test]

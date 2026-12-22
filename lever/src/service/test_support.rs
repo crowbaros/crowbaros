@@ -25,12 +25,7 @@ use std::time::Duration;
 /// do not correspond to real executable files on disk.
 struct StaticReadyProber {
     keyring: Arc<dyn Keyring>,
-}
-
-impl StaticReadyProber {
-    fn new(keyring: Arc<dyn Keyring>) -> Self {
-        Self { keyring }
-    }
+    store_home: PathBuf,
 }
 
 impl InstanceProber for StaticReadyProber {
@@ -44,6 +39,7 @@ impl InstanceProber for StaticReadyProber {
         } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Off,
                 version: None,
@@ -56,6 +52,7 @@ impl InstanceProber for StaticReadyProber {
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Locked,
                 version: Some("2.4.1".to_string()),
@@ -66,12 +63,19 @@ impl InstanceProber for StaticReadyProber {
                 keyring_probed,
             };
         }
-        let state = if factory::describe(instance.kind).tracks_signin {
+        let spec = factory::describe(instance.kind);
+        let state = if spec.tracks_signin {
             InstanceState::SignedIn
         } else {
             InstanceState::Ready
         };
+        let fixture = instances::test_stores::store_instance(instance, Some(&self.store_home));
+        let store = spec.continuation_key(&fixture, &self.store_home);
         ProbeResult {
+            account: Some(crate::harness::AccountIdentity {
+                continuation_key: store.clone(),
+                store,
+            }),
             installed: true,
             state,
             version: Some("2.4.1".to_string()),
@@ -234,14 +238,20 @@ impl Service {
         }
         let last_pick = store.last_pick().unwrap_or_default();
         let settings_mgr = SettingsManager::in_memory(lever_settings);
-        let keyring: std::sync::Arc<dyn Keyring> = std::sync::Arc::new(LockedKeyring);
+        let keyring: Arc<dyn Keyring> = Arc::new(LockedKeyring);
+        let store_home = store.path().with_file_name("home");
+        let prober = StaticReadyProber {
+            keyring: Arc::clone(&keyring),
+            store_home: store_home.clone(),
+        };
         let instances = instances::InstanceCoordinator::new(
             settings_mgr,
-            Box::new(StaticReadyProber::new(std::sync::Arc::clone(&keyring))),
+            Box::new(prober),
             keyring,
             last_pick,
             false,
             false,
+            Some(store_home),
         );
         let discovery = DiscoveryCoordinator::new_single(single_id, discoverer, discovery_debounce);
         Self::build(
@@ -355,9 +365,11 @@ impl Service {
         replies(self.drain_peer_replies())
     }
 
-    /// As [`Service::frames_on_wake`].
+    /// As [`Service::frames_on_wake`] and [`Service::search_replies`] with every peer ready.
     pub fn on_wake(&mut self, log: &mut Log) -> Effects {
-        self.wake(log).into()
+        let mut effects = self.wake(log);
+        effects.replies.extend(self.collect_searches(log, |_| true));
+        effects.into()
     }
 
     /// As [`Service::frames_on_harness_readable_for`].

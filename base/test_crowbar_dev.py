@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for CrowbarOS's self-hosting developer bootstrap and live-apply tool."""
+import inspect
 import io
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import tarfile
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import crowbar_dev
 import image
@@ -140,6 +141,14 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertIn("crowbar-lever", wire_change)
         self.assertIn("crowbar", wire_change)
 
+    def test_the_app_tree_protocol_builds_both_ends(self):
+        progs, _ = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["compositor/protocols/crowbar-app-tree-v1.xml"]
+        )
+        self.assertIn("crowbar-compositor", progs)
+        self.assertIn("crowbar-lever", progs)
+        self.assertIn("crowbaros-calc", progs)
+
     def test_classify_changed_paths_maps_layers_and_ignores_docs(self):
         progs, layers = crowbar_dev.classify_changed_paths(
             rootfs.ROOT,
@@ -190,11 +199,26 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         self.assertIn("crowbar-apps", plan["staged"])
         self.assertIn("crowbar-compositor", plan["staged"])
         self.assertIn("crowbar-launcher", plan["staged"])
-        self.assertEqual(len(all_planned), 12)
+        self.assertEqual(len(all_planned), 14)
 
         forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
         self.assertIn("crowbar-pipewire", forced["immediate"])
         self.assertIn("crowbar-apps", forced["immediate"])
+
+    def test_a_live_apply_of_the_services_makes_the_groups_an_older_image_lacks(self):
+        for present in (True, False):
+            calls = []
+
+            def run(argv, **_):
+                calls.append(argv)
+                return Mock(returncode=0 if present or argv[0] != "getent" else 2)
+
+            with patch.object(crowbar_dev.subprocess, "run", run):
+                crowbar_dev.ensure_service_groups()
+            made = [argv for argv in calls if argv[0] == "groupadd"]
+            self.assertEqual(made, [] if present else [["groupadd", "-r", "crowbar-recorder"]])
+        root = inspect.getsource(crowbar_dev.run_apply_root)
+        self.assertLess(root.index("ensure_service_groups()"), root.index("install-desktop.sh"))
 
     def test_needs_snapshot_only_for_disruptive_or_system_changes(self):
         self.assertFalse(crowbar_dev.needs_snapshot({"crowbaros-shell": "apps/shell"}, ["assets", "skills"]))

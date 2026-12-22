@@ -24,9 +24,11 @@
 //! presence on the wire carries meaning, its type keeps left out, null, and
 //! a value apart.
 
+mod activation;
 mod browse;
 mod trial;
 mod usage;
+pub use activation::ActivationToken;
 pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
     DraftChoice, DraftReview, EditPreview, EditReady, EditSettings, TrialApplied, TrialCanceled, TrialCommand,
@@ -203,11 +205,12 @@ pub fn is_dock_pin_id(id: &str) -> bool {
         && !id.chars().any(|c| c == '/' || c.is_control())
 }
 
-fn deserialize_non_null_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+fn deserialize_non_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
 {
-    String::deserialize(deserializer).map(Some)
+    T::deserialize(deserializer).map(Some)
 }
 
 /// The word that names one of the machine's power acts in
@@ -280,6 +283,36 @@ pub struct SpellingSnapshot {
     pub words: Vec<String>,
 }
 
+/// How the person reads a time of day: `3:05 PM` or `15:05`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[default]
+    #[serde(rename = "12-hour")]
+    TwelveHour,
+    #[serde(rename = "24-hour")]
+    TwentyFourHour,
+}
+
+impl TimeFormat {
+    pub const ALL: [Self; 2] = [Self::TwelveHour, Self::TwentyFourHour];
+
+    /// The name on the wire, in the settings file and on the command line.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TwelveHour => "12-hour",
+            Self::TwentyFourHour => "24-hour",
+        }
+    }
+}
+
+/// The person's saved time format, sent whole on connection and after each change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeFormatSnapshot {
+    pub format: TimeFormat,
+}
+
+pub const MAX_TIME_FORMAT_REPLY_BYTES: usize = 1024;
+
 /// A 64 KiB settings file plus the reply envelope and newline.
 pub const MAX_SPELLING_REPLY_BYTES: usize = 64 * 1024 + 64;
 
@@ -338,6 +371,13 @@ pub enum Request {
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
     CustomizeTheme {
         trial_id: String,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
@@ -361,7 +401,7 @@ pub enum Request {
         /// null, when the theme's own choice stands.
         #[serde(
             default,
-            deserialize_with = "deserialize_non_null_string",
+            deserialize_with = "deserialize_non_null",
             skip_serializing_if = "Option::is_none"
         )]
         background: Option<String>,
@@ -395,6 +435,8 @@ pub enum Request {
     ChangeSpelling {
         edit: SpellingEdit,
     },
+    /// Receive a [`TimeFormatSnapshot`] on connection and after each change.
+    WatchTimeFormat {},
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
@@ -415,7 +457,7 @@ pub enum Request {
         #[serde(
             default,
             skip_serializing_if = "Option::is_none",
-            deserialize_with = "deserialize_non_null_string"
+            deserialize_with = "deserialize_non_null"
         )]
         app_id: Option<String>,
     },
@@ -455,7 +497,7 @@ pub enum Request {
         id: String,
         #[serde(
             default,
-            deserialize_with = "deserialize_non_null_string",
+            deserialize_with = "deserialize_non_null",
             skip_serializing_if = "Option::is_none"
         )]
         query: Option<String>,
@@ -472,17 +514,51 @@ pub enum Request {
         /// Left out when there are none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Run a standard `[Desktop Action]` from a desktop entry through Base's
     /// launcher service. Replies with [`Done`].
     LaunchAction {
         desktop: String,
         action: String,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Start the person's default terminal: the app their `mimeapps.list`
     /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
     /// none that is installed. Replies with [`Done`].
-    OpenTerminal {},
+    OpenTerminal {
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
+    },
+    /// Open a new window of the person's default web browser: the app their
+    /// `mimeapps.list` names for `x-scheme-handler/https`, or the system's.
+    /// Replies with [`Done`].
+    OpenBrowser {
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
+    },
     /// Save a screenshot in the person's home. The PNG follows the request
     /// line on the same connection. Replies with [`ScreenshotSaved`].
     SaveScreenshot {
@@ -496,10 +572,35 @@ pub enum Request {
         /// Its file name, as the reply to [`Request::SaveScreenshot`] gave it.
         name: String,
     },
+    /// Whether a saved recording is still there. Replies with [`RecordingFound`].
+    FindRecording {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+    },
+    /// Read a saved recording for its card or for the Agent. Replies with
+    /// [`RecordingRead`].
+    RecordingStills {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+        /// How many stills, at most [`crate::viewer::MAX_STILLS`].
+        count: u8,
+        /// The most pixels along the longer edge of each, at most
+        /// [`crate::viewer::MAX_STILL_EDGE`].
+        edge: u32,
+    },
+    /// Move a saved recording to the person's Trash. Replies with [`Done`].
+    TrashRecording {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+    },
     /// Open a local regular file in the person's default app. Replies with [`Done`].
     OpenFile {
         /// Full path to the file.
         path: String,
+    },
+    /// Open a web link in the person's default browser. Replies with [`Done`].
+    OpenUrl {
+        url: String,
     },
     /// Open the person's desktop file picker via `org.freedesktop.portal.FileChooser`.
     /// Replies with [`PickedFiles`].
@@ -568,6 +669,13 @@ pub enum Request {
     OpenFolder {
         #[serde(deserialize_with = "object")]
         folder: FolderLaunch,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Read the person's Transfer discoverability state through the launcher.
     /// Replies with [`TransferStatus`].
@@ -967,6 +1075,22 @@ pub struct AttachmentInspected {
     pub data_base64: Option<String>,
 }
 
+/// The reply to [`Request::FindRecording`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingFound {
+    /// The file is no longer in the recordings folder.
+    pub missing: bool,
+}
+
+/// The reply to [`Request::RecordingStills`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingRead {
+    /// The file is no longer in the recordings folder, so nothing was read.
+    pub missing: bool,
+    #[serde(flatten)]
+    pub stills: crate::viewer::Stills,
+}
+
 /// The reply to [`Request::SaveScreenshot`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotSaved {
@@ -1201,7 +1325,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 51;
+    const REQUEST_VARIANTS: usize = 57;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1245,7 +1369,7 @@ mod tests {
             Request::WatchSpelling {} => 38,
             Request::ChangeSpelling { .. } => 39,
             Request::CloneRepository { .. } => 40,
-            Request::OpenTerminal {} => 0,
+            Request::OpenTerminal { .. } => 0,
             Request::OpenFolder { .. } => 41,
             Request::TransferStatus {} => 42,
             Request::SetTransferDiscoverable { .. } => 43,
@@ -1256,11 +1380,23 @@ mod tests {
             Request::WindowsPreferences {} => 48,
             Request::CaptureWindowPlacement { .. } => 49,
             Request::SetTextSize { .. } => 50,
+            Request::OpenUrl { .. } => 51,
+            Request::RecordingStills { .. } => 54,
+            Request::TrashRecording { .. } => 55,
+            Request::FindRecording { .. } => 56,
+            Request::OpenBrowser { .. } => 52,
+            Request::WatchTimeFormat {} => 53,
         }
     }
 
     const FOOT: &str = "/usr/share/applications/foot.desktop";
     const REVISION: &str = "abababababababababababababababab";
+
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+    fn token() -> ActivationToken {
+        TOKEN.to_owned().try_into().unwrap()
+    }
 
     fn selected_folder() -> FolderLaunch {
         FolderLaunch {
@@ -1289,8 +1425,9 @@ mod tests {
             (
                 Request::OpenFolder {
                     folder: selected_folder(),
+                    activation_token: Some(token()),
                 },
-                json!({"op":"open_folder","folder":{"app":"terminal","path":"/work/Notes","identity":"1:42"}}),
+                json!({"op":"open_folder","folder":{"app":"terminal","path":"/work/Notes","identity":"1:42"},"activation_token":TOKEN}),
             ),
             (
                 Request::ThemeTrial {
@@ -1330,8 +1467,9 @@ mod tests {
             (
                 Request::CustomizeTheme {
                     trial_id: REVISION.into(),
+                    activation_token: Some(token()),
                 },
-                json!({"op":"customize_theme","trial_id":REVISION}),
+                json!({"op":"customize_theme","trial_id":REVISION,"activation_token":TOKEN}),
             ),
             (Request::BrowseThemes {}, json!({"op": "browse_themes"})),
             (
@@ -1359,6 +1497,7 @@ mod tests {
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (Request::WatchSpelling {}, json!({"op": "watch_spelling"})),
+            (Request::WatchTimeFormat {}, json!({"op": "watch_time_format"})),
             (
                 Request::CloneRepository {
                     args: GitCloneArgs {
@@ -1451,13 +1590,15 @@ mod tests {
                 Request::LaunchAction {
                     desktop: FOOT.into(),
                     action: "new".into(),
+                    activation_token: Some(token()),
                 },
-                json!({"op": "launch_action", "desktop": FOOT, "action":"new"}),
+                json!({"op": "launch_action", "desktop": FOOT, "action":"new", "activation_token":TOKEN}),
             ),
             (
                 Request::Launch {
                     desktop: FOOT.into(),
                     args: Vec::new(),
+                    activation_token: None,
                 },
                 json!({"op": "launch", "desktop": FOOT}),
             ),
@@ -1465,10 +1606,22 @@ mod tests {
                 Request::Launch {
                     desktop: FOOT.into(),
                     args: vec!["/home/alex/notes.md".into(), "https://example.org".into()],
+                    activation_token: Some(token()),
                 },
-                json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md", "https://example.org"]}),
+                json!({"op": "launch", "desktop": FOOT, "args": ["/home/alex/notes.md", "https://example.org"], "activation_token":TOKEN}),
             ),
-            (Request::OpenTerminal {}, json!({"op": "open_terminal"})),
+            (
+                Request::OpenTerminal {
+                    activation_token: Some(token()),
+                },
+                json!({"op": "open_terminal", "activation_token":TOKEN}),
+            ),
+            (
+                Request::OpenBrowser {
+                    activation_token: Some(token()),
+                },
+                json!({"op": "open_browser", "activation_token":TOKEN}),
+            ),
             (
                 Request::SaveScreenshot {
                     stamp: "20261204-132244".into(),
@@ -1487,6 +1640,32 @@ mod tests {
                     path: "/home/alex/spec.pdf".into(),
                 },
                 json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
+            ),
+            (
+                Request::FindRecording {
+                    name: "recording-20261221-120000.mp4".into(),
+                },
+                json!({"op": "find_recording", "name": "recording-20261221-120000.mp4"}),
+            ),
+            (
+                Request::RecordingStills {
+                    name: "recording-20261221-120000.mp4".into(),
+                    count: 4,
+                    edge: 1920,
+                },
+                json!({"op": "recording_stills", "name": "recording-20261221-120000.mp4", "count": 4, "edge": 1920}),
+            ),
+            (
+                Request::TrashRecording {
+                    name: "recording-20261221-120000.mp4".into(),
+                },
+                json!({"op": "trash_recording", "name": "recording-20261221-120000.mp4"}),
+            ),
+            (
+                Request::OpenUrl {
+                    url: "https://example.org/login".into(),
+                },
+                json!({"op": "open_url", "url": "https://example.org/login"}),
             ),
             (
                 Request::PickFiles {
@@ -1646,8 +1825,15 @@ mod tests {
                 PersonRequest::ThemeTrial { command } => Request::ThemeTrial { command },
                 PersonRequest::WatchThemeTrial {} => continue,
                 PersonRequest::InspectViewer { presentation } => Request::InspectViewer { presentation },
-                PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
-                PersonRequest::OpenFolder { folder } => Request::OpenFolder { folder },
+                PersonRequest::Launch { desktop, args } => Request::Launch {
+                    desktop,
+                    args,
+                    activation_token: None,
+                },
+                PersonRequest::OpenFolder { folder } => Request::OpenFolder {
+                    folder,
+                    activation_token: None,
+                },
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
             };
             assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
@@ -1740,6 +1926,7 @@ mod tests {
         let launch = Request::Launch {
             desktop: FOOT.into(),
             args: Vec::new(),
+            activation_token: None,
         };
         let written = serde_json::to_string(&launch).unwrap();
         assert!(!written.contains("args"), "{written}");
@@ -1901,7 +2088,8 @@ mod tests {
 
     #[test]
     fn the_persons_socket_shares_only_launches_drawer_place_and_theme_trials_with_the_shell() {
-        for (request, line) in requests_and_their_lines() {
+        for (request, mut line) in requests_and_their_lines() {
+            line.as_object_mut().unwrap().remove("activation_token");
             let read = serde_json::from_value::<PersonRequest>(line.clone());
             assert_eq!(
                 read.is_ok(),
@@ -1915,6 +2103,27 @@ mod tests {
                 ),
                 "{line}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_shells_launches_carry_an_activation_token_and_a_bad_one_refuses_the_launch() {
+        for mut line in [
+            json!({"op": "launch", "desktop": FOOT}),
+            json!({"op": "launch_action", "desktop": FOOT, "action": "new"}),
+            json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
+            json!({"op": "open_folder", "folder": selected_folder()}),
+            json!({"op": "customize_theme", "trial_id": REVISION}),
+        ] {
+            assert!(serde_json::from_value::<Request>(line.clone()).is_ok(), "{line}");
+            line["activation_token"] = json!(TOKEN);
+            assert!(serde_json::from_value::<Request>(line.clone()).is_ok(), "{line}");
+            assert!(serde_json::from_value::<PersonRequest>(line.clone()).is_err(), "{line}");
+            for bad in [Value::Null, json!(""), json!("a b"), json!(7)] {
+                line["activation_token"] = bad;
+                assert!(serde_json::from_value::<Request>(line.clone()).is_err(), "{line}");
+            }
         }
     }
 
@@ -2099,6 +2308,23 @@ mod tests {
     }
 
     #[test]
+    fn a_time_format_has_one_name_everywhere_and_travels_whole_to_the_shell_alone() {
+        let watch = json!({"op":"watch_time_format"});
+        assert!(serde_json::from_value::<PersonRequest>(watch).is_err());
+        for format in TimeFormat::ALL {
+            assert_eq!(serde_json::to_value(format).unwrap(), json!(format.name()));
+            let reply = Reply::Accepted(TimeFormatSnapshot { format });
+            let line = serde_json::to_vec(&reply).unwrap();
+            assert!(line.len() < MAX_TIME_FORMAT_REPLY_BYTES);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&line).unwrap(),
+                json!({"ok":true,"format":format.name()})
+            );
+        }
+        assert_eq!(TimeFormat::default(), TimeFormat::TwelveHour);
+    }
+
+    #[test]
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
@@ -2107,6 +2333,7 @@ mod tests {
             "appearance",
             "watch_appearance",
             "watch_spelling",
+            "watch_time_format",
             "input_preferences",
             "power_preferences",
             "drawer_place",
@@ -2382,6 +2609,20 @@ mod tests {
             (
                 accepted(LauncherEntries::default()),
                 json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0}),
+            ),
+            (
+                accepted(RecordingFound { missing: true }),
+                json!({"ok": true, "missing": true}),
+            ),
+            (
+                accepted(RecordingRead {
+                    missing: false,
+                    stills: crate::viewer::Stills {
+                        duration_ms: Some(4200),
+                        stills: vec![],
+                    },
+                }),
+                json!({"ok": true, "missing": false, "duration_ms": 4200, "stills": []}),
             ),
             (
                 accepted(ScreenshotSaved {

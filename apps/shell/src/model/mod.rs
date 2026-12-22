@@ -13,6 +13,7 @@ pub(crate) use dock_apps::{
     reconcile_dock, unpin_app,
 };
 
+use crowbar_actions::time_format::TimeFormat;
 use gpui::*;
 use std::{
     any::TypeId,
@@ -22,7 +23,7 @@ use std::{
 
 use crate::{
     agent, catalog, compositor, dock, drawer_place, events, icons::Icons, launcher_client, notifications, quick_status,
-    quick_timer, theme, ui::ClockDisplay, unlock,
+    quick_timer, recorder, theme, ui::ClockDisplay, unlock,
 };
 
 /// A window of the shell's of which at most one is open: opening one closes
@@ -190,6 +191,7 @@ pub(crate) struct Model {
     pub(crate) screenshots: crate::capture::Session,
     pub(crate) screenshot_editor: Option<AnyWindowHandle>,
     pub(crate) screenshot_notice: Option<AnyWindowHandle>,
+    pub(crate) recording: recorder::Recording,
     pub(crate) quote_landing: Option<AnyWindowHandle>,
     pub(crate) pending_screenshot: Option<Task<()>>,
     pub(crate) active_popover: Option<ActivePopover>,
@@ -248,6 +250,7 @@ pub(crate) struct Model {
     pub(crate) compositor: compositor::CompositorClient,
     pub(crate) launcher_client: launcher_client::LauncherClient,
     pub(crate) unlock_client: unlock::UnlockClient,
+    pub(crate) time_format: TimeFormat,
     pub(crate) clock: String,
     pub(crate) lock_time: String,
     pub(crate) lock_date: String,
@@ -272,7 +275,8 @@ pub(crate) struct ModelInit {
 impl Model {
     /// The shell's state as it starts: nothing open, and the clock read once.
     pub(crate) fn new(init: ModelInit) -> Self {
-        let now = ClockDisplay::now();
+        let time_format = TimeFormat::default();
+        let now = ClockDisplay::now(time_format);
         Self {
             snapshot: Default::default(),
             focus_order: Vec::new(),
@@ -291,6 +295,7 @@ impl Model {
             screenshots: Default::default(),
             screenshot_editor: None,
             screenshot_notice: None,
+            recording: recorder::Recording::new(recorder::Client::disconnected()),
             quote_landing: None,
             pending_screenshot: None,
             active_popover: None,
@@ -333,6 +338,7 @@ impl Model {
             compositor: init.compositor,
             launcher_client: init.launcher_client,
             unlock_client: init.unlock_client,
+            time_format,
             clock: now.bar,
             lock_time: now.lock_time,
             lock_date: now.lock_date,

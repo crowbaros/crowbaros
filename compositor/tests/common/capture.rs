@@ -19,6 +19,7 @@ use fulcrum_wire::{
             crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_tree_bridge_v1,
             crowbar_agent_tree_update_v1, crowbar_thread_socket_v1,
         },
+        crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
         ext_image_capture_source_v1::{
             ext_foreign_toplevel_image_capture_source_manager_v1, ext_image_capture_source_v1,
@@ -496,6 +497,17 @@ impl LeverWayland {
         self.roundtrip()
     }
 
+    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str, windows: &str) -> Result<(), WireFailure> {
+        self.raw.send(
+            self.manager_id,
+            crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+                windows: windows.to_string(),
+            },
+        )?;
+        self.roundtrip()
+    }
+
     pub(crate) fn revoke_thread_shares(&mut self, thread_id: &str) -> Result<(), WireFailure> {
         self.raw.send(
             self.manager_id,
@@ -827,12 +839,26 @@ impl ThreadWayland {
         self.open_session_for_source(source_id, options)
     }
 
-    pub(crate) fn open_display_session(&mut self, output_name: &str) -> Result<OpenCaptureSession, CaptureFailure> {
+    pub(crate) fn output_object(&mut self, output_name: &str) -> Result<u32, CaptureFailure> {
         self.roundtrip()?;
         self.bind_new_outputs()?;
-        let Some((&output_id, _)) = self.outputs.iter().find(|(_, name)| name.as_str() == output_name) else {
-            return Err(CaptureFailure::OutputNotFound);
-        };
+        self.outputs
+            .iter()
+            .find(|(_, name)| name.as_str() == output_name)
+            .map(|(&id, _)| id)
+            .ok_or(CaptureFailure::OutputNotFound)
+    }
+
+    pub(crate) fn open_display_session(&mut self, output_name: &str) -> Result<OpenCaptureSession, CaptureFailure> {
+        self.open_display_session_with_options(output_name, 0)
+    }
+
+    pub(crate) fn open_display_session_with_options(
+        &mut self,
+        output_name: &str,
+        options: u32,
+    ) -> Result<OpenCaptureSession, CaptureFailure> {
+        let output_id = self.output_object(output_name)?;
         let source_id = self.raw.alloc_id();
         self.raw.send(
             self.output_source_mgr_id,
@@ -841,7 +867,7 @@ impl ThreadWayland {
                 output: ObjectId(output_id),
             },
         )?;
-        self.open_session_for_source(source_id, 0)
+        self.open_session_for_source(source_id, options)
     }
 
     pub(crate) fn open_session_for_source(
@@ -1082,5 +1108,219 @@ impl ThreadWayland {
         let res = self.take_frame(&mut session);
         let _ = self.close_session(&session);
         res
+    }
+}
+
+/// One thing the recorder heard, in the order it came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Heard {
+    Lock(u32),
+    Size(u32, (u32, u32)),
+    Stopped(u32),
+    Damage(u32, (i32, i32, i32, i32)),
+    Ready(u32),
+    Failed(u32, u32),
+    WindowClosed(String),
+}
+
+/// A frame the recorder asked for and does not wait on.
+pub(crate) struct WaitingFrame {
+    pub frame_id: u32,
+    buffer_id: u32,
+}
+
+/// The person's recorder, on `--recorder-socket`. Its captures are a
+/// [`ThreadWayland`]'s, with sources for regions beside them.
+pub(crate) struct RecorderWayland {
+    pub wayland: ThreadWayland,
+    pub manager_id: u32,
+}
+
+impl RecorderWayland {
+    pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        let mut wayland = ThreadWayland::connect(path)?;
+        let manager_id = wayland.raw.bind_global(crowbar_recorder_source_manager_v1::NAME, 1)?;
+        Ok(Self { wayland, manager_id })
+    }
+
+    pub(crate) fn open_region(
+        &mut self,
+        output_name: &str,
+        region: (i32, i32, i32, i32),
+        options: u32,
+    ) -> Result<OpenCaptureSession, CaptureFailure> {
+        let source_id = self.region_source(output_name, region)?;
+        self.wayland.open_session_for_source(source_id, options)
+    }
+
+    pub(crate) fn region_source(
+        &mut self,
+        output_name: &str,
+        (x, y, width, height): (i32, i32, i32, i32),
+    ) -> Result<u32, CaptureFailure> {
+        let output = self.wayland.output_object(output_name)?;
+        let source_id = self.wayland.raw.alloc_id();
+        self.wayland.raw.send(
+            self.manager_id,
+            crowbar_recorder_source_manager_v1::Request::CreateRegionSource {
+                source: NewId(source_id),
+                output: ObjectId(output),
+                x,
+                y,
+                width,
+                height,
+            },
+        )?;
+        Ok(source_id)
+    }
+
+    pub(crate) fn capture_region(
+        &mut self,
+        output_name: &str,
+        region: (i32, i32, i32, i32),
+        options: u32,
+    ) -> Result<CapturedFrame, CaptureFailure> {
+        let mut session = self.open_region(output_name, region, options)?;
+        let frame = self.wayland.take_frame(&mut session);
+        let _ = self.wayland.close_session(&session);
+        frame
+    }
+
+    /// Asks for a frame in a shared-memory buffer, and returns at once.
+    pub(crate) fn ask_for_frame(&mut self, session: &OpenCaptureSession) -> Result<WaitingFrame, WireFailure> {
+        let (width, height) = (session.width as i32, session.height as i32);
+        let bytes = width * height * 4;
+        let fd = memfd_create("fulcrum-test-recorder", MemfdFlags::CLOEXEC).unwrap();
+        ftruncate(&fd, bytes as u64).unwrap();
+        let raw = &mut self.wayland.raw;
+        let pool = raw.alloc_id();
+        raw.send(
+            self.wayland.shm_id,
+            wl_shm::Request::CreatePool {
+                id: NewId(pool),
+                fd,
+                size: bytes,
+            },
+        )?;
+        let buffer_id = raw.alloc_id();
+        raw.send(
+            pool,
+            wl_shm_pool::Request::CreateBuffer {
+                id: NewId(buffer_id),
+                offset: 0,
+                width,
+                height,
+                stride: width * 4,
+                format: wl_shm::format::XRGB8888,
+            },
+        )?;
+        raw.send(pool, wl_shm_pool::Request::Destroy)?;
+        self.ask_for_frame_in(session, buffer_id)
+    }
+
+    /// The same, into a buffer the caller made.
+    pub(crate) fn ask_for_frame_in(
+        &mut self,
+        session: &OpenCaptureSession,
+        buffer_id: u32,
+    ) -> Result<WaitingFrame, WireFailure> {
+        let raw = &mut self.wayland.raw;
+        let frame_id = raw.alloc_id();
+        raw.send(
+            session.session_id,
+            ext_image_copy_capture_session_v1::Request::CreateFrame { frame: NewId(frame_id) },
+        )?;
+        raw.send(
+            frame_id,
+            ext_image_copy_capture_frame_v1::Request::AttachBuffer {
+                buffer: ObjectId(buffer_id),
+            },
+        )?;
+        raw.send(frame_id, ext_image_copy_capture_frame_v1::Request::Capture)?;
+        Ok(WaitingFrame { frame_id, buffer_id })
+    }
+
+    pub(crate) fn done_with(&mut self, frame: &WaitingFrame) -> Result<(), WireFailure> {
+        self.wayland
+            .raw
+            .send(frame.frame_id, ext_image_copy_capture_frame_v1::Request::Destroy)?;
+        self.wayland.raw.send(frame.buffer_id, wl_buffer::Request::Destroy)
+    }
+
+    /// Everything heard up to an answer that comes now, in order.
+    pub(crate) fn heard(
+        &mut self,
+        sessions: &[&OpenCaptureSession],
+        frames: &[&WaitingFrame],
+    ) -> Result<Vec<Heard>, WireFailure> {
+        let sync = self.wayland.raw.alloc_id();
+        self.wayland
+            .raw
+            .send(DISPLAY_ID, wl_display::Request::Sync { callback: NewId(sync) })?;
+        let mut heard = Vec::new();
+        loop {
+            let Some(event) = self.wayland.raw.next_event(DEFAULT_TIMEOUT)? else {
+                return Err(WireFailure::Timeout("recorder roundtrip"));
+            };
+            if event.header.object == sync {
+                return Ok(heard);
+            }
+            heard.extend(self.take(&event, sessions, frames));
+        }
+    }
+
+    /// Reads until `wanted` is heard, and returns all of it.
+    pub(crate) fn hear_until(
+        &mut self,
+        sessions: &[&OpenCaptureSession],
+        frames: &[&WaitingFrame],
+        wanted: impl Fn(&Heard) -> bool,
+    ) -> Result<Vec<Heard>, WireFailure> {
+        let mut heard = Vec::new();
+        loop {
+            let Some(event) = self.wayland.raw.next_event(DEFAULT_TIMEOUT)? else {
+                return Err(WireFailure::Timeout("what the recorder waits for"));
+            };
+            if let Some(one) = self.take(&event, sessions, frames) {
+                let found = wanted(&one);
+                heard.push(one);
+                if found {
+                    return Ok(heard);
+                }
+            }
+        }
+    }
+
+    fn take(&mut self, event: &Incoming, sessions: &[&OpenCaptureSession], frames: &[&WaitingFrame]) -> Option<Heard> {
+        let object = event.header.object;
+        let mut args = ArgReader::new(&event.body, self.wayland.raw.fds());
+        if object == self.manager_id {
+            let crowbar_recorder_source_manager_v1::Event::LockState { state } =
+                crowbar_recorder_source_manager_v1::Event::decode(event.header.opcode, &mut args).unwrap();
+            return Some(Heard::Lock(state));
+        }
+        if sessions.iter().any(|session| session.session_id == object) {
+            return match ext_image_copy_capture_session_v1::Event::decode(event.header.opcode, &mut args).unwrap() {
+                ext_image_copy_capture_session_v1::Event::BufferSize { width, height } => {
+                    Some(Heard::Size(object, (width, height)))
+                }
+                ext_image_copy_capture_session_v1::Event::Stopped => Some(Heard::Stopped(object)),
+                _ => None,
+            };
+        }
+        if frames.iter().any(|frame| frame.frame_id == object) {
+            return match ext_image_copy_capture_frame_v1::Event::decode(event.header.opcode, &mut args).unwrap() {
+                ext_image_copy_capture_frame_v1::Event::Damage { x, y, width, height } => {
+                    Some(Heard::Damage(object, (x, y, width, height)))
+                }
+                ext_image_copy_capture_frame_v1::Event::Ready => Some(Heard::Ready(object)),
+                ext_image_copy_capture_frame_v1::Event::Failed { reason } => Some(Heard::Failed(object, reason)),
+                _ => None,
+            };
+        }
+        let was_open = self.wayland.toplevels.get(&object).is_some_and(|window| !window.closed);
+        self.wayland.handle_shared_event(event);
+        let window = self.wayland.toplevels.get(&object)?;
+        (was_open && window.closed).then(|| Heard::WindowClosed(window.identifier.clone().unwrap_or_default()))
     }
 }

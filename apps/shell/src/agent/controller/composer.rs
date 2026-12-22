@@ -602,7 +602,7 @@ impl Composer {
     }
 
     fn draft_metadata(&self, state: &AgentState, id: &str) -> UnsentThreadDraft {
-        let active = self.active_unsent.as_deref() == Some(id);
+        let active = self.active_unsent.as_deref().unwrap_or_default() == id;
         if active && let Some(source) = state.side_draft() {
             return UnsentThreadDraft::for_side(id.to_owned(), source.clone(), String::new());
         }
@@ -629,8 +629,18 @@ impl Composer {
         draft.mode = picks.mode;
     }
 
-    pub(super) fn refresh_projects(&mut self, projects: &super::ProjectFormState, state: &AgentState) {
-        for draft in self.unsent_threads.iter_mut().chain(&mut self.empty_drafts) {
+    pub(super) fn refresh_projects(
+        &mut self,
+        projects: &super::ProjectFormState,
+        state: &AgentState,
+        visiting: Option<&mut UnsentThreadDraft>,
+    ) {
+        for draft in self
+            .unsent_threads
+            .iter_mut()
+            .chain(&mut self.empty_drafts)
+            .chain(visiting)
+        {
             if let Some(old) = &mut draft.project
                 && let Some(current) = projects.destination(old)
             {
@@ -659,6 +669,26 @@ impl Composer {
                 .retain(|d| d.id != blank.id && !same_destination(d.project.as_ref(), blank.project.as_ref()));
             self.empty_drafts.push(blank);
         }
+    }
+
+    pub(super) fn unsaved_input(&self, state: &AgentState) -> Option<Box<UnsentThreadDraft>> {
+        if state.list_view()
+            || state.thread().is_some()
+            || (self.current_draft.is_empty() && state.side_draft().is_none() && !state.destination_chosen())
+        {
+            return None;
+        }
+        let id = self.active_key(state);
+        if self.drafts.contains_key(&id) {
+            return None;
+        }
+        let mut input = self.draft_metadata(state, &id);
+        input.text.clone_from(&self.current_draft);
+        Some(Box::new(input))
+    }
+
+    pub(super) fn forget_blank(&mut self, id: &str) {
+        self.empty_drafts.retain(|draft| draft.id != id);
     }
 
     pub(super) fn blank_for(
@@ -961,7 +991,11 @@ impl Composer {
 
 pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
     let trimmed = text.trim();
-    !trimmed.is_empty() && matches!(slash::typed(trimmed), slash::Typed::Words)
+    match slash::typed(trimmed) {
+        slash::Typed::Words => !trimmed.is_empty(),
+        slash::Typed::Command { name, arg } => !arg.is_empty() && name.eq_ignore_ascii_case(slash::Own::Launch.name()),
+        slash::Typed::Name(_) => false,
+    }
 }
 
 /// The key a thread's unsent words are kept under: its ID, or nothing for

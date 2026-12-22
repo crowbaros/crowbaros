@@ -796,3 +796,72 @@ fn two_projects_can_wait_on_the_same_harness_request_without_crossing_answers() 
     assert!(open_request(&mut drawer, first).is_null());
     assert!(threads(&mut drawer).iter().all(|row| row.get("pending").is_none()));
 }
+
+#[test]
+fn removing_a_project_updates_both_lists_and_reopening_restores_it() {
+    let dir = TempDir::new();
+    let book = dir.0.join("lever-home/Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::write(book.join("page"), "Original").unwrap();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let mut settings = handshake(&lever.person);
+    let id = open(&mut drawer, &book);
+    let watch = json!({"op":"projects","watch":true});
+    let original = ask_lever(&mut drawer, watch.clone())["projects"].clone();
+    assert_eq!(ask_lever(&mut settings, watch)["projects"], original);
+    let remove = json!({"op":"remove-project","project":id});
+    assert_eq!(ask_lever(&mut drawer, remove.clone())["reply"], "ok");
+    for peer in [&mut drawer, &mut settings] {
+        let event = read_until(peer, |frame| frame["event"] == "projects");
+        assert_eq!(event["projects"], json!([]));
+    }
+    assert_eq!(ask_lever(&mut settings, remove)["reply"], "error");
+    lever.signal(libc::SIGTERM);
+    assert!(lever.wait().success());
+    let restarted = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], json!([]));
+    assert_eq!(fs::read_to_string(book.join("page")).unwrap(), "Original");
+    assert_eq!(open(&mut peer, &book), id);
+    assert_eq!(ask_lever(&mut peer, json!({"op":"projects"}))["projects"], original);
+}
+
+#[test]
+fn missing_folders_leave_both_lists_until_they_return() {
+    let dir = TempDir::new();
+    let book = dir.0.join("lever-home/Book");
+    let notes = dir.0.join("lever-home/Notes");
+    let away = dir.0.join("Away");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir_all(&notes).unwrap();
+    let lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    let mut drawer = handshake(&lever.surface);
+    let mut settings = handshake(&lever.person);
+    let id = open(&mut drawer, &book);
+    let kept = open(&mut drawer, &notes);
+    for peer in [&mut drawer, &mut settings] {
+        peer.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+        assert_eq!(
+            ask_lever(peer, json!({"op":"projects","watch":true}))["projects"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    fs::rename(&book, &away).unwrap();
+    for peer in [&mut drawer, &mut settings] {
+        let event = read_until(peer, |frame| frame["event"] == "projects");
+        assert_eq!(event["projects"].as_array().unwrap().len(), 1);
+        assert_eq!(event["projects"][0]["id"], kept);
+        assert_eq!(event["hidden"][0]["id"], id);
+    }
+    assert!(!book.exists());
+    fs::rename(&away, &book).unwrap();
+    for peer in [&mut drawer, &mut settings] {
+        let event = read_until(peer, |frame| frame["event"] == "projects");
+        assert_eq!(event["projects"][0]["id"], id);
+        assert_eq!(event["projects"][1]["id"], kept);
+    }
+}

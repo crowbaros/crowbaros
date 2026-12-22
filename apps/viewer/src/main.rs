@@ -31,6 +31,7 @@ mod vips;
 mod wallpaper;
 
 use app::{Viewer, is_pdf};
+use crowbar_actions::watch::TimeFormatWatcher;
 use crowbar_ui::{UiPalette, bootstrap_component_app, watch_component_theme};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, Bounds, ClipboardItem, Context, CursorStyle, Entity, FocusHandle, Image,
@@ -239,6 +240,9 @@ fn main() -> std::process::ExitCode {
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
             init(cx);
+            crowbar_ui::time_format::follow(cx, |updates| {
+                TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+            });
             let bounds = Bounds::centered(None, size(px(1000.), px(720.)), cx);
             if let Err(e) = cx.open_window(
                 WindowOptions {

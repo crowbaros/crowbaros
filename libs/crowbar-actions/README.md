@@ -42,6 +42,8 @@ conventions:
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
+     - [`profile list` and `profile compare`](#appearance-profiles) (`mutates: false`, `needs_root: false`)
+     - [`profile save` and `profile apply`](#appearance-profiles) (`mutates: true`, `needs_root: false`)
      - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
      - `appearance pin`, `appearance remove`, `appearance restore` and
        `theme undo` (`mutates: true`, `needs_root: false`)
@@ -87,9 +89,22 @@ conventions:
        strictly against Fulcrum's bounds, applies live via Fulcrum's settings
        bridge when configured, and saves `input.json` atomically under
        `input.lock`.
+   - [Display actions](#displays) go to Fulcrum and need no root.
+     `displays list` reads each connected display. `displays configure`
+     sets one display's mode, place or scale. `displays keep` and
+     `displays revert` end a mode's trial.
+   - [Screen recording](#screen-recording) needs no root. `record start`,
+     `record stop`, `record status`, `record pause`, `record resume` and
+     `record discard` are the person's alone.
    - [Spelling](#spelling) needs no root. `spelling get` reads the
      preference. `spelling set`, `spelling add` and `spelling remove`
      save an explicit choice.
+   - [Time format](#time-format) needs no root. `time-format get` reads
+     whether times show in 12-hour or 24-hour. `time-format set` saves
+     the choice.
+   - [Time zone suggestions](#time-zone-suggestions) need no root.
+     `zone-suggestions get` reads the setting and `zone-suggestions set`
+     turns it on or off.
    - Power actions:
      - `power get` (`mutates: false`, `needs_root: false`) — reads idle screen
        lock and suspend timers live from Fulcrum's settings bridge when
@@ -199,6 +214,18 @@ conventions:
      alone, to `~/.cache/crowbaros/cores/<name>`, through Base's root helper
      behind Fulcrum's ask (`crowbar diagnostics core <name>`; see
      [Diagnostics](#diagnostics) below).
+   - Time zone and clock actions ([`src/time_zone.rs`](src/time_zone.rs)):
+     - `time-zone get` and `time-zone list` (`mutates: false`,
+       `needs_root: false`) — the machine's zone, and the zones it can be set
+       to, by city, or those that match a search
+       (`crowbar time-zone list sweden`).
+     - `time-zone set` (`mutates: true`, `needs_root: true`) — points
+       `/etc/localtime` at a zone the system has, through Base's root helper
+       (`crowbar time-zone set Europe/Paris`). The person's own program on the
+       desktop needs no ask. A thread's change goes behind Fulcrum's ask.
+     - `clock status` (`mutates: false`, `needs_root: false`) — whether the
+       clock follows a time server and when one last set or confirmed it, as
+       [chrony](src/chrony.rs) says.
    - Window and workspace actions,
      through Fulcrum's `crowbar_windows_v1` and the settings bridge
      ([Windows and workspaces](#windows-and-workspaces) below).
@@ -236,10 +263,14 @@ conventions:
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
      `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
+     `profile_list`, `profile_save`, `profile_compare`, `profile_apply`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`, `git_clone`,
+     `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
+     `record_start`, `record_stop`, `record_status`,
+     `record_pause`, `record_resume`, `record_discard`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -505,6 +536,58 @@ takes a fresh snapshot on reconnect. Editor subscribes directly. The
 separate shell account and sends only the switch and needed vocabulary.
 Drafts, routine checks and temporary ignores stay in the field's process.
 
+## Time format
+
+```sh
+crowbar time-format get
+crowbar time-format set 24-hour
+```
+
+For JSON input, `get` takes `{}` and `set` takes `{"format":"24-hour"}`.
+Both return `format`, which is `12-hour` until the person chooses.
+
+`time_format::clock` writes a time of day in the
+[designed style](../../DESIGN.md#times), and `clock_with_seconds` adds the
+seconds. Every app formats a time a person reads with one of them. Trash
+records, capture names, logs, the times this command prints and the time
+`appearance history --at` reads keep their fixed forms.
+
+The person's `~/.config/crowbaros/time-format.json` holds the choice
+in schema 1. The file is private (0600). `set` locks `time-format.lock`
+and replaces the file atomically. A file it cannot read is reported and
+left intact.
+
+To read, save and follow the choice, call `time_format::get`,
+`time_format::set` and `TimeFormatWatcher::spawn_with`. The watcher
+delivers the first choice before it returns, then each change and each
+failure to read. `TimeFormatWatcher::for_user` delivers only choices it
+could read, which suits an app that shows times. The
+[UI toolkit](../crowbar-ui/README.md#time-format) redraws the app's
+windows. The [launcher](../../base/launcher/README.md#time-format)
+subscribes for the shell.
+
+## Time zone suggestions
+
+```sh
+crowbar zone-suggestions get
+crowbar zone-suggestions set off
+```
+
+For JSON input, `get` takes `{}` and `set` takes `{"enabled":false}`. Both
+return `enabled`, which starts as true. The setting is
+`~/.config/crowbaros/zone-suggestions.json`, private (0600), in schema
+1. A file that cannot be read is an error for `get`, and `set` replaces it.
+`crowbar_actions::zone_suggestions::{get, set}` are the functions, and
+`ZoneSuggestionsWatcher::spawn_with` delivers the setting at once and then
+each change.
+
+`zone_suggestions::look_up` asks `https://ipapi.co/timezone/` for the time zone
+of the network the machine is on and returns it only if the system has it. It
+reads the setting itself, before it starts and while it runs, and makes no
+request while that is off or cannot be read.
+[Base's service](../../base/README.md#time-zone-suggestions) is its one
+caller. No action or tool makes the lookup.
+
 ## Input and power files and Fulcrum's settings bridge
 
 `FulcrumBridge::supports_cursor` asks the shell for `frame_capabilities`.
@@ -529,6 +612,99 @@ atomically under `input.lock` / `power.lock`).
   `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
+
+## Displays
+
+Fulcrum owns the layout of displays and keeps it by monitor, so these actions
+([`src/displays.rs`](src/displays.rs)) read and write no file. They speak to it
+over the same settings bridge as [input and
+power](#input-and-power-files-and-fulcrums-settings-bridge) and fail
+`unavailable` without it.
+
+```sh
+crowbar displays list
+crowbar displays configure DP-1 --scale 150
+crowbar displays configure DP-2 --place 2560,0
+crowbar displays configure DP-1 --mode 1920x1080@59.951
+crowbar displays keep DP-1 TRIAL_ID
+```
+
+`displays list` gives each display's connector and monitor, its mode, place and
+scale, the desktop it covers at that scale and the modes it has. `refresh` is
+in millihertz. `scale_percent` runs from 100 to 300 in steps of 5. Places and
+the desktop a display covers are in logical pixels.
+
+`displays configure` changes the fields it is given and leaves the rest. It
+reads the displays first. A display that is not connected, a mode the display
+does not have, a scale between steps or a place that would overlap another
+display is `invalid-input` and Fulcrum hears no change. So is a place or scale
+that carries a display more than 1,000,000 pixels from the origin. If Fulcrum
+itself refuses, as when the display has just been unplugged or a trial is
+running, the error is `conflict`. A place or a scale is saved at once.
+`changed` is false when the display already had the mode and place asked for. A
+named scale is always saved, since Fulcrum otherwise picks a scale of its own
+when the mode changes.
+
+The check covers a place that was asked for. A scale or mode change moves the
+displays to the right along and can still make two overlap. Two callers that
+change displays at the same moment are each judged against the layout they
+read.
+
+A new size or rate starts Fulcrum's 15-second trial and saves nothing. A new
+size without a rate takes its highest one. Send a mode on its own, since a
+trial restores only the mode. Until it ends, `displays list` gives the mode on
+trial as the current one and asking for it again changes nothing. The answer's
+`trial` has the `trial_id` that `displays keep` and `displays revert` take with
+the display's name. Without a keep in time, Fulcrum restores the old mode, even
+if the caller has gone. A trial that ran out or lost its display cannot be
+kept. A keep sent before the display has switched is a `conflict` too, and can
+be sent again until the trial ends. In a thread that asks first, the time the
+person takes to allow the keep counts against the trial.
+
+Studio Settings' Displays page calls the same functions, so it refuses an
+overlap in the same words. It can move several displays at once, and
+`apply_outputs` judges where they all end up before it sends the first. Fulcrum
+accepts any place, so the overlap rule holds for callers of this library. The
+shell's own scale controls set no place.
+
+## Screen recording
+
+The [recorder service](../../base/README.md#screen-recording) captures, encodes
+and saves. These actions ([`src/record.rs`](src/record.rs)) ask it over
+`/run/user/<uid>/crowbar-recorder/socket` (`CROWBAR_RECORDER_SOCKET` for tests).
+
+```sh
+crowbar record start
+crowbar record start --display DP-1 --no-pointer
+crowbar record start --window 0x2a
+crowbar record start --region DP-1:0,0,1280x720
+crowbar record start --microphone
+crowbar record start --no-sound
+crowbar record status
+crowbar record pause
+crowbar record resume
+crowbar record stop
+crowbar record discard
+```
+
+`record start` takes one of a display, a window and a region, which is in the
+display's logical pixels. With none it records the display when there is exactly
+one, and otherwise names the displays to choose from. There is no countdown. It
+answers once the recording runs, and `record stop` once the file is saved, with
+its path and why the recording ended.
+
+What the desktop plays is recorded unless `--no-sound` is given. The default
+microphone is recorded only with `--microphone`. `record pause` answers once no
+source is heard, and `record resume` once they are again. Both say what the
+recorder is doing, as `record status` does. `record discard` ends the recording
+and moves its file to the Trash.
+
+A second start, or a stop with nothing recording, is `conflict`. A display or
+window that is not there is `invalid-input`. A locked desktop, a nearly full
+disk or a missing service is `unavailable`. The catalog has no mark for an
+action only the person may take, so Lever lists these six to the Agent. The
+recorder refuses every one from a thread as `permission-denied`, and their
+summaries say so.
 
 ## Services
 
@@ -666,8 +842,8 @@ app hands to a copy of itself the person already runs.
 **An app that hands its start elsewhere.** An app that the session bus starts
 (`DBusActivatable=true`), or that passes a second start to a copy already
 running, opens its window where that copy runs, whatever socket the thread's
-`gio` had. Base's own apps do neither. A thread's Chromium has a profile of its
-own for this reason.
+`gio` had. Base's own apps do neither. A thread's Chromium and Google Chrome
+each have a profile of the thread's own for this reason.
 
 ## Viewer
 
@@ -697,6 +873,14 @@ Viewer. Image dimensions refer to the oriented source, even for a large
 picture that opens at a reduced scale. For a large scan, request just
 the region you need. Frame and page write a new PNG at the requested
 resolution and return its path, width and height.
+
+`crowbar_actions::viewer::stills` is no action. It has Viewer give up to four
+small PNGs spread across a video, with its length, for a program that shows or
+hands on the file. The launcher service uses it for the shell's
+[recording card](../../apps/shell/README.md#screen-recording).
+[`crowbar_actions::ffmpeg`](src/ffmpeg.rs) holds the command lines Viewer reads
+media with.
+
 Existing entries, including symlinks, stay untouched. Pages start at 1.
 The default is 144 dpi and the range is 36 to 432. A region is
 `x,y,width,height` in rendered pixels from the top left, up to 4096 pixels
@@ -835,8 +1019,10 @@ and fit within 10,000 basis points on both axes. Size applies by default.
 Changing just `--apply-size` keeps the saved rectangle. Capturing another
 frame keeps the target's saved size switch. The `app_default`
 mode takes only the app ID. Removing that override restores inheritance.
-Lever Settings and placement guides manage their own placement and do
-not accept app overrides.
+The Agent's surface, popped out into a window, takes rules under the app ID
+`com.crowbaros.Agent`. `crowbar windows list` omits it, so set its rectangle
+by its fields. Lever Settings and placement guides manage their own placement
+and do not accept app overrides.
 
 Each answer contains `settings` and `live`. Schema 1 in
 `$XDG_CONFIG_HOME/crowbaros/windows.json` (normally under `~/.config`)
@@ -922,9 +1108,9 @@ when a variant has no rule in `COVERED_SURFACES` or a rule names an action
 that is no variant. `xtask` links no crate of the desktop, so the rules read
 this crate and never build it.
 
-When a later slice moves another page or app onto `crowbar-actions` (displays,
-default apps, sound, network, Bluetooth, apps, windows/workspaces, services,
-or software):
+When a later slice moves another page or app onto `crowbar-actions` (default
+apps, sound, network, Bluetooth, apps, windows/workspaces, services, or
+software):
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,
    and their flags and help to `cli/src/`.
@@ -1233,7 +1419,7 @@ An invalid active reference, record or wallpaper header blocks ordinary
 reads and saves. Programs drawing the desktop can use `load_active_theme` to fall
 back to Nullkeel Dark.
 
-`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`,
+`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`, `profile apply`,
 `wallpaper set`, `wallpaper next`, `wallpaper pin`, `wallpaper follow`,
 `appearance restore` and `theme undo` return the revision each committed or the current one if unchanged.
 These fields identify the saved choice even under Studio Mode.
@@ -1508,7 +1694,7 @@ The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
 It clears style overrides, personal accents, fonts, icons, cursors and
 their locks, returns the text size to 13 px, turns off Studio Mode and
-pauses appearance rules. It
+pauses automatic appearance changes. It
 keeps high contrast and reduced motion. If high contrast is on, its
 colors and frame border apply to the embedded desktop too. Personal
 themes and their files stay in place. A trial ends and a draft started
@@ -1669,7 +1855,8 @@ Choose one source. The JSON form takes absolute paths for local files.
   copies of compatible pictures. An absent `backgrounds/` folder is fine.
 
 To import an Omarchy theme directly, use the public GitHub repository
-linked from the chosen [community theme](https://omarchy.org/themes/).
+linked from the chosen [community theme](https://omarchy.org/themes/)
+or its `themes.omarchy.org/themes/` page.
 
 ```sh
 crowbar theme create "Bebop" --import omarchy https://github.com/dalejandrot/omarchy-bebop-theme --json
@@ -1958,6 +2145,49 @@ return the saved selection, revision and any app configuration warning.
 The shell's launcher uses the same writes and returns the committed
 theme ID and revision. An optional `notice` in that successful reply
 names apps that need attention without exposing personal paths.
+
+### Appearance profiles
+
+Give the current desktop a name, then save another combination after
+editing Appearance. List and compare work offline and leave the desktop,
+history, themes and app files alone.
+
+```sh
+crowbar profile save Day
+crowbar appearance set --theme warm-paper --style soft
+crowbar profile save Reading
+crowbar profile list --json
+crowbar profile compare Reading Day
+crowbar profile compare Day --json
+```
+
+Choose up to 128 unique names of 1 to 64 characters. Matching ignores
+case. Outer spaces, a leading dash and control characters are refused.
+Pass `--expected-revision N` from `profile list` when saving a particular
+desktop. Zero denotes the initial defaults. Saving leaves the appearance
+revision untouched.
+
+With one name, `profile compare` starts at the current desktop. With two
+names it compares the saved combinations on this desktop. Each side
+reports its theme, variant, style, effective colors, personal choices and
+any missing assets. A changed theme name appears with `renamed_from`.
+The preview carries the current revision. A new wallpaper pixel revision
+is assigned only on apply.
+
+Stop after comparison to cancel. To apply the reviewed Day profile, pass
+the code from its side as `crowbar profile apply Day --review CODE`.
+The JSON input is `{"name":"Day","review":"…"}` with the full 64-character
+code. A changed desktop, profile, theme or picture requires another
+review. Without a code, `crowbar profile apply Day` resolves the current
+catalog entry. A missing required asset blocks both forms. An identical
+choice keeps the revision. Otherwise the command returns the new
+appearance and app integration report. Use `crowbar theme undo N` with
+that revision to go back.
+
+Profiles restore only the chosen design and its adjustments. Text size,
+Studio Mode, accessibility, locks, app preferences, display settings
+and pinned pictures keep their current values. [Studio Settings](../../apps/studio-settings/README.md#appearance-profiles),
+the command and Lever all call the [same actions](src/appearance/profiles/).
 
 ### Personal pictures
 

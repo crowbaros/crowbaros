@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 use super::{
     View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, offers_send_again,
-    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title,
+    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
+use crate::drawer::waits::wait_title;
 use crate::markdown::code_spans;
 use crate::markdown::table_cells;
+use crowbar_actions::time_format::TimeFormat;
 
 mod asks;
 mod attachments;
@@ -15,6 +17,7 @@ mod changes;
 mod forks;
 mod generated_image;
 mod placement;
+mod secrets;
 mod side;
 mod text_size;
 mod thread_links;
@@ -93,6 +96,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
             answer: "once".into(),
             name: "Allow once".into(),
         }],
+        secret: None,
         questions: Vec::new(),
         state,
         answer: (state == RequestState::Answered).then(|| "once".into()),
@@ -187,37 +191,52 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
             came,
         }
     };
+    let twelve = TimeFormat::TwelveHour;
     let schedule = wait("time", true, None, Some(at(5, 7)), 3, false);
-    assert_eq!(wait_title(&schedule, today), "Every day");
+    assert_eq!(wait_title(&schedule, today, twelve), "Every day");
     assert_eq!(
-        wait_line(&schedule, today),
-        ("Next: tomorrow at 07:00 · started 3 turns".into(), WaitTone::Quiet)
+        wait_line(&schedule, today, twelve),
+        ("Next: tomorrow at 7:00 AM · started 3 turns".into(), WaitTone::Quiet)
     );
     let once = wait("time", false, None, Some(at(4, 18)), 0, false);
-    assert_eq!(wait_title(&once, today), "Today at 18:00");
-    assert_eq!(wait_line(&once, today).0, "Once");
+    assert_eq!(wait_title(&once, today, twelve), "Today at 6:00 PM");
+    assert_eq!(wait_title(&once, today, TimeFormat::TwentyFourHour), "Today at 18:00");
+    assert_eq!(wait_line(&once, today, twelve).0, "Once");
     assert_eq!(
-        wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today),
-        "On Wed, Dec 9 at 09:00"
+        wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today, twelve),
+        "On Wed, Dec 9 at 9:00 AM"
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, None, None, 1, false), today).0,
+        wait_line(&wait("window_opened", true, None, None, 1, false), today, twelve).0,
         "Each time · started 1 turn"
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, Some("stop"), None, 1, false), today),
+        wait_line(
+            &wait("window_opened", true, Some("stop"), None, 1, false),
+            today,
+            twelve
+        ),
         ("Held until your next message".into(), WaitTone::Held)
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, Some("too-often"), None, 12, false), today).1,
+        wait_line(
+            &wait("window_opened", true, Some("too-often"), None, 12, false),
+            today,
+            twelve
+        )
+        .1,
         WaitTone::Held
     );
     assert_eq!(
-        wait_line(&wait("window_opened", false, None, None, 0, true), today).1,
+        wait_line(&wait("window_opened", false, None, None, 0, true), today, twelve).1,
         WaitTone::Came
     );
     assert_eq!(
-        wait_line(&wait("time", false, Some("passed"), Some(at(4, 9)), 0, false), today),
+        wait_line(
+            &wait("time", false, Some("passed"), Some(at(4, 9)), 0, false),
+            today,
+            twelve
+        ),
         ("Passed while it was held. It will not come.".into(), WaitTone::Quiet)
     );
     assert_eq!(wait_icon("time"), "clock");
@@ -1090,6 +1109,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -1272,6 +1292,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     fallback_only.set_connected_for_test(true);
     fallback_only.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -4693,6 +4714,11 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     assert_eq!(task_status(&task, false, true), "Child unavailable");
     task.state = TaskState::Refused;
     assert_eq!(task_status(&task, false, true), "Refused");
+    task.state = TaskState::Starting;
+    assert_eq!(task_status(&task, false, true), "Starting");
+    task.state = TaskState::Stopped;
+    task.group_stopped = true;
+    assert_eq!(task_status(&task, false, true), "Stopped");
 }
 
 #[test]
@@ -4719,12 +4745,26 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
         task_preview(&task, Some(&child), true).as_deref(),
         Some("Parent waiting for research")
     );
+    task.waiting = true;
+    assert!(task_preview(&task, Some(&child), true).is_none());
+    task.waiting = false;
     task.state = TaskState::Done;
     task.ended = Some(25);
     task.excerpt = Some("Score: 9/10. All checks pass.".into());
     assert_eq!(
         task_preview(&task, None, true).as_deref(),
         Some("Score: 9/10. All checks pass.")
+    );
+    task.state = TaskState::Interrupted;
+    assert_eq!(
+        task_preview(&task, None, true).as_deref(),
+        Some("Answer saved · Score: 9/10. All checks pass.")
+    );
+    task.excerpt = None;
+    task.activity = Some("Running cargo test".into());
+    assert_eq!(
+        task_preview(&task, None, true).as_deref(),
+        Some("Last progress · Running cargo test")
     );
     task.state = TaskState::Failed;
     task.error = Some("Connection closed.".into());
@@ -5348,6 +5388,154 @@ fn research_in_a_plain_thread_shows_the_parent_and_opens_the_brief_and_answer(cx
     });
 }
 
+#[test]
+fn independent_review_timers_keep_their_position_as_the_digits_change() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    let now = crate::agent::unix_now();
+    let review = |position: usize, hours: i64| {
+        json!({"id":format!("review-{position}"),"group":"check","turn":1,"position":position,
+               "state":"working","instance":"work","model":"example","started":now - hours * 3600,
+               "independent":true,"group_stopped":true,"child":{"thread":format!("child-{position}"),"turn":1}})
+    };
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":[review(0,1),review(1,8)]}]}))
+            .unwrap(),
+        );
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let timer = |prefix: &str| {
+        tree.nodes
+            .iter()
+            .map(|(_, node)| node)
+            .find(|node| node.role() == Role::Label && node.label().is_some_and(|s| s.starts_with(prefix)))
+            .unwrap()
+            .bounds()
+            .unwrap()
+    };
+    let one = timer("Independent · 1h ");
+    let eight = timer("Independent · 8h ");
+    assert_eq!((one.x0, one.x1), (eight.x0, eight.x1));
+}
+
+#[test]
+fn group_stop_is_reachable_by_keyboard_and_leaves_completed_links_and_sibling_controls() {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    cx.update(crate::ui::bind_keys);
+    let mut done = json!({"id":"test","group":"check","group_purpose":"Reviewing the change","turn":1,"position":0,
+        "state":"done","instance":"work","model":"example","started":1,"ended":5,
+        "child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let started = crate::agent::unix_now() - 3_661;
+    let mut promoted = json!({"id":"promoted","group":"check","group_purpose":"Reviewing the change","turn":1,"position":1,
+        "state":"working","instance":"work","model":"example","started":started,"independent":true,"return_pending":true,
+        "child":{"thread":"promoted","turn":1}});
+    let active = json!({"id":"other","group":"second","group_purpose":"Reviewing the change","turn":1,"position":0,
+        "state":"working","instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}});
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+            "turns":[{"turn":1,"message":"Review","state":"done","tasks":[done,promoted,active]}]}))
+            .unwrap(),
+        );
+    });
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(360.), px(900.)));
+    win.run_until_parked();
+    let control = |win: &mut gpui::VisualTestContext, name: &str| {
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(id, _, _)| id == name)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    let stop = control(win, "stop-group:check").unwrap();
+    let check_review = |win: &mut gpui::VisualTestContext, finished: bool| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let find = |role, prefix: &str| {
+            tree.nodes
+                .iter()
+                .map(|(_, node)| node)
+                .find(|node| node.role() == role && node.label().is_some_and(|s| s.starts_with(prefix)))
+                .unwrap()
+        };
+        let review = find(gpui::Role::Button, "Review 2 · ");
+        let label = review.label().unwrap();
+        if finished {
+            assert!(
+                label.starts_with("Review 2 · Done · Second finding") && !label.contains("Independent"),
+                "{label}"
+            );
+            return;
+        }
+        assert!(
+            label.contains("Working") && label.matches("Independent").count() == 1,
+            "{label}"
+        );
+        let status = find(gpui::Role::Label, "Independent · ").bounds().unwrap();
+        let row = review.bounds().unwrap();
+        let completed = find(gpui::Role::Button, "Review 1 · Done · Finding").bounds().unwrap();
+        assert!(
+            status.width() > 0. && status.x1 <= row.x1 && row.height() <= completed.height(),
+            "{status:?} {row:?} {completed:?}"
+        );
+    };
+    check_review(win, false);
+    let status = win.debug_bounds("task-group-status").unwrap();
+    assert!(
+        status.size.height <= stop.size.height && status.right() <= stop.left(),
+        "{status:?} {stop:?}"
+    );
+    assert!(stop.right() <= px(360.) && stop.bottom() <= control(win, "task:test").unwrap().top());
+    win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+    focus_button(win, "Stop group Reviewing the change · check");
+    press_and_hold(win, "enter");
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    done["group_stopped"] = json!(true);
+    promoted["group_stopped"] = json!(true);
+    promoted["return_pending"] = json!(false);
+    model.update(win, |m, _| {
+        for task in [&done, &promoted] {
+            m.agent
+                .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
+        }
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    assert!(control(win, "stop-group:check").is_none());
+    assert!(control(win, "stop-group:second").is_some());
+    assert!(control(win, "task:promoted").is_some());
+    check_review(win, false);
+    promoted["state"] = json!("done");
+    promoted["ended"] = json!(crate::agent::unix_now());
+    promoted["excerpt"] = json!("Second finding");
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":promoted})).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    check_review(win, true);
+    let result = control(win, "task:test").unwrap();
+    win.simulate_click(result.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
+}
+
 #[gpui::test]
 fn opening_a_review_by_keyboard_leaves_the_parents_picker_behind(cx: &mut gpui::TestAppContext) {
     use gpui::{px, size};
@@ -5755,6 +5943,221 @@ fn a_failed_review_leaves_room_for_the_reason_and_returns_to_the_row_by_keyboard
     win.simulate_keystrokes("tab");
     win.run_until_parked();
     win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_require_a_fresh_key_press(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Focusable, Role, px, size};
+    use serde_json::json;
+
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let tasks = ["unsent", "unsent", "uncertain"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, status)| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                "state":"interrupted","instance":"work","model":"example","purpose":format!("Check {i}"),
+                "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":if i==2 {3} else {1}},
+                "activity":(i==2).then_some("Running cargo test"),"progress_turn":(i==2).then_some(1),
+                "recovery":{"state":status,"revision":2}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let button = |label| {
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::Button && node.label() == Some(label))
+        };
+        for label in [
+            "Resume · Check 0",
+            "Resume · Check 1",
+            "Resume 2 unsent",
+            "Report and close group",
+        ] {
+            assert!(button(label), "{width} {label}");
+        }
+        assert!(!button("Resume · Check 2") && !button("Send again"));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.label()
+                .is_some_and(|l| l.contains("Last progress from turn 1 · Running cargo test"))
+        }));
+        focus_button(win, "Send again… · Check 2");
+        press_and_hold(win, "enter");
+        model.read_with(win, |m, _| {
+            assert!(m.agent.confirming_repeat());
+            assert!(m.agent.render_snapshot().recovering_group.is_none());
+        });
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        model.read_with(win, |m, _| {
+            assert!(!m.agent.confirming_repeat());
+            assert_eq!(m.agent.state().thread(), Some("parent"));
+        });
+        click_drawer_control(&view, win, "ask-repeat:test-2");
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(tree.nodes.iter().any(|(_, node)| node.label() == Some("Send again")
+            && node.description() == Some(crowbar_protocol::lever::REPEAT_WARNING)));
+        click_drawer_control(&view, win, "cancel-repeat");
+        assert!(!model.read_with(win, |m, _| m.agent.confirming_repeat()));
+        click_drawer_control(&view, win, "resume-remaining:check");
+        assert_eq!(
+            model.read_with(win, |m, _| m.agent.render_snapshot().recovering_group),
+            Some("check".into())
+        );
+    }
+}
+
+#[gpui::test]
+fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let tasks = (0..3)
+            .map(|i| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                    "state":"failed","instance":"work","model":"example","purpose":format!("Check {i}"),
+                    "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":3},
+                    "activity":(i==0).then_some("Running cargo test"),"progress_turn":(i==0).then_some(1),
+                    "error":"Could not check the reviewer.",
+                    "prompt_may_have_been_sent":(i!=2).then_some(true),
+                    "recovery":{"state":"claimed","turn":2,"revision":4}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (_view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for i in 0..3 {
+            let prefix = format!("Check {i} · Failed");
+            let label = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .find(|l| l.starts_with(&prefix))
+                .unwrap();
+            assert_eq!(label.matches("Failed").count(), 1, "{label}");
+            assert_eq!(label.contains("Could not check the reviewer."), i != 0, "{label}");
+            assert_eq!(
+                label.contains("An earlier prompt may have been sent"),
+                i != 2,
+                "{label}"
+            );
+            assert_eq!(
+                label.contains("Last progress from turn 1 · Running cargo test"),
+                i == 0,
+                "{label}"
+            );
+        }
+        assert!(!tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+            && n.label().is_some_and(|l| l.starts_with("Send again")
+                || l.starts_with("Resume")
+                || l.starts_with("Return saved"))));
+    }
+}
+
+#[gpui::test]
+fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let mut tasks = (0..3)
+            .map(|i| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                "state":"working","instance":"work","model":"example","purpose":format!("Check {i}"),
+                "started":1,"child":{"thread":format!("child-{i}"),"turn":2},
+                "recovery":{"state":"resumed","revision":3}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (_view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        for deleted in [false, true] {
+            model.update(win, |m, _| {
+                for (i, task) in tasks.iter_mut().enumerate() {
+                    task["state"] = json!(["stopped", "failed", "interrupted"][i]);
+                    task["ended"] = json!(5);
+                    task["prompt_may_have_been_sent"] = json!(true);
+                    task["progress_turn"] = json!((!deleted).then_some(1));
+                    task["activity"] = json!((!deleted).then_some("Checking the first change"));
+                    task["recovery"] = json!({"state":"claimed","turn":2,"revision":4});
+                    if deleted {
+                        task["child"] = json!(null);
+                    }
+                    m.agent.handle_event(
+                        parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap(),
+                    );
+                }
+            });
+            win.update(|w, _| w.refresh());
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            for prefix in ["Check 0 · Stopped", "Check 1 · Failed", "Check 2 · Interrupted"] {
+                let row = tree
+                    .nodes
+                    .iter()
+                    .find_map(|(_, node)| node.label().is_some_and(|l| l.starts_with(prefix)).then_some(node))
+                    .expect(prefix);
+                let label = row.label().unwrap();
+                assert_eq!(row.role(), if deleted { Role::Label } else { Role::Button });
+                if prefix.ends_with("Interrupted") {
+                    assert_eq!(label.matches("The prompt may have been sent").count(), 1, "{label}");
+                    assert!(!label.contains("This repeat"));
+                } else {
+                    assert!(label.contains("An earlier prompt may have been sent"), "{label}");
+                }
+                assert_eq!(label.contains("Child unavailable"), deleted, "{label}");
+                assert_eq!(
+                    label.contains("Last progress from turn 1 · Checking the first change"),
+                    !deleted,
+                    "{label}"
+                );
+            }
+            assert!(!tree.nodes.iter().any(|(_, n)| {
+                n.role() == Role::Button
+                    && n.label()
+                        .is_some_and(|l| l.starts_with("Send again") || l.starts_with("Resume"))
+            }));
+        }
+    }
 }
 
 #[gpui::test]
@@ -6249,6 +6652,7 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         win.run_until_parked();
         assert!(control(win, "review-back").is_some());
         assert_eq!(control(win, "task:other").is_some(), beside);
+        assert_eq!(control(win, "stop-group:check").is_some(), beside);
         assert_eq!(control(win, "review-hide").is_some(), beside);
         assert_eq!(control(win, "thread:parent").is_some(), list);
         assert_eq!(control(win, "threads").is_some(), beside && !list);
@@ -8890,6 +9294,20 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs();
+    let mut active = json!({
+        "id": "task-active",
+        "group": "g-1",
+        "turn": 1,
+        "position": 1,
+        "state": "working",
+        "waiting": true,
+        "recovery": {"revision": 2, "state": "resumed"},
+        "purpose": "Trace a restart",
+        "instance": "work",
+        "model": "example",
+        "started": now.saturating_sub(10),
+        "child": {"thread": "other", "turn": 2}
+    });
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
         m.agent.handle_event(
@@ -8897,7 +9315,8 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                 "event": "threads",
                 "threads": [
                     {"thread": "parent", "title": "Parent", "working": false},
-                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}}
+                    {"thread": "child", "title": "Check the tests", "working": true, "waiting": true, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-followup"}},
+                    {"thread": "other", "title": "Trace a restart", "working": true, "waiting": false, "parent": {"thread": "parent", "turn": 1, "group": "g-1", "task": "task-active"}}
                 ]
             }))
             .unwrap(),
@@ -8925,7 +9344,7 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
                         "started": now.saturating_sub(90),
                         "ended": now.saturating_sub(30),
                         "child": {"thread": "child", "turn": 1}
-                    }]
+                    }, active]
                 }]
             }))
             .unwrap(),
@@ -8948,6 +9367,26 @@ fn waiting_delegated_followup_announces_waiting_for_you_in_a11y(cx: &mut gpui::T
         row_label.contains("Waiting for you") && !row_label.contains("· Done ·") && !row_label.contains("· Working"),
         "waiting delegated follow-up must announce Waiting for you without Done or Working, got: {row_label}"
     );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == gpui::Role::Button
+            && node
+                .label()
+                .is_some_and(|s| s.starts_with("Trace a restart · Waiting for you"))
+    }));
+    active.as_object_mut().unwrap().remove("waiting");
+    model.update(win, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":active})).unwrap());
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == gpui::Role::Button
+            && node
+                .label()
+                .is_some_and(|s| s.starts_with("Trace a restart · Working") && !s.contains("Waiting for you"))
+    }));
     let _ = view;
 }
 
@@ -9401,12 +9840,19 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
     };
     assert_eq!(wait_countdown(&timed, 1_000).as_deref(), Some("in 2m 15s"));
     assert_eq!(wait_countdown(&timed, 1_200).as_deref(), Some("due now"));
-    assert!(wait_detail_line(&timed, today, 1_000).0.contains("in 2m 15s"));
+    assert!(
+        wait_detail_line(&timed, today, 1_000, TimeFormat::TwelveHour)
+            .0
+            .contains("in 2m 15s")
+    );
 
     let mut held = timed.clone();
     held.held = Some("stop".into());
     assert_eq!(wait_countdown(&held, 1_000), None);
-    assert_eq!(wait_detail_line(&held, today, 1_000).1, WaitTone::Held);
+    assert_eq!(
+        wait_detail_line(&held, today, 1_000, TimeFormat::TwelveHour).1,
+        WaitTone::Held
+    );
 }
 
 #[gpui::test]

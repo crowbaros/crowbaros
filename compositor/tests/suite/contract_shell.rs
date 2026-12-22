@@ -12,8 +12,13 @@ use super::{
     data_device::{DRAG_MIME, data_device, set_selection, source},
 };
 use crate::common::{
-    self, Compositor, OUTPUT_SIZE, agent_ops::LeverOpsHarness, capture::ThreadWayland, contract::Contract,
-    control::Control, json::Json, own_uid,
+    self, Compositor, OUTPUT_SIZE,
+    agent_ops::LeverOpsHarness,
+    capture::ThreadWayland,
+    contract::Contract,
+    control::{Control, launch_token},
+    json::Json,
+    own_uid,
 };
 
 const OK: &str = r#"{"reply":"ok"}"#;
@@ -154,6 +159,11 @@ fn windows_and_workspaces(contract: &mut Contract) {
         &Json::Number(3)
     );
 
+    reply(&mut control, r#"{"op":"focus_workspace","id":3}"#);
+    answered(contract, &mut control, "follow_window");
+    contract.assert_event("window_bounds", &event(&mut control, "window_bounds"));
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+
     answered(contract, &mut control, "minimize_window");
     assert_eq!(
         window(&snapshot(&mut control), PERSONS_WINDOW).field("minimized"),
@@ -200,7 +210,12 @@ fn windows_and_workspaces(contract: &mut Contract) {
     desk.compositor.wait_until_still();
     assert_eq!(desk.compositor.screen(0).pixel(0, 0), Some(0xff11_161c));
 
-    answered(contract, &mut control, "launching");
+    let launching = reply(&mut control, &contract.request("launching"));
+    let written = Json::read(&contract.file("launching.reply.json"));
+    contract.assert_reply(
+        "launching",
+        &launching.replace(launch_token(&launching), written.field("token").text()),
+    );
 
     control.send(&contract.request("lock"));
     contract.assert_event("locked", &event(&mut control, "locked"));
@@ -229,9 +244,12 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_LEFTMETA, 38][..], "summon"),
         (&[KEY_PRINT][..], "screenshot"),
         (&[42, KEY_PRINT][..], "edit_last_screenshot"),
+        (&[KEY_LEFTMETA, KEY_PRINT][..], "record_screen"),
+        (&[KEY_LEFTMETA, 42, KEY_PRINT][..], "recording_menu"),
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
         (&[KEY_LEFTMETA, KEY_ENTER][..], "terminal"),
+        (&[KEY_LEFTMETA, 42, KEY_ENTER][..], "browser"),
         (&[KEY_LEFTMETA, 42, 20][..], "theme_switcher"),
         (&[KEY_LEFTMETA, 42, 48][..], "background_switcher"),
         (&[KEY_LEFTMETA, 42, 30][..], "appearance_settings"),

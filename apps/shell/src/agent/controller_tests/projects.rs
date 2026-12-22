@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod clone;
 mod drafts;
+mod launch;
 mod moves;
 
 use super::*;
@@ -80,7 +81,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
     assert!(!has_command(&act(&mut ctrl, use_dir("/work/Books")), |_| true));
     let project = saved("one", "/work/Books");
     ctrl.handle_event(AgentEvent::ProjectSaved(Some(project.id.clone())));
-    ctrl.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
     assert_eq!(ctrl.project().panel, ProjectPanel::Inspect("one".into()));
     act(&mut ctrl, ThreadAction::ToggleProjectBrowse);
     ctrl.handle_event(listing("/srv/drawings", None));
@@ -93,7 +94,7 @@ fn open_and_extend_a_project_before_a_harness_or_a_thread_exists() {
         folders: vec!["/srv/drawings".into()],
         ..project
     };
-    ctrl.handle_event(AgentEvent::Projects(vec![extended.clone()], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![extended.clone()], None));
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     let closed = act(&mut ctrl, ThreadAction::CancelMakeProject);
     assert!(closed.contains(&AgentEffect::Focus(FocusTarget::Surface)));
@@ -142,6 +143,7 @@ fn creating_a_project_is_explicit_and_a_refusal_never_takes_over_the_draft() {
     act(&mut ctrl, ThreadAction::CancelMakeProject);
     ctrl.handle_event(AgentEvent::ProjectSaved(Some("one".into())));
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![saved("one", "/home/person/Projects/Books")],
         None,
     ));
@@ -165,6 +167,7 @@ fn choose_only_a_current_candidate_or_no_project_and_wait_for_the_thread_list() 
             finished: false,
         };
         ctrl.handle_event(AgentEvent::Projects(
+            vec![],
             vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
             None,
         ));
@@ -200,6 +203,7 @@ fn a_stale_project_choice_cannot_assign_a_thread_and_stop_still_reaches_a_workin
     let mut thread = listed_thread("t-1", "First", "/home/person/Code/site");
     thread.project_choices = vec!["one".into(), "two".into()];
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
         None,
     ));
@@ -366,6 +370,7 @@ fn project_controller() -> AgentController {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![saved("one", "/work/Books"), saved("two", "/other/Books")],
         Some("/home/person".into()),
     ));
@@ -531,7 +536,7 @@ fn a_pending_first_send_never_sends_an_edit_a_retarget_or_anything_after_stop() 
             "stop" => ctrl.handle_intent(AgentIntent::StopAllFromCompositor),
             "close" => ctrl.handle_intent(AgentIntent::DrawerClosed),
             "disconnect" => ctrl.handle_event(AgentEvent::Disconnected),
-            "removed" => ctrl.handle_event(AgentEvent::Projects(vec![], None)),
+            "removed" => ctrl.handle_event(AgentEvent::Projects(vec![], vec![], None)),
             _ => unreachable!(),
         };
         no_start(&ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer()))));
@@ -915,7 +920,11 @@ fn folder_actions_only_launch_the_inspected_location_and_leave_other_drafts_and_
         ("/docs".into(), DirectoryIdentity("1:3".into())),
     ]
     .into();
-    ctrl.handle_event(AgentEvent::Projects(vec![books, saved("two", "/other/Books")], None));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        vec![books, saved("two", "/other/Books")],
+        None,
+    ));
     act(&mut ctrl, ThreadAction::NewInProject("two".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Hold this thought".into()));
     let before = ctrl.render_snapshot();
@@ -1093,7 +1102,7 @@ fn an_older_thread_is_a_distinct_quote_target_and_removed_projects_cannot_receiv
     assert_eq!(ctrl.staged_quotes_for_key("t-11"), 1);
     assert_eq!(ctrl.staged_quotes_for_key("t-0"), 0);
     let removed = QuoteTarget::NewInProject(Box::new(saved("one", "/work/Books")));
-    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/replaced")], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/replaced")], None));
     assert!(ctrl.handle_intent(quote_for(removed)).is_empty());
     assert_eq!(ctrl.total_staged_quotes(), 1);
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
@@ -1273,6 +1282,7 @@ fn project_with_settings() -> AgentController {
     let mut ctrl = project_controller();
     ctrl.handle_event(settings_event());
     ctrl.handle_event(AgentEvent::Projects(
+        vec![],
         vec![with_start(), saved("two", "/other/Books")],
         None,
     ));
@@ -1473,7 +1483,7 @@ fn an_open_picker_rechecks_a_changed_hidden_project_model_before_accepting_resul
     let mut changed = with_start();
     changed.start.model = Some("beta/pro".into());
     changed.start.effort = None;
-    let refresh = ctrl.handle_event(AgentEvent::Projects(vec![changed], None));
+    let refresh = ctrl.handle_event(AgentEvent::Projects(vec![], vec![changed], None));
     let after = ctrl.state().catalog_scope();
     assert_ne!(before, after);
     assert_eq!(after.hidden_project_model, Some(("opencode".into(), "beta/pro".into())));
@@ -1584,7 +1594,7 @@ fn a_project_start_is_checked_in_its_folder_and_kept_separate_from_explicit_pick
         thread: "t".into(),
         turn: 1,
     });
-    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
     assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/large"));
     assert_eq!(ctrl.state().shown_effort().as_deref(), Some("high"));
@@ -1601,7 +1611,7 @@ fn changing_project_defaults_cancels_a_check_but_keeps_the_draft_and_any_explici
     no_start(&ctrl.handle_intent(AgentIntent::Enter));
     no_start(&ctrl.handle_event(catalog(scope.clone(), AgentEvent::Offer(sample_offer()))));
     assert!(ctrl.render_snapshot().checking_start);
-    let reset = ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    let reset = ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
     no_start(&reset);
     assert!(!ctrl.render_snapshot().checking_start);
     assert_ne!(scope, ctrl.state().catalog_scope());
@@ -1617,7 +1627,7 @@ fn changing_project_defaults_cancels_a_check_but_keeps_the_draft_and_any_explici
     }));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickEffort("medium".into())));
     ctrl.handle_intent(AgentIntent::Pick(Run::PickMode("full-access".into())));
-    no_start(&ctrl.handle_event(AgentEvent::Projects(vec![with_start()], None)));
+    no_start(&ctrl.handle_event(AgentEvent::Projects(vec![], vec![with_start()], None)));
     assert_eq!(ctrl.current_draft(), "Stay here");
     assert_eq!(ctrl.state().active_instance(), Some("other"));
     assert_eq!(ctrl.state().shown_model().as_deref(), Some("acme/small"));
@@ -1640,7 +1650,11 @@ fn project_choices_are_resolved_again_on_retarget_and_when_a_draft_reopens() {
     let mut updated = with_start();
     updated.start.model = Some("beta/pro".into());
     updated.start.effort = None;
-    ctrl.handle_event(AgentEvent::Projects(vec![updated, saved("two", "/other/Books")], None));
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![],
+        vec![updated, saved("two", "/other/Books")],
+        None,
+    ));
     act(&mut ctrl, ThreadAction::OpenDraft(first));
     assert_eq!(ctrl.current_draft(), "Read this");
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
@@ -1704,14 +1718,14 @@ fn project_modes_cannot_widen_settings_and_removed_harnesses_do_not_fall_back() 
     let mut ctrl = project_controller();
     let mut project = with_start();
     project.start.mode = Some("full-access".into());
-    ctrl.handle_event(AgentEvent::Projects(vec![project.clone()], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     ctrl.handle_intent(AgentIntent::DraftChanged("Draft".into()));
     ctrl.handle_event(catalog(ctrl.state().catalog_scope(), AgentEvent::Offer(sample_offer())));
     no_start(&ctrl.handle_intent(AgentIntent::Enter));
     assert!(ctrl.state().draft_problem().is_some_and(|e| e.contains("access")));
     project.start.instance = Some("gone".into());
-    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
     ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
         instances: vec![crate::agent::tests::harness_instance(
             "opencode", "opencode", "OpenCode",
@@ -1736,7 +1750,7 @@ fn a_late_refusal_after_the_start_changed_keeps_the_message_and_shows_the_new_ch
         c,
         AgentCommand::Send { .. }
     )));
-    ctrl.handle_event(AgentEvent::Projects(vec![saved("one", "/work/Books")], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![saved("one", "/work/Books")], None));
     assert_eq!(ctrl.state().active_instance(), Some("opencode"));
     ctrl.handle_event(AgentEvent::Error {
         code: "project-error".into(),
@@ -1786,7 +1800,7 @@ fn a_first_send_names_the_default_harness_that_supplied_the_project_mode() {
     ctrl.handle_event(AgentEvent::Instances(settings));
     let mut project = saved("one", "/work/Books");
     project.start.mode = Some("ask-first".into());
-    ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
     act(&mut ctrl, ThreadAction::NewInProject("one".into()));
     let scope = ctrl.state().catalog_scope();
     ctrl.handle_event(catalog(scope, AgentEvent::Offer(sample_offer())));
@@ -1814,7 +1828,7 @@ fn a_pinned_harness_losing_the_project_mode_cancels_a_pending_folder_check() {
         ctrl.handle_event(AgentEvent::Instances(settings.clone()));
         let mut project = saved("one", "/work/Books");
         project.start.mode = Some("ask-first".into());
-        ctrl.handle_event(AgentEvent::Projects(vec![project], None));
+        ctrl.handle_event(AgentEvent::Projects(vec![], vec![project], None));
         act(&mut ctrl, ThreadAction::NewInProject("one".into()));
         ctrl.handle_intent(AgentIntent::Pick(Run::PickInstanceModel {
             instance: "opencode".into(),

@@ -206,6 +206,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 name: "Always reject".into(),
             });
             t.requests.push(Request {
+                secret: None,
                 id: "changes".into(),
                 act: None,
                 subagent: None,
@@ -465,6 +466,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -477,6 +479,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -489,6 +492,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -625,6 +629,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -637,6 +642,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let files = Client {
                 address: "0x4".into(),
@@ -649,6 +655,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -700,6 +707,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let terminal = Client {
                 address: "0x3".into(),
@@ -712,6 +720,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 minimized: false,
                 output: "Virtual-1".into(),
                 thread: None,
+                agent: false,
             };
             let snapshot = Snapshot {
                 workspace: 1,
@@ -1202,6 +1211,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     (120, 0),
                 );
                 t.requests = vec![Request {
+                    secret: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1273,6 +1283,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     (120, 0),
                 );
                 t.requests = vec![Request {
+                    secret: None,
                     id: "r-q".into(),
                     act: None,
                     subagent: None,
@@ -1357,6 +1368,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 );
                 t.mode = Some("plan".into());
                 t.requests = vec![Request {
+                    secret: None,
                     id: "r-plan".into(),
                     act: None,
                     subagent: None,
@@ -1721,8 +1733,25 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
-        "reviews" | "reviews-done" | "reviews-failed" | "review-child" | "review-question" | "review-finding"
-        | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => reviews(name),
+        "reviews"
+        | "reviews-done"
+        | "reviews-failed"
+        | "reviews-interrupted"
+        | "reviews-uncertain"
+        | "reviews-repeat-failed"
+        | "reviews-repeat-stopped"
+        | "reviews-continuing"
+        | "reviews-resumed"
+        | "reviews-saved"
+        | "reviews-return-interrupted"
+        | "reviews-stopped"
+        | "review-child"
+        | "review-question"
+        | "review-finding"
+        | "review-stale"
+        | "review-proof"
+        | "review-recheck"
+        | "review-unknown" => reviews(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -1826,7 +1855,9 @@ pub(super) fn scene(name: &str) -> Scene {
 }
 
 fn reviews(name: &str) -> Scene {
-    use crowbar_protocol::lever::{TaskChild, TaskKind, TaskParent, TaskState, TaskSummary};
+    use crowbar_protocol::lever::{
+        RecoveryAction, RecoveryState, TaskChild, TaskKind, TaskParent, TaskRecovery, TaskState, TaskSummary,
+    };
     let cwd = "/home/crowbar/checkouts/tide";
     let title = "Review the retry limit";
     let evidence = matches!(
@@ -1835,8 +1866,13 @@ fn reviews(name: &str) -> Scene {
     );
     let done = name == "reviews-done" || evidence;
     let failed = name == "reviews-failed";
+    let closed_repeat = matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped");
     let now = unix_now();
-    let assigned_ago = if done || failed { 120 } else { 80 };
+    let assigned_ago = if done || failed || name.starts_with("reviews-") {
+        120
+    } else {
+        80
+    };
     let mut threads = vec![summary(
         "parent",
         title,
@@ -1875,8 +1911,26 @@ fn reviews(name: &str) -> Scene {
         } else {
             ("opencode", "OpenCode", "anthropic/claude-sonnet-5-5")
         };
-        let status = if done || id == "limit" {
+        let recovery = match (name, id) {
+            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", "limit")
+            | ("reviews-continuing", "restart")
+            | ("reviews-saved", _) => Some(RecoveryState::Held),
+            ("reviews-uncertain", "tests") => Some(RecoveryState::Uncertain),
+            _ if closed_repeat => Some(RecoveryState::Claimed { turn: 3 }),
+            ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", _) => Some(RecoveryState::Unsent),
+            ("reviews-resumed", _) => Some(RecoveryState::Resumed),
+            ("reviews-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
+            ("reviews-stopped", _) => Some(RecoveryState::Suppressed),
+            _ => None,
+        };
+        let status = if done || id == "limit" || matches!(name, "reviews-saved" | "reviews-return-interrupted") {
             "done"
+        } else if matches!(recovery, Some(RecoveryState::Unsent | RecoveryState::Uncertain)) {
+            "interrupted"
+        } else if name == "reviews-stopped" || name == "reviews-repeat-stopped" && id == "tests" {
+            "stopped"
+        } else if closed_repeat {
+            "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
         } else if id == "tests" {
@@ -1908,18 +1962,32 @@ fn reviews(name: &str) -> Scene {
         row.parent = Some(Box::new(parent.clone()));
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
-        row.turns = 1;
         row.working |= row.waiting;
+        let deleted = name == "reviews-repeat-stopped" && id == "restart";
+        let blocked_repeat = recovery == Some(RecoveryState::Uncertain) || closed_repeat && id != "limit";
+        row.turns = if blocked_repeat || row.working && recovery.is_some() {
+            2
+        } else {
+            1
+        };
         row.started = now - assigned_ago;
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
             tools,
+            recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
+            waiting: row.waiting,
+            group_stopped: name == "reviews-stopped",
+            return_pending: false,
             independent: false,
             id: id.into(),
             kind: TaskKind::Review,
             group: "retry".into(),
-            group_purpose: Some("Retry policy review".into()),
+            group_purpose: Some(if name == "reviews-continuing" {
+                "Check whether the retry limit holds after a restart and a second worker takes over".into()
+            } else {
+                "Retry policy review".into()
+            }),
             purpose: Some(purpose.into()),
             turn: 2,
             position: position as u64,
@@ -1927,26 +1995,36 @@ fn reviews(name: &str) -> Scene {
             instance: instance.into(),
             model: model.into(),
             effort: row.effort.clone(),
-            child: Some(TaskChild {
+            child: (!deleted).then(|| TaskChild {
                 thread: id.into(),
-                turn: 1,
+                turn: row.turns,
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
-            error: (status == "failed")
+            error: (failed && status == "failed")
                 .then(|| "The harness exited unexpectedly. Check the child thread before trying again.".into()),
-            activity: row.working.then(|| {
-                if row.waiting {
-                    "Waiting on scope clarification".into()
-                } else {
-                    "Reading worker/retry.rs".into()
+            progress_turn: (blocked_repeat && id == "tests").then_some(1),
+            prompt_may_have_been_sent: (blocked_repeat || status == "interrupted").then_some(blocked_repeat),
+            activity: match recovery {
+                _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
+                _ if row.waiting => Some("Waiting on scope clarification".into()),
+                Some(_) if row.working => Some("cargo test --test restart".into()),
+                _ if row.working => Some("Reading worker/retry.rs".into()),
+                _ => None,
+            },
+            excerpt: (status == "done" && !row.working).then(|| {
+                match (recovery, id) {
+                    (Some(_), "limit") => "The worker stops after the third attempt.",
+                    (Some(_), "restart") => "The retry count survives a restart.",
+                    (Some(_), _) => "One test covers a restart after the second attempt.",
+                    _ => "Looks solid; one edge case noted on restart.",
                 }
+                .into()
             }),
-            excerpt: (status == "done" && !row.working).then(|| "Looks solid; one edge case noted on restart.".into()),
             at: None,
             seq: None,
         });
-        if status == "failed" {
+        if failed && status == "failed" {
             let mut work = turn(
                 1,
                 "Find gaps in the tests for interrupted retries.",
@@ -2013,7 +2091,9 @@ fn reviews(name: &str) -> Scene {
             child.mode.clone_from(&row.mode);
             front = Some(child);
         }
-        threads.push(row);
+        if !deleted {
+            threads.push(row);
+        }
     }
     threads.extend([
         summary("timeouts", "Measure timeouts in the worker", cwd, "done", 3800, 0),
@@ -2054,7 +2134,30 @@ fn reviews(name: &str) -> Scene {
             ],
         );
     }
+    let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
+    if closed_repeat {
+        let mut result = turn(
+            3,
+            "Review results for turn 2.",
+            "The limit holds in a single run. The restart checks are unfinished. Check the earlier attempts before deciding whether to run them again.",
+            TurnState::Done,
+            (10, 3),
+        );
+        result.from_task = true;
+        parent.turns.push(result);
+    }
+    if name == "reviews-return-interrupted" {
+        let mut result = turn(
+            3,
+            "Review results for turn 2.",
+            "The limit holds in a single run.",
+            TurnState::Interrupted,
+            (10, 3),
+        );
+        result.from_task = true;
+        parent.turns.push(result);
+    }
     if done {
         let mut result = turn(
             3,
@@ -2138,11 +2241,15 @@ fn reviews(name: &str) -> Scene {
     if name == "review-question" {
         then.push(Then::Draft("Restart after the second attempt"));
     }
+    if let Some(request) = repeat {
+        then.push(Then::Intent(AgentIntent::Action(ThreadAction::AskRepeat(request))));
+    }
     Scene { events, then }
 }
 
 fn coverage_question() -> Request {
     Request {
+        secret: None,
         id: "coverage".into(),
         act: None,
         subagent: None,

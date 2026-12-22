@@ -6,16 +6,18 @@ use crate::{
 };
 use crowbar_actions::{
     ActionError,
-    viewer::{self, Bookmark, Chapter, Hit, PageText, Read, Report, Stream, Word},
+    viewer::{self, Bookmark, Chapter, Hit, PageText, Read, Report, Still, Stills, Stream, Word},
 };
 use std::{
     io::{self, Read as _, Write},
     path::Path,
     process::ExitCode,
+    time::Instant,
 };
 
 pub(crate) fn run() -> ExitCode {
     let mut bytes = Vec::new();
+    let mut limit = viewer::MAX_REPLY;
     let result = io::stdin()
         .take(64 * 1024 + 1)
         .read_to_end(&mut bytes)
@@ -26,23 +28,29 @@ pub(crate) fn run() -> ExitCode {
             }
             serde_json::from_slice(&bytes).map_err(|_| ActionError::invalid_input("Invalid Viewer request."))
         })
-        .and_then(execute);
-    let Ok(mut reply) = serde_json::to_vec(&result) else {
-        return ExitCode::FAILURE;
+        .and_then(|request| {
+            limit = viewer::reply_limit(&request);
+            execute(request)
+        });
+    match reply(&result, limit).map(|reply| io::stdout().write_all(&reply)) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+/// The bytes of a reply, or of a refusal when they are more than `limit`.
+fn reply(result: &Result<Report, ActionError>, limit: usize) -> serde_json::Result<Vec<u8>> {
+    let reply = serde_json::to_vec(result)?;
+    if reply.len() <= limit {
+        return Ok(reply);
+    }
+    let advice = if matches!(result, Ok(Report::Stills(_))) {
+        "Ask for fewer or smaller stills."
+    } else {
+        "Choose one page or a narrower search."
     };
-    if reply.len() > viewer::MAX_REPLY {
-        let error = Err::<Report, _>(ActionError::invalid_input(
-            "Viewer result exceeds 255 KiB. Choose one page or a narrower search.",
-        ));
-        let Ok(smaller) = serde_json::to_vec(&error) else {
-            return ExitCode::FAILURE;
-        };
-        reply = smaller;
-    }
-    match io::stdout().write_all(&reply) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::FAILURE,
-    }
+    let message = format!("Viewer result exceeds {} KiB. {advice}", limit / 1024);
+    serde_json::to_vec(&Err::<Report, _>(ActionError::invalid_input(message)))
 }
 
 fn execute(request: Read) -> Result<Report, ActionError> {
@@ -51,6 +59,11 @@ fn execute(request: Read) -> Result<Report, ActionError> {
     let (output, pixels) = match request {
         Read::Info(a) => return info(Path::new(&a.path)).map_err(read),
         Read::Text(a) => return text(a).map_err(read),
+        Read::Stills(a) => {
+            let deadline = Instant::now() + viewer::STILLS_LIMIT;
+            let source = Source::open_before(Path::new(&a.path), deadline, &Default::default()).map_err(read)?;
+            return Ok(Report::Stills(stills(&source, a.count, a.edge, deadline)));
+        }
         Read::Page(a) => {
             let pdf = PdfDocument::open(Path::new(&a.path)).map_err(read)?;
             let index = (a.page - 1) as usize;
@@ -81,6 +94,23 @@ fn execute(request: Read) -> Result<Report, ActionError> {
         width: pixels.width(),
         height: pixels.height(),
     })
+}
+
+fn stills(source: &Source, count: u8, edge: u32, deadline: Instant) -> Stills {
+    let stop = Default::default();
+    let made = |at_ms: u64| {
+        let png = source.still(at_ms as f64 / 1000., edge, deadline, &stop)?;
+        let image = crowbar_ui::quote::png(&media_worker::decode(&png)?, "Still")?;
+        Ok::<_, String>(Still {
+            at_ms,
+            png_base64: image.data_base64,
+        })
+    };
+    let moments = source.info.spread(count.into());
+    Stills {
+        duration_ms: source.info.duration(),
+        stills: moments.into_iter().filter_map(|at_ms| made(at_ms).ok()).collect(),
+    }
 }
 
 fn info(path: &Path) -> Result<Report, String> {
@@ -326,6 +356,153 @@ mod tests {
         );
     }
 
+    fn seen(still: &viewer::Still) -> image::RgbImage {
+        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &still.png_base64).unwrap();
+        image::load_from_memory(&bytes).unwrap().to_rgb8()
+    }
+
+    #[test]
+    fn stills_run_from_the_first_frame_to_the_last_and_leave_out_what_time_does_not_allow() {
+        let root = tempfile::tempdir().unwrap();
+        let video = crate::media::tests::fixture(root.path(), "mp4");
+        let ask = |count, edge| viewer::StillsArgs {
+            path: video.to_str().unwrap().into(),
+            count,
+            edge,
+        };
+        let Report::Stills(found) = execute(Read::Stills(ask(4, 48))).unwrap() else {
+            panic!("Expected stills");
+        };
+        assert_eq!(found.duration_ms, Some(3000));
+        assert_eq!(found.stills.len(), 4);
+        assert_eq!(found.stills[0].at_ms, 0);
+        assert!(
+            (2900..3000).contains(&found.stills[3].at_ms),
+            "{}",
+            found.stills[3].at_ms
+        );
+        for (still, channel) in found.stills.iter().zip([0, 0, 2, 1]) {
+            let picture = seen(still);
+            assert_eq!(picture.dimensions(), (48, 32));
+            assert!(
+                picture.get_pixel(4, 4)[channel] > 200,
+                "{} {:?}",
+                still.at_ms,
+                picture.get_pixel(4, 4)
+            );
+        }
+        let Report::Stills(first) = execute(Read::Stills(ask(1, 1920))).unwrap() else {
+            panic!("Expected a still");
+        };
+        assert_eq!(seen(&first.stills[0]).dimensions(), (96, 64));
+
+        let source = Source::open(&video, &Default::default()).unwrap();
+        let late = stills(&source, 4, 48, Instant::now());
+        assert_eq!((late.duration_ms, late.stills), (Some(3000), vec![]));
+        for (count, edge) in [(0, 48), (5, 48), (1, 0), (1, 1921)] {
+            assert!(execute(Read::Stills(ask(count, edge))).is_err(), "{count} {edge}");
+        }
+    }
+
+    #[test]
+    fn stills_reach_the_last_picture_of_a_video_whose_sound_goes_on() {
+        let root = tempfile::tempdir().unwrap();
+        let video = root.path().join("sound.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("color=red:s=96x64:r=60:d=0.5[r];color=lime:s=96x64:r=60:d=0.5[g];[r][g]concat")
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=2.5",
+                "-c:v",
+                "libx264",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let source = Source::open(&video, &Default::default()).unwrap();
+        let found = stills(&source, 4, 48, Instant::now() + viewer::STILLS_LIMIT);
+        assert!(found.duration_ms.is_some_and(|length| length >= 2500));
+        assert_eq!(found.stills.len(), 4);
+        for (still, channel) in found.stills.iter().zip([0, 1, 1, 1]) {
+            assert!(seen(still).get_pixel(4, 4)[channel] > 200, "{}", still.at_ms);
+        }
+    }
+
+    #[test]
+    fn a_video_whose_pictures_are_damaged_still_gives_its_length() {
+        let root = tempfile::tempdir().unwrap();
+        let video = root.path().join("damaged.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=s=96x64:r=10:d=3",
+                "-c:v",
+                "libx264",
+            ])
+            .arg(&video)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let mut bytes = fs::read(&video).unwrap();
+        let data = bytes.windows(4).position(|kind| kind == b"mdat").unwrap() + 4;
+        let length = u32::from_be_bytes(bytes[data - 8..data - 4].try_into().unwrap()) as usize - 8;
+        bytes[data..data + length].fill(0);
+        fs::write(&video, bytes).unwrap();
+        let request = json!({"stills":{"path":video,"count":2,"edge":48}});
+        let Report::Stills(found) = execute(serde_json::from_value(request).unwrap()).unwrap() else {
+            panic!("Expected stills");
+        };
+        assert_eq!((found.duration_ms, found.stills), (Some(3000), vec![]));
+    }
+
+    #[test]
+    fn a_reply_over_its_limit_names_that_limit_and_what_to_ask_for_instead() {
+        let stills = Report::Stills(Stills {
+            duration_ms: None,
+            stills: vec![Still {
+                at_ms: 0,
+                png_base64: "A".repeat(viewer::MAX_STILLS_REPLY),
+            }],
+        });
+        let search = Report::Text {
+            pages: vec![PageText {
+                page: 1,
+                text: "a".repeat(viewer::MAX_REPLY),
+                words: vec![],
+            }],
+        };
+        for (report, limit, named) in [
+            (stills, viewer::MAX_STILLS_REPLY, ["10926 KiB", "smaller stills"]),
+            (search, viewer::MAX_REPLY, ["255 KiB", "narrower search"]),
+        ] {
+            let written = reply(&Ok(report), limit).unwrap();
+            assert!(written.len() <= limit);
+            let error = serde_json::from_slice::<Result<Report, ActionError>>(&written)
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                named.iter().all(|word| error.message.contains(word)),
+                "{}",
+                error.message
+            );
+        }
+        let small = Ok(Report::Search { matches: vec![] });
+        assert_eq!(
+            reply(&small, viewer::MAX_REPLY).unwrap(),
+            serde_json::to_vec(&small).unwrap()
+        );
+    }
+
     #[test]
     fn image_info_reports_original_dimensions_when_the_overview_is_smaller() {
         let dir = tempfile::tempdir().unwrap();
@@ -400,6 +577,7 @@ mod tests {
                 json!({"frame":{"path":path,"at":"0","output":output}}),
                 json!({"page":{"path":path,"page":1,"output":output}}),
                 json!({"text":{"path":path}}),
+                json!({"stills":{"path":path,"count":1,"edge":48}}),
             ] {
                 assert!(execute(serde_json::from_value(value).unwrap()).is_err());
                 assert!(!output.exists());

@@ -63,8 +63,13 @@ fn escape_fence_label(value: &str) -> String {
 /// A window's `workspace` is 0 when it is in its thread's Agent's workspace,
 /// `thread` names the thread whose program opened it (null for the person's
 /// window), and `yours` says whether that is the calling thread, which sees
-/// and uses it with no share.
-pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&str>) -> String {
+/// and uses it with no share. `closed_while_idle` names the calling thread's
+/// windows that Lever had closed since its last turn, where there are any.
+pub(crate) fn format_desktop_context_json(
+    ctx: &DesktopContext,
+    thread: Option<&str>,
+    closed: &[DesktopWindow],
+) -> String {
     let encode_window = |w: &DesktopWindow| {
         json!({
             "id": w.id,
@@ -80,7 +85,7 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
             "yours": w.thread.is_some() && w.thread.as_deref() == thread,
         })
     };
-    let payload = json!({
+    let mut payload = json!({
         "workspace": ctx.workspace,
         "active": ctx.active.as_ref().map(encode_window),
         "locked": ctx.locked,
@@ -88,6 +93,12 @@ pub(crate) fn format_desktop_context_json(ctx: &DesktopContext, thread: Option<&
         "windows": ctx.windows.iter().map(encode_window).collect::<Vec<_>>(),
         "displays": ctx.displays,
     });
+    if !closed.is_empty() {
+        payload["closed_while_idle"] = closed
+            .iter()
+            .map(|w| json!({"id": w.id, "app_id": w.app_id, "title": w.title}))
+            .collect();
+    }
     payload.to_string()
 }
 
@@ -134,7 +145,7 @@ pub(crate) struct CapturePayload {
 
 /// Result returned by Fulcrum's Agent input ops (`input_click`, `input_text`, etc.).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct InputDonePayload {
+pub struct InputDonePayload {
     pub drawn: bool,
 }
 
@@ -333,6 +344,33 @@ impl StreamingShareFenceStripper {
             std::mem::take(&mut self.pending)
         }
     }
+}
+
+pub(crate) fn visible_share_blocks<S: AsRef<str>>(blocks: impl IntoIterator<Item = S>) -> impl Iterator<Item = String> {
+    let mut text = String::new();
+    let ends: Vec<_> = blocks
+        .into_iter()
+        .map(|block| {
+            text.push_str(block.as_ref());
+            text.len()
+        })
+        .collect();
+    let mut shares = StreamingShareFenceStripper::default();
+    let mut start = 0;
+    ends.into_iter().map(move |end| {
+        let mut visible = shares.push(&text[start..end]);
+        start = end;
+        if shares.closing_tag.is_none()
+            && !shares.pending.is_empty()
+            && !SHARE_FENCE_TAGS.iter().any(|(open, _)| {
+                open.strip_prefix(&shares.pending)
+                    .is_some_and(|rest| text[end..].starts_with(rest))
+            })
+        {
+            visible.push_str(&shares.flush());
+        }
+        visible
+    })
 }
 
 pub(crate) fn strip_share_fences(text: &str) -> String {
@@ -828,7 +866,7 @@ mod tests {
         };
         assert_eq!(ctx.active.as_ref().map(|w| w.title.as_str()), Some("shell prompt ok"));
 
-        let mcp_json = format_desktop_context_json(&ctx, None);
+        let mcp_json = format_desktop_context_json(&ctx, None, &[]);
         let raw_mcp: serde_json::Value = serde_json::from_str(&mcp_json).expect("valid JSON");
         assert_eq!(raw_mcp["windows"][0]["mode"], "tiled");
         assert_eq!(raw_mcp["windows"][0]["minimized"], true);
@@ -951,6 +989,30 @@ mod tests {
         out.push_str(&unclosed.push("SECRET_PART_2"));
         out.push_str(&unclosed.flush());
         assert_eq!(out, "ok ");
+    }
+
+    #[test]
+    fn completed_blocks_preserve_literal_prefixes_and_hide_every_split_of_a_share() {
+        for (open, close) in SHARE_FENCE_TAGS {
+            for i in 1..open.len() {
+                let start = format!("Before {}", &open[..i]);
+                assert_eq!(
+                    visible_share_blocks([&start, "x"]).collect::<Vec<_>>(),
+                    [start.as_str(), "x"]
+                );
+                for j in 1..close.len() {
+                    let middle = format!("{}private{}", &open[i..], &close[..j]);
+                    let end = format!("{}\nAfter", &close[j..]);
+                    let kept = visible_share_blocks([&start, &middle, &end]).collect::<Vec<_>>();
+                    assert_eq!(kept, ["Before ", "", "After"], "{open} at {i}, {close} at {j}");
+                }
+            }
+            let split = format!("{open}private{close}")
+                .chars()
+                .map(|c| c.to_string())
+                .collect::<Vec<_>>();
+            assert!(visible_share_blocks(split).all(|part| part.is_empty()));
+        }
     }
 
     #[test]

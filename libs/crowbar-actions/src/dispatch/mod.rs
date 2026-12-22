@@ -14,6 +14,7 @@ use crate::appearance::drafts::{
 };
 use crate::appearance::export::{self, ThemeExportArgs};
 use crate::appearance::install::{self, ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
+use crate::appearance::profiles::{self, ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
@@ -23,6 +24,7 @@ use crate::appearance::{
 use crate::apps::{self, AppsListArgs, AppsStartArgs, OpenFolderArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
+use crate::displays::{self, DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
 #[cfg(test)]
@@ -31,6 +33,9 @@ use crate::git::{self, GitCloneArgs};
 use crate::idle_art::{self, IdleArtDisableArgs, IdleArtGetArgs, IdleArtPaths, IdleArtSetArgs};
 use crate::input::{self, InputGetArgs, InputPaths, InputSetArgs};
 use crate::power::{self, PowerAct, PowerActArgs, PowerGetArgs, PowerPaths, PowerSetArgs};
+use crate::record::{
+    self, RecordDiscardArgs, RecordPauseArgs, RecordResumeArgs, RecordStartArgs, RecordStatusArgs, RecordStopArgs,
+};
 #[cfg(test)]
 use crate::root_helper;
 use crate::services::{self, ServiceAct, ServiceNameArgs, ServicesListArgs};
@@ -40,6 +45,8 @@ use crate::software::{
 };
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
+use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
+use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort,
@@ -57,6 +64,7 @@ use crate::windows::{
     self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
     WindowsUnminimizeArgs, WorkspacesShowArgs,
 };
+use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
 use std::path::Path;
@@ -67,6 +75,8 @@ pub struct DispatchContext<'a> {
     pub appearance_paths: Option<&'a AppearancePaths>,
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
+    pub time_format_paths: Option<&'a TimeFormatPaths>,
+    pub zone_suggestions_paths: Option<&'a ZoneSuggestionsPaths>,
     pub power_paths: Option<&'a PowerPaths>,
     pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
@@ -118,6 +128,8 @@ pub(crate) fn run_json(
             appearance_paths: Some(paths),
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
+            time_format_paths: Some(&TimeFormatPaths::in_dir(paths.config_dir().to_path_buf())),
+            zone_suggestions_paths: Some(&ZoneSuggestionsPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
             windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
@@ -159,6 +171,8 @@ pub fn run_json_streaming_in(
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
             | ActionId::SpellingRemove
+            | ActionId::TimeFormatGet
+            | ActionId::TimeFormatSet
             | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
@@ -170,6 +184,10 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeSuggest
             | ActionId::ThemeArtwork
             | ActionId::ThemeList
+            | ActionId::ProfileList
+            | ActionId::ProfileSave
+            | ActionId::ProfileCompare
+            | ActionId::ProfileApply
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
@@ -192,6 +210,16 @@ pub fn run_json_streaming_in(
             | ActionId::WindowsPlacementSet
             | ActionId::WindowsPlacementCapture
             | ActionId::WindowsPlacementReset
+            | ActionId::DisplaysConfigure
+            | ActionId::DisplaysKeep
+            | ActionId::DisplaysRevert
+            | ActionId::RecordStart
+            | ActionId::RecordStop
+            | ActionId::RecordStatus
+            | ActionId::RecordPause
+            | ActionId::RecordResume
+            | ActionId::RecordDiscard
+            | ActionId::ZoneSuggestionsSet
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -204,9 +232,17 @@ pub fn run_json_streaming_in(
         ctx.appearance_paths
             .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
     };
+    let zone_suggestions_paths = || {
+        ctx.zone_suggestions_paths
+            .ok_or_else(|| ActionError::unavailable("Zone suggestion settings are unavailable."))
+    };
     let spelling_paths = || {
         ctx.spelling_paths
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
+    };
+    let time_format_paths = || {
+        ctx.time_format_paths
+            .ok_or_else(|| ActionError::unavailable("Time format settings are unavailable."))
     };
     let windows_paths = || {
         ctx.windows_paths
@@ -282,6 +318,16 @@ pub fn run_json_streaming_in(
                 spelling::remove(paths, &parsed)?
             };
             serde_json::json!(result)
+        }
+        ActionId::TimeFormatGet => {
+            let _: TimeFormatGetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Time format get takes no arguments."))?;
+            serde_json::json!(time_format::get(time_format_paths()?)?)
+        }
+        ActionId::TimeFormatSet => {
+            let choice: TimeFormatChoice = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide format as 12-hour or 24-hour."))?;
+            serde_json::json!(time_format::set(time_format_paths()?, &choice)?)
         }
         ActionId::AppearanceGet => {
             let paths = appearance_paths()?;
@@ -373,6 +419,26 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme favorite: {e}")))?;
             let result = appearance::favorite_theme(appearance_paths()?, &parsed, None)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ProfileList => {
+            let _: ProfileListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile list: {e}")))?;
+            serde_json::json!(profiles::list(appearance_paths()?)?)
+        }
+        ActionId::ProfileSave => {
+            let parsed: ProfileSaveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile save: {e}")))?;
+            serde_json::json!(profiles::save(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ProfileCompare => {
+            let parsed: ProfileCompareArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile compare: {e}")))?;
+            serde_json::json!(profiles::compare(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ProfileApply => {
+            let parsed: ProfileApplyArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile apply: {e}")))?;
+            saved_appearance(profiles::apply(appearance_paths()?, &parsed)?)?
         }
         ActionId::ThemeList => {
             let parsed: ThemeListArgs = serde_json::from_value(args)
@@ -515,6 +581,37 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for transfer send: {e}")))?;
             serde_json::json!(transfer::send(&parsed)?)
         }
+        ActionId::RecordStart => {
+            let parsed: RecordStartArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record start: {e}")))?;
+            serde_json::json!(record::start_with(&parsed, ctx.fulcrum)?)
+        }
+        ActionId::RecordStop => {
+            let parsed: RecordStopArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record stop: {e}")))?;
+            serde_json::json!(record::stop(&parsed)?)
+        }
+        ActionId::RecordStatus => {
+            let parsed: RecordStatusArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record status: {e}")))?;
+            serde_json::json!(record::status(&parsed)?)
+        }
+        ActionId::RecordPause => {
+            let parsed: RecordPauseArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record pause: {e}")))?;
+            serde_json::json!(record::pause(&parsed)?)
+        }
+        ActionId::RecordResume => {
+            let parsed: RecordResumeArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record resume: {e}")))?;
+            serde_json::json!(record::resume(&parsed)?)
+        }
+        ActionId::RecordDiscard => {
+            let parsed: RecordDiscardArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for record discard: {e}")))?;
+            record::discard(&parsed)?;
+            serde_json::json!({})
+        }
         ActionId::InputGet => {
             let paths = ctx
                 .input_paths
@@ -532,6 +629,26 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for input set: {e}")))?;
             let result = input::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysList => {
+            let _: DisplaysListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays list: {e}")))?;
+            serde_json::to_value(displays::list_with(ctx.fulcrum)?).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysConfigure => {
+            let parsed: DisplaysConfigureArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays configure: {e}")))?;
+            serde_json::to_value(displays::configure_with(&parsed, ctx.fulcrum)?)
+                .map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => {
+            let parsed: DisplayTrialArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for displays {}: {e}", id.act())))?;
+            let decided = match id {
+                ActionId::DisplaysKeep => displays::keep_with(&parsed, ctx.fulcrum)?,
+                _ => displays::revert_with(&parsed, ctx.fulcrum)?,
+            };
+            serde_json::to_value(decided).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::PowerGet => {
             let paths = ctx
@@ -673,6 +790,40 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for services show: {e}")))?;
             let result = services::show(&parsed.name)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneGet => {
+            let _: TimeZoneGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone get: {e}")))?;
+            let result = TimeZonePaths::system().current();
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneList => {
+            let parsed: TimeZoneListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone list: {e}")))?;
+            let result = time_zone::list(&TimeZonePaths::system(), &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneSet => {
+            let parsed: TimeZoneSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone set: {e}")))?;
+            let result = time_zone::set_at(ctx.root_helper_socket, &parsed.zone)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ClockStatus => {
+            let _: ClockStatusArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for clock status: {e}")))?;
+            let result = time_zone::clock_status()?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ZoneSuggestionsGet => {
+            let _: ZoneSuggestionsGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for zone-suggestions get: {e}")))?;
+            serde_json::json!(zone_suggestions::get(zone_suggestions_paths()?)?)
+        }
+        ActionId::ZoneSuggestionsSet => {
+            let parsed: ZoneSuggestionsSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for zone-suggestions set: {e}")))?;
+            serde_json::json!(zone_suggestions::set(zone_suggestions_paths()?, &parsed)?)
         }
         ActionId::DiagnosticsCore => {
             let parsed: CoreNameArgs = serde_json::from_value(args)

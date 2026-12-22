@@ -1,8 +1,7 @@
 # CrowbarOS glossary
 
 The words this project uses, and the ones it avoids. When a term is missing or
-wrong, change it here first. The substrate vision's glossary is
-[archived](docs/archive/substrate-vision/GLOSSARY.md).
+wrong, change it here first.
 
 ## The system
 
@@ -74,6 +73,9 @@ _Avoid_: `crowbar-person`, app user
 
 **Account file**:
 The file, kept out of git, that gives an image the person's account name and password hash when Base builds it.
+
+**Zone suggestion**:
+A notification that offers to switch the machine's time zone to that of the network it joined. The person can switch, keep the one they have, or turn suggestions off.
 
 **Lab account**:
 The person's account an image gets with no account file, and the one the checks use. Its name and password are both `crowbar`, published in this repository, so an image with it is for the lab alone.
@@ -227,6 +229,22 @@ _Avoid_: Agent settings, preferences
 **Person socket**:
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
+**Recording**:
+A video of a display, a window or a region, with desktop sound, the microphone and the camera bubble where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
+_Avoid_: Screencast, capture (which is one picture)
+
+**Recording mark**:
+The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears or the camera is on. It is apart from the Agent's mark.
+_Avoid_: Recording indicator
+
+**Camera bubble**:
+The person's own picture from their camera, round, in a recording and on the desktop while they record. They move and resize it, and it stays inside what is recorded. It is mirrored on the desktop and not in the video. The camera is never the Agent's.
+_Avoid_: Webcam overlay, facecam, picture in picture
+
+**Result card**:
+The small card above the dock that shows what a capture made, with what can be done with it. A screenshot's and a finished recording's are the same card. It takes no keyboard focus and leaves on its own.
+_Avoid_: Toast, preview window, notification card (which an app sends)
+
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.
 _Avoid_: Notification, indicator, badge
@@ -251,7 +269,7 @@ What an app says of the controls in one of its windows: each control's name, rol
 _Avoid_: Accessibility tree, UI tree, semantic tree, intent graph
 
 **Agent's workspace**:
-A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. It needs no display, and has a size of its own. A window the thread opened stays the thread's to use wherever the person moves it.
+A workspace that belongs to one thread, where the windows that thread opens live. The Agent sees and works in it without a share, and the person can go there, watch, and work in it too. It needs no display, and has a size of its own. Windows left there are asked to close once the thread has long been idle. A window the thread opened stays the thread's to use wherever the person moves it.
 _Avoid_: Sandbox, virtual desktop
 
 **Agent's pointer**:
@@ -312,7 +330,7 @@ Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the 
 A switch for the whole machine, a shield in the bar left of the clock, apart from any thread's mode, turned on for 15 minutes, 1 hour, 1 day, or until the person turns it off. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures and use any app's window without a share. `sudo` and the root helper take no password, at a console and over SSH too, so anything running as the person has full root. A sudoers rule the root helper writes is its record. Each take and each use still shows as it does under an allowance, and the shield stays amber while it is on, and a persistent YOLO state shows over fullscreen windows, each with one-click off. Only a yes turns it on; turning it off needs none. A timed one ends at its deadline or at the next boot; one until turned off goes on through every restart, a reboot included. Either goes on through a restart of the compositor. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
 
 **Root helper**:
-The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. It sends the compositor each act in its own words, a title, a sentence, and rows of label and value, whose titles and labels are fixed phrases and never a caller's text, and a yes counts only when the compositor echoes every word back unchanged. Lever's word is never enough. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead, unless YOLO mode is on. It keeps YOLO mode's record, the sudoers rule that lets `sudo` take no password.
+The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. It sends the compositor each act in its own words, a title, a sentence, and rows of label and value, whose titles and labels are fixed phrases and never a caller's text, and a yes counts only when the compositor echoes every word back unchanged. Lever's word is never enough. The person's own change of time zone on the desktop is the one act that needs no word. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead, unless YOLO mode is on. It keeps YOLO mode's record, the sudoers rule that lets `sudo` take no password.
 
 **Agent's home**:
 The folder in the person's home that holds what the person has given the Agent: their instructions, skills, roles, teams and tool servers, sorted by where they apply. That is everywhere, one machine, one harness, or one project. It is the same on every machine of the fleet.
@@ -353,11 +371,3 @@ that inform the same decision.
 
 **Evaluator** means the procedure that checks the outcome against the case.
 A **baseline** is a reference against which we measure a candidate.
-
-## History
-
-**The Fedora blueprint**:
-The first plan: a curated desktop on Fedora with five default apps and no AI.
-
-**The substrate vision**:
-The second plan: a lean base each person shaped into their own OS with Tools their agent built, under a deterministic security model. It ended at the `substrate-final` tag.

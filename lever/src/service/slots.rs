@@ -1675,10 +1675,14 @@ impl Service {
             .as_ref()
             .and(thread_id.as_deref())
             .and_then(|id| self.recorded().review_home(id));
+        let sensitive_env = self
+            .instance_config(instance_id)
+            .map_or_else(Vec::new, |instance| instance.sensitive_env.clone());
         let spawn_opts = HarnessLaunchOptions {
             review_home: review_home.clone(),
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
+            sensitive_env: sensitive_env.clone(),
             free_hosted_models,
             background_compaction,
             prompt_suggestions,
@@ -1701,6 +1705,7 @@ impl Service {
                         review_home,
                         review: review.clone(),
                         session_continuation_key,
+                        sensitive_env,
                         free_hosted_models,
                         background_compaction,
                         prompt_suggestions,

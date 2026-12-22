@@ -1,7 +1,7 @@
 # crowbar-protocol
 
 The desktop's wire contracts for CrowbarOS Rust components (`base/launcher`,
-`base/notify`, `base/transfer`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
+`base/notify`, `base/recorder`, `base/transfer`, `lever`, `lever/client`, `libs/crowbar-actions`, `apps/shell`,
 and `apps/lever-settings`): what each service and its clients say to one
 another, defined once so both ends share one definition.
 
@@ -68,6 +68,10 @@ links none of what is here (`xtask` checks it,
   read the final `Reply<GitCloneReply>` on that connection. Success
   requires the checkout’s `identity`. The shell sends it to Lever as
   `expected_identity` in `open-project` for this checkout.
+
+  On the shell's socket, `watch_time_format` returns a stream of
+  [`Reply<TimeFormatSnapshot>`](../../base/launcher/README.md#time-format)
+  lines, each with the person's whole choice.
 
   On the shell's socket, `watch_appearance` returns a stream of
   `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
@@ -153,10 +157,13 @@ links none of what is here (`xtask` checks it,
   either end wrote the number.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
-  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
+  `Urgency`, a card's buttons (`CardAction`, `card_actions`), how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
   `SOCKET_ENV` names the environment variable (`CROWBAR_NOTIFY_SOCKET`) that
-  says where the link's socket is.
+  says where the link's socket is. One image ships both ends, and they are
+  updated together. The version stays 1 for buttons: a card with none is
+  written as it was before there were any, and an end that knows none refuses
+  a card with one.
 - **`service_report`**: Base's service report, which root's
   `crowbar-monitor-status` (`base/desktop/monitor-status-run`) publishes and
   `crowbar-actions` and Lever read: where it is (`PATH`), the most the
@@ -185,6 +192,23 @@ links none of what is here (`xtask` checks it,
   `compositor/tests/fixtures/settings-bridge/` and the capabilities exchange
   in `compositor/tests/fixtures/shell-control/`.
 
+- **`recorder`** carries what the shell and `crowbar record` ask of the
+  [recorder](../../base/recorder/README.md): `start` with a display, a region or
+  a window, and whether desktop sound and the microphone are recorded, `stop`,
+  `discard`, `pause`, `resume`, `microphone`, `status` and `subscribe`. The
+  shell alone may ask for `cameras` and `camera`. The second keeps its
+  connection: the recorder sends the camera's frames on it, each a line and then
+  its pixels, and the shell sends where the bubble is. The camera is open only
+  as long as the connection is. `opening` comes before every opening, which
+  waits until the shell says `signed`, and `resting`, `lost` and the end of the
+  connection once the camera is closed. A request for a recording that runs may
+  give its `id`, so that it never reaches the one after. Each message is one
+  JSON line of at most 16 KiB. The shell connects at
+  `/run/crowbar-recorder/surface` and the person's account at
+  `/run/user/<uid>/crowbar-recorder/socket`, where a thread is refused.
+  `started` comes once the first frame is in and `saved` once the file has its
+  name, with its path, its size and why it ended. A subscriber gets the current
+  state first and then each change.
 - **`transfer`** carries requests, replies and events for the person's
   [Transfer service](../../base/README.md#nearby-transfers). Both ends check
   the peer UID with `SO_PEERCRED` on `/run/user/<uid>/crowbar-transfer/socket`.

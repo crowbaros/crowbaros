@@ -161,18 +161,21 @@ pub fn refusal(error: impl std::fmt::Display) -> serde_json::Value {
 /// reading the reply. Callers handling secrets that must be cleared before the
 /// reply wait (such as passwords) should call [`write_json_line`], zero their
 /// secret, and then call [`read_bounded_line`].
+///
+/// With `None` for `read_timeout` the reply is waited for without a limit,
+/// whatever limit the stream had.
 pub fn line_exchange_stream<Req, Resp>(
     stream: &mut UnixStream,
     req: &Req,
     max_bytes: usize,
-    read_timeout: Duration,
+    read_timeout: impl Into<Option<Duration>>,
     write_timeout: Duration,
 ) -> Result<Resp, LineError>
 where
     Req: Serialize + ?Sized,
     Resp: DeserializeOwned,
 {
-    stream.set_read_timeout(Some(read_timeout)).map_err(LineError::Io)?;
+    stream.set_read_timeout(read_timeout.into()).map_err(LineError::Io)?;
     stream.set_write_timeout(Some(write_timeout)).map_err(LineError::Io)?;
 
     write_json_line(stream, req)?;
@@ -183,11 +186,12 @@ where
 
 /// Connects to `path`, sends one newline-delimited JSON request, and reads one
 /// bounded newline-delimited JSON reply, with separate read and write timeouts.
+/// With `None` for `read_timeout` the reply is waited for without a limit.
 pub fn line_exchange_with_timeouts<Req, Resp>(
     path: &Path,
     req: &Req,
     max_bytes: usize,
-    read_timeout: Duration,
+    read_timeout: impl Into<Option<Duration>>,
     write_timeout: Duration,
 ) -> Result<Resp, LineError>
 where
@@ -231,6 +235,21 @@ mod tests {
         assert_eq!(reply, json!({ "reply": "pong" }));
         server.join().unwrap();
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn no_read_timeout_waits_past_the_limit_the_stream_had() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        let answers = std::thread::spawn(move || {
+            let _ = read_bounded_line(&server, 4096);
+            std::thread::sleep(Duration::from_millis(100));
+            (&server).write_all(b"{\"reply\":\"late\"}\n").unwrap();
+        });
+        let ask = json!({ "op": "ping" });
+        let reply: Value = line_exchange_stream(&mut client, &ask, 4096, None, Duration::from_secs(2)).unwrap();
+        assert_eq!(reply, json!({ "reply": "late" }));
+        answers.join().unwrap();
     }
 
     #[test]

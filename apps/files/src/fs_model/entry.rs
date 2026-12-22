@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Entry metadata, classification, display formatting, and sorting.
 
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local};
+use crowbar_actions::time_format::{self, TimeFormat};
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
@@ -106,7 +107,7 @@ impl Entry {
         if self.is_dir {
             format!("Folder · {}", format_item_count(self.child_count))
         } else {
-            format!("{} · {}", self.kind_label, format_size(self.size))
+            format!("{} · {}", self.kind_label, crowbar_ui::file_size(self.size))
         }
     }
 }
@@ -185,26 +186,6 @@ pub(crate) fn classify(path: &Path, is_dir: bool) -> (FileCategory, String) {
     }
 }
 
-pub(crate) fn format_size(bytes: u64) -> String {
-    const KB: f64 = 1_000.0;
-    const MB: f64 = 1_000_000.0;
-    const GB: f64 = 1_000_000_000.0;
-    const TB: f64 = 1_000_000_000_000.0;
-
-    let b = bytes as f64;
-    if bytes < 1_000 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else if b < TB {
-        format!("{:.1} GB", b / GB)
-    } else {
-        format!("{:.1} TB", b / TB)
-    }
-}
-
 pub(crate) fn format_item_count(count: Option<usize>) -> String {
     match count {
         None => "—".into(),
@@ -222,21 +203,17 @@ pub(crate) fn format_short_date(time: Option<SystemTime>) -> String {
     format!("{}/{}/{:02}", dt.month(), dt.day(), dt.year().rem_euclid(100))
 }
 
-pub(crate) fn format_inspector_date(time: Option<SystemTime>) -> String {
+pub(crate) fn format_inspector_date(time: Option<SystemTime>, format: TimeFormat) -> String {
     let Some(time) = time else {
         return "—".into();
     };
     let dt: DateTime<Local> = time.into();
-    let (is_pm, hour12) = dt.hour12();
-    let suffix = if is_pm { "PM" } else { "AM" };
     format!(
-        "{}/{}/{:02} {}:{:02}{}",
+        "{}/{}/{:02} {}",
         dt.month(),
         dt.day(),
         dt.year().rem_euclid(100),
-        hour12,
-        dt.minute(),
-        suffix
+        time_format::clock(format, &dt)
     )
 }
 
@@ -293,11 +270,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_modified_time_follows_the_date_in_the_persons_format() {
+        use chrono::TimeZone;
+        let at = Local.with_ymd_and_hms(2026, 12, 5, 15, 5, 9).unwrap();
+        let shown = |format| format_inspector_date(Some(at.into()), format);
+        assert_eq!(shown(TimeFormat::TwelveHour), "12/5/26 3:05 PM");
+        assert_eq!(shown(TimeFormat::TwentyFourHour), "12/5/26 15:05");
+        assert_eq!(format_inspector_date(None, TimeFormat::TwelveHour), "—");
+    }
+
+    #[test]
     fn formats_sizes_and_counts() {
-        assert_eq!(format_size(63), "63 B");
-        assert_eq!(format_size(11_800), "11.8 KB");
-        assert_eq!(format_size(342_800), "342.8 KB");
-        assert_eq!(format_size(3_000_000), "3.0 MB");
         assert_eq!(format_item_count(Some(0)), "No items");
         assert_eq!(format_item_count(Some(1)), "1 item");
         assert_eq!(format_item_count(Some(20)), "20 items");

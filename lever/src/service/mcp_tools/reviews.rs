@@ -1,10 +1,10 @@
 use super::super::decode::MainCaller;
-use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewTargetsQuery};
+use super::super::delegation::{NO_ELIGIBLE_HARNESS, ReviewRequester, ReviewTargetsQuery};
 use super::super::instances::ProjectCheck;
 use super::super::wire::ReplyFrame;
 use super::{McpCall, RequestOutcome, Service, WireReply, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::{ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
+use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewResult, TaskEvidence, TaskResultPage};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, ReviewStatus, TaskChild, TaskState};
 use serde::Serialize;
 use serde_json::Value;
@@ -25,9 +25,10 @@ struct Submission {
 }
 
 #[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Task {
-    task: String,
+#[serde(rename_all = "snake_case")]
+enum Cancel {
+    Task(String),
+    Group(String),
 }
 
 pub(super) enum ReviewTool {
@@ -35,6 +36,7 @@ pub(super) enum ReviewTool {
     Give(ReviewGroup),
     Result { page: TaskResultPage, cwd: String },
     Stop(TaskChild),
+    StopGroup(GroupStop),
 }
 
 pub(super) enum ReviewAsk {
@@ -177,19 +179,23 @@ impl Service {
                     cwd: active.cwd.clone(),
                 }
             }
-            _ => {
-                let Task { task } = serde_json::from_value(args).map_err(|_| bad_request("Give only a task ID."))?;
-                let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
-                if result.task.independent {
-                    return Err(bad_request("This thread is independent. Only the person can stop it."));
+            _ => match serde_json::from_value(args).map_err(|_| bad_request("Give one task ID or one group ID."))? {
+                Cancel::Group(group) => {
+                    ReviewTool::StopGroup(self.plan_group_stop(thread, &group, ReviewRequester::Agent)?)
                 }
-                let child = result
-                    .task
-                    .child
-                    .filter(|_| result.task.ended.is_none())
-                    .ok_or_else(|| bad_request("This task has already ended."))?;
-                ReviewTool::Stop(child)
-            }
+                Cancel::Task(task) => {
+                    let result = self.lookup_task_result(thread, &TaskResultPage { task, offset: 0 })?;
+                    if result.task.independent {
+                        return Err(bad_request("This thread is independent. Only the person can stop it."));
+                    }
+                    let child = result
+                        .task
+                        .child
+                        .filter(|_| result.task.ended.is_none())
+                        .ok_or_else(|| bad_request("This task has already ended."))?;
+                    ReviewTool::Stop(child)
+                }
+            },
         };
         Ok((caller, tool))
     }
@@ -325,6 +331,7 @@ impl Service {
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
             ReviewTool::Stop(child) => self.cancel_review(child, log),
+            ReviewTool::StopGroup(stop) => self.stop_group(stop, log),
             ReviewTool::Result { page, cwd } => self.check_project_folders(
                 peer,
                 ProjectCheck::Result {

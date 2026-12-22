@@ -159,7 +159,7 @@ fn resume_keeps_the_whole_span_back_to_each_kind_of_live_turn() {
 }
 
 #[test]
-fn resume_includes_the_active_group_and_its_siblings_before_the_loaded_turns() {
+fn resume_includes_active_groups_and_pending_returns_before_the_loaded_turns() {
     let store = history(100);
     store
         .conn
@@ -168,24 +168,59 @@ fn resume_includes_the_active_group_and_its_siblings_before_the_loaded_turns() {
              INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
              VALUES ('child',1,'Review','Child answer','done',1,2);
              INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
-               ('active','book',3,'a','hash',1), ('past','book',4,'b','hash',2);
+               ('active','book',3,'a','hash',1), ('past','book',4,'b','hash',2), ('ready','book',5,'c','hash',3);
+             UPDATE task_groups SET delivery='ready' WHERE id='ready';
              INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
              VALUES ('finished','active',0,'one','model','/tmp','read-only','done',1,2,'child',1),
                     ('live','active',1,'two','model','/tmp','read-only','starting',3,NULL,NULL,NULL),
-                    ('past','past',0,'one','model','/tmp','read-only','refused',1,2,NULL,NULL);",
+                    ('past','past',0,'one','model','/tmp','read-only','refused',1,2,NULL,NULL),
+                    ('ready','ready',0,'one','model','/tmp','read-only','done',1,2,NULL,NULL);",
         )
         .unwrap();
     let mut ask = reader(store);
     let reply = ask(json!({"op":"resume","thread":"book"}));
     assert_eq!(reply["turns"][0]["turn"], 37);
     let earlier = &reply["earlier_tasks"];
-    assert_eq!(earlier.as_array().unwrap().len(), 2);
+    assert_eq!(earlier.as_array().unwrap().len(), 3);
     assert_eq!(earlier[0]["id"], "finished");
     assert_eq!(earlier[1]["id"], "live");
+    assert_eq!(earlier[2]["id"], "ready");
+    assert_eq!(earlier[2]["return_pending"], true);
     let page = ask(json!({"op":"read-turns","thread":"book","before":37}));
-    assert_eq!(&page["turns"][2]["tasks"], earlier);
+    assert_eq!(page["turns"][2]["tasks"], json!([earlier[0], earlier[1]]));
     assert_eq!(page["turns"][3]["tasks"][0]["id"], "past");
+    assert_eq!(page["turns"][4]["tasks"][0], earlier[2]);
     let review = ask(json!({"op":"resume","thread":earlier[0]["child"]["thread"]}));
     assert_eq!(review["parent"]["turn"], 3);
     assert_eq!(review["turns"][0]["answer"], "Child answer");
+}
+
+#[test]
+fn a_recent_held_group_can_be_recovered_without_loading_every_earlier_turn() {
+    let store = history(100);
+    for turn in (1..=20).rev() {
+        store.conn.execute(
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery,recovery_version)
+             VALUES ('group-'||?1,'book',?1,'a','hash',1,'held',1)", [turn]
+        ).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+             VALUES ('task-'||?1,'group-'||?1,0,'one','model','/tmp','read-only','interrupted',1,2)",
+                [turn],
+            )
+            .unwrap();
+    }
+    let mut ask = reader(store);
+    let reply = ask(json!({"op":"resume","thread":"book"}));
+    let earlier = reply["earlier_tasks"].as_array().unwrap();
+    assert_eq!(earlier.len(), 16);
+    assert_eq!(earlier.first().unwrap()["turn"], 5);
+    assert_eq!(earlier.last().unwrap()["turn"], 20);
+    let page = ask(json!({"op":"read-turns","thread":"book","before":37}));
+    for (index, item) in earlier.iter().enumerate() {
+        assert_eq!(item["recovery"]["state"], "held");
+        assert_eq!(&page["turns"][index + 4]["tasks"][0], item);
+    }
 }

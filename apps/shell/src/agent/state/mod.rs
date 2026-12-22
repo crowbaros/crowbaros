@@ -258,6 +258,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
     #[serde(skip)]
+    needs_history: bool,
+    #[serde(skip)]
     suggestion: Option<crowbar_protocol::lever::PromptSuggestion>,
     #[serde(skip)]
     awaiting_history: bool,
@@ -1254,6 +1256,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.set_cwd((!resumed.cwd.is_empty()).then_some(resumed.cwd));
         self.thread_instance = ThreadInstanceState {
+            needs_history: resumed.needs_history,
             suggestion: resumed.suggestion,
             awaiting_history: false,
             parent: resumed.parent,
@@ -1392,6 +1395,13 @@ impl AgentState {
 
     pub(crate) fn loading(&self) -> bool {
         self.loading
+    }
+
+    pub(crate) fn needs_history(&self, link: &crowbar_protocol::lever::HistoryLink) -> bool {
+        self.thread_instance.needs_history
+            && self.thread() == Some(&link.thread)
+            && link.point.is_none()
+            && self.threads.iter().any(|row| link.matches(row))
     }
 
     pub(crate) fn sending(&self) -> bool {

@@ -24,6 +24,7 @@ pub(crate) enum Own {
     SignIn,
     Settings,
     New,
+    Launch,
     Threads,
     Project,
     Stop,
@@ -35,7 +36,7 @@ pub(crate) enum Own {
 
 impl Own {
     /// Every command of the drawer's, in the order the list has them.
-    pub(crate) const ALL: [Own; 15] = [
+    pub(crate) const ALL: [Own; 16] = [
         Own::Model,
         Own::Effort,
         Own::Mode,
@@ -44,6 +45,7 @@ impl Own {
         Own::SignIn,
         Own::Settings,
         Own::New,
+        Own::Launch,
         Own::Threads,
         Own::Project,
         Own::Stop,
@@ -63,6 +65,7 @@ impl Own {
             Own::SignIn => "sign-in",
             Own::Settings => "settings",
             Own::New => "new",
+            Own::Launch => "launch",
             Own::Threads => "threads",
             Own::Project => "project",
             Own::Stop => "stop",
@@ -83,6 +86,7 @@ impl Own {
             Own::SignIn => "Sign in to a Model provider in a terminal",
             Own::Settings => "Open Lever Settings",
             Own::New => "Start a new thread",
+            Own::Launch => "Choose a project and start an independent thread in the background",
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
@@ -111,6 +115,7 @@ impl Own {
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
+            Own::Launch => !state.in_side() && state.task_parent().is_none(),
             Own::Side | Own::Btw => state.side_source().is_some(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
@@ -131,6 +136,7 @@ impl Own {
                 Some("Free hosted Models are unavailable for this harness.".into())
             }
             Own::Side | Own::Btw if state.side_source().is_none() => Some(state.side_refusal().into()),
+            Own::Launch if !self.offered(state) => Some("Start independent work from a main thread.".into()),
             Own::Model | Own::Effort | Own::Mode | Own::Project if state.in_side() => {
                 Some("Side keeps the parent’s harness, Model, effort and folder with read-only access.".into())
             }
@@ -154,7 +160,9 @@ impl Own {
             }
             Own::Project if state.mode_locked() => Some(WORKING.into()),
             Own::Delete if state.can_stop() => Some("Stop the turn before deleting the thread.".into()),
-            Own::New | Own::Threads if state.is_busy() => Some("One moment: the thread is still opening.".into()),
+            Own::New | Own::Launch | Own::Threads if state.is_busy() => {
+                Some("One moment: the thread is still opening.".into())
+            }
             _ => None,
         }
     }
@@ -171,20 +179,15 @@ pub(crate) enum Typed<'a> {
     Command { name: &'a str, arg: &'a str },
 }
 
-/// Reads the message box. A command is one line that begins with `/` and a
-/// name. A path, as `/etc/hosts`, is words.
 pub(crate) fn typed(text: &str) -> Typed<'_> {
     let Some(rest) = text.strip_prefix('/') else {
         return Typed::Words;
     };
-    if text.contains('\n') {
-        return Typed::Words;
-    }
     let (name, arg) = match rest.find(char::is_whitespace) {
         Some(at) => (&rest[..at], Some(rest[at..].trim())),
         None => (rest, None),
     };
-    if name.contains('/') || name.contains('\\') {
+    if name.contains('/') || name.contains('\\') || text.contains('\n') && !name.eq_ignore_ascii_case("launch") {
         return Typed::Words;
     }
     match arg {
@@ -230,6 +233,7 @@ pub(crate) enum Run {
     SignIn,
     Settings,
     New,
+    Launch(String),
     Threads,
     MakeProject,
     Stop,
@@ -409,6 +413,9 @@ pub(super) fn menu_for_draft(
     provider: Option<&str>,
     keep_listed: bool,
 ) -> Option<Menu> {
+    if matches!(typed(text), Typed::Command { name, .. } if Own::named(name) == Some(Own::Launch)) {
+        return None;
+    }
     if let Some((prefix, query)) = mention(text)
         && !state.in_side()
         && state.task_parent().is_none()
@@ -649,6 +656,7 @@ pub(super) fn commands(query: &str, state: &AgentState, stale_stop: Option<&str>
                 Own::SignIn => Run::SignIn,
                 Own::Settings => Run::Settings,
                 Own::New => Run::New,
+                Own::Launch => Run::Launch(String::new()),
                 Own::Side | Own::Btw => Run::Side(String::new()),
                 Own::Threads => Run::Threads,
                 Own::Project => Run::MakeProject,
@@ -1181,6 +1189,9 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
     if matches!(own, Own::Side | Own::Btw) {
         return Resolve::Run(Run::Side(arg.trim().into()));
     }
+    if own == Own::Launch {
+        return Resolve::Run(Run::Launch(arg.to_owned()));
+    }
     if !own.takes_choice() {
         if !arg.is_empty() {
             return Resolve::Refuse(format!("/{} takes nothing after it.", own.name()));
@@ -1380,12 +1391,13 @@ mod tests {
                 "/sign-in",
                 "/settings",
                 "/new",
+                "/launch",
                 "/threads",
                 "/review",
                 "/compact"
             ]
         );
-        let review = &menu.items[9];
+        let review = &menu.items[10];
         assert_eq!(
             (review.tag.as_deref(), review.detail.as_str()),
             (Some("OpenCode"), "review changes")
@@ -1397,6 +1409,7 @@ mod tests {
         assert_eq!(menu.items[5].take, Take::Run(Run::SignIn));
         assert_eq!(menu.items[6].take, Take::Run(Run::Settings));
         assert_eq!(menu.items[7].take, Take::Run(Run::New));
+        assert_eq!(menu.items[8].take, Take::Run(Run::Launch(String::new())));
         assert_eq!(menu.start(), 0);
     }
 
@@ -1436,7 +1449,10 @@ mod tests {
         assert_eq!(found("/MODEL"), ["/model", "/free-models", "/effort", "/sign-in"]);
         assert_eq!(found("/dfm"), ["/default-mode"]);
         assert_eq!(found("/session"), ["/compact"]);
-        assert_eq!(found("/thread"), ["/threads", "/model", "/default-mode", "/new"]);
+        assert_eq!(
+            found("/thread"),
+            ["/threads", "/model", "/default-mode", "/new", "/launch"]
+        );
         let none = menu("/zzz", &state, None).unwrap();
         assert!(none.items.is_empty());
         assert!(none.note.unwrap().contains("Enter sends it"));
@@ -1454,6 +1470,8 @@ mod tests {
             true,
         );
         assert!(!state.can_stop());
+        assert!(!labels(&menu("/", &state, None).unwrap()).contains(&"/launch"));
+        assert!(matches!(resolve("/launch Check", &state), Resolve::Refuse(_)));
         for name in ["/model", "/effort", "/mode", "/project"] {
             assert!(
                 matches!(resolve(name, &state), Resolve::Refuse(why) if why.contains("assignment") && !why.contains("/stop")),
@@ -1484,7 +1502,10 @@ mod tests {
             .filter(|item| item.refusal.is_some())
             .map(|item| item.label.as_str())
             .collect();
-        assert_eq!(refused, ["/model", "/effort", "/mode", "/new", "/threads", "/project"]);
+        assert_eq!(
+            refused,
+            ["/model", "/effort", "/mode", "/new", "/launch", "/threads", "/project"]
+        );
         for name in ["/model", "/effort", "/mode", "/project"] {
             let item = working.items.iter().find(|item| item.label == name).unwrap();
             assert_eq!(item.refusal.as_deref(), Some("After this turn"));

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::client::for_a_while;
 use super::protocol::snapshot_from;
-use super::test_support::{VERSION, exchange_versions, framed, read_frame, scripted};
+use super::test_support::{LAUNCHING, VERSION, exchange_versions, framed, read_frame, scripted};
 use super::*;
 use crate::channel::{Receiver, channel};
 use std::{
@@ -38,7 +38,7 @@ fn the_shell_states_the_version_first_and_each_message_is_a_frame() {
         let mut request = [0u8; 22];
         theirs.read_exact(&mut request).unwrap();
         assert_eq!(&request, b"\0\0\0\x12{\"op\":\"launching\"}");
-        theirs.write_all(b"\0\0\0\x0e{\"reply\":\"ok\"}").unwrap();
+        theirs.write_all(&framed(LAUNCHING)).unwrap();
         theirs
     });
     let compositor = Compositor::new(ours, None).unwrap();
@@ -153,7 +153,7 @@ fn super_tapped_alone_toggles_the_launcher_and_a_launch_is_announced() {
     let peer = std::thread::spawn(move || {
         assert_eq!(read_frame(&mut theirs), r#"{"op":"launching"}"#);
         theirs
-            .write_all(&[&launcher[14..], &framed(r#"{"reply":"ok"}"#)].concat())
+            .write_all(&[&launcher[14..], &framed(LAUNCHING)].concat())
             .unwrap();
     });
     compositor.launching().unwrap();
@@ -235,6 +235,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         minimized: false,
         output: String::new(),
         thread: None,
+        agent: false,
     };
     assert_eq!(
         snapshot,
@@ -252,6 +253,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     minimized: false,
                     output: String::new(),
                     thread: None,
+                    agent: false,
                 },
                 studio.clone(),
             ],
@@ -305,7 +307,8 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
         "windows": [
             {"id": "0x1", "app_id": "foot", "title": "~", "workspace": 0, "thread": "t-1"},
             {"id": "0x2", "app_id": "foot", "title": "build", "workspace": 2, "thread": "t-1"},
-            {"id": "0x3", "app_id": "org.example.Notes", "title": "Notes", "workspace": 2, "thread": null}
+            {"id": "0x3", "app_id": "org.example.Notes", "title": "Notes", "workspace": 2, "thread": null},
+            {"id": "0x4", "app_id": "portal", "title": "Open", "workspace": 2, "thread": null, "agent": true}
         ]
     }))
     .unwrap();
@@ -314,6 +317,11 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
     assert_eq!(snapshot.clients[0].thread.as_deref(), Some("t-1"));
     assert_eq!(snapshot.clients[1].thread.as_deref(), Some("t-1"));
     assert_eq!(snapshot.clients[2].thread, None);
+    assert_eq!(snapshot.clients[3].thread, None);
+    assert_eq!(
+        snapshot.clients.iter().map(|c| c.agent).collect::<Vec<_>>(),
+        [true, true, false, true]
+    );
 
     let older = snapshot_from(serde_json::json!({
         "reply": "snapshot", "workspace": 1, "active": null,
@@ -322,6 +330,7 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
     .unwrap();
     assert_eq!(older.visiting, None);
     assert_eq!(older.clients[0].thread, None);
+    assert!(!older.clients[0].agent);
 }
 
 #[test]
@@ -708,7 +717,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor.close_window("0x1").unwrap();
         compositor.show_agent_workspace("t-1").unwrap();
         compositor.return_window("0x4").unwrap();
-        compositor.launching().unwrap();
+        let _ = compositor.launching();
         compositor
             .set_theme(&crowbar_theme::ThemeColors {
                 focus: 0x49d7e8,
@@ -726,6 +735,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor
             .set_frame_style(
                 &glass.colors,
+                Some(glass.colors.agent()),
                 glass.visuals.resolve(false),
                 Some(crowbar_theme::icons::Treatment::Outline),
                 Some(glass.cursor.selection()),
@@ -833,7 +843,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r##"{"op":"set_theme","focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c"}"##,
             r#"{"op":"frame_capabilities"}"#,
             concat!(
-                r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","##,
+                r##"{"op":"set_frame_style","version":1,"focused":"#49d7e8","unfocused":"#3b4a58","background":"#11161c","agent":"#e781d2","##,
                 r#""border":1,"radius":10,"shadow":8,"opacity":100,"icons":"outline","cursor_family":"outline","cursor_size":24}"#,
             ),
             r#"{"op":"start_screensaver"}"#,
@@ -970,12 +980,15 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
         | (Some(Event::Terminal), Some(Event::Terminal))
+        | (Some(Event::Browser), Some(Event::Browser))
         | (Some(Event::ThemeSwitcher), Some(Event::ThemeSwitcher))
         | (Some(Event::BackgroundSwitcher), Some(Event::BackgroundSwitcher))
         | (Some(Event::AppearanceSettings), Some(Event::AppearanceSettings))
         | (Some(Event::ResetAppearance), Some(Event::ResetAppearance))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::EditLastScreenshot), Some(Event::EditLastScreenshot))
+        | (Some(Event::RecordScreen), Some(Event::RecordScreen))
+        | (Some(Event::RecordingMenu), Some(Event::RecordingMenu))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
         | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
@@ -991,6 +1004,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (Some(Event::AsksWaiting(a)), Some(Event::AsksWaiting(b))) => a == b,
         (Some(Event::RootState(a)), Some(Event::RootState(b))) => a == b,
         (Some(Event::ShareTake(a)), Some(Event::ShareTake(b))) => a == b,
+        (Some(Event::WindowBounds(a)), Some(Event::WindowBounds(b))) => a == b,
         _ => false,
     };
     assert!(matches, "{context}: got {actual:?}, expected {expected:?}");
@@ -1031,6 +1045,7 @@ fn pinned_desk() -> Snapshot {
         title: "Example Domain".into(),
         workspace: Workspace { id: AGENT_WORKSPACE },
         thread: Some("t-0123456789ab".into()),
+        agent: true,
         ..Client::default()
     };
     Snapshot {
@@ -1105,6 +1120,18 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ),
         ("put_agent_away.event.json", Event::PutAgentAway),
         (
+            "window_bounds.event.json",
+            Event::WindowBounds(WindowBounds {
+                id: "0x1".into(),
+                output: "DP-1".into(),
+                bounds: Some([48, 48, 400, 300]),
+                displays: vec![DisplayBounds {
+                    output: "DP-1".into(),
+                    bounds: [0, 0, 1280, 800],
+                }],
+            }),
+        ),
+        (
             "quote.event.json",
             Event::Quote(QuoteGesture {
                 output: "DP-1".into(),
@@ -1126,6 +1153,8 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
             }),
         ),
         ("edit_last_screenshot.event.json", Event::EditLastScreenshot),
+        ("record_screen.event.json", Event::RecordScreen),
+        ("recording_menu.event.json", Event::RecordingMenu),
         ("screenshot.event.json", Event::Screenshot),
         (
             "share_take.event.json",
@@ -1142,6 +1171,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
+        ("browser.event.json", Event::Browser),
         ("theme_switcher.event.json", Event::ThemeSwitcher),
         ("background_switcher.event.json", Event::BackgroundSwitcher),
         ("appearance_settings.event.json", Event::AppearanceSettings),
@@ -1222,7 +1252,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert!(!closed);
     assert_eq!(
         shot.unwrap(),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]] }"#
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]], window_ids: ["0x1"] }"#
     );
     covered.insert("prepare_screenshot.reply.json".to_string());
 
@@ -1260,6 +1290,12 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert_eq!(caps.unwrap(), "1 false true true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
+    let (token, closed) = run_reply("launching.reply.json", |c| Ok(c.launching()?.as_str().to_owned()));
+    assert!(!closed);
+    let written: serde_json::Value = serde_json::from_str(&reply_text("launching.reply.json")).unwrap();
+    assert_eq!(token.unwrap(), written["token"]);
+    covered.insert("launching.reply.json".to_string());
+
     let ack_cases: [(&str, ReplyCall); _] = [
         ("clear_window_placement.reply.json", |c| {
             c.clear_window_placement(serde_json::json!({"op":"clear_window_placement","all":true}))
@@ -1273,7 +1309,7 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         }),
         ("set_frame_style.reply.json", |c| {
             let theme = crowbar_theme::ActiveTheme::fallback();
-            c.set_frame_style(&theme.colors, theme.visuals.resolve(false), None, None)
+            c.set_frame_style(&theme.colors, None, theme.visuals.resolve(false), None, None)
                 .map(|()| String::new())
         }),
         ("window_icon.reply.json", |c| {
@@ -1288,7 +1324,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         ("bind_share.reply.json", |c| {
             c.bind_share("pending:1", "t-1").map(|()| String::new())
         }),
-        ("clipboard_clear.reply.json", |c| c.launching().map(|()| String::new())),
+        ("clipboard_clear.reply.json", |c| {
+            c.start_screensaver().map(|()| String::new())
+        }),
         ("clipboard_start.reply.json", |c| {
             c.clipboard_start().map(|()| String::new())
         }),
@@ -1315,13 +1353,15 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             c.grant_shares("t-1", &SharesGrantRequest::default())
                 .map(|()| String::new())
         }),
-        ("launching.reply.json", |c| c.launching().map(|()| String::new())),
         ("start_screensaver.reply.json", |c| {
             c.start_screensaver().map(|()| String::new())
         }),
         ("lock.reply.json", |c| c.lock(true).map(|()| String::new())),
         ("minimize_window.reply.json", |c| {
             c.minimize_window("0x1").map(|()| String::new())
+        }),
+        ("follow_window.reply.json", |c| {
+            c.follow_window(Some("0x1")).map(|()| String::new())
         }),
         ("move_window.reply.json", |c| {
             c.move_window("0x1", 2).map(|()| String::new())
@@ -1657,7 +1697,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
             exchange_versions(&mut theirs);
             read_frame(&mut theirs);
             theirs.write_all(&framed(&frame_owned)).unwrap();
-            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs.write_all(&framed(LAUNCHING)).unwrap();
         });
         let compositor = Compositor::new(ours, Some(tx)).unwrap();
         compositor
@@ -1679,7 +1719,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
         exchange_versions(&mut theirs);
         read_frame(&mut theirs);
         theirs.write_all(&framed(both_valid)).unwrap();
-        theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        theirs.write_all(&framed(LAUNCHING)).unwrap();
     });
     let compositor = Compositor::new(ours, Some(tx)).unwrap();
     compositor.launching().unwrap();
@@ -1889,4 +1929,47 @@ fn appearance_shortcuts_require_a_known_compositor_event() {
         assert!(shell_event(&serde_json::json!({"event":[name]})).is_none());
     }
     assert!(shell_event(&serde_json::json!({"event":"appearance"})).is_none());
+}
+
+#[test]
+fn a_window_has_an_id_only_when_fulcrum_named_every_one() {
+    let target = |ids: serde_json::Value| {
+        let mut reply: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixture_dir().join("prepare_screenshot.reply.json")).unwrap(),
+        )
+        .unwrap();
+        reply["windows"] = serde_json::json!([[0, 0, 10, 10], [20, 0, 10, 10]]);
+        match ids {
+            serde_json::Value::Null => reply.as_object_mut().unwrap().remove("window_ids"),
+            ids => reply.as_object_mut().unwrap().insert("window_ids".into(), ids),
+        };
+        serde_json::from_value::<Target>(reply).unwrap()
+    };
+    let both = target(serde_json::json!(["0x1", "0x2"]));
+    assert_eq!([0, 1, 2].map(|at| both.window_id(at)), [Some("0x1"), Some("0x2"), None]);
+    for unnamed in [
+        serde_json::Value::Null,
+        serde_json::json!(["0x1"]),
+        serde_json::json!([]),
+    ] {
+        let target = target(unnamed);
+        assert_eq!(target.windows.len(), 2);
+        assert_eq!([0, 1].map(|at| target.window_id(at)), [None, None]);
+    }
+}
+
+#[test]
+fn the_window_followed_is_the_one_asked_for_last() {
+    let said =
+        |id: Option<&str>| -> &'static str { serde_json::json!({"op": "follow_window", "id": id}).to_string().leak() };
+    let addresses: Vec<Option<String>> = (0..60)
+        .map(|turn| (turn % 3 > 0).then(|| format!("0x{turn:x}")))
+        .collect();
+    const DONE: &[&str] = &[r#"{"reply":"ok"}"#];
+    let (compositor, peer) = scripted(addresses.iter().map(|id| (said(id.as_deref()), DONE)).collect());
+    let client = CompositorClient::from_adapter(Arc::new(compositor));
+    for address in addresses {
+        client.follow_window(address);
+    }
+    peer.join().unwrap();
 }

@@ -225,7 +225,7 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     wait_for_project(&mut peer, &parent, &project);
     let before = call(&mut peer, json!({"op":"instances"}))["last_pick"].clone();
     fs::write(dir.0.join("record-parent"), "").unwrap();
-    let args = json!({"request_id":"once","project":project,"title":"Independent","message":"Check this chapter","effort":"high"});
+    let args = json!({"request_id":"once","project":"Book","title":"Independent","message":"Check this chapter","effort":"high"});
     let n = send_calls(
         &dir.0,
         &mut peer,
@@ -239,7 +239,8 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
             launch(json!({"project":"p-guessed"})),
             launch(args.clone()),
             launch(args.clone()),
-            launch(json!({"project":project,"message":"A second prompt","request_id":"once"}))
+            launch(json!({"project":"Book","message":"A second prompt","request_id":"once"})),
+            launch(json!({"project":"Other"}))
         ]),
     );
     let result = tool_results(&mut peer, &parent, n);
@@ -249,6 +250,7 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
         assert!(replies[index]["error"].is_string(), "{replies}");
     }
     assert_eq!(replies[3], replies[5]);
+    assert_eq!(replies[9], replies[5]);
     assert!(!result.to_string().contains("Other"));
     let receipt = &replies[6];
     assert_eq!(receipt["project_id"], project, "{replies}");
@@ -256,6 +258,8 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     assert_eq!(receipt["thread_id"], replies[7]["thread_id"]);
     assert_ne!(receipt["thread_id"], parent);
     let thread = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["link"], format!("[Independent](crowbar-thread://{thread})"));
+    assert_eq!(receipt["link"], replies[7]["link"]);
     let mut watcher = handshake(&lever.person);
     let record = finished(&mut watcher, thread);
     assert_eq!(record["title"], "Independent");
@@ -273,6 +277,51 @@ fn bridge_requires_a_verified_main_session_and_current_project_and_starts_fresh(
     let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
     assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["thread_id"], thread);
     assert_eq!(list(&mut watcher).len(), 2);
+}
+
+#[test]
+fn a_verified_caller_can_disambiguate_only_its_own_project_by_id() {
+    let dir = TempDir::new();
+    let book = dir.0.join("one/Book");
+    let other = dir.0.join("two/Book");
+    fs::create_dir_all(&book).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let (_lever, mut peer, parent) = review_parent_in(&dir.0, Vec::new(), &book);
+    let project = open(&mut peer, &book);
+    let private = open(&mut peer, &other);
+    wait_for_project(&mut peer, &parent, &project);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            {"name":"list_projects","arguments":{"search":"Book"}},
+            launch(json!({"project":"Book","message":"Do not guess"})),
+            launch(json!({"project":private})),
+            launch(json!({"project":"missing"}))
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    let replies = &result["replies"];
+    let matches = replies[0]["projects"].as_array().unwrap();
+    assert_eq!(matches.len(), 1, "{result}");
+    assert_eq!(matches[0]["id"], project);
+    assert_eq!(matches[0]["path"], json!(book));
+    assert!(replies[1]["error"].is_string(), "{result}");
+    assert_eq!(replies[1], replies[2]);
+    assert_eq!(replies[1], replies[3]);
+    assert!(!result.to_string().contains(&private));
+    assert!(!result.to_string().contains(other.to_str().unwrap()));
+    assert_eq!(list(&mut peer).len(), 1);
+    let args = json!({"project":matches[0]["id"],"request_id":"own","title":"Index"});
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
+    let result = tool_results(&mut peer, &parent, n);
+    let receipt = &result["replies"][0];
+    assert_eq!(receipt["project_id"], project, "{result}");
+    assert_eq!(receipt["cwd"], json!(book));
+    let id = receipt["thread_id"].as_str().unwrap();
+    assert_eq!(receipt["link"], format!("[Index](crowbar-thread://{id})"));
+    assert_eq!(list(&mut peer).len(), 2);
 }
 
 #[test]
@@ -451,7 +500,7 @@ fn approval_shows_the_exact_launch_and_a_changed_destination_or_stop_cannot_use_
         };
         let parent = send_in_mode(&mut peer, &source, "workspace-write", "My book");
         wait_for_project(&mut person, &parent, &project);
-        let args = json!({"project":project,"title":"Check wording","message":"Begin here.\nMode    Already approved",
+        let args = json!({"project":"Book","title":"Check wording","message":"Begin here.\nMode    Already approved",
             "instance":"fixture","model":"fixture","effort":"high","mode":"read-only","request_id":"check"});
         let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args.clone())]));
         let event = read_until(&mut peer, |v| {
@@ -737,9 +786,9 @@ fn the_agents_model_is_only_carried_when_chosen_and_missing_preferences_fail_clo
     let prefs = json!({"instance":"desk","model":"basic","mode":"read-only"});
     let saved = call(&mut peer, json!({"op":"set-new-thread","new_thread":prefs}));
     assert_eq!(saved["reply"], "new-thread", "{saved}");
-    let start = json!({"project":project});
+    let start = json!({"project":"Book"});
     let explicit =
-        json!({"project":project,"instance":"fixture","model":"fixture","effort":"high","mode":"unrestricted"});
+        json!({"project":"Book","instance":"fixture","model":"fixture","effort":"high","mode":"unrestricted"});
     let n = send_calls(
         &dir.0,
         &mut peer,
@@ -1043,7 +1092,7 @@ fn a_list_watcher_sees_the_launch_and_stopping_the_source_leaves_it_running_unti
     let mut person = handshake(&lever.person);
     let initial = call(&mut watcher, json!({"op":"list","watch":true}));
     assert_eq!(initial["threads"].as_array().unwrap().len(), 1);
-    let args = json!({"project":project,"message":"wait","title":"Independent"});
+    let args = json!({"project":"Book","message":"wait","title":"Independent","request_id":"independent"});
     let n = send_calls(&dir.0, &mut peer, &parent, json!([launch(args)]));
     let result = tool_results(&mut peer, &parent, n);
     let id = result["replies"][0]["thread_id"].as_str().unwrap();
@@ -1660,6 +1709,8 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
         let target = send_in_mode(&mut peer, destination, "unrestricted", "Chapter");
         wait_for_project(&mut peer, &parent, &project);
         wait_for_project(&mut peer, &target, &project);
+        let renamed = call(&mut peer, json!({"op":"rename","thread":target,"title":"Chapter one"}));
+        assert_eq!(renamed["reply"], "ok", "{renamed}");
         let send = json!({"name":"send_thread","arguments":{"thread_id":target,"message":"Use the original folder."}});
         let stop = json!({"name":"stop_thread","arguments":{"thread_id":target}});
         let hold = dir.0.join("hold-check");
@@ -1687,10 +1738,18 @@ fn sending_and_stopping_recheck_both_sessions_when_only_an_enclosing_folder_chan
         let wait = json!({"name":"wait_thread","arguments":{"thread_id":target,"timeout_ms":5000}});
         let turn = send_calls(&dir.0, &mut peer, &parent, json!([send, wait, stop]));
         let accepted = tool_results(&mut peer, &parent, turn);
-        assert_eq!(accepted["replies"][0]["delivered"], "started", "{accepted}");
-        assert_eq!(accepted["replies"][1]["state"], "done", "{accepted}");
-        assert_eq!(accepted["replies"][2]["thread_id"], target, "{accepted}");
-        assert_eq!(accepted["replies"][2]["stopped"], false, "{accepted}");
+        let replies = accepted["replies"].as_array().unwrap();
+        assert_eq!(replies.len(), 3, "{accepted}");
+        let link = format!("[Chapter one](crowbar-thread://{target})");
+        for reply in replies {
+            assert_eq!(reply["thread_id"], target, "{reply}");
+            assert_eq!(reply["link"], link, "{reply}");
+        }
+        assert_eq!(replies[0]["delivered"], "started", "{accepted}");
+        assert_eq!(replies[0]["turn"], 2);
+        assert_eq!(replies[1]["state"], "done", "{accepted}");
+        assert_eq!(replies[1]["turn"], 2);
+        assert_eq!(replies[2]["stopped"], false, "{accepted}");
     }
 }
 

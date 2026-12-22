@@ -5,9 +5,7 @@ and changes the person's `crowbar-transfer` setting through the launcher
 service. Incoming transfer approval stays in the Transfer app.
 
 The Rust/GPUI desktop slice: workspace bar, dock, command launcher,
-Signal Feather wallpaper, and the Agent's surface. The interface and its assets carry forward to
-Void; Fedora packaging and session hooks are
-[archived](../../docs/archive/fedora-workflow/README.md).
+Signal Feather wallpaper, and the Agent's surface.
 
 ## Build and run
 
@@ -45,7 +43,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
-`reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
+`reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
 `review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
@@ -122,10 +121,30 @@ nested, same-user rendering experiment, which runs no launcher service and has
 no separate accounts. The shell needs Base's launcher service, so that
 experiment starts an app and not the shell.
 
-The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
-shows rendering, resize, and suspend/resume for the tested setup. The earlier
-[shell validation](../../docs/development/shell-validation-2026-11-14.md) remains
-historical behavior evidence, not a current Fedora workflow.
+The [RTX 5060 record](../../docs/research/fulcrum-rtx-5060-2026-11-20.md)
+shows the shell on Fulcrum on real hardware.
+
+### Assignment recovery scenes
+
+Use the drawer gallery command above with `--width 480` and again at
+`--width 900`. Check the labels, the order of the actions under Tab and
+that the confirmation wraps without hiding **Cancel**.
+
+| Scene | What to check |
+| --- | --- |
+| `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
+| `reviews-continuing` | One review continues while another still needs a decision. |
+| `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
+| `reviews-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
+| `reviews-repeat-stopped` | A stopped repeat shows its earlier progress. A failed repeat with a deleted child keeps only the warning. |
+| `reviews-resumed` | A long command and a question waiting for the person. |
+| `reviews-saved` | All answers are saved. Return them to the parent. |
+| `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
+| `reviews-stopped` | A saved answer remains available. No continuation or report is offered. |
+
+Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
+The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
+exercise the choices and verify which prompts reach the harness.
 
 ## How it behaves on the desktop
 
@@ -136,7 +155,8 @@ historical behavior evidence, not a current Fedora workflow.
   Only the shell is offered layer shell, so no app can draw the bar, the dock,
   the launcher, the workspace menu (`crowbaros-workspaces`), the
   Quick Settings popover (`crowbaros-quick-settings`), the
-  bar clock calendar (`crowbaros-calendar`), YOLO mode's popover
+  bar clock calendar (`crowbaros-calendar`), the recording countdown and
+  mark (`crowbaros-recording-*`), YOLO mode's popover
   (`crowbaros-yolo`), the transient volume/brightness OSD
   pill (`crowbaros-osd`), an app's notifications (`crowbaros-notifications`),
   the wallpaper, the lock screen, or the Agent's surface.
@@ -187,8 +207,9 @@ historical behavior evidence, not a current Fedora workflow.
   use the icon from their launcher entry. After a start from the dock, the
   icon pulses until the window opens, the start fails or 12 seconds pass. The pulse steps eight times a second, and the
   dock draws nothing for it while no app is starting. Only a window
-  whose app has a launcher entry is shown in the main slots, and never a
-  thread's window. An app whose windows are all minimized shows a 4 px hollow
+  whose app has a launcher entry is shown in the main slots. A thread's window
+  counts while it is on one of the person's workspaces, and not in its Agent's
+  workspace. An app whose windows are all minimized shows a 4 px hollow
   ring instead of a filled running dot (tinted in the accent color if any
   window wants attention). A click cycles visible windows first (the
   current workspace before others) or restores a minimized window when none is
@@ -213,6 +234,11 @@ historical behavior evidence, not a current Fedora workflow.
   away the popped-out Agent window. After five icons, `+N` opens a scrollable
   list of the remaining windows. Hover or focus a row to reveal Close.
   A double-click on a shelf icon restores just that window.
+- When a window Fulcrum frames as the Agent's is on one of the person's
+  workspaces, the dock's menus, its shelf and the launcher name it to a screen
+  reader with "Agent" after its title. The launcher's visible text does not
+  say so, since other apps can capture it. The shelf does show the Agent mark
+  for a minimized thread's window, in captures as well.
 - When the dock fills up, use the arrows to page through the apps and
   minimized windows, or scroll the wheel over the dock to move by whole
   icons. Applications stays on the left and the minimized count stays on
@@ -280,6 +306,10 @@ historical behavior evidence, not a current Fedora workflow.
   the dock and dismisses itself without taking focus.
   [Volume in One Light](docs/assets/quick-volume.webp) ·
   [Power in One Dark](docs/assets/quick-power.webp)
+- The bar, the lock screen and the drawer show times in the person's
+  [12-hour or 24-hour format](../../DESIGN.md#times). A change with
+  `crowbar time-format set` arrives through the
+  [launcher service](../../base/launcher/README.md#time-format) at once.
 - Click the clock to open the calendar. Left and Right browse months.
   Choose Today or press Home to return to this month. Escape or a click
   outside closes the calendar and returns focus. On a narrow screen the
@@ -364,8 +394,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread title or project to switch there directly.
 - Up and Down or Ctrl+P and Ctrl+N move through results. The wheel scrolls
   and Page Up and Page Down move by the number of visible rows. Enter on
-  an app switches to its most recently active personal window or starts
-  the app. **Shift+Enter** on an app or a window with a known app
+  an app switches to its most recently active window on the person's
+  workspaces, a thread's window there included, or starts the app. **Shift+Enter** on an app or a window with a known app
   requests a new window even when one is open.
   The launcher uses the app's `new-window` action when available. Otherwise
   it starts the app again, and the app decides whether to reuse a window.
@@ -496,7 +526,13 @@ historical behavior evidence, not a current Fedora workflow.
   offers **Bring here** (for a window in the Agent's workspace, via
   `move_window`, also showing the person's workspace if they are visiting the
   Agent's) or **Send back** (for a window on a person workspace, via
-  `return_window`). The keys do the same:
+  `return_window`). **Close** asks the window to close (`close_window`), and
+  the app may ask first. **Close all**, after the windows when there are
+  several, asks first how many to close, with those on the person's
+  workspaces counted, and closes only the windows it named. By keyboard, the
+  launcher's **Show windows** on an Agent workspace opens this menu, as do the
+  Menu key and Shift+F10 on a thread in the workspace menu. The keys move
+  windows as well:
   Super+Shift+1 to 9 move the window with the keyboard to that workspace,
   and Super+Shift+0 sends a thread's window back. A window keeps its place
   and size where it lands, does not take the keyboard, and stays the
@@ -537,6 +573,11 @@ historical behavior evidence, not a current Fedora workflow.
   launcher service (`open_terminal`), which picks the entry and starts it.
   Locked, the chord does nothing. The Agent reads a terminal's text only in
   foot; in another terminal it sees pictures.
+- Super+Shift+Enter opens a new window of the person's default browser: the
+  app Studio Settings saved for Web Browser (`x-scheme-handler/https`), or
+  Chromium, which Base sets, when none is chosen or the one chosen is gone.
+  The launcher service (`open_browser`) starts its `new-window` action where
+  it has one. Locked, the chord does nothing.
 - Super+L, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
   full height, above every window including a fullscreen one. It opens at
@@ -771,7 +812,7 @@ historical behavior evidence, not a current Fedora workflow.
   the highlighted row has scrolled out of sight, the first press brings it
   back into view. Escape closes the list and keeps what you typed.
   The drawer lists its own commands first, including `/model`, `/effort`,
-  `/mode`, `/default-mode`, `/settings`, `/new`, `/threads` and, where they
+  `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
@@ -1168,6 +1209,21 @@ historical behavior evidence, not a current Fedora workflow.
   In a tall drawer, **Review** (`review-request`) beside the waiting status
   unfolds the request and puts the keyboard on its heading. It leaves the
   draft and every choice untouched.
+  For an external credential, the drawer shows who asked, the reason and
+  how long the temporary files can last. Other apps on your account can
+  read those files. **Open** names the sign-in host
+  and opens it in your default browser. Check the host before signing in.
+  A private field hides what you type. Use its eye button to check it.
+  Tab and Shift+Tab move between the link, fields and buttons. Enter
+  advances to the next field or submits from the last field. Leave an
+  optional field empty to skip it. Escape declines the request.
+  Closing the drawer or folding the card clears the fields. The first
+  answer from any client settles the request. If another client answers,
+  the request expires or Lever disconnects while you type, focus moves
+  off the fields. Press Tab or click a control before using number
+  shortcuts on the next request. History keeps the label and outcome.
+  Never enter your local CrowbarOS password here. Fulcrum handles
+  requests to act as root.
   When there are live details, press the status (`working-footer:<turn>`)
   to fold or reopen them. A folded row names the current action. Compaction,
   reasoning and tool rows shimmer only while visible and connected, and stay
@@ -1198,8 +1254,17 @@ historical behavior evidence, not a current Fedora workflow.
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
-  renders inline at its chronological place on the parent turn. Each row
-  (`task:<id>`) shows the harness mark (with a tooltip naming the Model,
+  appears on the parent turn under the group's purpose and ID. **Stop group**
+  (`stop-group:<id>`) stops unfinished attached assignments and cancels that
+  group's automatic return. **Return pending** appears when the report
+  waits for independent threads to finish or for the parent to take it.
+  In either case **Stop group** cancels just the report.
+  The same control works beside a child. The heading shows **Stopping group**
+  until the attached work ends, then **Group stopped**. Completed results stay
+  readable. Other groups and threads marked **Independent** beside the timer
+  keep working.
+  Each assignment renders inline at its chronological place as a row
+  (`task:<id>`) showing the harness mark (with a tooltip naming the Model,
   effort, assigned turn and tools when recorded),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time.
@@ -1215,6 +1280,17 @@ historical behavior evidence, not a current Fedora workflow.
   earlier page. Lever brings results back automatically when the parent is free; if the parent
   reuses an idle child, each task still opens at its assigned turn and only the latest task
   shows live activity. The brief and answer are labelled separately from personal follow-ups.
+- When [an assignment is interrupted](../../lever/README.md#recover-tasks),
+  choose **Resume** beside an unsent prompt or resume the unsent members
+  together. For a prompt that might already have reached the Model, open
+  the child to check its work first. **Send again…** asks for confirmation.
+  **Cancel** or Escape keeps the report on hold. If the repeat fails or
+  stops before sending, the row warns about the earlier prompt and shows
+  its last progress when available. Deleting the child removes its link
+  and progress. The warning stays with the outcome. Once the group has no
+  active members, **Report and close group** sends the saved answers and
+  partial progress to the parent without repeating work. If the parent
+  already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, folder access and
   a separate conversation. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
@@ -1380,7 +1456,7 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `working-footer:<turn>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -1459,6 +1535,21 @@ historical behavior evidence, not a current Fedora workflow.
   group. A project you use while the list stays on screen moves up the next
   time the list appears or the drawer opens. Background activity updates the
   rows without reordering projects.
+- Choose **Remove project…** and check the folder before choosing
+  **Remove from Lever**. Escape cancels. The project leaves the drawer,
+  launcher and Lever Settings. Files stay in place and work continues.
+  Find its conversations and drafts under **Other threads**. Reopen the
+  original primary folder or an additional folder that only this project
+  uses to bring it back. In an existing thread, choose the project name
+  to see its recovery options.
+- A project also leaves the lists when all its folders disappear. It
+  returns automatically when an original folder is back in place, unless
+  you removed the project yourself.
+- Press `Ctrl+P` and choose **Recover projects** for removed projects and
+  missing folders. Select a project and **Recover folder**. Choose
+  **Restore project** to check the original folder, **Locate folder** if
+  it moved, or **Change folder** to review a replacement. Check the names
+  of all projects sharing the folder before confirming a change.
 - Choose **Rename project** or press `F2` on its heading. Enter saves a
   one-line name of up to 128 bytes. Escape cancels. Renaming leaves the
   folder in place. For matching names the drawer shows enough of each path
@@ -1469,6 +1560,61 @@ historical behavior evidence, not a current Fedora workflow.
   every project. Press **All projects** to return to the full list. The
   drawer remembers the focused project, order, expanded headings, selected
   work, keyboard row and reading positions across restarts.
+- Press `Ctrl+K` or click the magnifying glass in the thread list to
+  find work or a command. Type a project name, folder, thread title or
+  words from a saved message. Names and folders match words in any
+  order. Messages match the phrase you type. Use Up and Down to choose
+  a result and Enter to open it, or click it.
+- Search covers **All projects** on this machine, including completed
+  work, Side threads and older messages. A focused project starts
+  with just that project. With a project selected, press Tab or click
+  the scope below the search field to switch between it and all projects.
+  Archived threads stay out of the results.
+- Each matching message shows an excerpt, the turn, the thread and the
+  project. **More messages** reaches the next page. Open an excerpt to
+  see the matching words highlighted in the thread. If the message is
+  cut short or Markdown makes the exact match hard to locate, the
+  drawer shows a passage from the saved text in that turn.
+- **Back to results** or `Alt+Left` returns to the same result. Escape
+  closes search and puts the keyboard back where you started. It keeps
+  your draft and text selection. If a result moves or disappears, choose
+  another result or edit the search. When Lever reconnects, the drawer
+  repeats the current search and follows a selected passage onto later
+  pages. If saved messages are unavailable and no row is selected, press
+  Enter to retry the same page once Lever is connected. A selected
+  passage reappears only when Lever can confirm it still matches.
+  Reopening a result reads the saved copy. If the matching thread
+  has moved or disappeared, **Back to results** stays available above
+  the list. Back follows your original thread if it moves to another
+  project, even while the drawer is opening it. If that thread goes
+  away while you have a draft, quote or file ready to send, the drawer
+  opens the list. It keeps that material out of new threads. Deleting
+  a thread makes its draft unavailable.
+  If you go back to a saved thread while Lever is offline, the
+  drawer shows the search over the thread list. Reopen the thread once
+  Lever reconnects.
+  If you search while answering a request, Back keeps your partial answer and
+  selection while the same request still waits. You can then go back
+  from that request to your original draft. Escape returns to a
+  request control only while the same request waits. If the request
+  changes, check its heading before choosing an answer. If you started
+  on **Stop** or **Stop all**, Escape returns to it only for the same work. When a
+  request or the work you meant to stop has ended, press Tab to choose
+  where to continue. Enter leaves your draft unsent.
+  If the folder for a new thread
+  changes, Back keeps your unsent command and asks you to choose a
+  destination before sending. Opening a result from a second search
+  replaces the first set of results, including any unsaved slash command
+  you left with that search. Opening a waiting request from a match
+  also ends the search and can discard an unsaved command or empty Side
+  question. Closing the drawer or popping it out clears the results.
+- You can search and read saved messages without starting a Model.
+  If you open a thread by title and its harness has messages left to
+  load, choose **Load history** to read them. This can start the
+  harness. Other commands from that drawer, including Stop, can wait for
+  the import to finish. You can still go back to the same result.
+  This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
+  unchanged. **Stop all** and the waiting count stay available during a search.
 - Each row shows the title and a state or age. When titles match within
   a project, the drawer numbers them in start order. Hover or open the
   details for the start time, or the thread ID if the times match or
@@ -1579,6 +1725,29 @@ historical behavior evidence, not a current Fedora workflow.
   Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls. Enter activates the focused control.
+- To start independent work and stay here, type `/launch Check the ending`
+  and press Enter. Search by project name or folder. With several matches,
+  check the folders and click one or use Up or Down and Enter. Choose
+  **No project** to start at home. Escape leaves the command in the box.
+  Use `/launch` alone to create an empty thread.
+  Only the message after the command goes to the new thread. Quotes,
+  attachments, delegation targets, Shares and allowances stay behind.
+  Explicit harness, Model, effort and mode picks on a draft take precedence
+  over the destination's preferences, then Lever Settings. From an existing
+  thread the new one takes its choices from the destination.
+- [Lever](../../lever/README.md#launch-thread) returns a link above the
+  message box. Follow it to visit the thread and use **Back** to return.
+  If the reply is lost, **Retry launch** repeats the same request and
+  recovers the link if the thread already started. If Lever refuses a
+  retry, the drawer keeps the original request for the next attempt.
+- If Lever refuses the first attempt or you dismiss an unconfirmed
+  launch, the message returns to the box with `/launch`. If you have moved on or started
+  typing, find it as a draft in **Threads**. Dismissing the notice leaves
+  the work alone and forgets the retry key. Sending the command again
+  starts a separate request. Check **Threads** first.
+  Restarting the shell loses a pending launch's message and retry key.
+  Stop on the source leaves independent work running. Super+Escape stops
+  all Agent work.
 - A new thread reuses an empty draft at that destination. Once you type
   a message, stage a quote or attach a file, **Threads** keeps a separate
   **Draft** row for it. You can have several in the same project. Open a
@@ -1850,8 +2019,10 @@ historical behavior evidence, not a current Fedora workflow.
   replaces it before you release the button, the replacement stays up.
   A double-click leaves the next card in place. The app can also withdraw
   a card.
-- Cards take no keyboard focus, have no buttons or actions and keep no
-  history. They sit left of the drawer while it is up, or over it at the
+- A card may have up to two buttons, under its text. A press tells the app
+  which one and takes the card down. A click anywhere else on the card only
+  dismisses it. Cards squeezed to one line each show no buttons.
+- Cards take no keyboard focus and keep no history. They sit left of the drawer while it is up, or over it at the
   display's edge when it is too wide to leave a card room. Locking takes
   every card down and the shell drops any that arrive while locked. It
   bounds and cleans the text again, clamps every timeout and takes at most
@@ -1877,8 +2048,8 @@ The shell talks to one compositor, Fulcrum, over the control channel
 (`src/compositor/`), and starts apps only through Base's launcher service
 (`src/launcher_client.rs`). It reaches the person's files through that
 service alone too: their launcher entries, saved appearance, custom
-wallpaper, dock pins, the place of the Agent's surface, screenshots, and
-saved Input and Power settings. A shell started without
+wallpaper, dock pins, the place of the Agent's surface, screenshots,
+recordings, and saved Input and Power settings. A shell started without
 `CROWBAR_SHELL_CONTROL_FD` has no compositor to talk to. One started without
 `CROWBAR_LAUNCH_SOCKET` has no launcher service, and does what it does when
 the service cannot be reached: it starts no app, lists only the entries it
@@ -2083,8 +2254,7 @@ Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
 The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
-Brand origins remain in [assets/README.md](assets/README.md). No source, font,
-license, asset, or Cargo lockfile was removed with the RPM recipe.
+Brand origins remain in [assets/README.md](assets/README.md).
 
 ## Themes in the launcher
 
@@ -2430,6 +2600,120 @@ picture is saved. **Ask** opens Quote for review. Click **×**, middle-click
 the picture or press Escape with the card focused to close it.
 
 ![A focused pin with Edit, Copy, a check for Saved, Ask and Close above the picture](docs/assets/screenshot-pin.webp)
+
+## Screen recording
+
+Press **Super+Print**, or choose **Record Screen** in the launcher. The
+[screenshot picker](#screenshots) opens in Record mode with **Region**,
+**Window** and **Display**. Drag a region, or press `W` or `D`, then press
+Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
+(`P`) and **Desktop sound** (`S`) start on. **Microphone** (`V`) starts off
+every time, and so does **Camera** (`B`), which is there when the machine has
+a camera. With more than one, the button beside it or `Shift+B` opens the
+choice. The other keys aim as they do for a screenshot, and `?` lists them.
+
+A 3-second countdown follows in a small card (layer
+`crowbaros-recording-countdown`). It sits beside the region or window where
+there is room, and in the middle of a whole display. Press Enter or click
+the card to start at once. Escape, **Cancel**, Super+Print and the lock
+each cancel it, and so does opening the launcher or another popover. The
+card is gone before the shell asks the recorder to start.
+
+While recording, a red mark in the bar shows the time and **Stop**. It
+is a layer of its own (`crowbaros-recording-mark`) over a space the bar
+keeps to the right of the clock, because Fulcrum leaves that layer out
+of the video. A bar with no room for it has the mark just below. A
+recorded display with no bar shows it at the top. Over a fullscreen
+window it becomes a small floating mark
+(`crowbaros-recording-floating-mark`), on an Agent's workspace too while
+you visit it. Neither takes the keyboard, as the bar does not:
+Super+Print stops the recording from any window, and the launcher's
+command reads **Stop Recording**.
+
+A microphone takes the place of the mark's dot while the microphone hears.
+The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
+**Super+Shift+Print** opens or closes the same menu with the keyboard in it:
+**Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. The
+arrows, Tab, Home and End move through it, and Enter or Space chooses. While
+paused, the mark is outlined with a pause sign and its time stands still. A
+lost microphone says so in its row, and choosing it tries again. **Discard**
+moves the file to the Trash and says so in the notice above the dock. When
+something else ended the recording first, as a lock can, it is saved, and its
+card says so and keeps **Delete**.
+
+With **Camera** on you see yourself in a round bubble (layer
+`crowbaros-recording-camera`) as soon as the countdown begins and the camera is
+ready. The recorder draws the same bubble into the video, at the same place and
+size, and Fulcrum leaves the one on the desktop out. You see yourself mirrored,
+and the video does not. Drag the bubble to move it, and drag its edge or scroll
+over it to resize it. From the keyboard, choose **Move camera** in the menu:
+the arrows move it, with Shift further, `+` and `-` resize it, and Enter or
+Escape is done. It stays inside the region or window you record, and goes along
+with a window that moves.
+
+A camera takes the place of the mark's dot from before the camera is opened
+until the recorder says that it is closed, and the mark says **Camera on** in
+the countdown. If the count ends before the camera is ready, the card says
+**Waiting for the camera** for up to five seconds. `Enter` starts at once. A
+pause, the lock, the switch in the menu and the end of the recording each turn
+the camera off. A camera that is unplugged takes the bubble along, and **Camera
+lost. Try again** in the menu looks for the same one again. If that one is gone,
+the next press takes a camera that is there. If the bubble cannot be shown, the
+shell turns the camera off and says so. The mark stays over a bubble that is
+dragged onto it. On a window that lies across two displays the bubble is on the
+one with its middle: when you let go of it, it moves off the edge between them.
+While you drag it, move it by keyboard or move the window, the part past the
+edge is not shown. The shell holds the camera through a connection to the
+recorder, so the recorder closes it if the shell goes.
+
+**Stop** takes a click in at least 24
+by 24 pixels, past the pill it is drawn as. In the bar it takes the
+whole height of the strip the bar reserves, however low the bar. The
+mark says **Starting…** and **Saving…** in words, on a plain ground with
+a red edge. While the last recording is saved, Super+Print and **Record
+Screen** say so in the notice above the dock. Super+Print and **Stop**
+also end a recording that is still starting, without a message.
+
+The shell follows the recorder service at `/run/crowbar-recorder/surface`,
+or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
+`crowbar record` starts has the same mark. The mark clears when that
+connection ends and comes back with the right time when the recorder
+answers again. A refused start shows the recorder's reason in the notice
+above the dock.
+
+A finished recording has the card a screenshot has, on the display the
+recording was started from, wherever a recorded window went since. For a
+recording that ran before the shell did, it is the display the window was on
+when the shell first saw it. The card shows a frame, the length and the size,
+and why the recording ended when you did not stop it.
+
+- **Open** shows the file in your default video app, which is Viewer until
+  you choose another. Viewer starts paused. Press Space to play.
+- **Copy** puts the file on the clipboard, to paste in Files or a web page.
+- **Ask** opens Quote for review with the file's path, its length and up to
+  four stills. Nothing reaches the Agent before you confirm.
+- **Delete** moves the file to Trash.
+
+The card closes after five idle seconds, counted from when its frame is
+read. A recording the lock ended has its card on unlock, and so does one
+whose card was up when the desktop locked. The shell cannot read the file,
+so the launcher service has Viewer make the stills. When it cannot, the card
+keeps a video icon in the frame's place and its actions still work. When the
+file is gone the card says **File no longer there**. With no
+shell to show a card, or nothing saved, the recorder sends a notification
+instead.
+
+The recording gallery shows each of these from fixed records:
+
+```sh
+cargo run --release --locked --features gallery -- --record-gallery recording \
+  [--theme light] [--text large]
+```
+
+Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
+`countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
+`saving`, `floating`, `picker-cameras`, `camera`, `camera-menu` and
+`camera-keys`.
 
 ## Clipboard history and characters
 

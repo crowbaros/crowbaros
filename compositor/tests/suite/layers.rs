@@ -6,9 +6,12 @@ use crate::common;
 use common::{Compositor, OUTPUT_SIZE};
 use crowbar_compositor::geometry::Rect;
 use crowbar_probe::{Client, LayerRequest};
-use fulcrum_wire::protocol::{
-    wayland::wl_surface,
-    wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+use fulcrum_wire::{
+    Arg,
+    protocol::{
+        wayland::wl_surface,
+        wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+    },
 };
 
 use zwlr_layer_surface_v1::{
@@ -391,11 +394,8 @@ fn a_preloaded_launcher_gets_a_new_configure_after_explicitly_detaching_before_i
     }
 }
 
-#[test]
-fn a_layer_on_an_output_that_goes_is_closed() {
-    let compositor = Compositor::start();
-    let second = compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
-    let mut shell = compositor.shell();
+/// Binds the newest output.
+fn bind_the_last_output(shell: &mut Client) -> u32 {
     let output = shell
         .globals
         .iter()
@@ -403,23 +403,25 @@ fn a_layer_on_an_output_that_goes_is_closed() {
         .map(|global| global.name)
         .max()
         .unwrap();
-    let wl_output = {
-        let id = shell.new_id("wl_output");
-        shell
-            .request(
-                2,
-                fulcrum_wire::protocol::wayland::wl_registry::Request::Bind {
-                    name: output,
-                    id: fulcrum_wire::DynamicNewId {
-                        interface: "wl_output".into(),
-                        version: 4,
-                        id: id.0,
-                    },
+    let id = shell.new_id("wl_output");
+    shell
+        .request(
+            2,
+            fulcrum_wire::protocol::wayland::wl_registry::Request::Bind {
+                name: output,
+                id: fulcrum_wire::DynamicNewId {
+                    interface: "wl_output".into(),
+                    version: 4,
+                    id: id.0,
                 },
-            )
-            .unwrap();
-        id.0
-    };
+            },
+        )
+        .unwrap();
+    id.0
+}
+
+/// Opens a layer that names `wl_output`, and returns its layer surface.
+fn open_on(shell: &mut Client, wl_output: u32, namespace: &str) -> u32 {
     let layer_shell = shell.bind(zwlr_layer_shell_v1::NAME, 4).unwrap();
     let surface = shell.create_surface().unwrap();
     let id = shell.new_id(zwlr_layer_surface_v1::NAME);
@@ -431,7 +433,7 @@ fn a_layer_on_an_output_that_goes_is_closed() {
                 surface: fulcrum_wire::ObjectId(surface),
                 output: Some(fulcrum_wire::ObjectId(wl_output)),
                 layer: TOP_LAYER,
-                namespace: "second-bar".into(),
+                namespace: namespace.into(),
             },
         )
         .unwrap();
@@ -440,10 +442,19 @@ fn a_layer_on_an_output_that_goes_is_closed() {
         .unwrap();
     shell.request(surface, wl_surface::Request::Commit).unwrap();
     shell.roundtrip().unwrap();
+    id.0
+}
 
+#[test]
+fn a_layer_on_an_output_that_goes_is_closed() {
+    let compositor = Compositor::start();
+    let second = compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut shell = compositor.shell();
+    let output = bind_the_last_output(&mut shell);
+    let layer = open_on(&mut shell, output, "second-bar");
     compositor.with(move |state| state.remove_output(second));
     shell.roundtrip().unwrap();
-    assert!(shell.take_event(id.0, "closed").is_some());
+    assert!(shell.take_event(layer, "closed").is_some());
 }
 
 #[test]
@@ -693,6 +704,138 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         secondary.pixel(secondary.width - 5, secondary.height - 5),
         Some(0xff66aaee)
     );
+}
+
+const CARD: LayerRequest<'static> = LayerRequest {
+    namespace: "crowbaros-capture-notice",
+    layer: OVERLAY,
+    anchor: BOTTOM | RIGHT,
+    size: (368, 82),
+    exclusive_zone: -1,
+    keyboard: 0,
+};
+const OVERLAY_OF_SCREENSHOT: LayerRequest<'static> = LayerRequest {
+    namespace: "crowbaros-capture",
+    layer: OVERLAY,
+    anchor: TOP | BOTTOM | LEFT | RIGHT,
+    size: (0, 0),
+    exclusive_zone: -1,
+    keyboard: EXCLUSIVE,
+};
+const CARD_COLOR: u32 = 0xff66aaee;
+
+fn has_card(compositor: &Compositor, index: usize) -> bool {
+    let screen = compositor.screen(index);
+    screen.pixel(screen.width - 5, screen.height - 5) == Some(CARD_COLOR)
+}
+
+#[test]
+fn a_result_card_for_a_display_that_went_opens_where_a_window_would() {
+    let compositor = Compositor::start();
+    let second = compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+    let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+    assert!(reply.contains(r#""output":"TEST-2""#), "{reply}");
+    compositor.with(move |state| state.remove_output(second));
+    let card = shell.open_layer(CARD, CARD_COLOR).unwrap();
+    assert_eq!(card.size, CARD.size);
+    assert!(has_card(&compositor, 0));
+}
+
+/// Opens Screenshot's overlay on the first of two displays, a card that names
+/// the second, and then a card that names none with the pointer on the second.
+/// Returns whether that last card is on each display.
+fn a_card_during_screenshot(closes_the_overlay_first: bool) -> [bool; 2] {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(120, 80);
+    let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+    assert!(reply.contains(r#""reply":"screenshot""#), "{reply}");
+    let overlay = shell.open_layer(OVERLAY_OF_SCREENSHOT, 0xff123456).unwrap();
+    let close = |shell: &mut Client| {
+        shell
+            .request(overlay.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+            .unwrap();
+    };
+    if closes_the_overlay_first {
+        close(&mut shell);
+    }
+    let output = bind_the_last_output(&mut shell);
+    open_on(&mut shell, output, CARD.namespace);
+    if !closes_the_overlay_first {
+        close(&mut shell);
+    }
+    compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+    shell.open_layer(CARD, CARD_COLOR).unwrap();
+    [0, 1].map(|index| has_card(&compositor, index))
+}
+
+#[test]
+fn a_result_card_that_names_its_display_leaves_none_for_the_next() {
+    assert_eq!(a_card_during_screenshot(true), [false, true]);
+}
+
+#[test]
+fn a_recordings_card_leaves_an_open_screenshot_the_display_for_its_own() {
+    assert_eq!(a_card_during_screenshot(false), [true, false]);
+}
+
+#[test]
+fn a_screenshots_card_that_opens_before_its_overlay_goes_leaves_none_for_the_next() {
+    let compositor = Compositor::start();
+    compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+    let mut control = common::control::Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    compositor.pointer(120, 80);
+    control.ask(r#"{"op":"prepare_screenshot"}"#);
+    let overlay = shell.open_layer(OVERLAY_OF_SCREENSHOT, 0xff123456).unwrap();
+    compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+    let own = shell.open_layer(CARD, CARD_COLOR).unwrap();
+    for layer in [overlay.layer_surface, own.layer_surface] {
+        shell.request(layer, zwlr_layer_surface_v1::Request::Destroy).unwrap();
+    }
+    shell.open_layer(CARD, CARD_COLOR).unwrap();
+    assert!(has_card(&compositor, 1));
+}
+
+#[test]
+fn a_result_card_leaves_screenshot_the_display_it_is_about_to_cover() {
+    for names_its_display in [true, false] {
+        let compositor = Compositor::start();
+        compositor.with(|state| state.add_output("TEST-2", (900, 600), 60_000));
+        let mut control = common::control::Control::connect(&compositor);
+        let mut shell = compositor.shell();
+        compositor.pointer(OUTPUT_SIZE.0 + 120, 80);
+        let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
+        assert!(reply.contains(r#""output":"TEST-2""#), "{reply}");
+        if names_its_display {
+            let output = bind_the_last_output(&mut shell);
+            open_on(&mut shell, output, CARD.namespace);
+        } else {
+            shell.open_layer(CARD, CARD_COLOR).unwrap();
+        }
+        let overlay = shell.open_layer(OVERLAY_OF_SCREENSHOT, 0xff123456).unwrap();
+        assert_eq!(overlay.size, (900, 600), "names its display {names_its_display}");
+    }
+}
+
+#[test]
+fn a_layer_for_a_display_that_has_just_gone_is_closed_and_a_result_card_moves() {
+    for (namespace, closed) in [("second-bar", true), (CARD.namespace, false)] {
+        let compositor = Compositor::start();
+        let second = compositor.with(|state| state.add_output("TEST-2", OUTPUT_SIZE, 60_000));
+        let mut shell = compositor.shell();
+        let output = bind_the_last_output(&mut shell);
+        shell.roundtrip().unwrap();
+        compositor.with(move |state| state.remove_output(second));
+        let layer = open_on(&mut shell, output, namespace);
+        assert_eq!(shell.take_event(layer, "closed").is_some(), closed, "{namespace}");
+        assert!(closed || shell.take_event(layer, "configure").is_some(), "{namespace}");
+    }
 }
 
 #[test]
@@ -1214,4 +1357,72 @@ fn screenshot_pins_follow_workspace_switches_and_captures_below_shell_controls_a
     );
     compositor.with(crowbar_compositor::State::unlock);
     assert_eq!(compositor.screen(0).pixel(100, 100), Some(color));
+}
+
+/// The shell drags the camera's preview by moving its layer under a pointer
+/// that is held. Were the pointer told from where the layer is now, each step
+/// would count twice until the layer has moved.
+#[test]
+fn a_held_pointer_is_told_from_where_its_layer_was_at_the_press_however_that_moves() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-recording-camera",
+                layer: OVERLAY,
+                anchor: TOP | LEFT,
+                size: (100, 100),
+                exclusive_zone: 0,
+                keyboard: 0,
+            },
+            0xff20_4060,
+        )
+        .unwrap();
+    let place = |shell: &mut Client, left: i32, top: i32| {
+        let margin = zwlr_layer_surface_v1::Request::SetMargin {
+            top,
+            right: 0,
+            bottom: 0,
+            left,
+        };
+        shell.request(layer.layer_surface, margin).unwrap();
+        shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+        shell.roundtrip().unwrap();
+    };
+    let told = |shell: &mut Client| {
+        let events = shell.take_pointer_events().unwrap();
+        let last = events
+            .iter()
+            .rev()
+            .find(|event| matches!(event.name, "motion" | "enter"))
+            .unwrap_or_else(|| panic!("{events:?}"));
+        let fixed: Vec<f64> = last
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Fixed(at) => Some(at.to_f64()),
+                _ => None,
+            })
+            .collect();
+        (fixed[0], fixed[1])
+    };
+    place(&mut shell, 200, 100);
+    compositor.pointer(230, 140);
+    assert_eq!(told(&mut shell), (30., 40.));
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+    for (x, y) in [(260, 150), (400, 300), (90, 60)] {
+        compositor.pointer(x, y);
+        assert_eq!(told(&mut shell), (f64::from(x) - 200., f64::from(y) - 100.));
+        place(&mut shell, x - 30, y - 40);
+    }
+    compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+    compositor.pointer(91, 61);
+    assert_eq!(
+        told(&mut shell),
+        (31., 41.),
+        "a pointer that let go is told from the old place"
+    );
 }

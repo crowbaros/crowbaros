@@ -517,6 +517,7 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
         connected: true,
         locked: false,
         clients: vec![compositor::Client {
+            agent: false,
             address: "0x1".into(),
             class: "foot".into(),
             title: "foot".into(),
@@ -652,6 +653,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -1688,6 +1690,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                needs_history: false,
                 suggestion: None,
                 parent: None,
                 side: None,
@@ -1894,6 +1897,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                needs_history: false,
                 suggestion: None,
                 parent: None,
                 side: None,
@@ -2050,6 +2054,7 @@ fn sample_request(id: &str, state: RequestState) -> Request {
                 name: "Reject".into(),
             },
         ],
+        secret: None,
         questions: Vec::new(),
         state,
         answer: None,
@@ -2127,6 +2132,7 @@ fn parses_requests_modes_and_activity() {
                         name: "Reject".into()
                     },
                 ],
+                secret: None,
                 questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,
@@ -2438,6 +2444,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                needs_history: false,
                 suggestion: None,
                 parent: None,
                 side: None,
@@ -2579,6 +2586,7 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
         connected: true,
         locked: false,
         clients: vec![compositor::Client {
+            agent: false,
             address: "0x1".into(),
             class: "foot".into(),
             title: "foot".into(),
@@ -2733,6 +2741,7 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -4236,6 +4245,111 @@ fn changing_folders_disconnects_the_old_lookup_and_skips_its_queued_efforts() {
 }
 
 #[test]
+fn launch_receipts_survive_a_lost_reply_without_blocking_stop_or_changing_the_selected_thread() {
+    use crowbar_protocol::lever::LaunchThread;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use serde_json::json;
+    let dir = short_temp_dir("cs-launch");
+    let socket = dir.join("surface");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (tx, mut rx) = events::channel();
+    let sender = start(socket, tx.carrying());
+    let mut peer = accept_status_request(&listener);
+    send_bootstrap_status(&mut peer);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+    peer.write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+        .unwrap();
+    answer_watches(&mut peer);
+    let launch = AgentCommand::Launch(Box::new(LaunchThread {
+        project: Some("book".into()),
+        message: Some("Check dates".into()),
+        request_id: Some("first".into()),
+        ..Default::default()
+    }));
+    let mut expect = |expected| {
+        run_with_deadline(&mut rx, &tx, INIT_DEADLINE, |event| {
+            if let AgentEvent::LaunchFinished { key, outcome } = event {
+                assert_eq!(key, "first");
+                assert_eq!(outcome, expected);
+                return true;
+            }
+            false
+        });
+    };
+    sender.dispatch(launch.clone());
+    let mut first = catalog_peer(&listener);
+    let request = read_frame(&mut first).unwrap();
+    assert_eq!(
+        request,
+        json!({"op":"launch-thread","project":"book","message":"Check dates","request_id":"first"})
+    );
+    sender.stop_turn("t-source".into(), Some(2));
+    assert_eq!(
+        read_frame(&mut peer).unwrap(),
+        json!({"op":"stop","thread":"t-source","turn":2})
+    );
+    drop(first);
+    expect(LaunchOutcome::Unconfirmed);
+    sender.dispatch(launch.clone());
+    let mut retry = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut retry).unwrap(), request);
+    let receipt = json!({
+        "reply":"thread-launched", "thread_id":"t-fresh", "title":"Index", "link":"[Index](crowbar-thread://t-fresh)",
+        "project_id":"book", "cwd":"/work/Book", "instance":"work", "harness_name":"Work",
+        "model":"writer", "mode":"ask-first", "turn":1, "state":"working"
+    });
+    retry.write_all(&encode_frame(&receipt)).unwrap();
+    let started = LaunchOutcome::Started {
+        thread: "t-fresh".into(),
+        title: "Index".into(),
+    };
+    expect(started.clone());
+    assert_eq!(retry.read(&mut [0]).unwrap(), 0);
+    sender.dispatch(launch.clone());
+    let mut submitted = catalog_peer(&listener);
+    assert_eq!(read_frame(&mut submitted).unwrap(), request);
+    sender.dispatch(AgentCommand::StopAll);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+    submitted.write_all(&encode_frame(&receipt)).unwrap();
+    drop(submitted);
+    let timeout = Timespec::try_from(INIT_DEADLINE).unwrap();
+    assert_eq!(
+        poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&timeout)).unwrap(),
+        1
+    );
+    let mut stop = catalog_peer(&listener);
+    assert_eq!(
+        read_frame(&mut stop).unwrap(),
+        json!({"op":"stop","thread":"t-fresh","turn":1})
+    );
+    stop.write_all(&encode_frame(&json!({"reply":"ok"}))).unwrap();
+    expect(started.clone());
+    for (state, turn, outcome) in [("done", 1, started), ("working", 2, LaunchOutcome::Unconfirmed)] {
+        sender.dispatch(launch.clone());
+        let mut submitted = catalog_peer(&listener);
+        assert_eq!(read_frame(&mut submitted).unwrap(), request);
+        sender.dispatch(AgentCommand::StopAll);
+        assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+        let mut late = receipt.clone();
+        late["state"] = json!(state);
+        late["turn"] = json!(turn);
+        submitted.write_all(&encode_frame(&late)).unwrap();
+        assert_eq!(submitted.read(&mut [0]).unwrap(), 0);
+        expect(outcome);
+    }
+    sender.dispatch(launch);
+    let (mut connecting, _) = listener.accept().unwrap();
+    connecting.set_read_timeout(Some(INIT_DEADLINE)).unwrap();
+    let version = read_frame(&mut connecting).unwrap();
+    sender.dispatch(AgentCommand::StopAll);
+    assert_eq!(read_frame(&mut peer).unwrap()["op"], "stop-all");
+    connecting.write_all(&encode_frame(&version)).unwrap();
+    assert_eq!(connecting.read(&mut [0]).unwrap(), 0);
+    expect(LaunchOutcome::Refused("Launch stopped.".into()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_folder_lookup_does_not_hold_up_stop_or_accept_another_models_efforts() {
     use serde_json::json;
     let dir = short_temp_dir("cs-folder-offer");
@@ -4477,6 +4591,7 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -4563,6 +4678,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         AgentEvent::Connected {
             status: st,
             resumed: Some(Box::new(ResumedThread {
+                needs_history: false,
                 suggestion: None,
                 parent: None,
                 side: None,
@@ -4643,6 +4759,7 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -4761,21 +4878,38 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
 
 #[test]
 fn working_after_a_transient_resume_failure_resubscribes_without_resending() {
-    transient_resume_recovery(false);
+    for returned in [false, true] {
+        transient_resume_recovery(false, returned);
+    }
 }
 
 #[test]
 fn a_recovery_reply_does_not_reopen_a_thread_the_person_left() {
-    transient_resume_recovery(true);
+    for returned in [false, true] {
+        transient_resume_recovery(true, returned);
+    }
 }
 
-fn transient_resume_recovery(leave_thread: bool) {
+fn transient_resume_recovery(leave_thread: bool, returned: bool) {
+    use serde_json::json;
     let dir = short_temp_dir("cs-recover-busy");
     let sock = dir.join("surface");
     let state_path = dir.join("active-thread");
-    save_active_thread(Some(&state_path), Some("t-drawer"));
+    if !returned {
+        save_active_thread(Some(&state_path), Some("t-drawer"));
+    }
     let listener = UnixListener::bind(&sock).unwrap();
     let server = std::thread::spawn(move || {
+        if returned {
+            let mut first = accept_status_request(&listener);
+            send_bootstrap_status(&mut first);
+            assert_eq!(read_frame(&mut first).unwrap()["op"], "list");
+            first
+                .write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+                .unwrap();
+            answer_watches(&mut first);
+            assert_eq!(read_frame(&mut first).unwrap()["op"], "status");
+        }
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
@@ -4785,7 +4919,16 @@ fn transient_resume_recovery(leave_thread: bool) {
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"status","version":"0.1.0",
                 "harness_started":true,"harnesses":[{"name":"OpenCode"}],"free_hosted_models":false})))
             .unwrap();
-        assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        if returned {
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+            peer.write_all(&encode_frame(&json!({"reply":"list","threads":[
+                {"thread":"t-drawer","project":"books","cwd":"/books","turns":1}
+            ]})))
+            .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "open-history");
+        } else {
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        }
         peer.write_all(&encode_frame(
             &serde_json::json!({"reply":"error","code":"storage-error","message":"busy"}),
         ))
@@ -4837,11 +4980,16 @@ fn transient_resume_recovery(leave_thread: bool) {
     let (tx, mut rx) = events::channel();
     let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
+    let mut first = returned;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
         let connected = matches!(event, AgentEvent::Connected { .. });
         let busy = matches!(&event, AgentEvent::Error { code, .. } if code.as_str() == "working");
         state.apply(event, true);
-        if connected {
+        if connected && std::mem::take(&mut first) {
+            sender.dispatch(AgentCommand::RememberThread(ThreadSource::Returned("t-drawer".into())));
+            sender.dispatch(AgentCommand::RefreshStatus);
+        } else if connected {
+            assert_eq!(state.thread(), Some("t-drawer"));
             sender.send_message(state.thread().map(str::to_string), "continue".into(), None);
         }
         if busy && leave_thread {
@@ -4937,6 +5085,7 @@ fn queued_recovery_keeps_the_new_composer_selected() {
     assert!(state.select_thread(None));
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -6785,6 +6934,7 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
     state.push_thread_for_test(summary("t-1", "/tmp", false));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -6918,6 +7068,7 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -7255,6 +7406,7 @@ fn redirecting_a_pending_move_respects_an_explicit_mode_choice_but_cancelling_re
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -7899,6 +8051,96 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
 }
 
 #[test]
+fn reconnecting_to_a_search_visit_only_reads_the_saved_passage() {
+    use super::{AgentEffect, AgentIntent, connected_controller};
+    use serde_json::json;
+
+    let dir = short_temp_dir("cs-search");
+    let sock = dir.join("surface");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let link = json!({"thread":"book","project":"books","point":{"turn":2,"message":"reply"},
+                      "position":{"offset":4,"text":"heron"}});
+    let source = json!({"thread":"book","cwd":"/books","turns":[{"turn":2,"answer":"The heron."}]});
+    let expected = link.clone();
+    let saved = source.clone();
+    let server = std::thread::spawn(move || {
+        let mut first = accept_status_request(&listener);
+        send_bootstrap_status(&mut first);
+        assert_eq!(read_frame(&mut first).unwrap()["op"], "list");
+        first
+            .write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+            .unwrap();
+        answer_watches(&mut first);
+        while read_frame(&mut first).unwrap()["op"] != "status" {}
+        drop(first);
+        for record in [saved, serde_json::Value::Null] {
+            let mut peer = accept_status_request(&listener);
+            send_bootstrap_status(&mut peer);
+            let request = read_frame(&mut peer).unwrap();
+            assert_eq!(request["op"], "open-history");
+            assert_eq!(request["link"], expected);
+            let passage = record
+                .is_object()
+                .then(|| json!({"text":"The heron.","offset":0,"bytes":10}));
+            peer.write_all(&encode_frame(
+                &json!({"reply":"history-source","request":request["request"],
+                "source":record,"passage":passage}),
+            ))
+            .unwrap();
+            answer_watches(&mut peer);
+        }
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, None);
+    let mut connections = 0;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
+        let AgentEvent::Connected {
+            resumed,
+            preserved_thread,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        connections += 1;
+        assert!(preserved_thread.is_none());
+        if connections == 1 {
+            let mut ctrl = connected_controller();
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+            ctrl.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"book","project":"books","title":"Manuscript","cwd":"/books","turns":2}
+                ]}))
+                .unwrap(),
+            );
+            let mut opened = source.clone();
+            opened["reply"] = json!("resumed");
+            let AgentEvent::Resumed(record) = parse_agent_event(&opened).unwrap() else {
+                unreachable!()
+            };
+            for effect in ctrl.handle_intent(AgentIntent::VisitHistory {
+                link: serde_json::from_value(link.clone()).unwrap(),
+                source: Box::new(record),
+            }) {
+                if let AgentEffect::SendLeverCommand(command) = effect {
+                    sender.dispatch(command);
+                }
+            }
+            assert!(ctrl.visiting_history());
+            sender.dispatch(AgentCommand::RefreshStatus);
+        } else if connections == 2 {
+            assert_eq!(resumed.unwrap().thread, "book");
+        } else {
+            assert!(resumed.is_none());
+            return true;
+        }
+        false
+    });
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     use serde_json::json;
 
@@ -7953,7 +8195,7 @@ fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     let mut no_project = false;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(10), |event| {
         match event {
-            AgentEvent::Projects(projects, _) => {
+            AgentEvent::Projects(_, projects, _) => {
                 if catalogs.is_empty() {
                     sender.dispatch(AgentCommand::OpenProject {
                         path: "/work/Books".into(),
@@ -8635,6 +8877,10 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
         }],
         tasks: vec![TaskSummary {
             tools: None,
+            recovery: None,
+            waiting: false,
+            group_stopped: false,
+            return_pending: false,
             independent: false,
             kind: TaskKind::Review,
             id: "task-mid".into(),
@@ -8652,6 +8898,8 @@ fn turn_timeline_preserves_equal_offset_seq_mixed_agents_and_cut_answer_order() 
             ended: Some(20),
             error: None,
             activity: None,
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: Some("Looks good.".into()),
             at: Some(at_p3 as u64),
             seq: Some(6),
@@ -8880,6 +9128,10 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                             }],
                             tasks: vec![TaskSummary {
                                 tools: None,
+                                recovery: None,
+                                waiting: false,
+                                group_stopped: false,
+                                return_pending: false,
                                 independent: false,
                                 kind: TaskKind::Review,
                                 id: "tk1".into(),
@@ -8897,6 +9149,8 @@ fn turn_timeline_property_invariants_hold_across_small_offset_domains() {
                                 ended: Some(2),
                                 error: None,
                                 activity: None,
+                                progress_turn: None,
+                                prompt_may_have_been_sent: None,
                                 excerpt: None,
                                 at: task_at.map(|v| v as u64),
                                 seq: Some(7),

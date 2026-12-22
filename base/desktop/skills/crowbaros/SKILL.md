@@ -1,6 +1,6 @@
 ---
 name: crowbaros
-description: Use for CrowbarOS actions, wallpaper requests, settings, software, external credentials, GitHub sign-in, available Models, work delegated through Lever or waiting on an independent thread.
+description: Use for CrowbarOS actions, wallpaper requests, settings, software, external credentials, GitHub sign-in, available Models, delegated work or starting and following independent threads by project.
 ---
 
 # CrowbarOS
@@ -11,7 +11,7 @@ the software guide. Editing a project's dependency list needs no OS guide.
 - [System](system.md) — discover actions, inspect files in Viewer, generate or edit images, request artwork, find settings, logs and installed tools.
 - [Software](software.md) — find, install or remove packages and vendor apps.
 - [GitHub](github.md) — check sign-in, keyring state and Git credentials.
-- [Delegation](delegation.md) — follow a thread or manage read-only research and reviews.
+- [Delegation](delegation.md) — find a project, start or follow an independent thread, or give read-only research and reviews.
 
 Use `request_secret` for a passphrase, token or code for an external
 service. Keep it out of chat. Read the System guide for file delivery.

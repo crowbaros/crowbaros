@@ -3,7 +3,13 @@
 use crate::ActionError;
 use crowbar_theme::{artwork, images, validate_filename};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{ErrorKind, Read},
+    os::unix::fs::MetadataExt,
+    path::Path,
+};
 
 const MAX_FILES: usize = 64;
 const MAX_BYTES: u64 = 134 * 1024 * 1024;
@@ -21,6 +27,11 @@ pub(super) struct Package {
 
 fn invalid() -> ActionError {
     ActionError::invalid_input("Use only theme data and plain license notices, without links or executable files.")
+}
+
+fn omarchy(root: &Path) -> bool {
+    root.join("colors.toml").symlink_metadata().is_ok_and(|m| m.is_file())
+        && matches!(root.join("theme.json").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
 }
 
 pub(super) fn notice(name: &str) -> bool {
@@ -76,7 +87,15 @@ impl Package {
             artwork: prior,
             ..Self::default()
         };
-        package.collect(root, "")?;
+        package.collect(root, "").map_err(|error| {
+            if omarchy(root) {
+                ActionError::invalid_input(
+                    "This looks like an Omarchy theme. Use crowbar theme create NAME --import omarchy PATH, or theme_create with import.format set to omarchy and the folder in import.path.",
+                )
+            } else {
+                error
+            }
+        })?;
         Ok(package)
     }
 

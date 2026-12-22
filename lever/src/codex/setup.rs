@@ -1,4 +1,6 @@
-use crate::harness::{AccountProbe, FirstTitleTiming, HarnessConfig, HarnessKindSpec, canonicalize_best_effort};
+use crate::harness::{
+    AccountIdentity, AccountProbe, FirstTitleTiming, HarnessConfig, HarnessKindSpec, canonicalize_best_effort,
+};
 use crate::sys::{self, WorkerChild};
 use crowbar_protocol::lever::{
     CODEX_HOME_ENV, CODEX_INSTANCE_ID, DEFAULT_CODEX_PROGRAM, HarnessInstanceConfig, HarnessKind,
@@ -88,7 +90,7 @@ pub(crate) fn plausible_account_key(store: &str, saved: &str) -> bool {
             .is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-pub(super) fn configured_store(config: &HarnessConfig) -> io::Result<String> {
+pub(crate) fn configured_store(config: &HarnessConfig) -> io::Result<String> {
     let (_, path) = config
         .env
         .iter()
@@ -138,14 +140,19 @@ impl AccountResponse {
         format!("codex:{:x}", Sha256::digest(scope.to_string()))
     }
 
-    fn status(self) -> AccountProbe {
+    fn status(self, store: String) -> AccountProbe {
         let authenticated = self.authenticated();
+        let identity = authenticated.then(|| AccountIdentity {
+            continuation_key: self.continuation_key(&store),
+            store,
+        });
         let signed_in_as = self
             .account
             .filter(|a| a.kind == "chatgpt")
             .and_then(|a| a.email)
             .filter(|label| label.len() <= 254 && label.contains('@') && !label.chars().any(char::is_control));
         AccountProbe {
+            identity,
             authenticated,
             signed_in_as,
             version: None,
@@ -153,17 +160,23 @@ impl AccountResponse {
     }
 }
 
-fn probe_account(program: &Path, args: &[String], env: &[(String, String)], timeout: Duration) -> Option<AccountProbe> {
+fn probe_account(
+    program: &Path,
+    instance: &HarnessInstanceConfig,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Option<AccountProbe> {
     let config = HarnessConfig {
-        id: String::new(),
+        id: instance.id.clone(),
         name: KIND.label().into(),
         kind: KIND,
         program: program.to_str()?.into(),
-        args: args.to_vec(),
+        args: instance.args.clone(),
         env: env.to_vec(),
         watch_paths: Vec::new(),
     };
-    Some(Probe::start(&config, timeout).ok()?.account().ok()?.status())
+    let account = Probe::start(&config, timeout).ok()?.account().ok()?;
+    Some(account.status(configured_store(&config).ok()?))
 }
 
 pub(super) struct Probe {
@@ -272,11 +285,13 @@ mod tests {
         let account_status = |result| {
             serde_json::from_value::<AccountResponse>(result)
                 .ok()
-                .map(AccountResponse::status)
+                .map(|account| account.status("store".into()))
         };
         for (requires, expected) in [(true, false), (false, true)] {
             let result = json!({"requiresOpenaiAuth":requires,"account":null,"models":["visible"]});
-            assert_eq!(account_status(result).unwrap().authenticated, expected);
+            let probe = account_status(result).unwrap();
+            assert_eq!(probe.authenticated, expected);
+            assert_eq!(probe.identity.is_some(), expected);
         }
         let status =
             account_status(json!({"requiresOpenaiAuth":true,"account":{"type":"chatgpt","email":"test@example.org"}}))
@@ -305,6 +320,47 @@ mod tests {
         for field in ["workspace-1", "user-1", "store-1", "example@example.org"] {
             assert!(!key.contains(field));
         }
+    }
+
+    #[test]
+    fn a_private_codex_home_needs_the_probed_account_and_the_resolved_store() {
+        use crate::keyring::{Keyring, MemoryKeyring};
+        let mut instance = builtin_instance();
+        instance.sensitive_env = vec![CODEX_HOME_ENV.into()];
+        let keys = MemoryKeyring::unlocked();
+        let launch = || {
+            let secrets = keys.read_env(&instance.id, &instance.sensitive_env).ok()?;
+            Some(settings::to_harness_config_with_secrets(&instance, &secrets))
+        };
+        let configured = HARNESS_SPEC.continuation_key(&instance, Path::new("/tmp/ordinary"));
+        let original = "/tmp/private-codex";
+        keys.seed(&instance.id, CODEX_HOME_ENV, original);
+        let store = configured_store(&launch().unwrap()).unwrap();
+        let account: AccountResponse = serde_json::from_value(json!({
+            "account": {"type":"chatgpt"}, "requiresOpenaiAuth":true, "userId":"example",
+            "workspaceRouting":{"chatgptAccountId":"sample"}
+        }))
+        .unwrap();
+        let saved = account.continuation_key(&store);
+        assert!(!saved.contains(original));
+        let identity = account.status(store.clone()).identity;
+        let can_recover =
+            |key: &str| crate::factory::can_resume_parent(&instance, Some(key), &configured, identity.as_ref(), launch);
+        assert!(can_recover(&saved));
+        assert!(!can_recover(&store));
+        assert!(!crate::factory::can_resume_parent(
+            &instance,
+            Some(&saved),
+            &configured,
+            None,
+            launch
+        ));
+        keys.seed(&instance.id, CODEX_HOME_ENV, "/tmp/replacement");
+        assert!(!can_recover(&saved));
+        keys.seed(&instance.id, CODEX_HOME_ENV, original);
+        assert!(can_recover(&saved));
+        keys.set_locked(true);
+        assert!(!can_recover(&saved));
     }
 
     #[test]

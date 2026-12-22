@@ -198,11 +198,28 @@ def desktop_oom_scores(out):
     )
 
 
+def clock_is_kept(out):
+    """Whether `/etc/localtime` is a link to a zone the system has, chrony
+    answered `clock status`, and `time-zone get` names that same zone."""
+    link, _, rest = out.partition("\n")
+    magic, _, answers = rest.partition("\n")
+    prefix = "/usr/share/zoneinfo/"
+    if not link.startswith(prefix) or magic != "TZif":
+        return False
+    decoder = json.JSONDecoder()
+    try:
+        clock, end = decoder.raw_decode(answers.lstrip())
+        zone, _ = decoder.raw_decode(answers.lstrip()[end:].lstrip())
+    except ValueError:
+        return False
+    return isinstance(clock.get("synced"), bool) and zone.get("zone") == link.removeprefix(prefix)
+
+
 # Require >= STAYED_UP seconds uptime because crash-looping runit services briefly report 'run' every second.
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
-                    "crowbar-vendor-updates")
+                    "crowbar-recorder", "crowbar-vendor-updates", "crowbar-zone-suggestions")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -217,6 +234,7 @@ LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
 SERVICES_REPORT = "/run/crowbar-monitor/services"
 LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
+FULCRUM_RECORDER_SOCKET = "/run/crowbar-trusted/recorder/wayland"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Idle RSS ceiling in MiB (issues #371, #373).
 LEVER_MEMORY_MIB = 50
@@ -305,6 +323,39 @@ def lever_status_ok(answer):
             and isinstance(harnesses[0], dict)
             and harnesses[0].get("id") == "opencode"
             and harnesses[0].get("name") == "OpenCode")
+
+
+def only_the_recorder_opens_a_camera(out):
+    """Whether a camera that is plugged in belongs to the `video` group, which
+    has no member: the person's own groups are refused at its node, and the
+    running recorder has the group, which opens it."""
+    lines = labelled(out)
+    return (only(lines, "person") == "PermissionError"
+            and only(lines, "recorder") == "opened"
+            and only(lines, "node") == "root video 660"
+            and only(lines, "members") == "0"
+            and only(lines, "process") == "has the group")
+
+
+def only_the_recorder_reaches_fulcrum(out):
+    """Whether the folder of Fulcrum's recorder socket is open to the recorder's
+    group alone, which has no member: the person's own groups are refused at
+    it, and the running recorder has the group and gets through. What that
+    process runs or loads comes from the system: its `PATH` has no folder
+    outside `/usr` and `/bin`, its `HOME` is an empty folder of root's, and no
+    variable names code to load but the system's own driver manifests."""
+    lines = labelled(out)
+    return (only(lines, "person") == "PermissionError"
+            and only(lines, "recorder") == "reached"
+            and only(lines, "directory") == "crowbar-compositor crowbar-recorder 2750"
+            and only(lines, "socket") == "crowbar-compositor crowbar-recorder 660"
+            and only(lines, "members") == "0"
+            and only(lines, "process") == "has the group"
+            and only(lines, "loads") == "0"
+            and only(lines, "home") == "/var/empty root 755 0"
+            and all(path.startswith("/usr/share/") and "/../" not in path
+                    for paths in lines.get("manifests", []) for path in paths.split(":"))
+            and all(re.fullmatch(r"/usr(/[^/.][^/]*)*|/bin", folder) for folder in (only(lines, "path") or "").split(":")))
 
 
 def lever_answers_surface(out):
@@ -1111,6 +1162,16 @@ def vendor_updates_offered(out):
             and only(lines, "done") == "")
 
 
+def zone_suggestions_off(out):
+    """Whether the lab account's time zone suggestions are off, their service
+    runs as the person, and it made no lookup and kept no network."""
+    lines = labelled(out)
+    return (only(lines, "setting") == '{"enabled":false}'
+            and only(lines, "process") == "1"
+            and only(lines, "lookups") == "0"
+            and only(lines, "networks") == "0")
+
+
 def vendor_apps_refuse_root(out):
     """Whether `crowbar vendor-apps install` and `crowbar vendor-apps list`,
     run as root, each refused as an act root may not do, and said why."""
@@ -1127,7 +1188,7 @@ def vendor_apps_refuse_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, power, snapshot listing, software, window and
+    appearance, apps, input, displays, power, snapshot listing, software, window and
     workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
@@ -1153,6 +1214,10 @@ def crowbar_describes_its_actions(out):
         (("apps", "start"), True, False),
         (("input", "get"), False, False),
         (("input", "set"), True, False),
+        (("displays", "list"), False, False),
+        (("displays", "configure"), True, False),
+        (("displays", "keep"), True, False),
+        (("displays", "revert"), True, False),
         (("power", "get"), False, False),
         (("power", "set"), True, False),
         (("power", "restart"), True, True),
@@ -1493,6 +1558,7 @@ def root_helper_answers(out):
 
 
 VENDOR_APPS_CHECK = (rootfs.HERE / "checks/vendor_apps_check.sh").read_text()
+USB_CAMERA = (rootfs.HERE / "checks/usb_camera.py").read_text()
 VENDOR_UPDATES_CHECK = (rootfs.HERE / "checks/vendor_updates_check.sh").read_text()
 
 
@@ -1621,7 +1687,8 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps", "transfer", "vendor-updates")
+                   "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
+                   "vendor-updates", "zone-suggestions")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"
@@ -1789,8 +1856,13 @@ CHECKS = [
     ("runit is PID 1", "cat /proc/1/comm", lambda out: out.strip() == "runit"),
     ("services are up", "sv status /var/service/*",
      lambda out: all(f"run: /var/service/{s}:" in out
-                     for s in ("sshd", "dhcpcd", "agetty-ttyS0", "dbus", "iwd",
+                     for s in ("sshd", "dhcpcd", "chronyd", "agetty-ttyS0", "dbus", "iwd",
                                "bluetoothd", "crowbar-pipewire", "crowbar-ctrl-alt-del"))),
+    ("chrony answers the person, and the clocks have a time zone",
+     "readlink /etc/localtime; head -c 4 /etc/localtime; echo; "
+     f"su -s /bin/sh -c 'crowbar clock status --json && crowbar time-zone get --json' "
+     f"\"$(getent passwd {image.PERSON_UID} | cut -d: -f1)\"",
+     lambda out: clock_is_kept(out)),
     ("the root fills a disk larger than the image",
      "p=$(basename \"$(readlink -f \"$(findmnt -no SOURCE / | sed 's/\\[.*//')\")\"); "
      "d=$(basename \"$(readlink -f /sys/class/block/$p/..)\"); "
@@ -1894,6 +1966,59 @@ CHECKS = [
      f"stat -c 'socket %u %g %a' {LEVER_SURFACE_SOCKET}; "
      "echo \"shell-account $(id -u crowbar-shell) $(id -g crowbar-shell)\"",
      lambda out: lever_answers_surface(out)),
+    ("only the recorder reaches Fulcrum's recorder socket",
+     PERSON_IN_GUEST
+     + "probe() { chpst -u \"$1\" python3 -c '\n"
+     "import socket, sys\n"
+     "try:\n"
+     "    socket.socket(socket.AF_UNIX).connect(sys.argv[1])\n"
+     "    print(\"reached\")\n"
+     "except OSError as error:\n"
+     "    print(type(error).__name__)\n"
+     f"' {FULCRUM_RECORDER_SOCKET}; }}; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; echo \"person $(probe \"$g\")\"; "
+     "echo \"recorder $(probe \"$g:crowbar-recorder\")\"; "
+     f"stat -c 'directory %U %G %a' {FULCRUM_RECORDER_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %U %G %a' {FULCRUM_RECORDER_SOCKET}; "
+     "echo \"members $(getent group crowbar-recorder | cut -d: -f4 | wc -w)\"; "
+     "gid=$(getent group crowbar-recorder | cut -d: -f3); "
+     "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
+     "|| echo 'process lacks the group'; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" > /tmp/recorder-environ; "
+     "sed -n 's/^PATH=/path /p' /tmp/recorder-environ; "
+     "echo \"loads $(grep -cE '^(LD_|XDG_[A-Z]*_HOME=|LIBVA_|GBM_BACKENDS|GCONV_PATH|FFMPEG_DATADIR|FREI0R_PATH|LADSPA_PATH|OPENSSL_"
+     "|__EGL_(VENDOR_LIBRARY_DIRS|EXTERNAL_PLATFORM)|VK_(ADD_|INSTANCE_|LAYER|DRIVER|ICD))' /tmp/recorder-environ)\"; "
+     "h=$(sed -n 's/^HOME=//p' /tmp/recorder-environ); "
+     "echo \"home $h $(stat -c '%U %a' \"$h\") $(ls -A \"$h\" | wc -l)\"; "
+     "sed -n 's/^\\(__EGL_VENDOR_LIBRARY_FILENAMES\\|VK_[A-Z_]*\\)=\\(.*\\/.*\\)/manifests \\2/p' /tmp/recorder-environ; "
+     "rm -f /tmp/recorder-environ",
+     lambda out: only_the_recorder_reaches_fulcrum(out)),
+    ("only the recorder opens a camera",
+     PERSON_IN_GUEST
+     + f"cat > /tmp/usb_camera.py <<'CAMERA'\n{USB_CAMERA}\nCAMERA\n"
+     "nohup python3 /tmp/usb_camera.py 'Check Camera' 7 > /tmp/usb-camera.log 2>&1 < /dev/null & camera=$!; "
+     "node=''; for i in $(seq 1 50); do for about in /sys/class/video4linux/video*; do "
+     "grep -qs '^Check Camera' \"$about/name\" && [ \"$(cat \"$about/index\")\" = 0 ] && node=/dev/${about##*/}; done; "
+     "[ -n \"$node\" ] && [ \"$(stat -c %G \"$node\")\" = video ] && break; sleep .1; done; "
+     "probe() { chpst -u \"$1\" python3 -c '\n"
+     "import os, sys\n"
+     "try:\n"
+     "    os.close(os.open(sys.argv[1], os.O_RDWR))\n"
+     "    print(\"opened\")\n"
+     "except OSError as error:\n"
+     "    print(type(error).__name__)\n"
+     "' \"$node\"; }; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; echo \"person $(probe \"$g\")\"; "
+     "echo \"recorder $(probe \"$g:video\")\"; "
+     "stat -c 'node %U %G %a' \"$node\"; "
+     "echo \"members $(getent group video | cut -d: -f4 | wc -w)\"; "
+     "gid=$(getent group video | cut -d: -f3); "
+     "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
+     "|| echo 'process lacks the group'; "
+     "kill $camera; rm -f /tmp/usb_camera.py /tmp/usb-camera.log",
+     lambda out: only_the_recorder_opens_a_camera(out)),
     ("Lever answers the person's account on its person socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
      + f"echo \"person $(probe {LEVER_PERSON_SOCKET} \"$u\")\"; "
@@ -2019,6 +2144,12 @@ CHECKS = [
     ("the vendor-app update check offers a stand-in tool's new release in a notification, installing nothing",
      VENDOR_UPDATES_CHECK,
      lambda out: vendor_updates_offered(out)),
+    ("the lab account ships with time zone suggestions off, and nothing was looked up",
+     "echo \"setting $(crowbar zone-suggestions get --json | tr -d ' \\n')\"; "
+     "echo \"process $(pgrep -u \"$(id -u)\" -x -f /usr/local/bin/crowbar-zone-suggestions | wc -l)\"; "
+     "echo \"lookups $(grep -c -e 'looked up' -e 'time zone was not found' /var/log/crowbar-zone-suggestions/current)\"; "
+     "echo \"networks $(find \"$HOME/.local/state/crowbaros\" -name zone-networks.json | wc -l)\"",
+     lambda out: zone_suggestions_off(out), "person"),
     ("crowbar vendor-apps refuses to install or list as root",
      "/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo \"install-rc $?\"; "
      "/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo \"list-rc $?\"",

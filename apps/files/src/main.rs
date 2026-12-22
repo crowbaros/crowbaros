@@ -14,6 +14,7 @@ mod tree_tests;
 mod views;
 
 pub(crate) use app::FilesApp;
+use crowbar_actions::watch::TimeFormatWatcher;
 use crowbar_protocol::picker::{PICK, Picker};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{
@@ -238,6 +239,9 @@ fn main() -> std::process::ExitCode {
     let app = gpui_platform::application();
     app.run(crowbar_ui::with_user_theme(move |cx: &mut App| {
         bootstrap_app(cx);
+        crowbar_ui::time_format::follow(cx, |updates| {
+            TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+        });
 
         bind_text_input_keys(cx);
         cx.bind_keys(key_bindings(picker.is_some()));

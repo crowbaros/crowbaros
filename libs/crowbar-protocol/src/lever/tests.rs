@@ -718,6 +718,40 @@ fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
     env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
 }
 
+proptest::proptest! {
+    #[test]
+    fn claude_sign_in_and_continuation_share_one_project_independent_folder(
+        username in "[a-z]{1,16}", profile in "[a-zA-Z0-9_ -]{1,30}[a-z]"
+    ) {
+        let home = format!("/home/{username}");
+        for prefix in ["", "~/", "/"] {
+            let raw = format!("{prefix}accounts/{profile}");
+            let expected = if prefix == "/" { raw.clone() } else { format!("{home}/accounts/{profile}") };
+            for instance in [
+                instance_for_env(HarnessKind::ClaudeCode, Some(&raw), &[("HOME", &home)]),
+                instance_for_env(HarnessKind::ClaudeCode, Some("/elsewhere"), &[("HOME", &home), (CLAUDE_CONFIG_DIR_ENV, &raw)]),
+            ] {
+                let service = Path::new("/service");
+                let env = instance.effective_env_from(Some(service.as_os_str()), None);
+                let folders: Vec<_> = env.iter().filter(|(key, _)| key == CLAUDE_CONFIG_DIR_ENV).map(|(_, dir)| dir.as_str()).collect();
+                proptest::prop_assert_eq!(folders, [expected.as_str()]);
+                proptest::prop_assert_eq!(instance.claude_home(service), Path::new(&expected));
+                for names in [&["HOME"][..], &[CLAUDE_CONFIG_DIR_ENV][..], &["HOME", CLAUDE_CONFIG_DIR_ENV][..]] {
+                    let mut private = instance.clone();
+                    let secrets: Vec<_> = names.iter().filter_map(|&key| {
+                        private.env.remove(key).map(|value| (key.to_string(), SecretValue::new(value)))
+                    }).collect();
+                    let mut launched = private.effective_env_with_secrets(None, &secrets);
+                    launched.sort();
+                    let mut plain = env.clone();
+                    plain.sort();
+                    proptest::prop_assert_eq!(launched, plain);
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn only_a_complete_sign_in_hint_can_name_an_instance() {
     for id in ["work", "Test_harness-2", "401", "econnrefused", &"a".repeat(64)] {
@@ -1919,6 +1953,7 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
         panic!("expected thread-moved event");
     };
     let resumed_with_moves = ResumedWire {
+        needs_history: false,
         copy: None,
         side: None,
         fork: None,
@@ -2083,6 +2118,56 @@ fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattac
 }
 
 #[test]
+fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
+    let mut member: TaskSummary = serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    for state in [
+        "starting",
+        "working",
+        "done",
+        "failed",
+        "stopped",
+        "interrupted",
+        "refused",
+    ] {
+        member.state = TaskState::from(state.to_string());
+        member.ended = (!member.state.is_active()).then_some(2);
+        for independent in [false, true] {
+            member.independent = independent;
+            assert_eq!(member.can_stop_group(), member.state.is_active() && !independent);
+            let mut stopped = member.clone();
+            stopped.group_stopped = true;
+            assert!(stopped.supersedes(&member));
+            assert!(!member.supersedes(&stopped));
+            assert!(!stopped.can_stop_group());
+            let expected = if member.can_stop_group() {
+                "Stopping group"
+            } else {
+                "Group stopped"
+            };
+            assert_eq!(
+                TaskSummary::group_status(std::slice::from_ref(&stopped)),
+                Some(expected)
+            );
+            let mut pending = member.clone();
+            pending.return_pending = true;
+            assert!(pending.can_stop_group());
+            assert!(pending.supersedes(&member));
+            assert!(member.supersedes(&pending));
+            assert!(stopped.supersedes(&pending));
+            assert!(!pending.supersedes(&stopped));
+            if !member.state.is_active() {
+                stopped.state = TaskState::Working;
+                assert!(!stopped.supersedes(&pending));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
     for value in [
         json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),
@@ -2228,5 +2313,147 @@ fn generated_previews_belong_to_the_act_and_launch_by_id_only() {
         let reply = json!({"reply":"generated-image-launch","thread":"t-1","id":"image-4","status":status});
         let typed: Reply = serde_json::from_value(reply.clone()).unwrap();
         assert_eq!(serde_json::to_value(typed).unwrap(), reply);
+    }
+}
+
+fn held_assignment() -> TaskSummary {
+    serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+        "recovery":{"state":"unsent","revision":2}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_uncertain_prompt() {
+    use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
+    use RecoveryState::{Claimed, Held, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
+    for status in [
+        Unsent,
+        Uncertain,
+        Held,
+        Resumed,
+        Returning,
+        Claimed { turn: 4 },
+        ReturnInterrupted { turn: 4 },
+        Suppressed,
+    ] {
+        for state in [
+            "starting",
+            "working",
+            "interrupted",
+            "done",
+            "failed",
+            "refused",
+            "stopped",
+            "future",
+        ] {
+            for (independent, attached) in [(false, true), (true, true), (false, false)] {
+                let mut task = held_assignment();
+                task.independent = independent;
+                if !attached {
+                    task.child = None;
+                }
+                task.state = TaskState::from(state);
+                task.ended = (!task.state.is_active()).then_some(2);
+                task.recovery = Some(TaskRecovery {
+                    state: status,
+                    revision: 2,
+                });
+                let group = std::slice::from_ref(&task);
+                let eligible = attached && !independent && state == "interrupted";
+                let offer = RecoveryAction::for_task(&task);
+                assert_eq!(offer.is_some(), eligible && matches!(status, Unsent | Uncertain));
+                if let Some(action) = offer {
+                    assert_eq!(matches!(action, SendAgain { .. }), status == Uncertain);
+                    assert!(action.request("parent", group).is_some());
+                }
+                for (action, allowed) in [
+                    (Resume { task: "check".into() }, eligible && status == Unsent),
+                    (ResumeRemaining {}, eligible && status == Unsent),
+                    (SendAgain { task: "check".into() }, eligible && status == Uncertain),
+                    (Resume { task: "other".into() }, false),
+                    (SendAgain { task: "other".into() }, false),
+                    (
+                        ReturnResults {},
+                        matches!(state, "interrupted" | "done" | "failed" | "refused" | "stopped")
+                            && matches!(status, Unsent | Uncertain | Held),
+                    ),
+                ] {
+                    let request = action.request("parent", group);
+                    assert_eq!(request.is_some(), allowed, "{action:?} {task:?}");
+                    if let Some(request) = request {
+                        let frame = ClientRequest::RecoverTasks(request);
+                        let encoded = serde_json::to_value(&frame).unwrap();
+                        assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), frame);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_turn() {
+    let before = held_assignment();
+    let mut next = before.clone();
+    next.state = TaskState::Working;
+    next.ended = None;
+    next.recovery = Some(TaskRecovery {
+        revision: 3,
+        state: RecoveryState::Resumed,
+    });
+    next.child.as_mut().unwrap().turn = 2;
+    assert!(next.supersedes(&before));
+    assert!(!before.supersedes(&next));
+    let mut saved = before.clone();
+    saved.state = TaskState::Done;
+    assert!(!next.supersedes(&saved));
+    let mut stale = next.clone();
+    stale.recovery.as_mut().unwrap().revision = 2;
+    assert!(!stale.supersedes(&before));
+    for state in [
+        RecoveryState::Suppressed,
+        RecoveryState::Claimed { turn: 4 },
+        RecoveryState::Held,
+    ] {
+        let mut closed = before.clone();
+        closed.recovery.as_mut().unwrap().state = state;
+        assert!(!next.supersedes(&closed));
+    }
+    let mut detached = before.clone();
+    detached.independent = true;
+    assert!(!next.supersedes(&detached));
+    next.child.as_mut().unwrap().thread = "other".into();
+    assert!(!next.supersedes(&before));
+    let mut sibling = before.clone();
+    sibling.recovery.as_mut().unwrap().revision = 3;
+    let action = RecoveryAction::ResumeRemaining {};
+    assert!(action.request("parent", &[before, sibling]).is_none());
+}
+
+#[test]
+fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
+    use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
+    for state in [RecoveryState::Uncertain, RecoveryState::Unsent, RecoveryState::Held] {
+        let mut task = held_assignment();
+        task.recovery.as_mut().unwrap().state = state;
+        assert!(task.can_stop_group());
+        let mut other = task.clone();
+        other.id = "other".into();
+        task.group_stopped = true;
+        assert!(!task.can_stop_group());
+        assert_eq!(RecoveryAction::for_task(&task), None);
+        for action in [
+            Resume { task: task.id.clone() },
+            ResumeRemaining {},
+            SendAgain { task: task.id.clone() },
+            ReturnResults {},
+        ] {
+            assert!(!action.selects(&task));
+            assert!(action.request("p", std::slice::from_ref(&task)).is_none());
+            assert!(action.request("p", &[other.clone(), task.clone()]).is_none());
+        }
     }
 }

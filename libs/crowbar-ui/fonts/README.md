@@ -15,7 +15,7 @@ That revision includes the same Regular face and [SIL Open Font License](IBMPlex
 GPUI 0.2.2's Linux text stack treated this variable font as its default ExtraLight
 face in the first probe. The app therefore embeds separate Manrope Regular (400),
 SemiBold (600), and Bold (700) faces. These are static instances of that same
-source, generated in the Fedora builder with FontTools 4.68.0:
+source, generated with FontTools 4.68.0:
 
 ```python
 from fontTools.ttLib import TTFont

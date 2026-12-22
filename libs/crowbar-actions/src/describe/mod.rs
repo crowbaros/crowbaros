@@ -5,20 +5,26 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod cursor;
+mod displays;
 mod drafts;
 mod export;
 mod history;
 mod icons;
+mod profiles;
+mod record;
 mod settings;
 mod spelling;
 mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod time_format;
+mod time_zone;
 mod transfer;
 mod typography;
 mod vendor_apps;
 mod viewer;
+mod zone_suggestions;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
 use serde_json::{Value, json};
@@ -128,11 +134,33 @@ pub enum ActionId {
     WindowsPlacementSet,
     WindowsPlacementCapture,
     WindowsPlacementReset,
+    DisplaysList,
+    DisplaysConfigure,
+    DisplaysKeep,
+    DisplaysRevert,
+    RecordStart,
+    RecordStop,
+    RecordStatus,
+    RecordPause,
+    RecordResume,
+    RecordDiscard,
+    TimeZoneGet,
+    TimeZoneList,
+    TimeZoneSet,
+    ClockStatus,
+    TimeFormatGet,
+    TimeFormatSet,
+    ZoneSuggestionsGet,
+    ZoneSuggestionsSet,
+    ProfileList,
+    ProfileSave,
+    ProfileCompare,
+    ProfileApply,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 90;
+    pub const COUNT: usize = 112;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -226,6 +254,28 @@ impl ActionId {
         Self::WindowsPlacementSet,
         Self::WindowsPlacementCapture,
         Self::WindowsPlacementReset,
+        Self::DisplaysList,
+        Self::DisplaysConfigure,
+        Self::DisplaysKeep,
+        Self::DisplaysRevert,
+        Self::RecordStart,
+        Self::RecordStop,
+        Self::RecordStatus,
+        Self::RecordPause,
+        Self::RecordResume,
+        Self::RecordDiscard,
+        Self::TimeZoneGet,
+        Self::TimeZoneList,
+        Self::TimeZoneSet,
+        Self::ClockStatus,
+        Self::TimeFormatGet,
+        Self::TimeFormatSet,
+        Self::ZoneSuggestionsGet,
+        Self::ZoneSuggestionsSet,
+        Self::ProfileList,
+        Self::ProfileSave,
+        Self::ProfileCompare,
+        Self::ProfileApply,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -321,7 +371,42 @@ impl ActionId {
             Self::WindowsPlacementSet => 87,
             Self::WindowsPlacementCapture => 88,
             Self::WindowsPlacementReset => 89,
+            Self::DisplaysList => 90,
+            Self::DisplaysConfigure => 91,
+            Self::DisplaysKeep => 92,
+            Self::DisplaysRevert => 93,
+            Self::RecordStart => 94,
+            Self::RecordStop => 95,
+            Self::RecordStatus => 96,
+            Self::RecordPause => 97,
+            Self::RecordResume => 98,
+            Self::RecordDiscard => 99,
+            Self::TimeZoneGet => 100,
+            Self::TimeZoneList => 101,
+            Self::TimeZoneSet => 102,
+            Self::ClockStatus => 103,
+            Self::TimeFormatGet => 104,
+            Self::TimeFormatSet => 105,
+            Self::ZoneSuggestionsGet => 106,
+            Self::ZoneSuggestionsSet => 107,
+            Self::ProfileList => 108,
+            Self::ProfileSave => 109,
+            Self::ProfileCompare => 110,
+            Self::ProfileApply => 111,
         }
+    }
+
+    /// Whether a thread is always refused this action.
+    pub fn is_the_persons_alone(self) -> bool {
+        matches!(
+            self,
+            Self::RecordStart
+                | Self::RecordStop
+                | Self::RecordStatus
+                | Self::RecordPause
+                | Self::RecordResume
+                | Self::RecordDiscard
+        )
     }
 
     pub const fn thing(self) -> &'static str {
@@ -344,7 +429,19 @@ impl ActionId {
             | Self::ViewerJump => "viewer",
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
+            Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
+            Self::RecordStart
+            | Self::RecordStop
+            | Self::RecordStatus
+            | Self::RecordPause
+            | Self::RecordResume
+            | Self::RecordDiscard => "record",
+            Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
+            Self::ClockStatus => "clock",
+            Self::ProfileList | Self::ProfileSave | Self::ProfileCompare | Self::ProfileApply => "profile",
+            Self::ZoneSuggestionsGet | Self::ZoneSuggestionsSet => "zone-suggestions",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
+            Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareSearch
@@ -408,10 +505,12 @@ impl ActionId {
             | Self::WindowsList
             | Self::ServicesList
             | Self::VendorAppsList
-            | Self::ThemeList => "list",
-            Self::AppsStart | Self::ServicesStart => "start",
+            | Self::DisplaysList
+            | Self::ThemeList
+            | Self::ProfileList => "list",
+            Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
-            Self::ServicesStop => "stop",
+            Self::ServicesStop | Self::RecordStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
@@ -427,7 +526,7 @@ impl ActionId {
             Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
-            Self::VendorAppsSave | Self::ThemeSave => "save",
+            Self::VendorAppsSave | Self::ThemeSave | Self::ProfileSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
             Self::SpellingAdd => "add",
             Self::ViewerInfo => "info",
@@ -435,7 +534,7 @@ impl ActionId {
             Self::ViewerPage => "page",
             Self::ViewerText => "text",
             Self::ViewerOpen => "open",
-            Self::ViewerCompare => "compare",
+            Self::ViewerCompare | Self::ProfileCompare => "compare",
             Self::ViewerJump => "jump",
             Self::GitClone => "clone",
             Self::SpellingRemove | Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
@@ -450,7 +549,7 @@ impl ActionId {
             Self::ThemeValidate => "validate",
             Self::AppearanceSync => "sync",
             Self::AppearanceReset => "reset",
-            Self::ThemeApply => "apply",
+            Self::ThemeApply | Self::ProfileApply => "apply",
             Self::WallpaperNext => "next",
             Self::AppearanceHistory => "history",
             Self::AppearancePin | Self::WallpaperPin => "pin",
@@ -459,13 +558,21 @@ impl ActionId {
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
-            Self::TransferStatus => "status",
-            Self::TransferSet => "set",
+            Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
+            Self::RecordPause => "pause",
+            Self::RecordResume => "resume",
+            Self::RecordDiscard => "discard",
+            Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
+            Self::TimeZoneGet | Self::ZoneSuggestionsGet => "get",
+            Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
-            Self::IdleArtGet => "get",
-            Self::IdleArtSet => "set",
+            Self::IdleArtGet | Self::TimeFormatGet => "get",
+            Self::IdleArtSet | Self::TimeFormatSet => "set",
             Self::IdleArtDisable => "disable",
+            Self::DisplaysConfigure => "configure",
+            Self::DisplaysKeep => "keep",
+            Self::DisplaysRevert => "revert",
             Self::WindowsPlacementGet => "placement-get",
             Self::WindowsPlacementSet => "placement-set",
             Self::WindowsPlacementCapture => "placement-capture",
@@ -542,8 +649,30 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SpellingSet => spelling::set(id),
         ActionId::SpellingAdd => spelling::add(id),
         ActionId::SpellingRemove => spelling::remove(id),
+        ActionId::TimeFormatGet => time_format::get(id),
+        ActionId::TimeFormatSet => time_format::set(id),
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
+        ActionId::DisplaysList => displays::describe(id, displays::Action::List),
+        ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
+        ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),
+        ActionId::DisplaysRevert => displays::describe(id, displays::Action::Revert),
+        ActionId::RecordStart => record::describe(id, record::Action::Start),
+        ActionId::RecordStop => record::describe(id, record::Action::Stop),
+        ActionId::RecordStatus => record::describe(id, record::Action::Status),
+        ActionId::RecordPause => record::describe(id, record::Action::Pause),
+        ActionId::RecordResume => record::describe(id, record::Action::Resume),
+        ActionId::RecordDiscard => record::describe(id, record::Action::Discard),
+        ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
+        ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
+        ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),
+        ActionId::ClockStatus => time_zone::describe(id, time_zone::Action::ClockStatus),
+        ActionId::ZoneSuggestionsGet => zone_suggestions::get(id),
+        ActionId::ZoneSuggestionsSet => zone_suggestions::set(id),
+        ActionId::ProfileList => profiles::list(id),
+        ActionId::ProfileSave => profiles::save(id),
+        ActionId::ProfileCompare => profiles::compare(id),
+        ActionId::ProfileApply => profiles::apply(id),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
@@ -626,5 +755,10 @@ pub fn describe() -> CatalogDescription {
     CatalogDescription {
         schema_version: DESCRIPTION_SCHEMA_VERSION,
         actions: ActionId::ALL.iter().copied().map(descriptor_for).collect(),
+        person_only: ActionId::ALL
+            .iter()
+            .filter(|id| id.is_the_persons_alone())
+            .map(|id| format!("{} {}", id.thing(), id.act()))
+            .collect(),
     }
 }

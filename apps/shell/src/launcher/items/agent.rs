@@ -82,7 +82,7 @@ impl Status {
 pub(super) fn threads(m: &Model, items: &mut Vec<LauncherItem>) {
     let state = m.agent.state();
     let rows = state.threads();
-    let hints = drawer::rows::thread_hints(&m.agent);
+    let hints = drawer::rows::thread_hints(&m.agent, m.time_format);
     let by_id: HashMap<_, _> = rows.iter().map(|row| (row.thread.as_str(), row)).collect();
     let mut activity = HashMap::new();
     for (threads, status) in [

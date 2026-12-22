@@ -11,6 +11,42 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ProjectPaths {
+    pub(crate) folders: Vec<Folder>,
+    pub(crate) missing: bool,
+    pub(crate) missing_paths: BTreeSet<String>,
+}
+
+impl ProjectPaths {
+    fn refresh(&mut self) -> bool {
+        let mut changed = false;
+        for folder in &self.folders {
+            let path = Path::new(&folder.path);
+            let matches = path.symlink_metadata().and_then(|info| {
+                if !info.is_dir() || DirectoryIdentity::from(&info).0 != folder.identity {
+                    return Ok(false);
+                }
+                path.canonicalize().map(|real| real == path)
+            });
+            match matches {
+                Ok(true) => changed |= self.missing_paths.remove(&folder.path),
+                Err(error)
+                    if !matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    continue;
+                }
+                _ => changed |= self.missing_paths.insert(folder.path.clone()),
+            }
+        }
+        let missing = self.missing_paths.len() == self.folders.len();
+        std::mem::replace(&mut self.missing, missing) != missing || changed
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Folder {
     pub(crate) path: String,
@@ -455,18 +491,20 @@ impl MatchBatch {
         self.deferred.as_deref()
     }
 
-    fn run(self, home: &Path) -> BTreeMap<String, Option<Vec<Folder>>> {
+    fn run<T>(self, mut check: impl FnMut(&str) -> Option<T>) -> BTreeMap<String, T> {
         let mut matches = BTreeMap::new();
         for (index, path) in self.paths.into_iter().enumerate() {
-            let folders = Folder::for_match(&path, home);
+            let result = check(&path);
             if self
                 .progress
                 .compare_exchange(index, index + 1, Ordering::Relaxed, Ordering::Relaxed)
                 .is_err()
             {
-                return BTreeMap::from([(path, folders)]);
+                return result.into_iter().map(|value| (path.clone(), value)).collect();
             }
-            matches.insert(path, folders);
+            if let Some(value) = result {
+                matches.insert(path, value);
+            }
         }
         matches
     }
@@ -539,6 +577,7 @@ impl ForkChoice {
 
 #[derive(Clone)]
 pub(crate) enum FolderJob {
+    Availability(MatchBatch, BTreeMap<String, ProjectPaths>),
     Recover(Box<RecoverProjectFolder>, Vec<Folder>, BTreeSet<String>),
     Move(Box<MoveToProject>, Vec<Folder>, Option<Box<CopyReturn>>),
     InspectCopies(CopyPage),
@@ -568,6 +607,7 @@ pub(crate) enum FolderJob {
 }
 
 pub(crate) enum CheckedFolders {
+    Availability(BTreeMap<String, ProjectPaths>),
     Recovered(Box<RecoverProjectFolder>, RecoveredFolder),
     Move(Box<MoveToProject>, CheckedMove, Option<Box<CopyReturn>>),
     Copies {
@@ -588,6 +628,11 @@ pub(crate) enum CheckedFolders {
 }
 
 impl FolderJob {
+    pub(crate) fn availability(projects: BTreeMap<String, ProjectPaths>) -> Self {
+        let ids = projects.keys().cloned().collect::<Vec<_>>();
+        Self::Availability(ids.into(), projects)
+    }
+
     pub(crate) fn run(self, home: &Path) -> Result<CheckedFolders, ProjectError> {
         Ok(match self {
             Self::Recover(request, reserved, paths) => {
@@ -682,7 +727,11 @@ impl FolderJob {
                 cwd,
                 project,
             },
-            Self::Match(batch) => CheckedFolders::Matches(batch.run(home)),
+            Self::Availability(batch, mut projects) => CheckedFolders::Availability(batch.run(|id| {
+                let mut project = projects.remove(id)?;
+                project.refresh().then_some(project)
+            })),
+            Self::Match(batch) => CheckedFolders::Matches(batch.run(|path| Some(Folder::for_match(path, home)))),
         })
     }
 }

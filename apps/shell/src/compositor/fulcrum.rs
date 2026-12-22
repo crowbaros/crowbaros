@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context, Result, bail};
 use crowbar_ipc::shell_control::AdoptError;
+use crowbar_protocol::launcher::ActivationToken;
 use crowbar_protocol::settings_bridge::{self, FrameCapabilities};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -12,8 +13,8 @@ use std::{
 
 use super::protocol::{
     Adapter, CONTROL_VERSION, ClipboardHistory, ControlRequest, Event, FrameReply, Frames, IncomingMessage,
-    IncomingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot, Snapshot,
-    SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
+    IncomingReply, LaunchingReply, ReplyBody, ShareKind, ShareScope, SharesGrantRequest, SharesPayload, SharesSnapshot,
+    Snapshot, SnapshotPayload, Target, YoloDuration, deliver_compositor_event, frame,
 };
 use crate::channel::Sender;
 
@@ -112,6 +113,7 @@ impl Compositor {
     pub(super) fn set_frame_style(
         &self,
         colors: &crowbar_theme::ThemeColors,
+        agent: Option<u32>,
         style: crowbar_theme::style::SurfaceStyle,
         icons: Option<crowbar_theme::icons::Treatment>,
         cursor: Option<crowbar_theme::cursor::Selection>,
@@ -119,6 +121,7 @@ impl Compositor {
         let reply = self.request(&ControlRequest::SetFrameStyle {
             version: 1,
             colors: colors.into(),
+            agent: agent.map(crowbar_theme::hex),
             border: style.frame_border,
             radius: style.corners,
             shadow: style.shadow,
@@ -250,9 +253,10 @@ impl Adapter for Compositor {
             if !caps.shadows {
                 style.shadow = 0;
             }
+            let agent = caps.agent.then(|| theme.colors.agent());
             let icons = caps.icons.then(|| theme.icons.resolve(theme.studio).treatment.value);
             let cursor = caps.cursor.then(|| theme.cursor.selection());
-            if self.set_frame_style(&theme.colors, style, icons, cursor).is_ok() {
+            if self.set_frame_style(&theme.colors, agent, style, icons, cursor).is_ok() {
                 return Ok(());
             }
         }
@@ -283,6 +287,10 @@ impl Adapter for Compositor {
         self.request(&ControlRequest::MinimizeWindow { id: address }).map(drop)
     }
 
+    fn follow_window(&self, address: Option<&str>) -> Result<()> {
+        self.request(&ControlRequest::FollowWindow { id: address }).map(drop)
+    }
+
     fn show_agent_workspace(&self, thread: &str) -> Result<()> {
         self.request(&ControlRequest::ShowAgentWorkspace { thread }).map(drop)
     }
@@ -303,8 +311,9 @@ impl Adapter for Compositor {
     fn prepare_screenshot(&self) -> Result<Target> {
         Ok(self.request(&ControlRequest::PrepareScreenshot)?.decode::<Target>()?)
     }
-    fn launching(&self) -> Result<()> {
-        self.request(&ControlRequest::Launching).map(drop)
+    fn launching(&self) -> Result<ActivationToken> {
+        let reply = self.request(&ControlRequest::Launching)?;
+        Ok(reply.decode::<LaunchingReply>()?.token)
     }
 
     fn start_screensaver(&self) -> Result<()> {

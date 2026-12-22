@@ -135,6 +135,8 @@ pub enum TimerKey {
     /// A control connection's `lock` has waited long enough for the
     /// displays to show the session locked (see `lock.rs`).
     LockShown(u64),
+    /// The lock screen has waited long enough for the recorder (see `lock.rs`).
+    LockScreenHeld,
     /// A transient capture outline around a captured window or display expired.
     CaptureOutline(u64),
     /// An Agent input op waiting for a window commit timed out.

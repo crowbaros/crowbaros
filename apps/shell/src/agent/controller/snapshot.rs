@@ -12,6 +12,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
     pub(crate) fork_folders: Option<ForkFolders>,
     pub(crate) forking: bool,
+    pub(crate) launch: Option<LaunchNotice>,
     pub(crate) place: Option<ReadingPlace>,
     pub(crate) back_from_visit: bool,
     pub(crate) back_from_list: bool,
@@ -19,6 +20,8 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) review_evidence: Option<std::sync::Arc<crowbar_protocol::lever::ReviewEvidence>>,
     pub(crate) review_details: bool,
+    pub(crate) repeat_assignment: Option<crowbar_protocol::lever::RecoverTasks>,
+    pub(crate) recovering_group: Option<String>,
     pub(crate) confirm_promotion: bool,
     pub(crate) checking_review: bool,
     pub(crate) recheck: Option<review::RecheckState>,
@@ -204,6 +207,7 @@ impl AgentController {
             stopping: self.stopping_threads().clone(),
             fork_folders: self.in_hand.forks.folders_for(&self.state).cloned(),
             forking: self.forking(),
+            launch: self.in_hand.launch.notice(),
             place: self.in_hand.place(&self.state),
             back_from_visit: self.in_hand.before_visit.is_some(),
             back_from_list: self.list_destination().is_some(),
@@ -211,6 +215,13 @@ impl AgentController {
             review_parent,
             review_evidence: self.in_hand.review.evidence.clone(),
             review_details: self.in_hand.review.details,
+            repeat_assignment: self.in_hand.review.repeat.clone(),
+            recovering_group: self
+                .in_hand
+                .review
+                .recovering
+                .as_ref()
+                .map(|request| request.group.clone()),
             confirm_promotion: self.confirm_promotion(),
             recheck: recheck.map(|draft| review::RecheckState::for_task(&self.state, &draft.task)),
             unedited_recheck: recheck.is_some_and(|draft| draft.original == self.composer.current_draft),

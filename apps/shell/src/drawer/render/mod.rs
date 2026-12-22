@@ -39,6 +39,12 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
     icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
 }
 
+fn tabular_font(face: crowbar_ui::Typeface) -> Font {
+    let mut font = literal_font(face);
+    std::sync::Arc::make_mut(&mut font.features.0).push(("tnum".into(), 1));
+    font
+}
+
 mod asks;
 mod attachments;
 mod beside;
@@ -63,12 +69,12 @@ mod turn;
 mod viewer;
 
 use super::{
-    focus::{DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
+    focus::{DecisionButton, DecisionFocus, HeaderMenuFocus, activate_button, activate_once, activate_with_source},
     reading::{NEWEST_HEIGHT, ReadingColumn},
 };
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
-use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title};
+use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]
@@ -118,6 +124,60 @@ impl AgentSurface {
         });
     }
 
+    fn history_notice(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        let state = &controller.state;
+        let link = self.navigation().history_to_load(state)?;
+        let harness = state
+            .pending_move()
+            .map_or_else(|| state.thread_harness_name(), |m| Some(m.from_harness_name.as_str()))
+            .filter(|s| !s.trim().is_empty() && s.chars().count() <= 24 && !s.contains(char::is_control))
+            .unwrap_or("the harness");
+        let status = if state.loading() {
+            "Loading history…".to_owned()
+        } else if state.turns().is_empty() {
+            format!("Messages are still in {harness}.")
+        } else {
+            format!("Newer messages may be available in {harness}.")
+        };
+        Some(
+            div()
+                .w_full()
+                .max_w(px(style::COLUMN_MAX))
+                .mx_auto()
+                .flex_none()
+                .px(px(style::GUTTER))
+                .py(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .id("history-status")
+                        .role(Role::Status)
+                        .aria_label(status.clone())
+                        .min_w_0()
+                        .flex_1()
+                        .text_size(p.interface.px(style::SMALL))
+                        .line_height(p.interface.line(18.))
+                        .text_color(rgb(p.muted))
+                        .child(status),
+                )
+                .when(!state.loading(), |row| {
+                    row.child(
+                        self.button(
+                            "load-history",
+                            "Load history",
+                            ThreadAction::LoadHistory(link.clone()),
+                            state.connected() && !state.is_busy() && !controller.project.saving,
+                            p,
+                            cx,
+                        )
+                        .flex_none(),
+                    )
+                }),
+        )
+    }
+
     fn reveal_hidden_choice(&self, cx: &mut Context<Self>) -> bool {
         let frame = self.frame.borrow();
         let Some((id, reveal)) = &frame.menu_choice else {
@@ -132,7 +192,8 @@ impl AgentSurface {
     }
 
     fn accepts_request_keys(&self, window: &Window, cx: &App) -> bool {
-        !self.browsing_threads(window, cx)
+        !(self.scroll.guard_request_keys && self.focus.is_focused(window))
+            && !self.browsing_threads(window, cx)
             && !self.input.read(cx).has_context_menu()
             && !self.model.read(cx).agent.header_menu_open()
     }
@@ -176,6 +237,10 @@ impl AgentSurface {
     /// Tab or Shift+Tab: to the request chooser first, then an open menu or
     /// quote, then the header menu, and otherwise along the drawer.
     fn tab_step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.navigation().search_open() {
+            self.switch_search_scope(window, cx);
+            return;
+        }
         if self.request_key(if forward { "down" } else { "up" }, window, cx) || self.thread_menu_open() {
             return;
         }
@@ -214,6 +279,11 @@ impl AgentSurface {
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.is_focused(window) {
+            self.scroll.guard_request_keys = false;
+        }
+        self.scroll.stops.retain_visible(window);
+        self.restore_search_focus_after_draw(window, cx);
         self.clear_selection_frame_for_render();
         let mut previous = self.frame.take();
         if let Some(ready) = previous.after_draw.take() {
@@ -238,6 +308,7 @@ impl Render for AgentSurface {
             }
         }
         if behind_picker || !model.agent.drawer_up() {
+            self.clear_private_inputs(cx);
             return div().size_full();
         }
         let header_keys = self
@@ -261,6 +332,11 @@ impl Render for AgentSurface {
         let state = &controller.state;
         self.restore_review_focus(state, window, cx);
         self.track_list_target(&previous, state.list_revision(), window, cx);
+        let agent = &self.model.read(cx).agent;
+        self.navigation_mut().check_search(agent);
+        if let Some(effect) = self.navigation_mut().continue_search(agent) {
+            cx.defer_in(window, move |this, _, cx| this.apply_effects(vec![effect], None, cx));
+        }
         self.reachable = state.configured() && state.connected();
         let shimmer_phase = self.reachable.then(|| self.shimmer_phase(reduced_motion)).flatten();
         self.home.clone_from(&controller.project.browse_home);
@@ -449,14 +525,22 @@ impl Render for AgentSurface {
         };
         if composing
             && self.scroll.decision.as_ref().is_some_and(|focus| {
-                (changed && focus.panel.contains_focused(window, cx))
+                ((changed || (!self.reachable && focus.secret.is_some())) && focus.panel.contains_focused(window, cx))
                     || ((changed || short || !self.reachable) && focus.review.is_focused(window))
             })
             && let Some(previous) = window.focused(cx)
         {
+            let interrupted = self
+                .scroll
+                .decision
+                .as_ref()
+                .and_then(|focus| focus.secret.as_ref())
+                .is_some_and(|form| form.focused(window, cx).is_some());
             cx.defer_in(window, move |this, w, cx| {
                 if previous.is_focused(w) {
-                    if let Some(focus) = this.decision_focus() {
+                    if interrupted {
+                        this.focus_after_interruption(w, cx);
+                    } else if let Some(focus) = this.decision_focus() {
                         w.focus(&focus.heading, cx);
                     } else {
                         this.focus_composer(w, cx);
@@ -465,6 +549,7 @@ impl Render for AgentSurface {
             });
         }
         if changed {
+            self.clear_private_inputs(cx);
             self.scroll.decision = ask.map(|ask| DecisionFocus::new(ask.clone(), cx));
         } else if let (Some(focus), Some(ask)) = (&mut self.scroll.decision, ask) {
             focus.shown = ask.clone();
@@ -475,7 +560,15 @@ impl Render for AgentSurface {
                 && controller.fork_folders.is_none()
                 && (!subagent_narrow
                     || open_subagent.is_some_and(|(turn, sub)| subagent_pane::subagent_owns_ask(turn, &sub.id, ask)));
-            focus.show_choices(visible, !previous.decision_choices.is_empty(), window);
+            let was_visible = focus.secret.is_some() || !previous.decision_choices.is_empty();
+            if let Some(secret) = ask.private_request().filter(|_| visible && self.reachable) {
+                if focus.secret.is_none() {
+                    focus.secret = super::secret::SecretForm::new(secret, p.to_ui_palette(), cx);
+                }
+            } else if let Some(form) = focus.secret.take() {
+                form.clear(cx);
+            }
+            focus.show_choices(visible, was_visible, window);
         }
         let compact_thread = in_thread && chrome::short_display(window, p);
         let bottom_padding = if compact_thread {
@@ -677,6 +770,10 @@ impl Render for AgentSurface {
         } else if let Some(view) = changes {
             let selection = self.selection_render_ctx(state, &reading, p, cx);
             body = body.pt_0().child(self.change_page(view, &selection, p, window, cx));
+        } else if state.turns().is_empty()
+            && let Some(notice) = self.history_notice(&controller, p, cx)
+        {
+            body = body.child(notice.px_0());
         } else if state.turns().is_empty() && (state.is_busy() || state.working()) {
             let status = if state.loading() {
                 "Opening thread…"
@@ -709,7 +806,9 @@ impl Render for AgentSurface {
                     let state = &controller.state;
                     let last = range.end == state.turns().len();
                     let mut body = column_body(range.start == 0, last);
-                    let sel_ctx = surface.selection_render_ctx(state, &surface.scroll.active.handle, p, cx);
+                    let sel_ctx = surface
+                        .selection_render_ctx(state, &surface.scroll.active.handle, p, cx)
+                        .with_search(surface.navigation().search_hit(state), &surface.scroll.active);
                     let turn_view = TurnView {
                         reading: &surface.scroll.active,
                         log_size: controls::log_size(column, window.viewport_size().height, p),
@@ -733,7 +832,7 @@ impl Render for AgentSurface {
                             body = body.children(surface.earlier_review_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                            body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
+                            body = body.child(surface.inline_task_group(&controller, state, group, p, now, cx));
                         }
                     }
                     let mut fork_note = surface.fork_history_note(&controller, p, cx);
@@ -962,7 +1061,10 @@ impl Render for AgentSurface {
         });
         let main = main.when(show_thread, |main| {
             main.when(in_thread && !self.picker_open, |main| {
-                main.children(self.fork_origin(&controller, p, cx))
+                main.when(!state.turns().is_empty(), |main| {
+                    main.children(self.history_notice(&controller, p, cx))
+                })
+                .children(self.fork_origin(&controller, p, cx))
             })
             .when(
                 in_thread && (state.task_parent().is_some() || state.in_side()),
@@ -1109,7 +1211,8 @@ impl Render for AgentSurface {
                     .child(self.thread_list_footer("list-settings", p, cx))
             })
         });
-        let main = main.when(composing, |main| {
+        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
+        let main = main.when(composing && main_mounted, |main| {
             main.child(
                 self.composer_area(
                     &controller,
@@ -1172,7 +1275,7 @@ impl Render for AgentSurface {
             .on_action(cx.listener(|this, _: &composer::Outdent, w, cx| this.tab_step(false, w, cx)))
             // GPUI dispatches bound actions (SendMessage) before on_key_down, so intercept menu/rename first.
             .on_action(cx.listener(|this, _: &SendMessage, w, cx| {
-                if this.navigation().choosing_request() || this.thread_menu.is_some() {
+                if this.navigation().choosing_request() || this.navigation().thread_menu.is_some() {
                     cx.propagate();
                 } else if this.renaming.is_some() {
                     this.finish_rename(true, w, cx);
@@ -1184,7 +1287,7 @@ impl Render for AgentSurface {
                 if this.dismiss_requests(w, cx) || this.cancel_column_drag(cx) {
                     return;
                 }
-                if this.thread_menu.is_some() {
+                if this.navigation().thread_menu.is_some() {
                     this.thread_menu_key("escape", w, cx);
                 } else if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
@@ -1225,11 +1328,10 @@ impl Render for AgentSurface {
                     cx.stop_propagation();
                     return;
                 }
-                if this.request_key(key, w, cx) {
-                    cx.stop_propagation();
-                    return;
-                }
-                if key == "escape" && this.cancel_column_drag(cx) {
+                if this.request_key(key, w, cx)
+                    || (key == "escape" && this.cancel_column_drag(cx))
+                    || this.private_key(event, w, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -1251,10 +1353,22 @@ impl Render for AgentSurface {
                     }
                     return;
                 }
-                if this.thread_menu.is_some() {
+                if this.navigation().thread_menu.is_some() {
+                    if this.navigation().search_open()
+                        && modifiers.control
+                        && modifiers.shift
+                        && !modifiers.alt
+                        && key == "l"
+                    {
+                        this.dismiss_search(w, cx);
+                        this.list_key(event, w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
                     let chord = modifiers.control || modifiers.alt || modifiers.platform;
                     if !chord
-                        && ((event.is_held && matches!(key, "enter" | "space")) || this.thread_menu_key(key, w, cx))
+                        && ((event.is_held && (key == "enter" || key == "space" && !this.navigation().search_open()))
+                            || this.thread_menu_key(key, w, cx))
                     {
                         cx.stop_propagation();
                     }
@@ -1579,7 +1693,7 @@ impl Render for AgentSurface {
                     && this.reachable
                     && let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)).filter(|d| *d >= 1)
                     && this.accepts_request_keys(w, cx)
-                    && let Some(shown) = shown_ask.as_ref()
+                    && let Some(shown) = shown_ask.as_ref().filter(|ask| ask.private_request().is_none())
                     && let Some(ask) = this.answering_ask(&shown.link.thread, cx)
                     && shown.same_request(&ask)
                     && shown.collapsed == ask.collapsed
@@ -1657,6 +1771,9 @@ impl Render for AgentSurface {
                     this.toggle_composer_tools(w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.confirming_repeat() {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::CancelRepeat, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);
@@ -1775,7 +1892,6 @@ impl Render for AgentSurface {
         if !showing_project_form && split {
             self.focus_list_start(window, cx);
         }
-        let main_mounted = controller.fork_folders.is_none() && !showing_project_form && !subagent_narrow;
         let mut keep_tails = std::collections::HashSet::new();
         if main_mounted
             && in_thread

@@ -7,12 +7,16 @@ mod git;
 mod history;
 mod imports;
 mod placement;
+mod profiles;
+mod record;
 mod releases;
 mod spelling;
 mod suggestions;
 mod theme;
+mod time_format;
 mod transfer;
 mod trials;
+mod zone_suggestions;
 
 use crowbar_actions::{
     ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind, appearance::AppearancePaths,
@@ -597,6 +601,123 @@ fn input_and_power_get_set_work_offline_reject_bad_values_and_preserve_files() {
         Some(i32::from(ErrorKind::CorruptState.exit_code()))
     );
     assert_eq!(fs::read(home.power_json()).unwrap(), b"{bad");
+}
+
+#[test]
+fn displays_are_listed_tried_and_kept_through_fulcrums_settings_bridge() {
+    use crowbar_actions::fulcrum::SOCKET_ENV;
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixListener;
+
+    let home = TempHome::new("displays-live");
+    let path = PathBuf::from("/tmp").join(format!("cb-cli-displays-{}.sock", std::process::id()));
+    let _ = fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).unwrap();
+    let outputs = r#"{"reply":"outputs","outputs":[{"name":"DP-1","identity":"CRB\u001b[2J Studio","width":2560,"height":1440,"refresh":59951,"x":0,"y":0,"scale":150,"modes":[{"width":2560,"height":1440,"refresh":59951},{"width":1920,"height":1080,"refresh":60000}]}]}"#;
+    let server = std::thread::spawn(move || {
+        [
+            outputs,
+            outputs,
+            r#"{"reply":"output_trial","name":"DP-1","deadline_ns":9007199254740993}"#,
+            r#"{"reply":"ok"}"#,
+            r#"{"reply":"ok"}"#,
+            outputs,
+            r#"{"reply":"ok"}"#,
+            outputs,
+        ]
+        .map(|reply| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        })
+    });
+    let env = [(SOCKET_ENV, path.to_str().unwrap())];
+    let run = |args: &[&str]| {
+        let out = home.run_with_env(args, None, &env);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    let listed = run(&["displays", "list"]);
+    assert!(listed.contains("mode: 2560x1440@59.951"), "{listed}");
+    assert!(listed.contains("scale: 125%"), "{listed}");
+    assert!(listed.contains("covering 2048x1152"), "{listed}");
+    assert!(!listed.contains('\u{1b}'), "{listed:?}");
+    let trying = run(&["displays", "configure", "DP-1", "--mode", "1920x1080@60"]);
+    assert!(
+        trying.contains("crowbar displays keep DP-1 9007199254740993"),
+        "{trying}"
+    );
+    let kept: Value = serde_json::from_str(&run(&["displays", "keep", "DP-1", "9007199254740993", "--json"])).unwrap();
+    assert_eq!(kept, serde_json::json!({"name":"DP-1","kept":true}));
+    let ended = run(&["displays", "revert", "DP-1", "9007199254740993"]);
+    assert_eq!(ended.trim(), "That trial on DP-1 has ended.");
+    let moved = run(&[
+        "displays",
+        "configure",
+        "DP-1",
+        "--place",
+        "-1920,40",
+        "--scale=150%",
+        "--json",
+    ]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&moved).unwrap(),
+        serde_json::json!({"name":"DP-1","changed":true})
+    );
+    let bad = home.run_with_env(
+        &["displays", "configure", "DP-1", "--mode", "800x600", "--json"],
+        None,
+        &env,
+    );
+    assert_eq!(bad.status.code(), Some(2));
+
+    let seen = server.join().unwrap();
+    assert_eq!(
+        [&seen[2], &seen[3], &seen[4], &seen[6]],
+        [
+            &serde_json::json!({"op":"trial_output","name":"DP-1","width":1920,"height":1080,"refresh":60000}),
+            &serde_json::json!({"op":"confirm_output","name":"DP-1","deadline_ns":9_007_199_254_740_993_i64}),
+            &serde_json::json!({"op":"revert_output","name":"DP-1","deadline_ns":9_007_199_254_740_993_i64}),
+            &serde_json::json!({"op":"configure_output","name":"DP-1","x":-1920,"y":40,"scale":180}),
+        ]
+    );
+    let _ = fs::remove_file(&path);
+
+    for args in [
+        vec!["displays", "list"],
+        vec!["displays", "configure", "DP-1", "--scale", "150"],
+    ] {
+        assert_eq!(home.run_with_env(&args, None, &env).status.code(), Some(4), "{args:?}");
+    }
+    for args in [
+        vec!["displays", "configure", "--scale", "150"],
+        vec!["displays", "configure", "DP-1", "--mode", "wide"],
+        vec!["displays", "configure", "DP-1", "--mode", "0x0"],
+        vec![
+            "displays",
+            "configure",
+            "DP-1",
+            "--mode",
+            "2560x1440@60",
+            "--mode",
+            "1920x1080",
+        ],
+        vec!["displays", "configure", "DP-1", "--place", "5"],
+        vec!["displays", "configure", "DP-1", "--colour", "blue"],
+        vec!["displays", "keep", "DP-1"],
+        vec!["displays", "revert", "--unknown", "123"],
+    ] {
+        assert_eq!(home.run_with_env(&args, None, &env).status.code(), Some(2), "{args:?}");
+    }
 }
 
 #[test]

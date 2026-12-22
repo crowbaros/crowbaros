@@ -2077,6 +2077,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::NotSignedIn
         };
         crowbar_lever::probe::ProbeResult {
+            account: None,
             installed: true,
             state,
             version: None,
@@ -2105,6 +2106,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             }
         };
         crowbar_lever::probe::ProbeResult {
+            account: None,
             installed: state != InstanceState::NotInstalled,
             state,
             version: (state != InstanceState::NotInstalled).then(|| "2.4.1".into()),
@@ -3773,4 +3775,60 @@ fn probe_completing_before_timeout_processing_reports_settled_readiness_and_pres
     );
     assert!(pair.fulcrum.state.lock().unwrap().allowance_checks.is_empty());
     pair.assert_no_delivery();
+}
+
+#[test]
+fn removing_a_project_keeps_existing_thread_authority() {
+    let mut pair = Pair::new("full-access");
+    let id: String = pair
+        .db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [&pair.caller], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let remove = json!({"op":"remove-project","project":id});
+    let reply = pair
+        .service
+        .handle_request(1, true, false, &remove, &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "ok");
+    assert_eq!(result(&pair.response(&pair.send("queue")))["delivered"], "queued");
+    assert_eq!(result(&pair.response(&pair.stop()))["stopped"], true);
+}
+
+#[test]
+fn removal_preserves_a_verified_owners_project_actions_and_pending_approval() {
+    let mut pair = Pair::new("ask-first");
+    let id: String = pair
+        .db
+        .query_row("SELECT project_id FROM threads WHERE id=?1", [&pair.caller], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let mut change = pair.call(json!({"project":id,"pinned":true}));
+    change["tool"] = json!("update_project");
+    let card = pair.request(&change);
+    let remove = json!({"op":"remove-project","project":id});
+    assert_eq!(
+        pair.service
+            .handle_request(1, true, false, &remove, &mut pair.log)
+            .reply
+            .unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(pair.answer(&card, "once")["reply"], "ok");
+    assert_eq!(result(&pair.next())["project"], id);
+    let mut list = pair.call(json!({}));
+    list["tool"] = json!("list_projects");
+    let page = result(&pair.response(&list));
+    assert_eq!(page["projects"][0]["id"], id);
+    assert_eq!(page["projects"][0]["pinned"], true);
+    let listed = pair
+        .service
+        .handle_request(1, true, false, &json!({"op":"projects"}), &mut pair.log)
+        .reply
+        .unwrap();
+    assert_eq!(listed["projects"], json!([]));
+    assert_eq!(listed["hidden"][0]["id"], id);
 }

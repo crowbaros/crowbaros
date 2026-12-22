@@ -187,7 +187,7 @@ fn a_quote_captures_a_frame_while_previews_are_waiting_and_skips_expired_work() 
         assert!(waiting.is_empty());
     });
     for at in [0., 1.5] {
-        let expired = source.quote_frame(at, Instant::now(), &stop);
+        let expired = source.still(at, crowbar_ui::quote::MAX_EDGE, Instant::now(), &stop);
         assert_eq!(expired.unwrap_err(), "Could not capture the frame in time.");
     }
 }
@@ -217,7 +217,7 @@ fn large_quote_attachments_keep_the_frame_and_aspect_ratio_without_resizing_save
     let stop = AtomicBool::new(false);
     let source = Source::open(&path, &stop).unwrap();
     let deadline = Instant::now() + Duration::from_secs(4);
-    let png = source.quote_frame(0., deadline, &stop).unwrap();
+    let png = source.still(0., crowbar_ui::quote::MAX_EDGE, deadline, &stop).unwrap();
     assert_eq!(image::load_from_memory(&png).unwrap().color(), image::ColorType::Rgba8);
     let attachment = decode(&png).unwrap();
     assert_eq!(attachment.dimensions(), (1920, 960));
@@ -254,7 +254,7 @@ fn a_noisy_ten_bit_frame_uses_the_shared_retry_and_its_exact_preview() {
     let stop = AtomicBool::new(false);
     let source = Source::open(&path, &stop).unwrap();
     let deadline = Instant::now() + Duration::from_secs(12);
-    let frame = source.quote_frame(0., deadline, &stop).unwrap();
+    let frame = source.still(0., crowbar_ui::quote::MAX_EDGE, deadline, &stop).unwrap();
     let pixels = decode(&frame).unwrap();
     assert_eq!(pixels.dimensions(), (1920, 960));
     let selected = crowbar_ui::quote::png(&pixels, "Video frame").unwrap();

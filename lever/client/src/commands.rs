@@ -7,9 +7,10 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-    ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply,
-    ReviewMembers, ReviewRequest, ThreadState,
+    ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
+    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
+    TaskSummary, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -816,17 +817,8 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
     eprintln!("{PROMOTION_EXPLANATION}");
-    eprint!("Make this thread independent? Type yes to confirm: ");
-    loop {
-        match lever.next(Typing::Wanted)? {
-            Happening::Server(_) => continue,
-            Happening::Line(line) if line.trim() == "yes" => break,
-            Happening::Line(_) | Happening::EndOfInput => {
-                eprintln!("Cancelled.");
-                return Ok(Ended::Refused);
-            }
-            Happening::Interrupt => return Ok(Ended::Stopped),
-        }
+    if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
+        return Ok(ended);
     }
     let reply = lever.request(&ClientRequest::Promote {
         thread: thread.into(),
@@ -844,15 +836,115 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
+fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>) -> Result<Option<Ended>> {
+    eprint!("{question} Type yes to confirm: ");
+    loop {
+        match lever.next(Typing::Wanted)? {
+            Happening::Server(message) => {
+                if let Some(request) = repeat
+                    && let Some(Event::Task { thread, task }) = message.as_event()
+                    && request.invalidated_by(thread, task)
+                {
+                    eprintln!(
+                        "\nCancelled. The group changed. Check crowbar-agent tasks {}.",
+                        plain(thread)
+                    );
+                    return Ok(Some(Ended::Refused));
+                }
+            }
+            Happening::Line(line) if line.trim() == "yes" => return Ok(None),
+            Happening::Line(_) | Happening::EndOfInput => {
+                eprintln!("Cancelled.");
+                return Ok(Some(Ended::Refused));
+            }
+            Happening::Interrupt => return Ok(Some(Ended::Stopped)),
+        }
+    }
+}
+
+fn task_page(lever: &mut Connection, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>> {
+    let reply = lever.request(&ClientRequest::Tasks {
+        thread: thread.into(),
+        before,
+    })?;
+    let Reply::Tasks(page) = reply else {
+        refused(&reply);
+        return Ok(None);
+    };
+    if page.thread != thread
+        || page
+            .before
+            .is_some_and(|cursor| cursor == 0 || before.is_some_and(|prev| cursor >= prev))
+    {
+        return Err(std::io::Error::other("Lever returned an unexpected task history page."));
+    }
+    Ok(Some(page))
+}
+
+pub(crate) fn recover(
+    lever: &mut Connection,
+    thread: &str,
+    group: Option<&str>,
+    action: &RecoveryAction,
+) -> Result<Ended> {
+    if matches!(action, RecoveryAction::SendAgain { .. }) {
+        let reply = lever.request(&ClientRequest::Resume { thread: thread.into() })?;
+        if !matches!(&reply, Reply::Resumed(record) if record.thread == thread) {
+            refused(&reply);
+            return Ok(Ended::Failed);
+        }
+    }
+    let mut before = None;
+    loop {
+        let Some(page) = task_page(lever, thread, before)? else {
+            return Ok(Ended::Failed);
+        };
+        for tasks in page.tasks.chunk_by(|a, b| a.group == b.group) {
+            if group.is_some_and(|id| id != tasks[0].group) {
+                continue;
+            }
+            let Some(request) = action.request(thread, tasks) else {
+                continue;
+            };
+            if let RecoveryAction::SendAgain { .. } = action {
+                let Some(task) = tasks.iter().find(|t| action.selects(t)) else {
+                    continue;
+                };
+                eprintln!("{}", task_line(task, None));
+                eprintln!("{REPEAT_WARNING}");
+                if let Some(ended) = confirm(lever, "Send this assignment again?", Some(&request))? {
+                    return Ok(ended);
+                }
+            }
+            let reply = lever.request(&ClientRequest::RecoverTasks(request))?;
+            if !matches!(reply, Reply::Ok) {
+                refused(&reply);
+                return Ok(Ended::Failed);
+            }
+            if matches!(action, RecoveryAction::ReturnResults {}) {
+                println!("Report requested. No assignments will be repeated.");
+            } else {
+                for task in tasks.iter().filter(|t| action.selects(t)) {
+                    println!("Resuming {}.", plain(&task.id));
+                }
+            }
+            return Ok(Ended::Done);
+        }
+        let Some(cursor) = page.before else {
+            eprintln!(
+                "That choice is unavailable. Check crowbar-agent tasks {}.",
+                plain(thread)
+            );
+            return Ok(Ended::Refused);
+        };
+        before = Some(cursor);
+    }
+}
+
 pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     let mut before = None;
     loop {
-        let reply = lever.request(&ClientRequest::Tasks {
-            thread: thread.into(),
-            before,
-        })?;
-        let Reply::Tasks(page) = reply else {
-            refused(&reply);
+        let Some(page) = task_page(lever, thread, before)? else {
             return Ok(Ended::Failed);
         };
         if before.is_none() {
@@ -865,23 +957,55 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         if let Some(activity) = page.parent_activity {
             println!("{}", activity.label());
         }
-        let mut group = None;
-        for task in &page.tasks {
-            if group != Some(&task.group) {
-                if let Some(purpose) = &task.group_purpose {
-                    print!("{} · ", plain(purpose));
-                }
-                println!("{} · turn {}", plain(&task.group), task.turn);
-                group = Some(&task.group);
+        for tasks in page.tasks.chunk_by(|a, b| a.group == b.group) {
+            let first = &tasks[0];
+            let group = plain(&first.group);
+            if let Some(purpose) = &first.group_purpose {
+                print!("{} · ", plain(purpose));
             }
-            println!("  {}", task_line(task));
+            let status = first
+                .recovery
+                .map(|r| if r.state.held() { RecoveryState::Held } else { r.state });
+            print!("{group} · turn {}", first.turn);
+            if let Some(label) = TaskSummary::group_status(tasks) {
+                print!(" · {label}");
+            } else if let Some(state) = status {
+                print!(" · {}", state.label());
+            }
+            println!();
+            for task in tasks {
+                println!("  {}", task_line(task, status));
+                if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
+                    println!("    {}", plain(activity));
+                }
+                if let Some(answer) = task.excerpt.as_deref().filter(|_| task.recovery.is_some()) {
+                    println!("    {}", plain(answer));
+                }
+                if let Some(action) = RecoveryAction::for_task(task)
+                    && action.request(thread, tasks).is_some()
+                {
+                    let flag = if matches!(action, RecoveryAction::SendAgain { .. }) {
+                        "--send-again"
+                    } else {
+                        "--task"
+                    };
+                    println!("    crowbar-agent recover {} {flag} {}", plain(thread), plain(&task.id));
+                }
+            }
+            let remaining = RecoveryAction::ResumeRemaining {};
+            if tasks.iter().filter(|t| remaining.selects(t)).count() > 1 && remaining.request(thread, tasks).is_some() {
+                println!("  crowbar-agent recover {} --remaining {group}", plain(thread));
+            }
+            if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
+                println!("  crowbar-agent recover {} --return {group}", plain(thread));
+            }
+            if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {
+                println!("  crowbar-agent stop-group {} {group}", plain(thread));
+            }
         }
         let Some(cursor) = page.before else {
             return Ok(Ended::Done);
         };
-        if cursor == 0 || before.is_some_and(|prev| cursor >= prev) {
-            return Err(std::io::Error::other("Lever repeated a task history page."));
-        }
         before = Some(cursor);
     }
 }
@@ -895,11 +1019,69 @@ pub(crate) enum Assignment {
     },
 }
 
+fn retry_key() -> Result<String> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+pub(crate) fn projects(lever: &mut Connection) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Projects { watch: false })?;
+    let Reply::Projects { projects, .. } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    if projects.is_empty() {
+        eprintln!("No projects yet. Open a folder in the Agent drawer to add one.");
+    }
+    for project in projects {
+        println!(
+            "{}  {}  {}",
+            plain(&project.id),
+            plain(&project.name),
+            plain(&project.primary)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Result<Ended> {
+    let key = match request.request_id {
+        Some(key) => key,
+        None => retry_key()?,
+    };
+    eprintln!("To retry this launch, use --key {}", plain(&key));
+    request.request_id = Some(key);
+    let named = request.project.is_some();
+    let reply = lever.request(&ClientRequest::LaunchThread(request))?;
+    let Reply::ThreadLaunched(receipt) = reply else {
+        if refused(&reply) == Some(&ErrorCode::InvalidRequest) && named {
+            eprintln!("Use crowbar-agent projects to check project IDs and folders.");
+        }
+        return Ok(Ended::Failed);
+    };
+    println!("{}", plain(&receipt.link));
+    eprintln!(
+        "{} · {} · {}{} · {}",
+        plain(&receipt.cwd),
+        plain(&receipt.harness_name),
+        plain(&receipt.model),
+        receipt
+            .effort
+            .as_deref()
+            .map_or_else(String::new, |effort| format!(" · {}", plain(effort))),
+        mode_name(&receipt.mode),
+    );
+    eprintln!(
+        "Open the thread with crowbar-agent --resume {}",
+        plain(&receipt.thread_id)
+    );
+    Ok(Ended::Done)
+}
+
 pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
     if request.key.is_empty() {
-        let mut bytes = [0; 16];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        request.key = format!("{:032x}", u128::from_be_bytes(bytes));
+        request.key = retry_key()?;
     }
     let noun = match task {
         Assignment::Review => "review",
@@ -1147,11 +1329,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
 }
 
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
-pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::Stop {
-        thread: thread.to_string(),
-        turn: None,
-    })?;
+pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
+    let request = match group {
+        Some(group) => ClientRequest::StopGroup {
+            thread: thread.into(),
+            group: group.into(),
+        },
+        None => ClientRequest::Stop {
+            thread: thread.into(),
+            turn: None,
+        },
+    };
+    let reply = lever.request(&request)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
@@ -1159,7 +1348,13 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Failed);
     }
     // Lever only acknowledges the stop request here; `--resume` or `--list` shows whether the turn stopped.
-    eprintln!("Asked the Agent to stop.");
+    match group {
+        Some(group) => eprintln!(
+            "Asked the Agent to stop group {}. Its results won’t return automatically.",
+            plain(group)
+        ),
+        None => eprintln!("Asked the Agent to stop."),
+    }
     Ok(Ended::Done)
 }
 
@@ -1209,7 +1404,7 @@ pub(crate) fn status(lever: &mut Connection) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-fn ago(seconds: u64) -> String {
+pub(crate) fn ago(seconds: u64) -> String {
     let count = |count: u64, unit: &str| format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" });
     match seconds {
         0..60 => "just now".to_string(),

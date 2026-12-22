@@ -645,7 +645,7 @@ fn a_dimmed_change_icon_opens_no_icon_menu_while_lever_is_away(cx: &mut TestAppC
     click_drawer_control(&view, win, "project-options:one");
     win.simulate_keystrokes("down down down");
     assert_eq!(
-        view.read_with(win, |v, _| v.thread_menu.as_ref().map(|m| m.row)),
+        view.read_with(win, |v, _| v.navigation().thread_menu.as_ref().map(|m| m.row)),
         Some(Some(3))
     );
     win.update(|w, cx| {
@@ -662,7 +662,7 @@ fn a_dimmed_change_icon_opens_no_icon_menu_while_lever_is_away(cx: &mut TestAppC
     win.simulate_keystrokes("right");
     assert!(has(win, Role::Menu, "Project"));
     assert!(!has(win, Role::Menu, "Project icon"));
-    assert!(view.read_with(win, |v, _| v.thread_menu.as_ref().unwrap().copy_beside));
+    assert!(view.read_with(win, |v, _| v.navigation().thread_menu.as_ref().unwrap().copy_beside));
     hover_drawer_control(&view, win, "thread-menu:project-icon");
     assert!(!has(win, Role::Menu, "Project icon"));
 }
@@ -670,7 +670,8 @@ fn a_dimmed_change_icon_opens_no_icon_menu_while_lever_is_away(cx: &mut TestAppC
 #[gpui::test]
 fn opening_the_icon_menu_by_pointer_leaves_one_active_item_in_the_project_menu(cx: &mut TestAppContext) {
     let (view, win) = wide_project_menu(cx);
-    let row = |win: &mut VisualTestContext| view.read_with(win, |v, _| v.thread_menu.as_ref().map(|m| m.row));
+    let row =
+        |win: &mut VisualTestContext| view.read_with(win, |v, _| v.navigation().thread_menu.as_ref().map(|m| m.row));
     click_drawer_control(&view, win, "project-options:one");
     assert_eq!(row(win), Some(Some(0)));
     hover_drawer_control(&view, win, "thread-menu:project-icon");

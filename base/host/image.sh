@@ -52,7 +52,8 @@ LABEL=$ROOT_LABEL	/	btrfs	rw,noatime	0 0
 tmpfs	/tmp	tmpfs	defaults,nosuid,nodev	0 0
 FSTAB
 SV="$R/etc/runit/runsvdir/default"
-for s in agetty-ttyS0 dhcpcd sshd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
+for s in agetty-ttyS0 dhcpcd chronyd sshd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
+ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"
 # Persist rotated service and kernel logs in /var/log/socklog across boots.
 for s in socklog-unix nanoklogd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
 install -d -m 700 "$R/root/.ssh"
@@ -63,6 +64,7 @@ printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > "$R/etc/
 # Named crowbaros-nvidia.conf to avoid shadowing the package's nouveau-blacklisting nvidia.conf; preserves VRAM across suspend.
 for s in dbus iwd bluetoothd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
 chroot "$R" groupadd -r netdev
+chroot "$R" groupadd -r crowbar-recorder
 chroot "$R" getent group bluetooth >/dev/null || chroot "$R" groupadd -r bluetooth
 sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" system
 
@@ -110,6 +112,10 @@ sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" spelling
 HASH=$PERSON_PASSWORD_HASH
 if [ -z "$HASH" ]; then HASH=$(chroot "$R" /usr/local/bin/crowbar-unlock hash "$PERSON_PASSWORD"); fi
 chroot "$R" usermod -p "$HASH" "$PERSON"
+if [ -n "$PERSON_PASSWORD" ]; then
+  chroot --userspec="$PERSON_UID:$PERSON_UID" "$R" /usr/bin/env -i HOME="/home/$PERSON" \
+    /usr/local/bin/crowbar zone-suggestions set off
+fi
 # Include build key alongside user SSH keys; holders of the build key already have root SSH access.
 install -d -m 700 "$R/home/$PERSON/.ssh"
 { cat "$PUBKEY"; printf '%s' "$PERSON_SSH_KEYS"; } > "$R/home/$PERSON/.ssh/authorized_keys"

@@ -2,6 +2,15 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_it() {
+    let configure = descriptor_for(ActionId::DisplaysConfigure).summary;
+    for part in ["on its own", "15 seconds", "displays keep", "person first", "same turn"] {
+        assert!(configure.contains(part), "{part}: {configure}");
+    }
+    assert!(descriptor_for(ActionId::DisplaysKeep).summary.contains("15 seconds"));
+}
+
+#[test]
 fn a_field_marked_write_only_is_secret_and_no_other_is() {
     let mut with_secret = descriptor_for(ActionId::AppsStart);
     with_secret.input_schema = json!({
@@ -93,6 +102,37 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
         assert_eq!(desc.output_schema["type"], "object");
         assert_eq!(ActionId::from_parts(&desc.thing, &desc.act), Some(*id));
     }
+}
+
+#[test]
+fn theme_summaries_and_schemas_route_omarchy_themes_to_the_import() {
+    let summary = |id| descriptor_for(id).summary;
+    for id in [ActionId::ThemeInstall, ActionId::ThemeDownload] {
+        let text = summary(id);
+        for part in [
+            "CrowbarOS theme package",
+            "Omarchy",
+            "theme_create",
+            "import.format set to omarchy",
+        ] {
+            assert!(text.contains(part), "{id:?}: {text}");
+        }
+        let help = descriptor_for(id).description;
+        assert!(help.contains("theme create --import omarchy"), "{id:?}: {help}");
+    }
+    let text = summary(ActionId::ThemeCreate);
+    for part in [
+        "Omarchy GitHub URL",
+        "local folder",
+        "themes.omarchy.org/themes/",
+        "import.repository",
+        "before applying",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    let create = descriptor_for(ActionId::ThemeCreate).input_schema;
+    let local = &create["properties"]["import"]["oneOf"][0]["properties"]["path"]["description"];
+    assert!(local.as_str().unwrap().contains("colors.toml"), "{local}");
 }
 
 #[test]
@@ -716,4 +756,36 @@ fn adding_and_revising_artwork_use_the_reported_settings_and_only_revisions_offe
         let encoded = serde_json::to_value(args).unwrap();
         assert_eq!(encoded["generate"], settings);
     }
+}
+
+#[test]
+fn appearance_profiles_describe_shared_choices_and_keep_browsing_read_only() {
+    let list = descriptor_for(ActionId::ProfileList);
+    let compare = descriptor_for(ActionId::ProfileCompare);
+    let save = descriptor_for(ActionId::ProfileSave);
+    let apply = descriptor_for(ActionId::ProfileApply);
+    for (action, mutates) in [(&list, false), (&compare, false), (&save, true), (&apply, true)] {
+        assert_eq!(action.thing, "profile");
+        assert_eq!(action.mutates, mutates);
+        assert!(!action.needs_root);
+        assert_eq!(action.input_schema["additionalProperties"], false);
+        assert_eq!(action.output_schema["additionalProperties"], false);
+    }
+    assert_eq!(
+        list.output_schema["properties"]["profiles"]["items"],
+        save.output_schema
+    );
+    assert_eq!(compare.input_schema["required"], json!(["to"]));
+    assert_eq!(
+        compare.output_schema["properties"]["from"],
+        compare.output_schema["properties"]["to"]
+    );
+    assert_eq!(
+        compare.output_schema["properties"]["to"]["properties"]["summary"],
+        save.output_schema
+    );
+    assert_eq!(
+        apply.output_schema,
+        descriptor_for(ActionId::AppearanceSet).output_schema
+    );
 }

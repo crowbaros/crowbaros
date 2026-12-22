@@ -1,3 +1,6 @@
+mod displays;
+mod record;
+
 use super::MAX_INPUT_BYTES;
 use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
 use crowbar_actions::describe::ActionId;
@@ -60,8 +63,10 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
         | ActionId::WallpaperFollow
+        | ActionId::ProfileList
         | ActionId::AppsList
         | ActionId::InputGet
+        | ActionId::DisplaysList
         | ActionId::PowerGet
         | ActionId::IdleArtGet
         | ActionId::IdleArtDisable
@@ -74,6 +79,14 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::WindowsPlacementGet
         | ActionId::TransferStatus
         | ActionId::TransferDevices
+        | ActionId::RecordStop
+        | ActionId::RecordStatus
+        | ActionId::RecordPause
+        | ActionId::RecordResume
+        | ActionId::RecordDiscard
+        | ActionId::TimeZoneGet
+        | ActionId::ClockStatus
+        | ActionId::ZoneSuggestionsGet
         | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(
@@ -108,6 +121,34 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             match flag {
                 "--from" | "--cancel" => Ok(json!({(&flag[2..]):value})),
                 _ => Err(usage()),
+            }
+        }
+        ActionId::ProfileSave | ActionId::ProfileCompare | ActionId::ProfileApply => {
+            let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+            let [first, rest @ ..] = flags else {
+                return Err(usage());
+            };
+            if first.starts_with('-') {
+                return Err(usage());
+            }
+            match (id, rest) {
+                (ActionId::ProfileCompare, []) => Ok(json!({"to":first})),
+                (ActionId::ProfileCompare, [to]) if !to.starts_with('-') => Ok(json!({"from":first, "to":to})),
+                (_, []) => Ok(json!({"name":first})),
+                _ => {
+                    let (flag, value) = match rest {
+                        [flag, value] => (flag.as_str(), value.as_str()),
+                        [flag] => flag.split_once('=').ok_or_else(usage)?,
+                        _ => return Err(usage()),
+                    };
+                    match (id, flag) {
+                        (ActionId::ProfileSave, "--expected-revision") => {
+                            Ok(json!({"name":first,"expected_revision":value.parse::<u64>().map_err(|_| usage())?}))
+                        }
+                        (ActionId::ProfileApply, "--review") => Ok(json!({"name":first,"review":value})),
+                        _ => Err(usage()),
+                    }
+                }
             }
         }
         ActionId::ThemeFavorite => match flags {
@@ -272,6 +313,22 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                 ))),
             }
         }
+        ActionId::TimeZoneList => match flags {
+            [] => Ok(json!({})),
+            words if words.iter().all(|word| !word.starts_with('-')) => Ok(json!({ "search": words.join(" ") })),
+            _ => Err(ActionError::invalid_input("Usage: crowbar time-zone list [<search>]")),
+        },
+        ActionId::TimeZoneSet => match flags {
+            [zone] if !zone.starts_with('-') => Ok(json!({ "zone": zone })),
+            _ => Err(ActionError::invalid_input("Usage: crowbar time-zone set <zone>")),
+        },
+        ActionId::ZoneSuggestionsSet => match flags {
+            [value] if value == "on" => Ok(json!({ "enabled": true })),
+            [value] if value == "off" => Ok(json!({ "enabled": false })),
+            _ => Err(ActionError::invalid_input(
+                "Usage: crowbar zone-suggestions set <on|off>",
+            )),
+        },
         ActionId::DiagnosticsCore => match flags {
             [name] if !name.starts_with('-') => Ok(json!({ "name": name })),
             _ => Err(ActionError::invalid_input("Usage: crowbar diagnostics core <name>")),
@@ -563,6 +620,16 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             [word] => Ok(json!({"word":word})),
             _ => Err(ActionError::invalid_input("Provide one word.")),
         },
+        ActionId::TimeFormatGet => match flags {
+            [] => Ok(json!({})),
+            _ => Err(ActionError::invalid_input("Time format get takes no arguments.")),
+        },
+        ActionId::TimeFormatSet => match flags {
+            [format] => Ok(json!({"format":format})),
+            _ => Err(ActionError::invalid_input(
+                "Use crowbar time-format set 12-hour or 24-hour.",
+            )),
+        },
         ActionId::InputSet => {
             let mut map = Map::new();
             let mut i = 0;
@@ -617,6 +684,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(Value::Object(map))
         }
+        ActionId::RecordStart => record::start_flags(flags),
+        ActionId::DisplaysConfigure => displays::configure_flags(flags),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => displays::trial_flags(id, flags),
         ActionId::PowerSet => {
             let mut map = Map::new();
             let mut i = 0;

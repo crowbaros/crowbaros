@@ -15,15 +15,13 @@ sides hold.
   the machine, a call to an outside program, a name another program reads, or
   code that only tests use.
 - Write with the terms in the [glossary](GLOSSARY.md). Call the project
-  CrowbarOS and the earlier plans "the Fedora blueprint" and "the substrate
-  vision".
-- [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
-  vision, the vision is right.
+  CrowbarOS.
 - A decision that is hard to reverse amends the vision, which says what
   CrowbarOS does, or the architecture guide, which says how it is built, in the
   pull request that makes the change. Its reasoning goes in that pull request.
-- Dated validation records and evidence logs stay as written. New results get a
-  new record.
+- Dated validation records and evidence logs stay as written, except to drop
+  citations of documents the repository no longer keeps. New results get a new
+  record.
 - When changing what Lever gives the Agent, follow the
   [Lever defaults](docs/development/lever-plan.md#defaults-for-building-lever).
   They apply to prompts, shipped skills, tools and delegated work.
@@ -48,6 +46,7 @@ check at a time from the repository root.
 - [Agent drawer](lab/void/README.md#review-a-drawer-change) — `lab/void/desktop_check.py --only drawer`
 - [Editor](lab/void/README.md#review-an-editor-change) — `lab/void/desktop_check.py --only editor`
 - [Screenshot](lab/void/README.md#review-a-screenshot-change) — `lab/void/desktop_check.py --only screenshot`
+- [Recording](lab/void/README.md#review-a-recording-change) — `lab/void/desktop_check.py --only recording`
 - [Viewer](lab/void/README.md#review-a-viewer-change) — `lab/void/desktop_check.py --only viewer`
 - [Launch performance](lab/void/README.md#measure-launch-performance) — `lab/void/launch_timing.py --only editor,viewer` or `--only launcher`
 - [Typing, clicks and scrolling in Editor](lab/void/README.md#measure-interaction-performance) — `lab/void/interaction_timing.py --output .lab/before.json`
@@ -267,11 +266,24 @@ process in this section before the first installable image is published.
 Issues live in GitHub Issues on `crowbaros/crowbaros`, through the `gh` CLI. See
 `docs/agents/issue-tracker.md`.
 
-### Triage labels
+### Issue status and labels
 
-The five default roles, each label named after its role: `needs-triage`,
-`needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See
-`docs/agents/triage-labels.md`.
+The CrowbarOS project board's **Status** field is the workflow record. Use
+`Backlog` for remaining work that is not scheduled, `Ready` for one of the
+small number of unassigned issues that can be claimed, `In progress` for work
+with a current owner, `In review` when an open pull request carries the work,
+and `Done` when the issue is complete and closed.
+
+Labels describe durable facts about an issue, such as `bug`, `enhancement`,
+`documentation`, `accessibility`, `question`, `tracker`, `deferred`, an area,
+or a Wayfinder type. They do not describe who should work on an issue or what
+stage it is in. Use assignees for ownership, linked pull requests for review,
+and native issue dependencies for blockers.
+
+Do not add or restore workflow labels such as `needs-triage`, `needs-info`,
+`ready-for-agent`, `ready-for-human`, `human-review`, or `wontfix`. Use the
+project status, an issue comment when context is needed, and GitHub's close
+reason instead. See `docs/agents/issue-workflow.md`.
 
 ### Domain docs
 

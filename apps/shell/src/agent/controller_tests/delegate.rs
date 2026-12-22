@@ -29,6 +29,7 @@ fn sample_review_targets() -> Vec<ReviewTarget> {
 
 fn resumed_parent() -> super::super::types::ResumedThread {
     super::super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,

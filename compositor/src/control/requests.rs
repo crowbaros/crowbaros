@@ -141,6 +141,16 @@ impl State {
                 self.minimize_window(surface);
                 Ok(ok_reply())
             }),
+            "follow_window" => only(&["id"], &request).and_then(|()| {
+                let window = match request.get("id") {
+                    Some(Value::Null) => None,
+                    _ => Some(self.control_window_id(&request)?),
+                };
+                if let Some(connection) = self.controls.connection_mut(id) {
+                    connection.follows = window.map(|window| (window, None));
+                }
+                Ok(ok_reply())
+            }),
             "focus_window" => only(&["id"], &request).and_then(|()| {
                 let surface = self.control_window_id(&request)?;
                 self.focus_window(surface);
@@ -201,7 +211,7 @@ impl State {
                 .and_then(|()| self.resume_agent_input())
                 .map(|()| ok_reply()),
             "frame_capabilities" => only(&[], &request).map(|()| {
-                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true,"cursor":true}"#.into()
+                r#"{"reply":"frame_capabilities","version":1,"blur":false,"shadows":true,"icons":true,"cursor":true,"agent":true}"#.into()
             }),
             "set_frame_style" => only(
                 &[
@@ -209,6 +219,7 @@ impl State {
                     "focused",
                     "unfocused",
                     "background",
+                    "agent",
                     "border",
                     "radius",
                     "shadow",
@@ -246,10 +257,9 @@ impl State {
                 self.unlock();
                 Ok(ok_reply())
             }),
-            "launching" => only(&[], &request).map(|()| {
-                self.note_launching();
-                ok_reply()
-            }),
+            "launching" => only(&[], &request)
+                .and_then(|()| self.announce_launch())
+                .map(|token| format!(r#"{{"reply":"launching","token":{}}}"#, quote(&token))),
             "configure_output" => only(&["name", "width", "height", "refresh", "x", "y", "scale"], &request)
                 .and_then(|()| self.configure_output(&request))
                 .map(|()| ok_reply()),
@@ -351,27 +361,72 @@ impl State {
             .find(|o| o.number == number)
             .ok_or("display disconnected")?;
         let bounds = output.rect();
-        let windows: Vec<_> = self
+        let (windows, window_ids): (Vec<_>, Vec<_>) = self
             .window_stack()
             .iter()
             .rev()
             .filter(|w| w.workspace == self.workspace_on_output(number) && !w.minimized)
-            .map(|w| self.window_rect(w).intersection(&bounds))
-            .filter(|r| !r.is_empty())
-            .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
-            .collect();
+            .map(|w| (w.surface, self.window_rect(w).intersection(&bounds)))
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(surface, r)| {
+                (
+                    format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height),
+                    quote(&window_id(surface)),
+                )
+            })
+            .unzip();
         let pointer = self.pointer_at();
         let x = pointer.0 - f64::from(bounds.x);
         let y = pointer.1 - f64::from(bounds.y);
         self.screenshot_output = Some(ScreenshotOutput::Capture(number, Instant::now()));
         Ok(format!(
-            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}]}}"#,
+            r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"pointer":[{x},{y}],"windows":[{}],"window_ids":[{}]}}"#,
             quote(&output.name),
             bounds.width,
             bounds.height,
             output.scale_120,
-            windows.join(",")
+            windows.join(","),
+            window_ids.join(",")
         ))
+    }
+
+    /// The `window_bounds` event of a window, and whether it is still there.
+    pub(super) fn window_bounds_event(&self, window: SurfaceId) -> (String, bool) {
+        let place = self
+            .window_stack()
+            .iter()
+            .find(|held| held.surface == window)
+            .and_then(|held| {
+                let number = self.display_of_window(window)?;
+                let output = self.outputs.iter().find(|output| output.number == number)?;
+                Some((self.window_rect(held), output))
+            });
+        let there = self.window_stack().iter().any(|held| held.surface == window);
+        let (name, bounds) = place.map_or(("", "null".to_string()), |(rect, output)| {
+            let (x, y) = (rect.x - output.position.0, rect.y - output.position.1);
+            (
+                output.name.as_str(),
+                format!("[{x},{y},{},{}]", rect.width, rect.height),
+            )
+        });
+        let displays: Vec<String> = self
+            .outputs
+            .iter()
+            .map(|output| {
+                let crate::geometry::Rect { x, y, width, height } = output.rect();
+                format!(
+                    r#"{{"output":{},"bounds":[{x},{y},{width},{height}]}}"#,
+                    quote(&output.name)
+                )
+            })
+            .collect();
+        let event = format!(
+            r#"{{"event":"window_bounds","id":{},"output":{},"bounds":{bounds},"displays":[{}]}}"#,
+            quote(&window_id(window)),
+            quote(name),
+            displays.join(",")
+        );
+        (event, there)
     }
 
     fn snapshot_reply(&self) -> String {
@@ -412,7 +467,7 @@ impl State {
                     "available"
                 };
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{},"agent":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
@@ -421,7 +476,8 @@ impl State {
                     window.mode == crate::model::modes::Mode::Fullscreen && !window.minimized,
                     window.minimized,
                     quote(output),
-                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
+                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote),
+                    self.is_threads_window(window.surface)
                 )
             })
             .collect();
@@ -645,19 +701,21 @@ fn placement_from_request(request: &BTreeMap<String, Value>) -> Result<Placement
     )
 }
 
-fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
-    let color = |name: &str| -> Result<u32, String> {
-        match request.get(name) {
-            Some(Value::String(value))
-                if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                u32::from_str_radix(&value[1..], 16)
-                    .map(|rgb| 0xff00_0000 | rgb)
-                    .map_err(|e| e.to_string())
-            }
-            _ => Err(format!("{name} must be an opaque #rrggbb color")),
+fn color(request: &BTreeMap<String, Value>, name: &str) -> Result<u32, String> {
+    match request.get(name) {
+        Some(Value::String(value))
+            if value.len() == 7 && value.starts_with('#') && value[1..].bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            u32::from_str_radix(&value[1..], 16)
+                .map(|rgb| 0xff00_0000 | rgb)
+                .map_err(|e| e.to_string())
         }
-    };
+        _ => Err(format!("{name} must be an opaque #rrggbb color")),
+    }
+}
+
+fn theme_colors(request: &BTreeMap<String, Value>) -> Result<[u32; 3], String> {
+    let color = |name| color(request, name);
     Ok([color("focused")?, color("unfocused")?, color("background")?])
 }
 
@@ -704,7 +762,11 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
         radius: pixels("radius", 14)?,
         shadow: pixels("shadow", 12)?,
     };
-    Ok(FrameTheme::new(theme_colors(request)?, style, icons))
+    let agent = request
+        .contains_key("agent")
+        .then(|| color(request, "agent"))
+        .transpose()?;
+    Ok(FrameTheme::new(theme_colors(request)?, agent, style, icons))
 }
 
 #[cfg(test)]

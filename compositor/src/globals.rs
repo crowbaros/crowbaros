@@ -14,6 +14,8 @@ use fulcrum_wire::protocol::{
     crowbar_agent_v1::{
         crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1,
     },
+    crowbar_app_tree_v1::crowbar_app_tree_v1,
+    crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
     crowbar_windows_v1::crowbar_windows_v1,
     cursor_shape_v1::wp_cursor_shape_manager_v1,
     ext_foreign_toplevel_list_v1::ext_foreign_toplevel_list_v1,
@@ -27,6 +29,7 @@ use fulcrum_wire::protocol::{
     wlr_foreign_toplevel_management_unstable_v1::zwlr_foreign_toplevel_manager_v1,
     wlr_screencopy_unstable_v1::zwlr_screencopy_manager_v1,
     wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1,
+    xdg_activation_v1::xdg_activation_v1,
     xdg_foreign_unstable_v2::{zxdg_exporter_v2, zxdg_importer_v2},
     xdg_output_unstable_v1::zxdg_output_manager_v1,
 };
@@ -124,6 +127,11 @@ impl State {
             GlobalKind::Importer,
         );
         self.add_global(
+            &xdg_activation_v1::INFO,
+            crate::activation::XDG_ACTIVATION_VERSION,
+            GlobalKind::Activation,
+        );
+        self.add_global(
             &crowbar_agent_manager_v1::INFO,
             crate::thread_sockets::AGENT_MANAGER_VERSION,
             GlobalKind::AgentManager,
@@ -137,6 +145,11 @@ impl State {
             &crowbar_agent_ops_v1::INFO,
             crate::agent_ops::AGENT_OPS_VERSION,
             GlobalKind::AgentOps,
+        );
+        self.add_global(
+            &crowbar_app_tree_v1::INFO,
+            crowbar_app_tree_v1::VERSION,
+            GlobalKind::AppTree,
         );
         self.add_global(
             &crowbar_agent_tree_bridge_v1::INFO,
@@ -177,6 +190,11 @@ impl State {
             &ext_foreign_toplevel_image_capture_source_manager_v1::INFO,
             crate::capture::CAPTURE_SOURCE_MANAGER_VERSION,
             GlobalKind::ToplevelCaptureSourceManager,
+        );
+        self.add_global(
+            &crowbar_recorder_source_manager_v1::INFO,
+            crate::capture::RECORDER_SOURCE_MANAGER_VERSION,
+            GlobalKind::RecorderSourceManager,
         );
         self.add_global(
             &ext_image_copy_capture_manager_v1::INFO,

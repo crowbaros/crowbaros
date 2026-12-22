@@ -17,19 +17,17 @@ use crate::{
     State,
     client::ObjectKind,
     event_loop::TimerKey,
+    identity::CaptureOwner,
     image::format,
     model::{
-        capture::{CaptureSourceKind, ForeignToplevelHandle},
+        capture::ForeignToplevelHandle,
         ids::{ClientId, SurfaceId, window_id},
     },
 };
 
 impl State {
     pub(super) fn stop_capture_session(&mut self, session_id: CaptureSessionId) {
-        let window = self.captures.session(session_id).and_then(|s| match s.source {
-            CaptureSourceKind::Window(surface) => Some(surface),
-            CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
-        });
+        let window = self.captures.session(session_id).and_then(|s| s.source.window());
         let stopped = self.captures.stop_session(session_id);
         for timer in stopped.cancel_timers {
             self.cancel_timer(timer);
@@ -57,6 +55,17 @@ impl State {
         {
             self.queue_redraw_all();
         }
+    }
+
+    pub(super) fn stop_recorder_sessions(&mut self) {
+        for session in self.captures.open_recorder_sessions() {
+            self.stop_capture_session(session);
+        }
+    }
+
+    /// Whether the recorder still holds a session, stopped or not.
+    pub(crate) fn recorder_holds_session(&self) -> bool {
+        self.captures.recorder_holds_session()
     }
 
     fn capture_state_fingerprint(&self) -> u64 {
@@ -104,7 +113,7 @@ impl State {
 
         let fingerprint = self.capture_state_fingerprint();
         if self.captures.should_reconcile(fingerprint) {
-            let windows_meta = self.collect_visible_window_meta();
+            let windows_meta = self.collect_window_meta();
             for list_id in self.captures.toplevel_list_ids() {
                 self.reconcile_toplevel_list(list_id, &windows_meta);
             }
@@ -112,21 +121,14 @@ impl State {
             self.reconcile_wlr_toplevels(&windows_meta);
 
             for session_id in self.captures.active_session_ids() {
-                let Some((client_id, object, thread_socket, source, last_size, session_alive)) =
-                    self.captures.session(session_id).map(|s| {
-                        (
-                            s.client,
-                            s.object,
-                            s.thread_socket,
-                            s.source,
-                            s.last_size,
-                            s.session_alive,
-                        )
-                    })
+                let Some((client_id, object, owner, source, last_size, session_alive)) = self
+                    .captures
+                    .session(session_id)
+                    .map(|s| (s.client, s.object, s.owner, s.source, s.last_size, s.session_alive))
                 else {
                     continue;
                 };
-                match self.capture_source_size(thread_socket, source) {
+                match self.capture_source_size(owner, source) {
                     None => self.stop_capture_session(session_id),
                     Some(size) if last_size != Some(size) => {
                         let (fail_pending, cancel_timers, arm_idle) =
@@ -163,14 +165,21 @@ impl State {
         }
     }
 
+    fn owner_can_see_meta(&self, owner: CaptureOwner, meta: &WindowVisMeta) -> bool {
+        match owner {
+            CaptureOwner::Thread(socket) => self
+                .thread_id_for_socket(socket)
+                .is_some_and(|thread| self.thread_can_see_meta(thread, meta)),
+            CaptureOwner::Recorder => true,
+        }
+    }
+
     fn reconcile_orphaned_toplevel_handles(&mut self, windows_meta: &[WindowVisMeta]) {
-        for (handle_id, client_id, obj, thread_socket, surface) in self.captures.open_orphaned_handles() {
-            let still_visible = self.thread_id_for_socket(thread_socket).is_some_and(|tid| {
-                windows_meta
-                    .iter()
-                    .find(|m| m.surface == surface)
-                    .is_some_and(|m| self.thread_can_see_meta(tid, m))
-            });
+        for (handle_id, client_id, obj, owner, surface) in self.captures.open_orphaned_handles() {
+            let still_visible = windows_meta
+                .iter()
+                .find(|m| m.surface == surface)
+                .is_some_and(|m| self.owner_can_see_meta(owner, m));
             if !still_visible {
                 let _ = self.captures.close_toplevel_handle(handle_id);
                 if let Some(client) = self.client_mut(client_id) {
@@ -181,19 +190,21 @@ impl State {
     }
 
     pub(super) fn reconcile_toplevel_list(&mut self, list_id: ToplevelListId, windows_meta: &[WindowVisMeta]) {
-        let Some((client_id, list_object, thread_socket, stopped)) = self
+        let Some((client_id, list_object, owner, stopped)) = self
             .captures
             .toplevel_list(list_id)
-            .map(|l| (l.client, l.object, l.thread_socket, l.stopped))
+            .map(|l| (l.client, l.object, l.owner, l.stopped))
         else {
             return;
         };
-        let Some(thread_id) = self.thread_id_for_socket(thread_socket).map(str::to_string) else {
+        if let CaptureOwner::Thread(socket) = owner
+            && self.thread_id_for_socket(socket).is_none()
+        {
             return;
-        };
+        }
         let visible: Vec<&WindowVisMeta> = windows_meta
             .iter()
-            .filter(|m| self.thread_can_see_meta(&thread_id, m))
+            .filter(|m| self.owner_can_see_meta(owner, m))
             .collect();
 
         let to_remove: Vec<(SurfaceId, Option<ToplevelHandleId>)> =
@@ -275,7 +286,7 @@ impl State {
                     client: client_id,
                     object: obj_id,
                     list_id,
-                    thread_socket,
+                    owner,
                     surface: meta.surface,
                     closed: false,
                     last_title: meta.title.clone(),
@@ -317,10 +328,7 @@ impl State {
     }
 
     pub(crate) fn forget_capture_session_object(&mut self, session_id: CaptureSessionId) {
-        let window = self.captures.session(session_id).and_then(|s| match s.source {
-            CaptureSourceKind::Window(surface) => Some(surface),
-            CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
-        });
+        let window = self.captures.session(session_id).and_then(|s| s.source.window());
         let (cancel_timers, redraw_source) = self.captures.forget_session_object(session_id);
         for timer in cancel_timers {
             self.cancel_timer(timer);

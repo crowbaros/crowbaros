@@ -220,7 +220,7 @@ fn first_frame_shown_is_logged_once_per_window_only_after_the_frame_reaches_the_
 fn launching_time_appears_only_for_the_first_window_after_the_request_and_ignores_layers() {
     let compositor = Compositor::start();
     let mut control = common::control::Control::connect(&compositor);
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    common::control::launch_token(&control.ask(r#"{"op":"launching"}"#));
 
     let mut shell = compositor.shell();
     shell
@@ -395,7 +395,7 @@ fn cancelled_flip_does_not_log_first_frame_or_consume_launching() {
     assert_eq!(backend.flip_all(&compositor), 1);
 
     let mut control = common::control::Control::connect(&compositor);
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    common::control::launch_token(&control.ask(r#"{"op":"launching"}"#));
 
     let mut client = compositor.app();
     let window = client
@@ -431,7 +431,7 @@ fn destroyed_window_before_flip_logs_nothing_and_preserves_launching() {
     assert_eq!(backend.flip_all(&compositor), 1);
 
     let mut control = common::control::Control::connect(&compositor);
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    common::control::launch_token(&control.ask(r#"{"op":"launching"}"#));
 
     let mut gone_client = compositor.app();
     gone_client
@@ -468,7 +468,7 @@ fn destroyed_window_before_flip_logs_nothing_and_preserves_launching() {
 fn launching_mark_older_than_sixty_seconds_is_dropped_by_state() {
     let compositor = Compositor::start();
     let mut control = common::control::Control::connect(&compositor);
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    common::control::launch_token(&control.ask(r#"{"op":"launching"}"#));
     if !compositor.with(|state| state.backdate_launching(Duration::from_secs(61))) {
         return;
     }

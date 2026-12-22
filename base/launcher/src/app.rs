@@ -8,7 +8,7 @@ use crowbar_actions::apps::{
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
-use crowbar_protocol::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
+use crowbar_protocol::launcher::{ActivationToken, LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,16 @@ pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) ->
     command
 }
 
+/// Gives a launch Fulcrum's token for it, under the names Wayland and X11
+/// toolkits read.
+pub(super) fn set_activation(command: &mut Command, token: Option<&ActivationToken>) {
+    if let Some(token) = token {
+        command
+            .env("XDG_ACTIVATION_TOKEN", token.as_str())
+            .env("DESKTOP_STARTUP_ID", token.as_str());
+    }
+}
+
 pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result<Command, String> {
     use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, action_entry, try_exec_runs};
     let data = crowbar_fs::read_regular_bounded(entry, MAX_DESKTOP_ENTRY_BYTES).map_err(|e| e.to_string())?;
@@ -82,10 +92,11 @@ pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result
     Ok(command)
 }
 
-pub(super) fn customize_command(person: &Account, invitation: &str) -> Command {
+pub(super) fn customize_command(person: &Account, invitation: &str, token: Option<&ActivationToken>) -> Command {
     use crowbar_protocol::launcher::{STUDIO_SETTINGS_DESKTOP, TRIAL_INVITATION_ENV};
     let mut command = launch_command(Path::new(STUDIO_SETTINGS_DESKTOP), &[], person);
     command.env(TRIAL_INVITATION_ENV, invitation);
+    set_activation(&mut command, token);
     command
 }
 
@@ -118,28 +129,45 @@ pub(super) fn person_tool(program: &str, person: &Account) -> Command {
     command
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LaunchOutput {
+    AppLog,
+    Discard,
+}
+
 /// Runs a launch in a session of its own, its output to the apps' pipe, or
 /// nowhere where nothing reads it, and waits for it to finish, as
 /// `gio launch` does once the app has started.
-pub(super) fn run_launch(command: &mut Command) -> Result<(), String> {
-    run_launch_with_log(command, Path::new(APPS_OUTPUT), Path::new(APPS_LOG))
+pub(super) fn run_launch(command: &mut Command, destination: LaunchOutput) -> Result<(), String> {
+    run_launch_with_log(command, destination, Path::new(APPS_OUTPUT), Path::new(APPS_LOG))
 }
 
-fn run_launch_with_log(command: &mut Command, output: &Path, log_path: &Path) -> Result<(), String> {
-    let mark = match open_apps_output(output) {
-        Ok(out) => {
-            let mark = LogMark::now(log_path);
-            command.stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out);
-            Some(mark)
-        }
-        Err(error) => {
-            eprintln!(
-                "crowbar-launcher: {} cannot be opened ({error}), so the app's output goes nowhere",
-                output.display()
-            );
-            command.stdout(Stdio::null()).stderr(Stdio::null());
+fn run_launch_with_log(
+    command: &mut Command,
+    destination: LaunchOutput,
+    output: &Path,
+    log_path: &Path,
+) -> Result<(), String> {
+    let mark = match destination {
+        LaunchOutput::Discard => {
+            command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
             None
         }
+        LaunchOutput::AppLog => match open_apps_output(output) {
+            Ok(out) => {
+                let mark = LogMark::now(log_path);
+                command.stdout(out.try_clone().map_err(|e| e.to_string())?).stderr(out);
+                Some(mark)
+            }
+            Err(error) => {
+                eprintln!(
+                    "crowbar-launcher: {} cannot be opened ({error}), so the app's output goes nowhere",
+                    output.display()
+                );
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+                None
+            }
+        },
     };
     sys::new_session(command);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -229,6 +257,34 @@ Exec=/usr/bin/true
     }
 
     #[test]
+    fn the_app_and_its_actions_get_the_launchs_token_and_nothing_else_does() {
+        let home = TempDir::new().unwrap();
+        let entry = home.path().join("app.desktop");
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/env\nActions=new;\n[Desktop Action new]\nName=New\nExec=/usr/bin/env\n",
+        )
+        .unwrap();
+        let person = person(home.path());
+        let token: ActivationToken = "0123456789abcdef".to_owned().try_into().unwrap();
+        for given in [Some(&token), None] {
+            for mut command in [
+                launch_command(&entry, &[], &person),
+                action_command(&entry, "new", &person).unwrap(),
+            ] {
+                set_activation(&mut command, given);
+                let result = command.output().unwrap();
+                assert!(result.status.success(), "{result:?}");
+                let env = String::from_utf8(result.stdout).unwrap();
+                for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+                    let value = env.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+                    assert_eq!(value, given.map(ActivationToken::as_str), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn any_desktop_entry_launches_by_its_full_path() {
         let home = TempDir::new().unwrap();
         let entry = home.path().join(".local/share/applications/mine.desktop");
@@ -303,6 +359,21 @@ Exec=/usr/bin/true
     }
 
     #[test]
+    fn discarded_launch_output_reaches_neither_the_app_log_nor_the_reply() {
+        let dir = TempDir::new().unwrap();
+        let log = dir.path().join("apps.log");
+        std::fs::write(&log, "earlier line\n").unwrap();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "echo output; echo 'gio: https://example.org/login?test' >&2; exit 1",
+        ]);
+        let error = run_launch_with_log(&mut cmd, LaunchOutput::Discard, &log, &log).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "earlier line\n");
+        assert_eq!(error, "The application failed to launch");
+    }
+
+    #[test]
     fn failed_launch_includes_bounded_diagnostic_from_log() {
         let dir = TempDir::new().unwrap();
         let log = dir.path().join("apps.log");
@@ -313,7 +384,7 @@ Exec=/usr/bin/true
             "-c",
             "echo 'noise line'; echo 'gio: Failed to execute child process (No such file or directory)' >&2; exit 1",
         ]);
-        let err = run_launch_with_log(&mut cmd, &log, &log).unwrap_err();
+        let err = run_launch_with_log(&mut cmd, LaunchOutput::AppLog, &log, &log).unwrap_err();
         assert_eq!(
             err,
             "The application failed to launch: gio: Failed to execute child process (No such file or directory)"
@@ -322,14 +393,14 @@ Exec=/usr/bin/true
         let mut quiet_cmd = Command::new("/bin/sh");
         quiet_cmd.args(["-c", "echo 'an app said this' >&2; exit 1"]);
         assert_eq!(
-            run_launch_with_log(&mut quiet_cmd, &log, &log).unwrap_err(),
+            run_launch_with_log(&mut quiet_cmd, LaunchOutput::AppLog, &log, &log).unwrap_err(),
             "The application failed to launch"
         );
 
         let long_msg = format!("gio: {}", "x".repeat(600));
         let mut long_cmd = Command::new("/bin/sh");
         long_cmd.args(["-c", "printf '%s\\n' \"$1\" >&2; exit 1", "_", &long_msg]);
-        let bounded = run_launch_with_log(&mut long_cmd, &log, &log).unwrap_err();
+        let bounded = run_launch_with_log(&mut long_cmd, LaunchOutput::AppLog, &log, &log).unwrap_err();
         assert!(
             bounded.starts_with("The application failed to launch: gio: "),
             "{bounded}"
@@ -343,7 +414,12 @@ Exec=/usr/bin/true
         let mut cmd = Command::new("/bin/sh");
         cmd.args(["-c", "echo 'an app writing'; exit 0"]);
         assert_eq!(
-            run_launch_with_log(&mut cmd, &dir.path().join("output"), &dir.path().join("current")),
+            run_launch_with_log(
+                &mut cmd,
+                LaunchOutput::AppLog,
+                &dir.path().join("output"),
+                &dir.path().join("current")
+            ),
             Ok(())
         );
     }
@@ -364,7 +440,10 @@ Exec=/usr/bin/true
         )
         .unwrap();
 
-        for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES {
+        for page in crowbar_protocol::settings::STUDIO_SETTINGS_PAGES
+            .into_iter()
+            .chain([crowbar_protocol::settings::TIME_ZONE_PICKER])
+        {
             let args = vec![page.uri.to_owned()];
             assert_eq!(validate_launch_args(&args), Ok(()), "{}", page.uri);
             assert_eq!(

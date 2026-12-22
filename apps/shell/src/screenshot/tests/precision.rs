@@ -13,6 +13,7 @@ fn the_first_frame_uses_the_pointer_on_the_selected_output_without_motion(cx: &m
         scale_120: 180,
         pointer: Some(pointer),
         windows: vec![],
+        window_ids: Vec::new(),
     };
     let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
     cx.update(|cx| open(&model, frame, cx).unwrap());
@@ -22,30 +23,30 @@ fn the_first_frame_uses_the_pointer_on_the_selected_output_without_motion(cx: &m
     assert!(win.debug_bounds("Capture guides").is_some());
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        assert_eq!(picker.pointer, pointer);
+        assert_eq!(picker.pointer(), pointer);
     });
 }
 
 fn center(win: &mut gpui::VisualTestContext) -> ((u32, u32), Option<u8>) {
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        (frozen.pixel_at(picker.crosshair()), picker.loupe.scale())
+        (picker.sampled(), picker.loupe_scale())
     })
 }
 
 fn selected(win: &mut gpui::VisualTestContext) -> crate::capture::PixelRect {
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        frozen.pixel_rect(picker.selection().unwrap()).unwrap()
+        picker.pixels().unwrap()
     })
 }
 
@@ -63,6 +64,7 @@ fn the_painted_guides_cross_on_the_sampled_pixel_before_and_after_nudging(cx: &m
             scale_120: scale,
             pointer: Some(pointer),
             windows: vec![],
+            window_ids: Vec::new(),
         };
         let frame = Frame::from_pixels(target, pixels(width, height)).unwrap();
         cx.update(|cx| open(&model, frame, cx).unwrap());
@@ -234,6 +236,7 @@ fn the_loupe_flips_inside_the_display_and_samples_the_frozen_native_pixel(cx: &m
         scale_120: 180,
         pointer: Some((0., 0.)),
         windows: vec![],
+        window_ids: Vec::new(),
     };
     let mut image = pixels(1200, 900);
     image.put_pixel(1197, 899, image::Rgba([0x08, 0x0d, 0x12, 255]));

@@ -39,6 +39,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::PromoteSide { .. }
+        | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
@@ -48,6 +49,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
         | ClientRequest::AnswerSecret { .. }
@@ -62,6 +64,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
+        | ClientRequest::RemoveProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -106,6 +109,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetProjectStart(_)
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::AgentHome(_)
         | ClientRequest::CapabilityStatus
         | ClientRequest::ThreadImageStatus { .. }
         | ClientRequest::ProjectCapabilityStatus(_)
@@ -122,6 +126,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
+        | ClientRequest::SearchHistory(_)
+        | ClientRequest::OpenHistory { .. }
         | ClientRequest::OpenRequest { .. }
         | ClientRequest::SideParent { .. }
         | ClientRequest::AskSide(_)
@@ -162,6 +168,21 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archived: false,
         },
         ClientRequest::Resume { thread: thread() },
+        ClientRequest::SearchHistory(crowbar_protocol::lever::HistoryQuery {
+            request: 1,
+            text: "summer".into(),
+            project: Some("p-1".into()),
+            cursor: Some(crowbar_protocol::lever::HistoryCursor { record: 2, part: 1 }),
+        }),
+        ClientRequest::OpenHistory {
+            request: 2,
+            link: crowbar_protocol::lever::HistoryLink {
+                thread: thread(),
+                project: None,
+                position: None,
+                point: None,
+            },
+        },
         ClientRequest::OpenRequest {
             link: crowbar_protocol::lever::RequestLink {
                 thread: thread(),
@@ -188,6 +209,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::SideParent { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
+            thread: thread(),
+            group: "group".into(),
+            revision: 1,
+            action: crowbar_protocol::lever::RecoveryAction::ResumeRemaining {},
+        }),
         ClientRequest::Promote {
             thread: thread(),
             task: "assigned".into(),
@@ -266,6 +293,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             turn: None,
         },
+        ClientRequest::StopGroup {
+            thread: thread(),
+            group: "g-missing".into(),
+        },
         ClientRequest::StopAll,
         ClientRequest::Answer {
             thread: thread(),
@@ -312,6 +343,9 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::CancelProjectScript(crowbar_protocol::lever::CancelProjectScript {
             run_id: "a-test".into(),
         }),
+        ClientRequest::RemoveProject {
+            project: "p-book".into(),
+        },
         ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
             project: "p-book".into(),
             expected_revision: None,
@@ -511,6 +545,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::SetTitleModel {
             titles: TitleModel::default(),
         },
+        ClientRequest::AgentHome(crowbar_protocol::lever::AgentHomeRequest::List {}),
         ClientRequest::CapabilityStatus,
         ClientRequest::ThreadImageStatus { thread: "t1".into() },
         ClientRequest::ProjectCapabilityStatus(crowbar_protocol::lever::ProjectCapabilityQuery::folder(
@@ -618,12 +653,12 @@ fn ops_the_wire_defines() -> BTreeSet<String> {
     expected.split('`').skip(1).step_by(2).map(str::to_string).collect()
 }
 
-fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
+fn fixture() -> (TempDir, Service, Log) {
     let dir = TempDir::new();
     let store = Store::open(&dir.0.join("lever.db"), unix_now()).expect("open store");
-    let mut log = Log::open(dir.0.join("lever.log")).expect("open log");
+    let log = Log::open(dir.0.join("lever.log")).expect("open log");
     let harness = FakeHarnessHandle::new(HarnessCapabilities::default());
-    let mut service = Service::new(
+    let service = Service::new(
         store,
         Some(HarnessConfig {
             id: "fake".into(),
@@ -643,9 +678,31 @@ fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
         DEFAULT_WAKE_QUIET,
         DEFAULT_DISCOVERY_DEBOUNCE,
     );
+    (dir, service, log)
+}
+
+fn answer_on(socket: Socket, frame: &Value) -> Option<Value> {
+    let (_dir, mut service, mut log) = fixture();
     service
         .handle_request(1, socket == Socket::Person, socket == Socket::Tool, frame, &mut log)
         .reply
+}
+
+#[test]
+fn a_thread_or_unknown_process_cannot_use_the_person_socket_to_open_the_agents_home() {
+    let (_dir, mut service, mut log) = fixture();
+    for request in [
+        json!({"op":"agent-home","action":"list"}),
+        json!({"op":"agent-home","action":"edit","path":"global/instructions/rules.md","text":"Keep this."}),
+    ] {
+        for outcome in [
+            service.handle_thread_request(1, true, "t-a", &request, &mut log),
+            service.handle_request_from(2, true, false, None, &request, &mut log),
+        ] {
+            let reply = outcome.reply.expect("an immediate refusal");
+            assert_eq!(reply["code"], "unauthorized", "{reply}");
+        }
+    }
 }
 
 #[test]

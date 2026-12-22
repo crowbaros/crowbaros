@@ -73,6 +73,7 @@ GROW
   fi
 
   install_bin 755 "$DESKTOP/zzz-lock" "$R/etc/zzz.d/suspend/50-crowbar-lock"
+  install_bin 755 "$DESKTOP/zzz-clock" "$R/etc/zzz.d/resume/50-crowbar-clock"
   install -D -m 440 "$DESKTOP/sudoers" "$R/etc/sudoers.d/10-crowbaros"
   install_bin 755 "$DESKTOP/power" "$R/usr/local/bin/reboot"
   ln -sfn reboot "$R/usr/local/bin/poweroff"
@@ -84,7 +85,7 @@ GROW
 
 install_services() {
   install -d "$SV"
-  for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer vendor-updates; do
+  for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
     install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
     install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
     ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"
@@ -151,7 +152,10 @@ install_assets() {
   ln -sfn /usr/share/alsa/alsa.conf.d/99-pipewire-default.conf "$R/etc/alsa/conf.d/99-pipewire-default.conf"
   install -D -m 644 "$DESKTOP/mpv.conf" "$R/etc/mpv/mpv.conf"
   install_bin 755 "$DESKTOP/xdg-open" "$R/usr/local/bin/xdg-open"
+  install -D -m 644 "$DESKTOP/thread-profile.sh" "$R/usr/local/lib/crowbaros/thread-profile.sh"
   install_bin 755 "$DESKTOP/chromium-wrapper" "$R/usr/local/bin/chromium"
+  install_bin 755 "$DESKTOP/google-chrome-start" "$R/usr/local/lib/crowbaros/start/google-chrome"
+  install -D -m 644 "$DESKTOP/agent-sign-in.html" "$R/usr/share/crowbaros/agent-browser/sign-in.html"
   install_bin 755 "$DESKTOP/crowbar-quote-native-host" "$R/usr/local/lib/crowbaros/crowbar-quote-native-host"
   python3 "$REPO_ROOT/base/host/pack-crx3.py" --source "$DESKTOP/chromium-quote" --root "$ROOT_ARG"
   install -D -m 644 "$DESKTOP/mimeapps.list" "$R/etc/xdg/mimeapps.list"

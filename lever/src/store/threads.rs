@@ -3,12 +3,14 @@
 mod forks;
 mod launches;
 mod projects;
+mod recovery;
 mod reviews;
+mod search;
 mod sides;
 
 use super::Store;
 use super::records::*;
-use crate::harness::{STARTING_MODE, SessionHistory};
+use crate::harness::{ImportedAct, STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
 use crowbar_protocol::lever::{
@@ -123,6 +125,23 @@ pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
 )";
 
+pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
+    SELECT 1 FROM (
+        SELECT turn_number FROM subagents WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state IN ('working','interrupted')
+        UNION ALL
+        SELECT turn_number FROM requests WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state='waiting'
+        UNION ALL
+        SELECT turn_number FROM turns WHERE thread_id=t.child_thread
+          AND turn_number>t.child_turn AND origin='harness' AND state IN ('working','interrupted')
+    ) related WHERE NOT EXISTS (
+        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+          AND later.turn_number>t.child_turn AND later.turn_number<=related.turn_number
+          AND later.origin IS NOT 'harness'
+    )
+)";
+
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
@@ -143,7 +162,10 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 )";
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,
+                    t.child_thread,t.child_turn,COALESCE(
+                        (SELECT c.created_at FROM turns c WHERE c.review_admission IN ('resume','send-again')
+                         AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn), t.created_at),
+                    t.ended_at,
                     CASE WHEN t.state='refused' THEN substr(t.error,1,512)
                          WHEN t.state='failed' THEN (SELECT substr(ct.error,1,512) FROM turns ct
                                WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='failed')
@@ -156,17 +178,43 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
+                    ) WHEN t.ended_at IS NOT NULL THEN (
+                        SELECT COALESCE(nullif(substr(p.answer,1,512),''), p.act_title)
+                        FROM interrupted_progress p WHERE p.task=t.id
                     ) END,
-                    CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
-                        (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
+                    CASE WHEN t.state IN ('done','interrupted') AND t.child_thread IS NOT NULL THEN
+                        (SELECT substr(ct.answer,1,512) FROM turns ct
+                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
                     END,
-                    t.at,t.seq,
+                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.return_turn,
+                    CASE WHEN g.return_turn IS NOT NULL THEN
+                        (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
+                    END AS return_state,
+                    CASE WHEN t.progress_turn IS NOT NULL THEN
+                        (SELECT nullif(p.turn_number,t.child_turn) FROM interrupted_progress p WHERE p.task=t.id)
+                    END AS progress_turn,
+                    (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
+                        AS prompt_may_have_been_sent,
+                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
+                        SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
+                        WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
+                          AND NOT h.archived AND NOT h.waits_stopped
+                          AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
+                          AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
+                    ELSE 0 END AS eligible_for_recovery,
+                    t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
+                      AND q.turn_number>=t.child_turn AND q.state='waiting' AND NOT EXISTS (
+                        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+                          AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
+                          AND later.origin IS NOT 'harness')) AS waiting_for_person,
                     CASE WHEN t.state='failed' THEN EXISTS (
                         SELECT 1 FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn
                           AND ct.review_source IS NOT NULL
                     ) END AS checked_folder,
                     (SELECT c.review_tools FROM threads c WHERE c.id=t.child_thread) AS review_tools";
 
+const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
 fn first_line_preview(raw: Option<String>) -> Option<String> {
@@ -216,6 +264,9 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 }
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let independent = r.get(17)?;
+    let ended: Option<i64> = r.get(12)?;
+    let delivery: String = r.get("delivery")?;
     let child = match r.get::<_, Option<String>>(9)? {
         Some(thread) => Some(TaskChild {
             thread,
@@ -224,6 +275,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     let state = TaskState::from(r.get::<_, String>(5)?);
+    let recovery = recovery::summary(r, independent)?;
     let error = match state {
         TaskState::Refused => r.get(13)?,
         TaskState::Failed if child.is_some() => {
@@ -240,7 +292,9 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
             .get::<_, Option<String>>("review_tools")?
             .as_deref()
             .and_then(crowbar_protocol::lever::ReviewTools::parse),
-        independent: r.get(17)?,
+        recovery,
+        waiting: r.get("waiting_for_person")?,
+        independent,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
@@ -252,14 +306,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         effort: r.get(8)?,
         child,
         started: r.get(11)?,
-        ended: r.get(12)?,
+        ended,
         error,
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
+        progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
+        prompt_may_have_been_sent: r.get("prompt_may_have_been_sent")?,
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
+        group_stopped: r.get("stopped")?,
+        return_pending: delivery == "ready" || (delivery == "collecting" && independent && ended.is_none()),
     })
 }
 
@@ -277,6 +335,11 @@ fn task_parent(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskParent> {
         independent: row.get("independent")?,
         activity: None,
     })
+}
+
+enum ActOwner<'a> {
+    Turn(i64),
+    Subagent(&'a str),
 }
 
 impl Store {
@@ -377,7 +440,7 @@ impl Store {
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, String)>, String> {
         self.all_or_none("save the task Stop", || {
             self.mark_tasks_stopped(thread, turn, returns_from)
         })
@@ -388,32 +451,45 @@ impl Store {
         thread: Option<&str>,
         turn: Option<u64>,
         returns_from: Option<u64>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<(String, String)>, String> {
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
                 &format!(
                     "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
-                   (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                 UPDATE tasks SET stop_scope='thread' WHERE
+                   (ended_at IS NULL OR (state='interrupted' AND child_thread=?1
+                    AND group_id IN (SELECT id FROM task_groups WHERE delivery='held')))
+                   AND (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
                     OR child_thread IN (SELECT child FROM branch))"
                 ),
                 params![thread, turn],
             )
             .map_err(|e| format!("could not record the task Stop: {e}"))?;
-        self.conn
-            .execute(
-                &format!(
-                    "{THREAD_ROOT} {ATTACHED_BRANCH}
+        let failed = |e| format!("could not suppress the return: {e}");
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "{THREAD_ROOT} {ATTACHED_BRANCH}
                  UPDATE task_groups SET delivery='suppressed'
                  WHERE delivery IN ('collecting','ready','held') AND
                    (?1 IS NULL OR (parent_thread=?1 AND (?3 IS NULL OR parent_turn=?3))
-                    OR parent_thread IN (SELECT child FROM branch))"
-                ),
-                params![thread, turn, returns_from.map(|n| n as i64)],
-            )
-            .map_err(|e| format!("could not suppress the return: {e}"))?;
-        Ok(())
+                    OR parent_thread IN (SELECT child FROM branch))
+                 RETURNING parent_thread,id,EXISTS (
+                     SELECT 1 FROM tasks t JOIN promotions p ON p.child_thread=t.child_thread
+                     WHERE t.group_id=task_groups.id AND t.ended_at IS NULL)"
+            ))
+            .map_err(failed)?;
+        let mut rows = statement
+            .query(params![thread, turn, returns_from.map(|n| n as i64)])
+            .map_err(failed)?;
+        let mut promoted = Vec::new();
+        while let Some(row) = rows.next().map_err(failed)? {
+            if row.get(2).map_err(failed)? {
+                promoted.push((row.get(0).map_err(failed)?, row.get(1).map_err(failed)?));
+            }
+        }
+        Ok(promoted)
     }
 
     pub(crate) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
@@ -431,11 +507,16 @@ impl Store {
             let count = self
                 .conn
                 .execute(
-                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_scope IS NOT NULL THEN 'stopped' ELSE c.state END,ended_at=?3
+                    &format!(
+                        "UPDATE tasks AS t SET state=CASE
+                     WHEN t.stop_scope IS NOT NULL THEN 'stopped'
+                     WHEN {UNSETTLED_ASSIGNMENT_WORK} THEN 'interrupted'
+                     ELSE c.state END,ended_at=?3
                  FROM turns c
                  WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
                    AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL",
+                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL"
+                    ),
                     params![thread, turn as i64, now],
                 )
                 .map_err(|e| format!("could not finish the task: {e}"))?;
@@ -445,8 +526,15 @@ impl Store {
                 }
                 return Ok(None);
             }
-            let assignment = self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.")?;
+            let read = || {
+                self.child_assignment(thread, Some(turn))?
+                    .ok_or("The finished task has no parent.".to_string())
+            };
+            let mut assignment = read()?;
             let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
+                assignment = read()?;
+            }
             Ok(Some(FinishedTask { assignment, ready }))
         })
     }
@@ -455,7 +543,7 @@ impl Store {
         self.child_assignment(thread, None)
     }
 
-    pub(crate) fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+    fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read the child's assignments: {e}");
         self.conn
             .prepare(&format!(
@@ -490,8 +578,12 @@ impl Store {
         self.conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-                 FROM (SELECT DISTINCT group_id FROM tasks WHERE ended_at IS NULL) active
-                 CROSS JOIN task_groups g ON g.id=active.group_id
+                 FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
+                       UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
+                       UNION SELECT id FROM (SELECT id FROM task_groups
+                         WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
+                         ORDER BY parent_turn DESC,seq DESC LIMIT {TASK_HISTORY_GROUPS})) pending
+                 CROSS JOIN task_groups g ON g.id=pending.group_id
                  JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND g.parent_turn<?2
                  ORDER BY g.parent_turn,g.seq,t.position"
@@ -541,14 +633,13 @@ impl Store {
     }
 
     pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
-        const GROUPS: i64 = 16;
         let parent = self.task_parent(thread)?;
         let failed = |e| format!("could not read task history: {e}");
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn,purpose,kind FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,return_turn FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
@@ -560,7 +651,7 @@ impl Store {
             .query(params![
                 thread,
                 before.and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
-                GROUPS + 1
+                TASK_HISTORY_GROUPS + 1
             ])
             .map_err(failed)?;
         let mut page = TaskHistory {
@@ -575,7 +666,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             let seq = row.get::<_, i64>(0).map_err(failed)? as u64;
             if last != Some(seq) {
-                if groups == GROUPS {
+                if groups == TASK_HISTORY_GROUPS {
                     page.before = last;
                     break;
                 }
@@ -1893,12 +1984,36 @@ impl Store {
         })
     }
 
-    /// Updates the title or timestamp of an unopened discovered thread when
-    /// newer metadata arrives from the harness store. Returns `true` if the row
-    /// changed.
+    pub(crate) fn relocate_discovered_thread(
+        &self,
+        thread: &str,
+        key: &str,
+        previous: &[String],
+        cwd: &str,
+    ) -> Result<bool, String> {
+        let folders = serde_json::to_string(previous).map_err(|e| e.to_string())?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE threads SET cwd=?4, project_state='pending', project_id=NULL, project_choices=NULL
+             WHERE id=?1 AND session_continuation_key=?2 AND cwd<>?4
+               AND cwd IN (SELECT value FROM json_each(?3))
+               AND needs_history=1 AND needs_handoff=0 AND archived=0
+               AND project_state NOT IN ('opening','chosen') AND copy_id IS NULL AND access_cwd IS NULL
+               AND session_instance=harness_instance AND pre_move_harness_name IS NULL
+               AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?1)",
+                params![thread, key, folders, cwd],
+            )
+            .map_err(|e| format!("could not update a discovered thread's folder: {e}"))?;
+        Ok(changed != 0)
+    }
+
+    /// Updates a discovered thread's metadata only in its current working
+    /// folder. Returns `true` if the row changed.
     pub fn update_discovered_thread(
         &self,
         thread_id: &str,
+        cwd: &str,
         title: Option<&str>,
         updated: i64,
         refresh: bool,
@@ -1910,11 +2025,11 @@ impl Store {
                 "UPDATE threads \
                  SET title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
                      updated_at = MAX(updated_at, ?2), needs_history = 1 \
-                 WHERE id = ?3 AND (needs_history = 1 OR ?4) \
+                 WHERE id = ?3 AND cwd = ?5 AND (needs_history = 1 OR ?4) \
                    AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
                         OR updated_at < ?2 \
                         OR (needs_history = 0 AND EXISTS (SELECT 1 FROM turns WHERE thread_id=?3 AND import_pending=1)))",
-                params![safe_title.as_deref(), updated, thread_id, refresh],
+                params![safe_title.as_deref(), updated, thread_id, refresh, cwd],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)
@@ -2008,6 +2123,56 @@ impl Store {
         Ok(updates)
     }
 
+    fn import_acts(
+        &self,
+        thread_id: &str,
+        owner: ActOwner<'_>,
+        seq: &mut i64,
+        acts: &[ImportedAct],
+        answer: &str,
+        kept: &str,
+    ) -> Result<(), String> {
+        let (sql, owner) = match owner {
+            ActOwner::Turn(turn) => (
+                "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                SqlValue::Integer(turn),
+            ),
+            ActOwner::Subagent(id) => (
+                "INSERT OR IGNORE INTO subagent_acts (id, thread_id, subagent_id, harness_call_id, kind, title, state, detail, seq, at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                SqlValue::Text(id.to_owned()),
+            ),
+        };
+        for act in acts {
+            *seq += 1;
+            let title = super::strip_base64_png_payloads(&act.title);
+            let detail = super::sanitize_act_detail_for_storage(
+                act.detail
+                    .as_deref()
+                    .filter(|_| !crate::mcp::private_tool_detail(&act.kind, &title)),
+            );
+            self.conn
+                .execute(
+                    sql,
+                    params![
+                        format!("act-{}", sys::random_hex(6)),
+                        thread_id,
+                        owner,
+                        act.harness_call_id,
+                        act.kind,
+                        title.as_ref(),
+                        act.state,
+                        detail,
+                        *seq,
+                        act.at.map(|at| place_in_kept(answer, kept, at) as i64),
+                    ],
+                )
+                .map_err(|e| format!("could not insert imported act: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Atomically writes an imported [`SessionHistory`] into a discovered
     /// thread's record and clears `needs_history`. All turns, acts, notes, and
     /// subagents are committed together or rolled back on failure.
@@ -2042,9 +2207,8 @@ impl Store {
             }
 
             let turn_time = updated_at.max(created_at);
-            let mut act_seq: i64 = 0;
+            let mut activity_seq = self.next_activity_seq(thread_id)? - 1;
             let mut note_seq: i64 = 0;
-            let mut sub_seq: i64 = 0;
 
             let subagent_instance = self.thread_instance_scope(thread_id)?;
             for (turn_number, turn) in self.history_updates(thread_id, history)? {
@@ -2072,33 +2236,6 @@ impl Store {
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
 
-                for act in turn.acts.iter().filter(|_| !turn.in_progress) {
-                    act_seq += 1;
-                    let act_id = format!("act-{}", sys::random_hex(6));
-                    let safe_title = super::strip_base64_png_payloads(&act.title);
-                    let safe_detail = super::sanitize_act_detail_for_storage(
-                        act.detail.as_deref().filter(|_| !crate::mcp::private_tool_detail(&act.kind, &safe_title)),
-                    );
-                    self.conn
-                        .execute(
-                            "INSERT OR IGNORE INTO acts (id, thread_id, turn_number, harness_call_id, kind, title, state, detail, seq, at) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                            params![
-                                act_id,
-                                thread_id,
-                                turn_number,
-                                act.harness_call_id,
-                                act.kind,
-                                safe_title.as_ref(),
-                                act.state,
-                                safe_detail.as_deref(),
-                                act_seq,
-                                act.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
-                            ],
-                        )
-                        .map_err(|e| format!("could not insert imported act: {e}"))?;
-                }
-
                 for (raw_json, plain_text) in &turn.notes {
                     note_seq += 1;
                     let note_id = format!("note-{}", sys::random_hex(6));
@@ -2120,8 +2257,22 @@ impl Store {
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
 
-                for sub in turn.subagents.iter().filter(|_| !turn.in_progress) {
-                    sub_seq += 1;
+                if turn.in_progress {
+                    continue;
+                }
+                let mut next_act = 0;
+                for sub in &turn.subagents {
+                    let end = sub.after_acts.unwrap_or(turn.acts.len()).clamp(next_act, turn.acts.len());
+                    self.import_acts(
+                        thread_id,
+                        ActOwner::Turn(turn_number),
+                        &mut activity_seq,
+                        &turn.acts[next_act..end],
+                        &turn.answer,
+                        &safe_answer,
+                    )?;
+                    next_act = end;
+                    activity_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
                     let safe_sub_title = super::strip_base64_png_payloads(&sub.title);
                     let safe_sub_error = sub
@@ -2131,8 +2282,8 @@ impl Store {
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq) \
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                            "INSERT OR IGNORE INTO subagents (id, thread_id, turn_number, harness_instance, harness_session_id, title, state, error, created_at, ended_at, seq, at) \
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                             params![
                                 sub_id,
                                 thread_id,
@@ -2144,22 +2295,44 @@ impl Store {
                                 safe_sub_error.as_deref(),
                                 created_at,
                                 turn_time,
-                                sub_seq,
+                                activity_seq,
+                                sub.at.map(|at| place_in_kept(&turn.answer, &safe_answer, at) as i64),
                             ],
                         )
                         .map_err(|e| format!("could not insert imported subagent: {e}"))?;
-                    if inserted > 0
-                        && let Some(prompt) = sub.prompt.as_deref().filter(|p| !p.is_empty())
-                    {
-                        let safe_prompt = super::strip_base64_png_payloads(prompt);
-                        self.conn
-                            .execute(
-                                "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, 'prompt', ?2, 1)",
-                                params![sub_id, safe_prompt.as_ref()],
-                            )
-                            .map_err(|e| format!("could not insert imported subagent prompt: {e}"))?;
+                    if inserted == 0 {
+                        continue;
                     }
+                    let safe_prompt = super::strip_base64_png_payloads(sub.prompt.as_deref().unwrap_or_default());
+                    let safe_reply = super::strip_base64_png_payloads(&sub.answer);
+                    for (seq, role, text) in [(1, "prompt", &safe_prompt), (2, "answer", &safe_reply)] {
+                        if !text.is_empty() {
+                            self.conn
+                                .execute(
+                                    "INSERT INTO subagent_messages (subagent_id, role, text, seq) VALUES (?1, ?2, ?3, ?4)",
+                                    params![sub_id, role, text.as_ref(), seq],
+                                )
+                                .map_err(|e| format!("could not insert imported subagent message: {e}"))?;
+                        }
+                    }
+                    let mut child_seq = 0;
+                    self.import_acts(
+                        thread_id,
+                        ActOwner::Subagent(&sub_id),
+                        &mut child_seq,
+                        &sub.acts,
+                        &sub.answer,
+                        &safe_reply,
+                    )?;
                 }
+                self.import_acts(
+                    thread_id,
+                    ActOwner::Turn(turn_number),
+                    &mut activity_seq,
+                    &turn.acts[next_act..],
+                    &turn.answer,
+                    &safe_answer,
+                )?;
             }
 
             let new_title = history
@@ -2611,10 +2784,12 @@ impl Store {
         Ok(out)
     }
 
-    pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
+    /// Returns the parent and group IDs of reports cancelled while independent children still work.
+    pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<Vec<(String, String)>, String> {
         self.all_or_none("archive thread", || {
+            let mut promoted = Vec::new();
             if archived {
-                self.mark_tasks_stopped(Some(thread), None, None)?;
+                promoted = self.mark_tasks_stopped(Some(thread), None, None)?;
                 self.conn.execute(
                     &format!("{THREAD_ROOT} {ATTACHED_BRANCH} UPDATE threads SET waits_stopped=1 WHERE id IN (SELECT child FROM branch)"),
                     params![thread,None::<i64>],
@@ -2626,7 +2801,7 @@ impl Store {
                     params![thread, archived],
                 )
                 .map_err(|e| format!("could not archive thread: {e}"))?;
-            Ok(())
+            Ok(promoted)
         })
     }
 
@@ -2646,8 +2821,15 @@ impl Store {
     /// subagents' sessions as deleted in the same transaction, so a listing
     /// of the harness's sessions taken before the delete never brings them
     /// back as threads.
-    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<(), String> {
+    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("delete thread", || {
+            let failed = |e| format!("could not read the deleted thread’s assignments: {e}");
+            let assignments: String = self.conn.query_row(
+                "SELECT json_group_array(id) FROM (
+                    SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                    WHERE t.child_thread=?1 AND g.delivery<>'held' ORDER BY t.child_turn
+                )", [thread], |row| row.get(0),
+            ).map_err(failed)?;
             self.conn
                 .execute("DELETE FROM meta WHERE key IN (SELECT 'queued_folder:' || id FROM queued WHERE thread_id=?1)", [thread])
                 .map_err(|e| format!("could not forget the thread's queued folders: {e}"))?;
@@ -2699,10 +2881,23 @@ impl Store {
                     [thread],
                 )
                 .map_err(|e| format!("could not release the thread's reserved copies: {e}"))?;
+            self.conn.execute(
+                "UPDATE tasks SET progress_turn=NULL,deleted_prompt_may_have_been_sent=(
+                    SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=tasks.id
+                ) WHERE child_thread=?1",
+                [thread],
+            ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
-            Ok(())
+            self.conn.prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM json_each(?1) deleted
+                 CROSS JOIN tasks t ON t.id=deleted.value JOIN task_groups g ON g.id=t.group_id
+                 ORDER BY deleted.key"
+            )).map_err(failed)?
+                .query_map([assignments], |row| Ok((row.get(0)?, task_summary(row)?)))
+                .map_err(failed)?
+                .collect::<Result<_,_>>().map_err(failed)
         })
     }
 
@@ -2753,6 +2948,7 @@ impl Store {
         let first = i64::try_from(first).unwrap_or(i64::MAX);
         let last = i64::try_from(last).unwrap_or(i64::MAX);
         struct ThreadHeaderRow {
+            needs_history: bool,
             copy: Option<Box<crowbar_protocol::lever::ThreadCopy>>,
             project: Option<String>,
             fork: Option<crowbar_protocol::lever::ForkOrigin>,
@@ -2777,11 +2973,13 @@ impl Store {
                         pre_move_harness_name, pre_move_kind, pre_move_accent, \
                         pre_move_model, pre_move_mode, pre_move_effort, pending_mode_tightened, \
                         f.source, f.boundary, f.message, f.before, f.native, t.copy_id, c.branch AS copy_branch, json_extract(c.details,'$.source.path') AS copy_source, \
-                        CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner \
+                        CASE WHEN project_state IN ('chosen','matched') AND project_choices IS NULL THEN project_id END AS owner, \
+                        t.needs_history AND coalesce(t.harness_session_id,'')<>'' AS needs_history \
                  FROM threads t LEFT JOIN thread_forks f ON f.thread_id=t.id LEFT JOIN project_copies c ON c.id=t.copy_id WHERE t.id = ?1",
                 params![thread_id],
                 |r| {
                     Ok(ThreadHeaderRow {
+                        needs_history: r.get("needs_history")?,
                         copy: thread_copy_row(r)?,
                         project: r.get("owner")?,
                         fork: forks::origin(r)?,
@@ -3098,6 +3296,7 @@ impl Store {
                 .iter()
                 .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
+            needs_history: header.needs_history,
             copy: header.copy,
             project: header.project,
             fork: header.fork,

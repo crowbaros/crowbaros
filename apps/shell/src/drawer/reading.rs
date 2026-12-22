@@ -19,6 +19,20 @@ pub(crate) const TAIL_PIN_THRESHOLD_PX: f32 = 16.;
 type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 type MessageBounds = Vec<(ForkPoint, Bounds<Pixels>)>;
 
+type MatchLine = Rc<Cell<Option<(ForkPoint, Bounds<Pixels>)>>>;
+
+pub(super) struct Highlight {
+    pub(super) range: Range<usize>,
+    point: ForkPoint,
+    line: MatchLine,
+}
+
+impl Highlight {
+    pub(super) fn locate(&self, bounds: Bounds<Pixels>) {
+        self.line.set(Some((self.point, bounds)));
+    }
+}
+
 pub(crate) struct LiveTailEntry {
     pub(crate) handle: ScrollHandle,
     pub(crate) pinned: bool,
@@ -65,6 +79,8 @@ pub(super) struct ScrollState {
     pub(super) subagent_id: Option<String>,
     pub(super) live_motion: LiveMotion,
     pub(super) composer_focused: bool,
+    pub(super) guard_request_keys: bool,
+    pub(super) stops: super::focus::StopFocus,
     pub(super) composer_tools: bool,
     pub(super) decision: Option<super::focus::DecisionFocus>,
     pub(super) review_focus: Option<super::focus::ReviewFocus>,
@@ -95,6 +111,7 @@ pub(super) struct Reading {
     height: Pixels,
     turns: Rc<RefCell<TurnBounds>>,
     messages: Rc<RefCell<MessageBounds>>,
+    matched: MatchLine,
     #[cfg(test)]
     pub(super) built: Rc<std::cell::Cell<usize>>,
 }
@@ -221,6 +238,14 @@ impl Reading {
         )
     }
 
+    pub(super) fn highlight(&self, point: ForkPoint, range: Range<usize>) -> Highlight {
+        Highlight {
+            point,
+            range,
+            line: self.matched.clone(),
+        }
+    }
+
     pub(super) fn message(&self, point: ForkPoint, row: Div) -> Div {
         let messages = self.messages.clone();
         row.relative().child(
@@ -276,6 +301,21 @@ impl Reading {
                 turn: place.turn,
                 message,
             };
+            if let Some((p, line)) = self.matched.get()
+                && p == point
+            {
+                let viewport = self.bounds();
+                let margin = px(8.);
+                let mut top = line.top() - (viewport.size.height * 0.2).min(px(96.));
+                if let Some((_, row)) = self.messages.borrow().iter().find(|(p, row)| {
+                    *p == point && row.contains(&line.origin) && row.size.height + margin * 2. <= viewport.size.height
+                }) {
+                    top = top
+                        .min(row.top() - margin)
+                        .max(row.bottom() + margin - viewport.size.height);
+                }
+                return Some(top - viewport.top());
+            }
             self.messages
                 .borrow()
                 .iter()
@@ -362,7 +402,7 @@ impl Reading {
         self.height = height;
         #[cfg(test)]
         self.built.set(0);
-        if let Some(place) = restore.filter(|p| !p.at_bottom) {
+        if let Some(place) = restore.filter(|p| !p.at_bottom && first <= p.turn) {
             if switching && !use_list {
                 self.align = self
                     .turns
@@ -405,6 +445,7 @@ impl Reading {
         }
         self.turns.borrow_mut().clear();
         self.messages.borrow_mut().clear();
+        self.matched.set(None);
     }
 }
 

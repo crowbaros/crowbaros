@@ -474,3 +474,24 @@ fn idle_art_watcher_follows_first_save_external_changes_corruption_and_disable()
     idle_art::disable(&paths).unwrap();
     assert_eq!(read().unwrap(), None);
 }
+
+#[test]
+fn the_zone_suggestions_watcher_delivers_the_setting_at_once_and_each_change() {
+    use crate::zone_suggestions::{ZoneSuggestionsPaths, ZoneSuggestionsSetArgs, set};
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ZoneSuggestionsPaths::in_dir(dir.path().join("crowbaros"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _watch =
+        super::ZoneSuggestionsWatcher::spawn_with(paths.clone(), move |setting| tx.send(setting).is_ok()).unwrap();
+    let heard = || {
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+            .enabled
+    };
+    assert!(heard());
+    for enabled in [false, true] {
+        set(&paths, &ZoneSuggestionsSetArgs { enabled }).unwrap();
+        assert_eq!(heard(), enabled);
+    }
+}

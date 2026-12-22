@@ -2,10 +2,11 @@
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
 use super::*;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
 
-pub(crate) fn format_message_time(at: i64, now: i64) -> Option<String> {
-    agent::types::format_local_time(at, now)
+pub(crate) fn format_message_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
+    agent::types::format_local_time(at, now, format)
 }
 
 /// The fill of what the person said.
@@ -1535,7 +1536,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(|ended| agent::format_finished_time(ended, now))
+                    .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().into(),
             },
@@ -1762,6 +1763,15 @@ impl AgentSurface {
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
             );
         } else if let Some(kind) = assignment {
+            let scope = format!("assignment-{}", turn.turn);
+            sel.mark_message(
+                &scope,
+                controller.state.thread(),
+                ForkPoint {
+                    turn: turn.turn,
+                    message: ForkMessage::Message,
+                },
+            );
             let title = format!("{} brief", kind.label());
             let warning = "You can’t recall the brief or files sent to a Model.";
             let brief = div()
@@ -1784,7 +1794,7 @@ impl AgentSurface {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
-                .child(sel.selectable_plain(&format!("assignment-{}", turn.turn), turn.message.clone(), ""));
+                .child(sel.selectable_plain(&scope, turn.message.clone(), ""));
             turn_col = turn_col.child(
                 div().w_full().flex().flex_col().gap(px(4.)).child(brief).child(
                     div()
@@ -2122,9 +2132,9 @@ impl AgentSurface {
                     .w_full()
                     .child(self.inline_subagent_row(controller, turn, sub, view, cx))
                     .into_any_element(),
-                agent::TimelineItem::TaskGroup(group) => {
-                    self.inline_task_group(controller, group, p, now, cx).into_any_element()
-                }
+                agent::TimelineItem::TaskGroup(group) => self
+                    .inline_task_group(controller, &controller.state, group, p, now, cx)
+                    .into_any_element(),
                 agent::TimelineItem::Prose(text) => {
                     let prefix = if prose_idx == 0 {
                         format!("md-{}", turn.turn)
@@ -2132,14 +2142,12 @@ impl AgentSurface {
                         format!("md-{}-{prose_idx}", turn.turn)
                     };
                     prose_idx += 1;
-                    sel.mark_message(
-                        &prefix,
-                        controller.state.thread(),
-                        ForkPoint {
-                            turn: turn.turn,
-                            message: ForkMessage::Reply,
-                        },
-                    );
+                    let point = ForkPoint {
+                        turn: turn.turn,
+                        message: ForkMessage::Reply,
+                    };
+                    sel.mark_message(&prefix, controller.state.thread(), point);
+                    sel.mark_prose(&prefix, point, &turn.answer, text);
                     let answer = answer_blocks(
                         &prefix,
                         markdown::answer_part(text, &mut fence),
@@ -2162,6 +2170,36 @@ impl AgentSurface {
             turn_col = emit_requests_and_answer_heading(turn_col);
         }
 
+        if let Some((point, text)) = sel.unmatched_passage(turn.turn) {
+            let label = match point.message {
+                ForkMessage::Reply => "Match in the saved reply",
+                ForkMessage::Message => "Match in the saved message",
+                ForkMessage::Steer(_) => "Match in the saved follow-up",
+            };
+            turn_col = turn_col.child(
+                reading.message(
+                    point,
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .rounded(px(style::RADIUS_M))
+                        .bg(rgb(style::block_fill(p)))
+                        .p(px(10.))
+                        .child(
+                            div()
+                                .id(("passage", turn.turn))
+                                .role(Role::Label)
+                                .aria_label(label)
+                                .text_size(p.interface.px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(label),
+                        )
+                        .child(text),
+                ),
+            );
+        }
         if turn.next_answer_offset().is_some()
             && controller.state.task_parent().is_some()
             && let Some(thread) = controller.state.thread()
@@ -2376,7 +2414,8 @@ impl AgentSurface {
         } = meta;
         let p = view.palette;
         let state = &controller.state;
-        let time_label = timestamp.and_then(|at| format_message_time(at, view.now));
+        let time_label =
+            timestamp.and_then(|at| format_message_time(at, view.now, crowbar_ui::time_format::current(cx)));
         let has_text = !text.trim().is_empty();
         let source = forks::message_source(controller);
         let edit_enabled = source.is_some_and(|(_, enabled)| enabled);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Directory listing, sidebar home/drive discovery, recents, and recursive search.
 
-use super::entry::{Entry, FileCategory, SidebarEntry, SortField, SortOrder, classify, format_size, sort_entries};
+use super::entry::{Entry, FileCategory, SidebarEntry, SortField, SortOrder, classify, sort_entries};
 use std::{
     collections::VecDeque,
     fs::{self, Metadata},
@@ -110,7 +110,7 @@ pub(crate) fn format_folder_preview(items: &[Entry]) -> String {
                 if e.is_dir {
                     format!("{}/", e.name)
                 } else {
-                    format!("{}  ({})", e.name, format_size(e.size))
+                    format!("{}  ({})", e.name, crowbar_ui::file_size(e.size))
                 }
             })
             .collect::<Vec<_>>()

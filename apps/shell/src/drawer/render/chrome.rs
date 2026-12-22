@@ -3,7 +3,11 @@ mod projects;
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
-use crate::drawer::WorkspaceTarget;
+use crate::drawer::{
+    WorkspaceTarget,
+    waits::{wait_title, wait_when},
+};
+use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::project_items;
 use std::fmt::Write as _;
 
@@ -158,23 +162,6 @@ pub(super) fn wait_icon(on: &str) -> &'static str {
     }
 }
 
-/// When a wait on the clock next comes, in the person's own time.
-fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
-    use chrono::TimeZone;
-    let Some(at) = chrono::Local.timestamp_opt(next, 0).single() else {
-        return String::new();
-    };
-    let date = at.date_naive();
-    let clock = at.format("%H:%M");
-    if date == today {
-        format!("today at {clock}")
-    } else if today.succ_opt() == Some(date) {
-        format!("tomorrow at {clock}")
-    } else {
-        format!("on {} at {clock}", at.format("%a, %b %-d"))
-    }
-}
-
 struct HeaderFork {
     label: String,
     control: String,
@@ -196,25 +183,13 @@ pub(super) fn header_action_off(connected: bool) -> &'static str {
     }
 }
 
-/// What a wait waits on, as the strip says it: a time for once in the
-/// person's own time, and anything else as Lever says it.
-pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> String {
-    match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", false, Some(next)) => {
-            let when = wait_when(next, today);
-            let mut chars = when.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => wait.what.clone(),
-            }
-        }
-        _ => wait.what.clone(),
-    }
-}
-
 /// The line under a wait in the strip: why it is held, that it came, or when
 /// it comes and how often.
-pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> (String, WaitTone) {
+pub(super) fn wait_line(
+    wait: &agent::types::WaitWire,
+    today: chrono::NaiveDate,
+    format: TimeFormat,
+) -> (String, WaitTone) {
     match wait.held.as_deref() {
         Some("too-often") => {
             return (
@@ -233,7 +208,7 @@ pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate)
     }
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today))),
+        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today, format))),
         (_, true, _) => parts.push("Each time".to_string()),
         _ => parts.push("Once".to_string()),
     }
@@ -261,8 +236,9 @@ pub(super) fn wait_detail_line(
     wait: &agent::types::WaitWire,
     today: chrono::NaiveDate,
     now: i64,
+    format: TimeFormat,
 ) -> (String, WaitTone) {
-    let (line, tone) = wait_line(wait, today);
+    let (line, tone) = wait_line(wait, today, format);
     if tone == WaitTone::Quiet
         && let Some(countdown) = wait_countdown(wait, now)
     {
@@ -418,7 +394,13 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(div().flex_none().child(icon("search", p.muted, 14.)))
+            .child(crate::drawer::focus::activate_button(
+                style::icon_button("open-search", "search", "Find work or a command (Ctrl+K)", true, p)
+                    .aria_keyshortcuts("Control+K")
+                    .child(tracked(&self.frame, "open-search".into(), false)),
+                Self::open_commands,
+                cx,
+            ))
             .child(div().flex_1().min_w_0().child(self.filter_input.clone()))
             .child(tracked(&self.frame, "filter".into(), false))
     }
@@ -543,16 +525,21 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(if controller.back_from_list {
-                self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
-                    .into_any_element()
-            } else {
-                img(mark)
-                    .flex_none()
-                    .size(px(16.))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            })
+            .child(
+                if state.list_view() && controller.back_from_visit && self.navigation().visiting_search(state) {
+                    self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                        .into_any_element()
+                } else if controller.back_from_list {
+                    self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
+                        .into_any_element()
+                } else {
+                    img(mark)
+                        .flex_none()
+                        .size(px(16.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            )
             .child(
                 div()
                     .flex_none()
@@ -591,19 +578,25 @@ impl AgentSurface {
             ThreadAction::List => ("Threads", "threads", "Threads"),
             ThreadAction::Open(_) => ("Back", "review-back", "Back to parent thread"),
             ThreadAction::BackFromSide => ("Back", "side-back", "Back to parent thread"),
+            ThreadAction::BackFromVisit if self.navigation().visiting_search(self.model.read(cx).agent.state()) => {
+                ("Back", "search-back", "Back to results")
+            }
             ThreadAction::BackFromVisit => ("Back", "request-back", "Back to where you left off"),
             ThreadAction::BackFromList => ("Back", "list-back", "Back to where you left off"),
             _ => ("Back", "back", "Back"),
         };
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
+        let enabled = action != "search-back" || self.model.read(cx).agent.can_open_from_launcher();
         div()
             .id("agent-thread-list")
-            .tab_index(0)
             .role(Role::Button)
             .aria_label(description)
-            .when(shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
-            .when(shortcut || !show_label, |b| {
-                let tip = if shortcut {
+            .aria_disabled(!enabled)
+            .when(enabled && shortcut, |b| b.aria_keyshortcuts("Alt+ArrowLeft"))
+            .when(enabled && (shortcut || !show_label), |b| {
+                let tip = if action == "search-back" {
+                    "Back to results (Alt+Left)"
+                } else if shortcut {
                     "Back to where you left off (Alt+Left)"
                 } else {
                     description
@@ -626,10 +619,14 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(2.))
-            .cursor_pointer()
             .text_size(p.interface.px(style::UI))
             .text_color(rgb(p.muted))
-            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            })
+            .when(!enabled, |b| b.opacity(0.55))
             .child(icon("chevron-left", p.muted, 16.))
             .when(show_label, |b| b.child(label))
             .child(tracked(&self.frame, action.into(), false))
@@ -637,7 +634,9 @@ impl AgentSurface {
                 w.prevent_default();
                 cx.stop_propagation();
             })
-            .map(|button| activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx))
+            .when(enabled, |button| {
+                activate_button(button, move |this, w, cx| this.action(back.clone(), w, cx), cx)
+            })
     }
 
     fn hide_review(
@@ -1668,6 +1667,11 @@ impl AgentSurface {
             action,
             enabled,
         } = spec;
+        let focus = enabled.then(|| {
+            let state = self.model.read(cx).agent.state();
+            self.stop_focus()
+                .button(state, state.threads(), &el_id, &control_id, cx)
+        });
         div()
             .id(SharedString::from(el_id))
             .role(Role::Button)
@@ -1686,8 +1690,8 @@ impl AgentSurface {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.muted))
             .when(!enabled, |b| b.opacity(0.45))
-            .when(enabled, |b| {
-                b.tab_index(0)
+            .when_some(focus, |b, focus| {
+                b.track_focus(&focus)
                     .cursor_pointer()
                     .focus(style::button_focus(p))
                     .hover(move |s| {
@@ -1744,6 +1748,7 @@ impl AgentSurface {
         let connected = state.connected();
         let can_stop_turn = state.can_stop();
         let today = chrono::Local::now().date_naive();
+        let format = crowbar_ui::time_format::current(cx);
         let folded = controller.waits_folded;
         let total = items.len();
         let held = items
@@ -1785,7 +1790,7 @@ impl AgentSurface {
         let summary_text = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => {
-                    let title = wait_title(w, today);
+                    let title = wait_title(w, today, format);
                     if wait_is_held(w) {
                         format!("Waiting · {title} (held)")
                     } else if wait_is_passed(w) {
@@ -1965,8 +1970,8 @@ impl AgentSurface {
             for (ix, item) in items.iter().enumerate() {
                 match item {
                     WaitingItem::Lever(wait) => {
-                        let (line, tone) = wait_detail_line(wait, today, view.now);
-                        let title = wait_title(wait, today);
+                        let (line, tone) = wait_detail_line(wait, today, view.now, format);
+                        let title = wait_title(wait, today, format);
                         let color = match tone {
                             WaitTone::Held => p.warning(),
                             WaitTone::Came => p.focus,
@@ -2142,6 +2147,7 @@ impl AgentSurface {
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(
+            state,
             Some(if narrow { "Stop" } else { label }),
             label,
             AgentIntent::StopTurn,
@@ -2152,25 +2158,30 @@ impl AgentSurface {
 
     pub(super) fn stop_button(
         &self,
+        state: &agent::AgentState,
         label: Option<&'static str>,
         tip: &'static str,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let parent = matches!(intent, AgentIntent::StopParent { .. });
-        let id = if parent { "stop-parent" } else { "stop" };
+        let (id, element, in_thread): (String, String, bool) = match &intent {
+            AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
+            AgentIntent::StopGroup { group, .. } => {
+                (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
+            }
+            _ => ("stop".into(), "stop-agent-turn".into(), false),
+        };
+        let focus = self
+            .stop_focus()
+            .button(state, self.model.read(cx).agent.state().threads(), &element, &id, cx);
         div()
-            .id(if parent {
-                "stop-review-parent"
-            } else {
-                "stop-agent-turn"
-            })
+            .id(SharedString::from(element))
             .relative()
             .flex_none()
             .role(Role::Button)
             .aria_label(tip)
-            .tab_index(0)
+            .track_focus(&focus)
             .focus(style::button_focus(p))
             .h(if label.is_none() {
                 px(style::CONTROL)
@@ -2203,7 +2214,7 @@ impl AgentSurface {
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
             .children(label)
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-            .child(tracked(&self.frame, id.into(), false))
+            .child(tracked(&self.frame, id, in_thread))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .map(|button| {
                 activate_once(
@@ -2279,7 +2290,12 @@ impl AgentSurface {
             })
             .when(!ready, |b| b.opacity(0.45))
             .when(ready, |b| {
-                b.tab_index(0)
+                let key = if advance {
+                    DecisionButton::Submit
+                } else {
+                    DecisionButton::Previous
+                };
+                self.decision_button(b.tab_index(0), key, cx)
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(if advance { p.on_accent } else { p.focus })))
                     .hover(move |s| {
@@ -2292,6 +2308,81 @@ impl AgentSurface {
                     .map(|button| activate_once(button, activate, cx))
             })
             .child(label)
+    }
+
+    fn launch_notice(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::agent::controller::LaunchNotice;
+
+        let notice = controller.launch.as_ref()?;
+        let enabled = controller.state.connected() && !controller.state.is_busy();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(p.interface.px(style::SMALL));
+        let status = |label: String, role| {
+            div()
+                .id("launch-status")
+                .role(role)
+                .aria_label(label.clone())
+                .flex_1()
+                .min_w_0()
+                .max_h(p.grow(90.))
+                .overflow_y_scroll()
+                .text_color(rgb(p.muted))
+                .child(label)
+        };
+        let (row, key) = match notice {
+            LaunchNotice::Starting => return Some(row.child(status("Starting a thread…".into(), Role::Status))),
+            LaunchNotice::Unconfirmed { key, reason } => {
+                let label = match reason {
+                    Some(reason) => format!("Launch unconfirmed. {reason}"),
+                    None => "Launch unconfirmed.".into(),
+                };
+                (
+                    row.child(status(label, Role::Alert)).child(
+                        self.button(
+                            "retry-launch",
+                            "Retry launch",
+                            ThreadAction::RetryLaunch(key.clone()),
+                            enabled,
+                            p,
+                            cx,
+                        )
+                        .flex_none()
+                        .aria_description("Start the thread if needed or recover the same link."),
+                    ),
+                    key,
+                )
+            }
+            LaunchNotice::Started { thread, title } => {
+                let id = format!("launched-thread:{thread}");
+                let target = thread.clone();
+                let link = forks::relation(&id, format!("Open thread · {title}"), enabled, p)
+                    .flex_1()
+                    .child(self.control(id, false))
+                    .when(enabled, |button| {
+                        activate_button(
+                            button,
+                            move |this, w, cx| {
+                                this.action(ThreadAction::VisitActivity(target.clone()), w, cx);
+                            },
+                            cx,
+                        )
+                    });
+                (row.child(link), thread)
+            }
+        };
+        let dismiss = ThreadAction::DismissLaunch(key.clone());
+        Some(
+            row.child(
+                self.button("dismiss-launch", "", dismiss, !controller.state.is_busy(), p, cx)
+                    .aria_label("Dismiss launch notice")
+                    .flex_none()
+                    .px(px(6.))
+                    .child(icon("close", p.muted, 14.)),
+            ),
+        )
     }
 
     fn message_check(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -2398,6 +2489,7 @@ impl AgentSurface {
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
             self.stop_button(
+                state,
                 label.filter(|_| layout == ComposerLayout::Full),
                 tip,
                 AgentIntent::StopTurn,
@@ -2711,6 +2803,9 @@ impl AgentSurface {
                     gpui::ParentElement::child,
                 )
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
+                .when(!minimal && !tools && !list_open && ask.is_none(), |area| {
+                    area.when_some(self.launch_notice(controller, p, cx), gpui::ParentElement::child)
+                })
                 .child(
                     div()
                         .w_full()
@@ -2858,15 +2953,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    Self::answer_field(
-                                        self.input.clone(),
-                                        q,
-                                        focused && self.reachable,
-                                        window,
-                                        beside_input,
-                                        p,
-                                        cx,
-                                    )
+                                    self.answer_field(self.input.clone(), q, view, window, beside_input, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()

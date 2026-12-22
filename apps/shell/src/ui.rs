@@ -2,6 +2,7 @@
 //! Shared GPUI shell primitives: the shell's actions and keys, its assets
 //! and icons, and how each of its layers opens.
 
+use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_theme::typography::TextSize;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::borrow::Cow;
@@ -66,6 +67,12 @@ pub(crate) const CAPTURE_LAYER: &str = "capture";
 pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const CAPTURE_STATUS_LAYER: &str = "capture-status";
 pub(crate) const CAPTURE_PINS_LAYER: &str = "capture-pins";
+pub(crate) const RECORDING_CAMERA_LAYER: &str = "recording-camera";
+pub(crate) const RECORDING_COUNTDOWN_LAYER: &str = "recording-countdown";
+pub(crate) const RECORDING_FLOATING_MARK_LAYER: &str = "recording-floating-mark";
+pub(crate) const RECORDING_MARK_LAYER: &str = "recording-mark";
+pub(crate) const RECORDING_MENU_LAYER: &str = "recording-menu";
+pub(crate) const NOTIFICATIONS_LAYER: &str = "notifications";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
@@ -78,6 +85,22 @@ pub(crate) fn display_extent(window: &Window, cx: &App) -> Option<Size<Pixels>> 
         return Some(physical.to_pixels(scale));
     }
     Some(display.bounds().size)
+}
+
+/// Does `then` once what the window draws now was given to the compositor to show, and the compositor
+/// asked for the next. A scene may be drawn and not be presented.
+pub(crate) fn once_shown(w: &Window, then: impl FnOnce(&mut App) + 'static) {
+    once_shown_after(w, w.presentations(), then);
+}
+
+fn once_shown_after(w: &Window, before: usize, then: impl FnOnce(&mut App) + 'static) {
+    w.on_next_frame(move |w, cx| {
+        if w.presentations() > before {
+            then(cx);
+        } else {
+            once_shown_after(w, before, then);
+        }
+    });
 }
 
 pub(crate) fn layer_display_size(window: &Window, cx: &App) -> Option<Size<Pixels>> {
@@ -199,6 +222,8 @@ impl AssetSource for Assets {
             "alert" => include_bytes!("../assets/alert.svg"),
             "pointer" => include_bytes!("../assets/pointer.svg"),
             "clock" => include_bytes!("../assets/clock.svg"),
+            "eye" => include_bytes!("../assets/eye.svg"),
+            "eye-off" => include_bytes!("../assets/eye-off.svg"),
             "swap" => include_bytes!("../assets/swap.svg"),
             "robot" => include_bytes!("../assets/robot.svg"),
             "brain" => include_bytes!("../assets/brain.svg"),
@@ -303,6 +328,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("AgentWindowMenu")),
         KeyBinding::new("escape", Close, Some("Yolo")),
         KeyBinding::new("escape", Close, Some("Workspaces")),
+        KeyBinding::new("escape", Close, Some("RecordingMenu")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
@@ -331,6 +357,7 @@ mod key_tests {
             "AgentWindowMenu",
             "Yolo",
             "Workspaces",
+            "RecordingMenu",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];
             let closes = key_bindings().iter().any(|binding| {
@@ -347,7 +374,8 @@ mod key_tests {
 mod layer_tests {
     use super::{
         AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LAUNCHER_LAYER,
-        LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer,
+        LOCK_LAYER, MARK_LAYER, NOTIFICATIONS_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, RECORDING_CAMERA_LAYER,
+        RECORDING_COUNTDOWN_LAYER, RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, RECORDING_MENU_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -387,6 +415,12 @@ mod layer_tests {
             ("capture_notice", CAPTURE_NOTICE_LAYER),
             ("capture_status", CAPTURE_STATUS_LAYER),
             ("capture_pins", CAPTURE_PINS_LAYER),
+            ("notifications", NOTIFICATIONS_LAYER),
+            ("recording_camera", RECORDING_CAMERA_LAYER),
+            ("recording_countdown", RECORDING_COUNTDOWN_LAYER),
+            ("recording_floating_mark", RECORDING_FLOATING_MARK_LAYER),
+            ("recording_mark", RECORDING_MARK_LAYER),
+            ("recording_menu", RECORDING_MENU_LAYER),
             ("quote", QUOTE_LAYER),
             ("quote_landing", QUOTE_LANDING_LAYER),
         ]
@@ -487,11 +521,15 @@ pub(crate) struct ClockDisplay {
 }
 
 impl ClockDisplay {
-    pub(crate) fn now() -> Self {
-        let now = chrono::Local::now();
+    pub(crate) fn now(format: TimeFormat) -> Self {
+        Self::at(format, chrono::Local::now().naive_local())
+    }
+
+    pub(crate) fn at(format: TimeFormat, now: chrono::NaiveDateTime) -> Self {
+        let time = time_format::clock(format, &now);
         Self {
-            bar: now.format("%a, %b %-d · %H:%M").to_string(),
-            lock_time: now.format("%H:%M").to_string(),
+            bar: format!("{} · {time}", now.format("%a, %b %-d")),
+            lock_time: time,
             lock_date: now.format("%A, %B %-d").to_string(),
         }
     }

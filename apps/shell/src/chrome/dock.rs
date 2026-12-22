@@ -72,6 +72,7 @@ struct Label {
     offset: f32,
     title: String,
     place: Option<String>,
+    agent: bool,
 }
 
 impl Target {
@@ -97,26 +98,37 @@ impl Target {
         }
         let slots = &model.dock.slots;
         let (visible, overflow) = crate::dock::shelf_split(shelf);
-        let (offset, title, place) = match self {
-            Self::Applications => (fit.app_offset(0), "Applications".into(), None),
+        let (offset, title, place, agent) = match self {
+            Self::Applications => (fit.app_offset(0), "Applications".into(), None, false),
             Self::App(id) => {
                 let index = slots.iter().position(|slot| slot == id)?;
                 let app = model.apps.iter().find(|app| &app.id == id)?;
-                (fit.app_offset(index + 1), app.name.clone(), None)
+                (fit.app_offset(index + 1), app.name.clone(), None, false)
             }
             Self::Window(address) => {
                 let index = visible.iter().position(|entry| &entry.address == address)?;
                 let entry = &visible[index];
-                (fit.shelf_offset(index), entry.title.clone(), Some(entry.place()))
+                (
+                    fit.shelf_offset(index),
+                    entry.title.clone(),
+                    Some(entry.place()),
+                    entry.agent,
+                )
             }
             Self::Overflow if !overflow.is_empty() => (
                 fit.shelf_offset(visible.len()),
                 format!("{} more minimized", overflow.len()),
                 None,
+                false,
             ),
             Self::Overflow => return None,
         };
-        Some(Label { offset, title, place })
+        Some(Label {
+            offset,
+            title,
+            place,
+            agent,
+        })
     }
 }
 
@@ -457,7 +469,7 @@ impl Render for Dock {
                     div()
                         .id(SharedString::from(format!("dock-shelf-{}", entry.address)))
                         .role(Role::Button)
-                        .aria_label(format!("Restore {} · {}", entry.title, entry.place()))
+                        .aria_label(format!("Restore {}", entry.spoken()))
                         .w(px(fit.slot))
                         .h(px(32.))
                         .flex()
@@ -674,6 +686,8 @@ pub(crate) struct DockMenuWindow {
     pub(crate) workspace: Option<i32>,
     pub(crate) minimized: bool,
     pub(crate) focused: bool,
+    /// Fulcrum frames the window as the Agent's.
+    pub(crate) agent: bool,
 }
 
 /// Secondary line for a window row in the right-click dock app menu.
@@ -712,6 +726,7 @@ pub(crate) fn dock_menu_windows(
                 workspace,
                 minimized: client.minimized,
                 focused,
+                agent: client.agent,
             }
         })
         .collect()

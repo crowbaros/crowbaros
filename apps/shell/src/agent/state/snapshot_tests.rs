@@ -63,6 +63,7 @@ fn bare_act() -> Act {
 
 fn request(id: &str, state: RequestState) -> Request {
     Request {
+        secret: None,
         id: id.into(),
         act: text("a-1"),
         subagent: text("s-1"),
@@ -94,6 +95,7 @@ fn bare_request() -> Request {
         detail: String::new(),
         path: None,
         answers: Vec::new(),
+        secret: None,
         questions: Vec::new(),
         state: RequestState::Waiting,
         answer: None,
@@ -338,6 +340,7 @@ fn full_state() -> AgentState {
         harness_started: true,
         harnesses: vec!["OpenCode".into(), "Claude Code".into()],
         thread_instance: super::ThreadInstanceState {
+            needs_history: false,
             side: None,
             side_draft: None,
             suggestion: None,

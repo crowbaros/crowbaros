@@ -3,6 +3,8 @@
 //! Every protocol Fulcrum speaks, generated from `protocols/`.
 
 pub mod crowbar_agent_v1;
+pub mod crowbar_app_tree_v1;
+pub mod crowbar_recorder_v1;
 pub mod crowbar_windows_v1;
 pub mod cursor_shape_v1;
 pub mod ext_foreign_toplevel_list_v1;
@@ -23,6 +25,7 @@ pub mod wlr_foreign_toplevel_management_unstable_v1;
 pub mod wlr_layer_shell_unstable_v1;
 pub mod wlr_screencopy_unstable_v1;
 pub mod wlr_virtual_pointer_unstable_v1;
+pub mod xdg_activation_v1;
 pub mod xdg_decoration_unstable_v1;
 pub mod xdg_foreign_unstable_v2;
 pub mod xdg_output_unstable_v1;
@@ -41,6 +44,8 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &crowbar_agent_v1::crowbar_agent_tree_v1::INFO,
     &crowbar_agent_v1::crowbar_agent_tree_bridge_v1::INFO,
     &crowbar_agent_v1::crowbar_agent_tree_update_v1::INFO,
+    &crowbar_app_tree_v1::crowbar_app_tree_v1::INFO,
+    &crowbar_recorder_v1::crowbar_recorder_source_manager_v1::INFO,
     &crowbar_windows_v1::crowbar_windows_v1::INFO,
     &crowbar_windows_v1::crowbar_windows_list_v1::INFO,
     &crowbar_windows_v1::crowbar_windows_op_v1::INFO,
@@ -112,6 +117,8 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &wlr_screencopy_unstable_v1::zwlr_screencopy_frame_v1::INFO,
     &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::INFO,
     &wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::INFO,
+    &xdg_activation_v1::xdg_activation_v1::INFO,
+    &xdg_activation_v1::xdg_activation_token_v1::INFO,
     &xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::INFO,
     &xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1::INFO,
     &xdg_foreign_unstable_v2::zxdg_exporter_v2::INFO,
@@ -162,6 +169,10 @@ pub fn reencode(
         ("crowbar_agent_tree_bridge_v1", false) => crowbar_agent_v1::crowbar_agent_tree_bridge_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_agent_tree_update_v1", true) => crowbar_agent_v1::crowbar_agent_tree_update_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_agent_tree_update_v1", false) => crowbar_agent_v1::crowbar_agent_tree_update_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_app_tree_v1", true) => crowbar_app_tree_v1::crowbar_app_tree_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_app_tree_v1", false) => crowbar_app_tree_v1::crowbar_app_tree_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_recorder_source_manager_v1", true) => crowbar_recorder_v1::crowbar_recorder_source_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("crowbar_recorder_source_manager_v1", false) => crowbar_recorder_v1::crowbar_recorder_source_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_windows_v1", true) => crowbar_windows_v1::crowbar_windows_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_windows_v1", false) => crowbar_windows_v1::crowbar_windows_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("crowbar_windows_list_v1", true) => crowbar_windows_v1::crowbar_windows_list_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
@@ -304,6 +315,10 @@ pub fn reencode(
         ("zwlr_virtual_pointer_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_virtual_pointer_manager_v1", true) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwlr_virtual_pointer_manager_v1", false) => wlr_virtual_pointer_unstable_v1::zwlr_virtual_pointer_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("xdg_activation_v1", true) => xdg_activation_v1::xdg_activation_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("xdg_activation_v1", false) => xdg_activation_v1::xdg_activation_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("xdg_activation_token_v1", true) => xdg_activation_v1::xdg_activation_token_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("xdg_activation_token_v1", false) => xdg_activation_v1::xdg_activation_token_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_decoration_manager_v1", true) => xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_decoration_manager_v1", false) => xdg_decoration_unstable_v1::zxdg_decoration_manager_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zxdg_toplevel_decoration_v1", true) => xdg_decoration_unstable_v1::zxdg_toplevel_decoration_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

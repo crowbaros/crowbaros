@@ -11,7 +11,7 @@ use std::{
 
 use common::{
     Compositor, another_uid,
-    control::{Control, VERSION},
+    control::{Control, VERSION, launch_token},
     own_uid,
 };
 use crowbar_probe::KeyEvent;
@@ -38,9 +38,10 @@ fn each_message_is_a_length_and_then_json_and_the_first_states_the_version() {
     assert_eq!(&event[4..], told);
 
     stream.write_all(b"\0\0\0\x12{\"op\":\"launching\"}").unwrap();
-    let mut reply = [0u8; 18];
+    let mut reply = [0u8; 68];
     stream.read_exact(&mut reply).unwrap();
-    assert_eq!(&reply, b"\0\0\0\x0e{\"reply\":\"ok\"}");
+    assert_eq!(reply[..4], [0, 0, 0, 64]);
+    launch_token(std::str::from_utf8(&reply[4..]).unwrap());
 }
 
 /// A peer whose first frame does not state the version, or states one the
@@ -93,7 +94,7 @@ fn a_peer_is_sent_nothing_until_it_states_the_version() {
     let told = control.frame().unwrap();
     assert!(told.starts_with(r#"{"event":"snapshot","#), "{told}");
     assert!(told.contains(r#""app_id":"test.early""#), "{told}");
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    launch_token(&control.ask(r#"{"op":"launching"}"#));
 }
 
 /// A socket carries bytes, not frames: a frame may come a byte at a time,
@@ -108,13 +109,13 @@ fn a_frame_may_come_in_pieces_and_several_frames_at_once() {
         control.stream.write_all(&[*byte]).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert_eq!(control.frame().as_deref(), Some(r#"{"reply":"ok"}"#));
+    launch_token(&control.frame().unwrap());
 
     control
         .stream
         .write_all(b"\0\0\0\x12{\"op\":\"launching\"}\0\0\0\x1f{\"op\":\"focus_workspace\",\"id\":2}\0\0\0\x11")
         .unwrap();
-    assert_eq!(control.message(), r#"{"reply":"ok"}"#);
+    launch_token(&control.message());
     assert_eq!(control.message(), r#"{"reply":"ok"}"#);
     control.stream.write_all(br#"{"op":"snapshot"}"#).unwrap();
     assert!(control.message().starts_with(r#"{"reply":"snapshot","workspace":2,"#));
@@ -308,7 +309,7 @@ fn a_frame_longer_than_the_limit_closes_the_connection() {
 
     let mut control = Control::connect(&compositor);
     let longest = format!("{:<4096}", r#"{"op":"launching"}"#);
-    assert_eq!(control.ask(&longest), r#"{"reply":"ok"}"#);
+    launch_token(&control.ask(&longest));
 
     control.stream.write_all(&[0, 0, 0x10, 0x01]).unwrap();
     assert!(control.closed_with_no_reply(), "the connection stayed open");
@@ -363,7 +364,7 @@ fn the_shell_is_told_of_each_change_without_asking() {
     assert!(shown.starts_with(r#"{"event":"snapshot","workspace":2,"#), "{shown}");
 
     control.send(r#"{"op":"launching"}"#);
-    assert_eq!(control.frame().as_deref(), Some(r#"{"reply":"ok"}"#));
+    launch_token(&control.frame().unwrap());
 }
 
 #[test]
@@ -421,7 +422,7 @@ fn a_new_window_takes_the_keyboard() {
     assert!(snapshot.contains(&format!(r#""active":"{first}""#)), "{snapshot}");
 
     let _second = window(&compositor, "test.second");
-    assert_eq!(control.ask(r#"{"op":"launching"}"#), r#"{"reply":"ok"}"#);
+    launch_token(&control.ask(r#"{"op":"launching"}"#));
     let _third = window(&compositor, "test.third");
 
     let snapshot = control.ask(r#"{"op":"snapshot"}"#);
@@ -637,28 +638,26 @@ fn recovery_requires_the_persons_whole_chord_on_an_unlocked_desktop() {
 }
 
 #[test]
-fn clipboard_character_and_terminal_chords_reach_only_the_unlocked_shell() {
+fn clipboard_character_terminal_and_browser_chords_reach_only_the_unlocked_shell() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
-    for (key, event) in [
-        (47, "clipboard"),
-        (52, "characters"),
-        (28, "terminal"),
-        (96, "terminal"),
-    ] {
-        compositor.key(KEY_LEFTMETA, true);
-        compositor.key(key, true);
-        compositor.key(key, false);
-        compositor.key(KEY_LEFTMETA, false);
+    let chords: [(&[u32], &str); 7] = [
+        (&[KEY_LEFTMETA, 47], "clipboard"),
+        (&[KEY_LEFTMETA, 52], "characters"),
+        (&[KEY_LEFTMETA, 28], "terminal"),
+        (&[KEY_LEFTMETA, 96], "terminal"),
+        (&[KEY_LEFTMETA, 42, 28], "browser"),
+        (&[KEY_LEFTMETA, 54, 96], "browser"),
+        (&[42, KEY_LEFTMETA, 28], "browser"),
+    ];
+    for (chord, event) in chords {
+        compositor.chord(chord);
         assert_eq!(control.message(), format!("{{\"event\":\"{event}\"}}"));
     }
     compositor.with(|s| s.lock("test"));
     assert_eq!(control.message(), r#"{"event":"locked"}"#);
-    for key in [47, 52, 28, 96] {
-        compositor.key(KEY_LEFTMETA, true);
-        compositor.key(key, true);
-        compositor.key(key, false);
-        compositor.key(KEY_LEFTMETA, false);
+    for (chord, _) in chords {
+        compositor.chord(chord);
     }
     assert!(
         control

@@ -239,7 +239,11 @@ impl Service {
         self.schedule_project_matches();
         let mut broadcasts = vec![Broadcast {
             thread_id: super::super::wire::PROJECTS_SUBSCRIPTION.to_owned(),
-            message: crowbar_protocol::lever::Event::Projects { projects }.into(),
+            message: crowbar_protocol::lever::Event::Projects {
+                projects: projects.projects,
+                hidden: projects.hidden,
+            }
+            .into(),
         }];
         if !reset {
             return Ok(broadcasts);

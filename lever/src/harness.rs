@@ -189,6 +189,7 @@ pub struct HarnessLaunchOptions {
     pub review_home: Option<PathBuf>,
     pub image_generation: Option<EphemeralImageSession>,
     pub session_continuation_key: Option<String>,
+    pub sensitive_env: Vec<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     pub background_compaction: Option<bool>,
@@ -355,6 +356,8 @@ pub struct ExternalSession {
     pub continuation_key: Option<String>,
     pub harness_session_id: String,
     pub cwd: String,
+    /// Folders the harness explicitly records this session moving from.
+    pub relocated_from: Vec<String>,
     pub title: Option<String>,
     pub created: Option<i64>,
     pub updated: Option<i64>,
@@ -379,17 +382,21 @@ pub struct ImportedAct {
 }
 
 /// One imported subagent within a turn read from a harness's history.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedSubagent {
     pub harness_session_id: String,
     pub title: String,
     pub state: String,
     pub error: Option<String>,
     pub prompt: Option<String>,
+    pub answer: String,
+    pub acts: Vec<ImportedAct>,
+    pub at: Option<u64>,
+    pub after_acts: Option<usize>,
 }
 
 /// One imported turn read from a harness's history into Lever's record.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImportedTurn {
     pub reference: Option<String>,
     pub in_progress: bool,
@@ -1106,9 +1113,16 @@ pub enum FirstTitleTiming {
     OnFirstTurnDoneIfUntitled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountIdentity {
+    pub store: String,
+    pub continuation_key: String,
+}
+
 /// Outcome of a live account and version probe run by a harness adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProbe {
+    pub identity: Option<AccountIdentity>,
     pub authenticated: bool,
     pub signed_in_as: Option<String>,
     pub version: Option<String>,
@@ -1117,7 +1131,7 @@ pub struct AccountProbe {
 /// Zero-subprocess local sign-in detector for a harness kind.
 pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;
 /// Live subprocess account and version prober for a harness kind.
-pub type AccountProber = fn(&Path, &[String], &[(String, String)], Duration) -> Option<AccountProbe>;
+pub type AccountProber = fn(&Path, &HarnessInstanceConfig, &[(String, String)], Duration) -> Option<AccountProbe>;
 /// Spawns a live [`Harness`] process for a configured instance of a kind.
 pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError>;
 /// Resolves the skills directory for a configured instance of a kind, given
@@ -1318,6 +1332,11 @@ impl HarnessKindSpec {
 /// Production code wires protocol adapters (ACP today, Codex and Claude Code
 /// next); tests inject an in-memory fake factory for fast in-process testing.
 pub trait HarnessFactory {
+    #[cfg(any(test, feature = "test-support"))]
+    fn isolate_stores_for_test(&self) -> bool {
+        true
+    }
+
     fn spawn(
         &mut self,
         config: &HarnessConfig,

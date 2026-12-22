@@ -25,6 +25,14 @@ in all three treatments. To reproduce it, run
 rsvg-convert -w 16 -h 16 apps/shell/assets/robot.svg | magick png:- -alpha extract -depth 8 gray:compositor/assets/robot.alpha
 ```
 
+[`robot-96.alpha`](robot-96.alpha) is the same symbol at 96 × 96. Fulcrum
+averages it down to the size of the sign on a thread's window, so the sign
+is sharp at each display scale. To reproduce it, run
+
+```sh
+rsvg-convert -w 96 -h 96 apps/shell/assets/robot.svg | magick png:- -alpha extract -depth 8 gray:compositor/assets/robot-96.alpha
+```
+
 ## Cursors
 
 Each file in [cursors/](cursors/) comes from the

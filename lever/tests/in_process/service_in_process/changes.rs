@@ -608,13 +608,16 @@ fn an_incomplete_folder_catalog_never_allows_a_partial_list_of_project_boundarie
     db.execute_batch(
         "INSERT INTO projects(id,name) VALUES ('p-other','Other');
         WITH RECURSIVE folders(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM folders WHERE n<4095)
-        INSERT INTO project_folders SELECT 'p-other','/other/'||n,'folder-'||n,n=1 FROM folders;",
+        INSERT INTO project_folders(project,path,identity,main) SELECT 'p-other','/other/'||n,'folder-'||n,n=1 FROM folders;",
     )
     .unwrap();
     fs::write(h.root.0.join("chapter"), "revision").unwrap();
     assert_eq!(h.finish(1, TurnOutcome::Done), json!({"files":1,"incomplete":false}));
-    db.execute("INSERT INTO project_folders VALUES ('p-other','/last','last',0)", [])
-        .unwrap();
+    db.execute(
+        "INSERT INTO project_folders(project,path,identity,main) VALUES ('p-other','/last','last',0)",
+        [],
+    )
+    .unwrap();
     let sent = h.person(json!({"op":"send","thread":h.thread,"text":"Read the book"}));
     assert_eq!(sent["turn"], 2);
     h.wait_for_prompt(2);
@@ -642,13 +645,13 @@ fn shared_roots_cannot_hide_the_last_nested_project_from_the_exclusion_limit() {
         let identity = DirectoryIdentity::from(&folder.metadata().unwrap());
         let path = folder.to_str().unwrap();
         tx.execute(
-            "INSERT INTO project_folders VALUES ('p-other',?1,?2,?3)",
+            "INSERT INTO project_folders(project,path,identity,main) VALUES ('p-other',?1,?2,?3)",
             params![path, identity.0, n == 0],
         )
         .unwrap();
         if n < 2 {
             tx.execute(
-                "INSERT INTO project_folders SELECT project_id,?1,?2,0 FROM threads WHERE id=?3",
+                "INSERT INTO project_folders(project,path,identity,main) SELECT project_id,?1,?2,0 FROM threads WHERE id=?3",
                 params![path, identity.0, h.thread],
             )
             .unwrap();

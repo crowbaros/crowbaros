@@ -7,6 +7,7 @@ mod agent_workspaces;
 mod appearance;
 mod calendar;
 mod capture;
+mod capture_ui;
 mod catalog;
 mod channel;
 mod chrome;
@@ -30,12 +31,16 @@ mod markdown;
 mod model;
 mod notification_cards;
 mod notifications;
+mod picker;
 mod picker_history;
 mod quick_settings;
 mod quick_status;
 mod quick_timer;
 mod quote_card;
 mod quote_intake;
+mod record;
+mod recorder;
+mod result_card;
 mod screenshot;
 mod symbols;
 mod theme;
@@ -89,6 +94,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
             Event::EditLastScreenshot => screenshot::edit_last(model, cx),
+            Event::RecordScreen => record::toggle(model, cx),
+            Event::RecordingMenu => record::toggle_menu(model, cx),
+            Event::Recorder(event) => record::heard(model, event, cx),
+            Event::WindowBounds(bounds) => record::window_moved(model, bounds, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);
@@ -127,13 +136,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 refresh |= apply_appearance(model, safe, cx);
             }
             Event::Toggle => launcher::toggle(model.clone(), cx),
-            Event::Terminal => {
+            opened @ (Event::Terminal | Event::Browser) => {
                 close_active_popover(model, cx);
                 let (launcher, compositor, tx) = {
                     let m = model.read(cx);
                     (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
                 };
-                launcher.open_terminal(compositor, tx);
+                if matches!(opened, Event::Terminal) {
+                    launcher.open_terminal(compositor, tx);
+                } else {
+                    launcher.open_browser(compositor, tx);
+                }
             }
             Event::Summon(summon) => {
                 drawer::summoned(model, summon, cx);
@@ -168,9 +181,11 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let _ = drawer::apply_effects_from_app(model, effects, cx);
                 launcher::refresh_entries(model, cx);
                 if lock_changes {
+                    record::lock(model, locked, cx);
                     lock::set_lock_screen(model, locked, cx);
                 }
                 drawer::sync_mark_overlay(model, cx);
+                record::sync(model, cx);
                 refresh = true;
             }
             Event::Displays(displays) => {
@@ -194,6 +209,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                     refresh = true;
                 }
                 drawer::preload_drawer(model, cx);
+                record::displays_changed(model, cx);
             }
             Event::DisplayScale(change) => {
                 let (percent, detail) = model.update(cx, |m, _| {
@@ -224,6 +240,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
+                record::lock(model, locked, cx);
                 lock::set_lock_screen(model, locked, cx);
                 model.update(cx, |m, _| m.snapshot.locked = locked);
                 drawer::sync_mark_overlay(model, cx);
@@ -393,6 +410,10 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::TerminalLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL terminal launched=true"),
                 Err(error) => log::warn!("SHELL terminal launched=false error={error}"),
+            },
+            Event::BrowserLaunch(result) => match result {
+                Ok(()) => log::info!("SHELL browser launched=true"),
+                Err(error) => log::warn!("SHELL browser launched=false error={error}"),
             },
             Event::SettingsLaunch(result) => match result {
                 Ok(()) => log::info!("SHELL settings launched=true"),
@@ -576,17 +597,39 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     true
 }
 
-fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) {
-    let now = ClockDisplay::now();
-    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
-        let mut refresh = false;
-        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
-            refresh = true;
-        }
-        if m.clock != now.bar || m.lock_time != now.lock_time || m.lock_date != now.lock_date {
+fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
+    let format = crowbar_ui::time_format::current(cx);
+    let now = ClockDisplay::now(format);
+    model.update(cx, |m, _| {
+        let changed = m.time_format != format
+            || m.clock != now.bar
+            || m.lock_time != now.lock_time
+            || m.lock_date != now.lock_date;
+        if changed {
+            m.time_format = format;
             m.clock = now.bar;
             m.lock_time = now.lock_time;
             m.lock_date = now.lock_date;
+        }
+        changed
+    })
+}
+
+fn follow_time_format(model: &Entity<Model>, cx: &mut App) {
+    read_clock(model, cx);
+    let model = model.clone();
+    crowbar_ui::time_format::observe(cx, move |cx| {
+        read_clock(&model, cx);
+        launcher::refresh_entries(&model, cx);
+    })
+    .detach();
+}
+
+fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) {
+    let clock_changed = read_clock(model, cx);
+    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
+        let mut refresh = clock_changed;
+        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
         }
         let timer_changed = m.timer.tick(cx.background_executor().now());
@@ -629,6 +672,8 @@ fn run() -> anyhow::Result<()> {
         Some("--bar-gallery") => return gallery::run_bar(std::env::args().skip(2).collect()),
         #[cfg(feature = "gallery")]
         Some("--dock-gallery") => return gallery::run_dock(std::env::args().skip(2).collect()),
+        #[cfg(feature = "gallery")]
+        Some("--record-gallery") => return gallery::run_record(std::env::args().skip(2).collect()),
         Some(_) => {
             anyhow::bail!("Use --version, --launcher or --quit")
         }
@@ -658,6 +703,7 @@ fn run() -> anyhow::Result<()> {
     control_server::start_display_bridge(compositor.clone(), launcher_client.clone());
     let notify_link = notifications::start_from_env(tx.carrying());
     quote_intake::start_from_env(tx.carrying());
+    let recorder = recorder::start_from_env(tx.carrying());
 
     let watcher = tx.clone();
     let watcher_compositor = compositor.clone();
@@ -713,6 +759,7 @@ fn run() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         launcher_client::spelling::install(&launcher_client, cx);
+        launcher_client::time_format::install(&launcher_client, cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
         ui::bind_keys(cx);
@@ -735,6 +782,7 @@ fn run() -> anyhow::Result<()> {
 
         watch_fonts(&model, cx);
         model.update(cx, |m, _| {
+            m.recording.client = recorder;
             m.drawer_place_keeper = drawer_place::Keeper::for_shell(&m.launcher_client);
             (m.drawer_place, m.drawer_columns) = m.drawer_place_keeper.read();
             m.dock_keeper = dock::Keeper::for_shell(&m.launcher_client);
@@ -812,6 +860,8 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
 
+        follow_time_format(&model, cx);
+
         let tick_model = model.clone();
         cx.spawn(async move |cx| {
             loop {
@@ -834,8 +884,9 @@ mod tests {
     use super::agent::AgentController;
     use super::{
         AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient, apply_appearance,
-        events, theme, theme_catalog, tick,
+        events, follow_time_format, theme, theme_catalog, tick,
     };
+    use crowbar_actions::time_format::TimeFormat;
     use gpui::AppContext;
     use std::io::ErrorKind;
     use std::os::unix::net::UnixListener;
@@ -959,6 +1010,33 @@ mod tests {
         assert_eq!(model.read_with(cx, |m, _| m.agent_window), Some(kept.1));
         display(&["Left"], cx);
         assert!(model.read_with(cx, |m, _| m.hidden_drawer.is_none() && m.agent.drawer_up()));
+    }
+
+    #[gpui::test]
+    fn a_new_time_format_changes_the_bar_and_the_lock_screen_with_no_tick(cx: &mut gpui::TestAppContext) {
+        let model = test_model(LauncherClient::default(), cx);
+        let (updates, heard) = async_channel::bounded(1);
+        updates.force_send(TimeFormat::TwentyFourHour).unwrap();
+        cx.update(|cx| {
+            crowbar_ui::time_format::install((), heard, cx);
+            follow_time_format(&model, cx);
+        });
+        for (format, sent) in [
+            (TimeFormat::TwentyFourHour, false),
+            (TimeFormat::TwelveHour, true),
+            (TimeFormat::TwentyFourHour, true),
+        ] {
+            if sent {
+                updates.force_send(format).unwrap();
+                cx.run_until_parked();
+            }
+            model.read_with(cx, |m, _| {
+                let half = m.lock_time.ends_with(" AM") || m.lock_time.ends_with(" PM");
+                assert_eq!(half, format == TimeFormat::TwelveHour, "{}", m.lock_time);
+                assert!(m.clock.ends_with(&format!(" · {}", m.lock_time)), "{}", m.clock);
+                assert_eq!(m.time_format, format);
+            });
+        }
     }
 
     #[gpui::test]

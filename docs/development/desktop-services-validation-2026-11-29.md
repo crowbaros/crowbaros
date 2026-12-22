@@ -1,8 +1,7 @@
 # Desktop services validation — November 29, 2026
 
-The trial's app ran again on Base in the graphical guest, and each failure that
-[ADR 0041](../adr/0041-base-gives-every-app-a-session-bus-a-secret-store-notifications-and-a-portal.md)
-records now passes ([issue #457](https://github.com/crowbaros/crowbaros/issues/457)).
+The trial's app ran again on Base in the graphical guest, and each failure the
+trial recorded now passes ([issue #457](https://github.com/crowbaros/crowbaros/issues/457)).
 The app is an Electron desktop app from a vendor, on Electron 44.10.1 and
 Chromium 152.0.7977.169. Its name and its vendor are left out of this record.
 
@@ -29,9 +28,8 @@ UTC.
 The app ran as the trial ran it: the vendor's AppImage, checked against the
 release's digest, copied into the person's `~/Applications`, and mounted with
 FUSE at each start, with no flags of our own. Its desktop entry was in the
-person's home, at `~/.local/share/applications/`, as
-[ADR 0040](../adr/0040-a-recipe-installs-a-vendor-app-from-its-vendors-own-release.md)
-puts one, with `Exec` set to the AppImage.
+person's home, at `~/.local/share/applications/`, where a recipe puts one,
+with `Exec` set to the AppImage.
 
 1. The guest booted locked. The person's password, typed at the lock screen,
    unlocked the desktop. The unlock helper's log:
@@ -129,7 +127,7 @@ each service it starts to the launcher's log.
 **An Electron app that names no store still gets none.** Started without the
 switch, the probe reported `"backend":"basic_text"` and
 `"encryptionAvailable":false`. Electron picks its store from the desktop's
-name, and does not know `CrowbarOS`. ADR 0041 saw this in the trial. The
+name, and does not know `CrowbarOS`. The trial saw this too. The
 trial's app is not affected, because it asks for `gnome-libsecret` itself.
 
 ## A notification appears in the shell
@@ -222,7 +220,7 @@ token, left out here.
 ## What could not be run, and what was done differently
 
 - **The shell's launcher was not clicked.** The shell lists system entries,
-  and cannot read the person's, which is where ADR 0040 puts a vendor app's.
+  and cannot read the person's, which is where a recipe puts a vendor app's.
   The app was started with the launcher service's `launch` request, which is
   what the shell sends when an app is picked.
 - **Nobody signed in to the app.** No account's secret was stored. The keyring

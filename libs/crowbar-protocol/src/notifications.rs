@@ -35,6 +35,15 @@ pub const MAX_APP_NAME: usize = 64;
 pub const MAX_SUMMARY: usize = 160;
 /// The most characters of a body a card shows.
 pub const MAX_BODY: usize = 1024;
+/// The most buttons a card has.
+pub const MAX_ACTIONS: usize = 2;
+/// The most characters of a button's label a card shows.
+pub const MAX_ACTION_LABEL: usize = 24;
+/// The longest key an app may give a button, in bytes.
+pub const MAX_ACTION_KEY: usize = 64;
+/// The key the notification spec gives a click on the card itself, which is
+/// no button.
+pub const DEFAULT_ACTION: &str = "default";
 
 /// How long a card stays with nothing asked for.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(8);
@@ -105,6 +114,33 @@ impl CloseReason {
     }
 }
 
+/// A button on a card. Pressing it takes the card down and tells the app its
+/// key, and does nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardAction {
+    /// What the app calls it, given back when it is pressed.
+    pub key: String,
+    pub label: String,
+}
+
+/// The buttons a card shows for `actions`, the keys and labels an app or the
+/// service gave: at most [`MAX_ACTIONS`], each with a key of up to
+/// [`MAX_ACTION_KEY`] bytes that is not [`DEFAULT_ACTION`] and a label that is
+/// not empty once cleaned.
+pub fn card_actions<'a>(actions: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<CardAction> {
+    actions
+        .into_iter()
+        .filter(|(key, _)| !key.is_empty() && key.len() <= MAX_ACTION_KEY && *key != DEFAULT_ACTION)
+        .map(|(key, label)| CardAction {
+            key: key.to_owned(),
+            label: clean_text(label, MAX_ACTION_LABEL, false),
+        })
+        .filter(|action| !action.label.is_empty())
+        .take(MAX_ACTIONS)
+        .collect()
+}
+
 /// What the service sends the shell.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -118,15 +154,20 @@ pub enum ToShell {
         urgency: Urgency,
         /// How long the card stays, or `None` until it is clicked.
         timeout_ms: Option<u64>,
+        /// The card's buttons, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<CardAction>,
     },
     /// The app asked for this card to close.
     Close { id: u32 },
 }
 
 /// What the shell sends the service.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToService {
+    /// The person pressed the button with this key. `Closed` follows.
+    Pressed { id: u32, key: String },
     /// A card went away, or was never drawn.
     Closed { id: u32, reason: CloseReason },
 }
@@ -213,6 +254,7 @@ pub fn clean_text(text: &str, max: usize, lines: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use serde_json::json;
 
     #[test]
@@ -271,6 +313,36 @@ mod tests {
         );
     }
 
+    proptest! {
+        #[test]
+        fn a_card_has_few_buttons_each_with_a_bounded_key_and_a_label(
+            given in prop::collection::vec((".{0,80}", "\\PC{0,60}"), 0..6),
+        ) {
+            let actions = card_actions(given.iter().map(|(key, label)| (key.as_str(), label.as_str())));
+            prop_assert!(actions.len() <= MAX_ACTIONS);
+            for action in &actions {
+                prop_assert!(!action.key.is_empty() && action.key.len() <= MAX_ACTION_KEY);
+                prop_assert!(!action.label.is_empty() && action.label.chars().count() <= MAX_ACTION_LABEL);
+                prop_assert!(given.iter().any(|(key, _)| *key == action.key));
+            }
+            let again = card_actions(actions.iter().map(|a| (a.key.as_str(), a.label.as_str())));
+            prop_assert_eq!(again, actions);
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_card_itself_is_no_button() {
+        let actions = card_actions([
+            (DEFAULT_ACTION, "Open"),
+            ("a", "\u{7}"),
+            ("b", "Switch"),
+            ("c", "Keep"),
+            ("d", "More"),
+        ]);
+        let keys: Vec<&str> = actions.iter().map(|action| action.key.as_str()).collect();
+        assert_eq!(keys, ["b", "c"]);
+    }
+
     #[test]
     fn the_link_speaks_tagged_json_and_refuses_what_it_does_not_know() {
         let show = ToShell::Show {
@@ -280,6 +352,7 @@ mod tests {
             body: "3 files".into(),
             urgency: Urgency::Low,
             timeout_ms: Some(5000),
+            actions: Vec::new(),
         };
         let value = serde_json::to_value(&show).unwrap();
         assert_eq!(
@@ -295,6 +368,19 @@ mod tests {
             })
             .unwrap(),
             json!({"op": "closed", "id": 7, "reason": "dismissed"})
+        );
+        let with_buttons = json!({"op": "show", "id": 7, "app": "Files", "summary": "Copied", "body": "",
+                                  "urgency": "low", "timeout_ms": 5000,
+                                  "actions": [{"key": "open", "label": "Open"}]});
+        let shown: ToShell = serde_json::from_value(with_buttons.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&shown).unwrap(), with_buttons);
+        assert_eq!(
+            serde_json::to_value(ToService::Pressed {
+                id: 7,
+                key: "open".into()
+            })
+            .unwrap(),
+            json!({"op": "pressed", "id": 7, "key": "open"})
         );
         for bad in [
             json!({"op": "show", "id": 1, "app": "a", "summary": "s", "body": "b", "urgency": "low",

@@ -9,6 +9,7 @@ mod copies;
 mod drafts;
 mod forks;
 mod history;
+mod idle_windows;
 mod review_returns;
 mod secrets;
 mod thread_actions;
@@ -1061,6 +1062,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
 fn in_process_external_session_discovery_and_on_demand_history_import() {
     let dir = TempDir::new();
     let ext = ExternalSession {
+        relocated_from: Vec::new(),
         continuation_key: None,
         harness_session_id: "ext-42".into(),
         cwd: dir.0.to_str().unwrap().into(),
@@ -1947,6 +1949,15 @@ fn build_service_with_fulcrum(
     caps: HarnessCapabilities,
     fulcrum_socket: PathBuf,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_harness_with_fulcrum(dir, caps, fulcrum_socket, fake_config())
+}
+
+fn build_harness_with_fulcrum(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    fulcrum_socket: PathBuf,
+    config: HarnessConfig,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -1955,7 +1966,7 @@ fn build_service_with_fulcrum(
     let handle = FakeHarnessHandle::new(caps);
     let mut svc = Service::new(
         store,
-        Some(fake_config()),
+        Some(config),
         Box::new(handle.factory()),
         None,
         Some(fulcrum_socket),
@@ -2167,6 +2178,7 @@ struct ShareFulcrumState {
     forced_input_error: Option<(String, String)>,
     revoked_threads: Vec<String>,
     ended_turns: Vec<String>,
+    asked_to_close: Vec<(String, String)>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
     /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
@@ -2191,12 +2203,19 @@ struct ShareFulcrumState {
     thread_asks: Option<String>,
     tree_bridge: u32,
     tree_watch_queue: Vec<String>,
-    trees: std::collections::HashMap<String, Result<(Vec<FakeTreeNode>, u32), String>>,
+    trees: std::collections::HashMap<String, Result<FakeTree, String>>,
     tree_staged: std::collections::HashMap<u32, (String, Vec<FakeTreeNode>, Vec<u32>)>,
     tree_reads: usize,
     /// When true, every tree commit is refused; each is counted.
     refuse_tree_commits: bool,
     tree_commits: usize,
+}
+
+#[derive(Clone, Debug)]
+struct FakeTree {
+    nodes: Vec<FakeTreeNode>,
+    focus: u32,
+    commands: String,
 }
 
 #[derive(Clone, Debug)]
@@ -2213,10 +2232,10 @@ struct FakeTreeNode {
 }
 
 /// Sends a tree reader the tree Fulcrum holds, or why there is none.
-fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<(Vec<FakeTreeNode>, u32), String>) {
+fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<FakeTree, String>) {
     use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1;
     match tree {
-        Ok((nodes, focus)) => {
+        Ok(FakeTree { nodes, focus, commands }) => {
             for n in nodes {
                 fake_wl_send(
                     conn,
@@ -2236,6 +2255,9 @@ fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result
                         height: n.rect.3,
                     },
                 );
+            }
+            if !commands.is_empty() {
+                fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Commands { names: commands });
             }
             fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Done { focus });
         }
@@ -2369,6 +2391,7 @@ fn serve_fake_share_thread_client(
     let mut output_src_mgr = 0u32;
     let mut cap_mgr = 0u32;
     let mut ops_id = 0u32;
+    let mut ops_version = 0;
     let mut output_globals: HashMap<u32, String> = HashMap::new();
     let mut output_objs: HashMap<u32, String> = HashMap::new();
     let mut toplevel_handles: HashMap<u32, String> = HashMap::new();
@@ -2424,7 +2447,11 @@ fn serve_fake_share_thread_client(
                                 wl_registry::Event::Global {
                                     name,
                                     interface: iface.into(),
-                                    version: 1,
+                                    version: if iface == crowbar_agent_ops_v1::NAME {
+                                        crowbar_agent_ops_v1::VERSION
+                                    } else {
+                                        1
+                                    },
                                 },
                             );
                         }
@@ -2524,7 +2551,10 @@ fn serve_fake_share_thread_client(
                     ext_output_image_capture_source_manager_v1::NAME => output_src_mgr = id.id,
                     ext_foreign_toplevel_image_capture_source_manager_v1::NAME => toplevel_src_mgr = id.id,
                     ext_image_copy_capture_manager_v1::NAME => cap_mgr = id.id,
-                    crowbar_agent_ops_v1::NAME => ops_id = id.id,
+                    crowbar_agent_ops_v1::NAME => {
+                        ops_id = id.id;
+                        ops_version = id.version;
+                    }
                     _ => {}
                 }
             }
@@ -3095,7 +3125,12 @@ fn serve_fake_share_thread_client(
                                 message: "no share lets this thread see the window".into(),
                             },
                         );
-                    } else if let Some(tree) = tree {
+                    } else if let Some(mut tree) = tree {
+                        if ops_version < 3
+                            && let Ok(tree) = &mut tree
+                        {
+                            tree.commands.clear();
+                        }
                         send_fake_tree(&mut conn, id.0, tree);
                     } else {
                         state.lock().unwrap().tree_watch_queue.push(window_id.clone());
@@ -3325,6 +3360,7 @@ impl FakeShareFulcrum {
             forced_input_error: None,
             revoked_threads: Vec::new(),
             ended_turns: Vec::new(),
+            asked_to_close: Vec::new(),
             read_calls: Vec::new(),
             input_requests: Vec::new(),
             agent_clipboard_thread: None,
@@ -3560,6 +3596,12 @@ impl FakeShareFulcrum {
                                                 .retain(|(t, _), scope| !(t == &thread_id && scope == "once"));
                                             g.ended_turns.push(thread_id);
                                         }
+                                        crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                                            thread_id,
+                                            windows,
+                                        } => {
+                                            st_wl.lock().unwrap().asked_to_close.push((thread_id, windows));
+                                        }
                                         crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
                                             let mut g = st_wl.lock().unwrap();
                                             g.grants.remove(&thread_id);
@@ -3716,7 +3758,7 @@ impl FakeShareFulcrum {
                                             let mut g = st_wl.lock().unwrap();
                                             let (window, staged, removes) = g.tree_staged.get(&obj).cloned().unwrap();
                                             let mut nodes = match g.trees.get(&window) {
-                                                Some(Ok((nodes, _))) if !removes.contains(&u32::MAX) => nodes.clone(),
+                                                Some(Ok(tree)) if !removes.contains(&u32::MAX) => tree.nodes.clone(),
                                                 _ => Vec::new(),
                                             };
                                             nodes.retain(|n| {
@@ -3724,7 +3766,14 @@ impl FakeShareFulcrum {
                                             });
                                             nodes.extend(staged);
                                             let count = nodes.len() as u32;
-                                            g.trees.insert(window, Ok((nodes, focus)));
+                                            g.trees.insert(
+                                                window,
+                                                Ok(FakeTree {
+                                                    nodes,
+                                                    focus,
+                                                    commands: String::new(),
+                                                }),
+                                            );
                                             count
                                         };
                                         fake_wl_send(&mut conn, obj, update::Event::Applied { nodes });
@@ -12580,6 +12629,83 @@ fn an_answer_that_crosses_its_cards_withdrawal_reads_nothing_and_leaves_it_withd
 }
 
 #[test]
+fn read_tree_gives_the_apps_controls_and_commands_once_without_reading_the_bus_or_acting() {
+    use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1::action;
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let app = FakeTree {
+        nodes: vec![
+            FakeTreeNode {
+                id: 1,
+                parent: 0,
+                index: 0,
+                role: "window".into(),
+                name: "Notes".into(),
+                value: String::new(),
+                states: 0,
+                actions: 0,
+                rect: (0, 0, 400, 300),
+            },
+            FakeTreeNode {
+                id: 2,
+                parent: 1,
+                index: 0,
+                role: "text_input".into(),
+                name: "Draft".into(),
+                value: "app text".into(),
+                states: 0,
+                actions: action::FOCUS | action::SET_TEXT_SELECTION,
+                rect: (0, 0, 400, 150),
+            },
+        ],
+        focus: 2,
+        commands: "notes::Save\nnotes::</shared-tree>".into(),
+    };
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.snapshot = tree_snapshot();
+        state.trees.insert("0x3".into(), Ok(app));
+    }
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "read Draft" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-app-tree", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    let reply = svc
+        .handle_request(
+            93,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call", "auth": auth, "session": tok,
+                "tool": "read_tree", "arguments": { "id": "0x3" }
+            }),
+            &mut log,
+        )
+        .reply
+        .expect("answered");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert_eq!(text.matches("<shared-tree>").count(), 1, "{text}");
+    assert_eq!(text.matches("</shared-tree>").count(), 1, "{text}");
+    assert_eq!(text.matches("- window ").count(), 1, "{text}");
+    assert_eq!(text.matches("app text").count(), 1, "{text}");
+    assert_eq!(text.matches("notes::Save").count(), 1, "{text}");
+    assert!(text.contains("acts: focus, set_text_selection"), "{text}");
+    assert!(fulcrum.input_requests().is_empty());
+    assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
+    assert!(svc.tree_bridge_fd().is_none());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn read_tree_gives_nothing_when_the_desktop_locked_as_the_tree_came() {
     let dir = TempDir::new();
     let fulcrum = FakeShareFulcrum::start(&dir.0);
@@ -13362,6 +13488,7 @@ fn a_thread_on_the_person_socket_cannot_browse_or_manage_the_project_list() {
     let path = dir.0.join("private");
     for request in [
         json!({"op":"projects","watch":true}),
+        json!({"op":"remove-project","project":"p-book"}),
         json!({"op":"set-project-start","project":"p-book","expected":{},"start":{"mode":"ask-first"}}),
         json!({"op":"send","expected_start":{},"cwd":path,"text":"start"}),
         json!({"op":"create-project-copy","project":"p-book","key":"draft"}),
@@ -14905,7 +15032,7 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
 }
 
 fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
-    assigned_turn_with_desktop(dir, None)
+    assigned_turn_with(|caps| build_service(dir, caps, None))
 }
 
 fn folder_identity(path: &std::path::Path) -> String {
@@ -14921,16 +15048,12 @@ fn folder_identity(path: &std::path::Path) -> String {
     identity
 }
 
-fn assigned_turn_with_desktop(
-    dir: &TempDir,
-    desktop: Option<PathBuf>,
+fn assigned_turn_with(
+    build: impl FnOnce(HarnessCapabilities) -> (Service, FakeHarnessHandle, Log, PathBuf),
 ) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
     let mut caps = full_capabilities();
     caps.supports_steering = false;
-    let (mut svc, handle, mut log, db_path) = match desktop {
-        Some(socket) => build_service_with_fulcrum(dir, caps, socket),
-        None => build_service(dir, caps, None),
-    };
+    let (mut svc, handle, mut log, db_path) = build(caps);
     let thread = svc
         .handle_request(1, true, false, &json!({"op":"send","text":"Private brief"}), &mut log)
         .reply
@@ -15124,39 +15247,40 @@ fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
     svc.shutdown(&mut log).unwrap();
 }
 
-#[test]
-fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assigned_turn() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+fn buffer_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
     let worker = |state: &str| HarnessEvent::SubagentUpdated {
-        thread_id: thread.clone(),
-        harness_subagent_id: "helper".into(),
+        thread_id: thread.into(),
+        harness_subagent_id: "review-helper".into(),
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
         from_launcher: false,
     };
     handle.push_event(worker("working"));
-    svc.on_harness_readable(&mut log);
-    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    svc.on_harness_readable(log);
+    finish_turn(svc, handle, log, thread, 1);
+    assert!(task_events(svc, log).is_empty());
     let titles = (0..7).map(|i| HarnessEvent::TitleUpdated {
-        thread_id: thread.clone(),
+        thread_id: thread.into(),
         title: format!("Review {i}"),
     });
     handle.buffer_events(
-        &thread,
+        thread,
         titles.chain([
             worker("done"),
             HarnessEvent::TextChunk {
-                thread_id: thread.clone(),
+                thread_id: thread.into(),
                 text: "Private continuation".into(),
             },
         ]),
     );
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!(task_events(svc, log).is_empty());
     assert_eq!(svc.poll_timeout_ms(), 0);
-    let effects = svc.on_wake(&mut log);
+}
+
+fn queued_behind_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
+    buffer_continuation(svc, handle, log, thread);
+    let effects = svc.on_wake(log);
     assert!(
         effects
             .broadcasts
@@ -15169,12 +15293,19 @@ fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assign
             true,
             false,
             &json!({"op":"send","thread":thread,"text":"Follow up"}),
-            &mut log,
+            log,
         )
         .reply
         .unwrap();
     assert_eq!(queued["reply"], "queued", "{queued}");
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!(task_events(svc, log).is_empty());
+}
+
+#[test]
+fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assigned_turn() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+    queued_behind_continuation(&mut svc, &handle, &mut log, &thread);
     assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
     let _ = handle.take_calls();
     finish_turn(&mut svc, &handle, &mut log, &thread, 2);

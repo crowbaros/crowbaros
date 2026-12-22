@@ -160,6 +160,7 @@ fn show(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
         scale_120: 180,
         pointer: None,
         windows: vec![[100, 80, 320, 240]],
+        window_ids: Vec::new(),
     };
     let frame = Frame::from_pixels(target, pixels(1200, 900)).unwrap();
     cx.update(|cx| {
@@ -455,7 +456,7 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
         };
-        let viewport = e.viewport(canvas(super::input::window_size(w), Default::default()));
+        let viewport = e.viewport(canvas(crate::capture_ui::window_size(w), Default::default()));
         for (handle, _) in e.crop_handles(viewport) {
             assert!(
                 px(handle.y - 5.) > top && px(handle.y + 5.) < bottom,

@@ -22,6 +22,9 @@ pub mod placement;
 #[cfg(test)]
 mod tests;
 
+use std::ffi::OsString;
+
+use crowbar_protocol::launcher::ActivationToken;
 use fulcrum_wire::protocol::crowbar_windows_v1::crowbar_windows_op_v1;
 use serde::{Deserialize, Serialize};
 
@@ -245,6 +248,12 @@ pub enum WindowOp {
     FocusWindow {
         window: String,
     },
+    /// Brings a window to the person as the answer to their launch, and
+    /// spends the launch's token.
+    ActivateWindow {
+        window: String,
+        token: String,
+    },
     MinimizeWindow {
         window: String,
     },
@@ -360,25 +369,39 @@ pub fn focus_window(port: &dyn WindowsPort, args: &WindowsFocusArgs) -> Result<W
     })
 }
 
-/// Focuses the first open window matching `app_id` (preferring a person
-/// workspace over an Agent workspace), returning `Ok(None)` when none matches.
-pub fn focus_app_window(port: &dyn WindowsPort, app_id: &str) -> Result<Option<WindowFocused>, ActionError> {
+fn app_window<'a>(listed: &'a WindowList, app_id: &str) -> Option<&'a WindowInfo> {
+    let mut windows = listed.windows.iter().filter(|w| w.app_id.eq_ignore_ascii_case(app_id));
+    windows
+        .clone()
+        .find(|w| w.workspace != AGENT_WORKSPACE)
+        .or_else(|| windows.next())
+}
+
+/// Shows the person the app that already runs, after a second start handed it
+/// over. `token` is the start's `XDG_ACTIVATION_TOKEN`, which a launch from
+/// the shell carries: Fulcrum spends it to bring the window to the person.
+/// With no token, or one Fulcrum does not take, the window is focused where
+/// it is.
+pub fn show_running_app(
+    port: &dyn WindowsPort,
+    app_id: &str,
+    token: Option<OsString>,
+) -> Result<Option<WindowFocused>, ActionError> {
     let listed = list(port)?;
-    let Some(target) = listed
-        .windows
-        .iter()
-        .find(|w| w.app_id.eq_ignore_ascii_case(app_id) && w.workspace != AGENT_WORKSPACE)
-        .or_else(|| listed.windows.iter().find(|w| w.app_id.eq_ignore_ascii_case(app_id)))
-    else {
+    let Some(target) = app_window(&listed, app_id) else {
         return Ok(None);
     };
-    focus_window(
-        port,
-        &WindowsFocusArgs {
-            window: target.id.clone(),
-        },
-    )
-    .map(Some)
+    let window = target.id.clone();
+    if let Some(token) = token.and_then(|token| token.into_string().ok())
+        && ActivationToken::try_from(token.clone()).is_ok()
+        && let Ok(Answer::Done(())) = port.perform(&WindowOp::ActivateWindow {
+            window: window.clone(),
+            token,
+        })
+    {
+        return Ok(Some(WindowFocused { window, focused: true }));
+    }
+    focus_window(port, &WindowsFocusArgs { window }).map(Some)
 }
 
 /// `windows close`: asks a window to close, as its own close would, and

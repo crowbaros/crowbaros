@@ -7,6 +7,7 @@ use crowbar_fs::dir_watcher::{ChangeSource, DirWatcher, Target, Unplaced};
 const TARGET_MASK: u32 = libc::IN_MODIFY
     | libc::IN_CLOSE_WRITE
     | libc::IN_CREATE
+    | libc::IN_MOVED_FROM
     | libc::IN_MOVED_TO
     | libc::IN_DELETE
     | libc::IN_DELETE_SELF

@@ -3,8 +3,7 @@
 Studio Settings is a native Rust and GPUI app. The
 [Appearance page](#appearance) previews the installed catalog and personal
 designs. Preview, Undo and Save are separate steps. The window warns
-before closing with unsaved changes. The Fedora RPM and Hyprland startup
-hook are [archived](../../docs/archive/fedora-workflow/README.md).
+before closing with unsaved changes.
 
 ## Build and run on Void
 
@@ -30,9 +29,7 @@ launcher service starts it as the person's account. The
 [desktop check](../../lab/void/README.md#the-desktop-check) does the same on a
 copy of Base's image. For a same-user rendering experiment, run it in a
 development Wayland session. It has also rendered on
-[Void/NVIDIA](../../docs/research/compositor-nvidia-2026-11-15.md). The earlier
-[Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
-is retained as dated evidence.
+[real hardware](../../docs/research/fulcrum-rtx-5060-2026-11-20.md).
 
 Use `--page displays` or `crowbar-studio-settings://displays` to open
 Displays directly. A second invocation focuses the person's existing
@@ -495,6 +492,40 @@ normally. Otherwise, **Undo** or **Reload saved** discards the entire
 draft. To keep your edits, note them first, then choose them again
 against the latest saved appearance and save.
 
+### Appearance profiles
+
+Choose **Profiles** beside the theme search field or press **Ctrl+P**.
+Save or undo a draft first. Type a name in **Profile name** and press
+**Enter** or choose **Save profile**. This saves a copy of your current
+choices. The desktop stays as it is. To save a second combination, return
+to Appearance, save your changes, then open Profiles again.
+
+**From** starts with the current desktop. **To** names the profile you
+can apply. With two or more profiles, choose either name in **To** and
+another in **From**. Press **Enter** in the empty name field to reach
+the comparison. Open a list with **Enter**, move with **Up** or **Down**
+and press **Enter** to choose. The samples show the colors you would
+see, followed by the differences between the two choices. Use
+**Shift+Page Down** or **Shift+Page Up** to scroll. **Esc** closes a
+list, then leaves Profiles. Comparing never starts a desktop preview.
+
+**Apply profile** or **Ctrl+Enter** applies the **To** choice. **Undo**
+or **Ctrl+Z** restores the previous desktop in one step while Profiles
+is open. The profile remains available. You can edit the applied choices
+in Appearance without editing the profile or its theme.
+
+A profile includes the theme and variant, style, theme wallpaper, accent,
+fonts, icons and cursor. Text size, Studio Mode, accessibility, locks,
+pinned pictures, app choices and display settings stay independent.
+If you kept a picture from a different theme, saving a profile leaves
+that picture out. Applying the profile keeps your current picture.
+With a photo pinned, a profile can change the wallpaper underneath.
+Choose **Unpin** to preview it and **Save changes** to release the pin.
+Settings shows a renamed theme under its current name. If a required
+theme or picture is unavailable, restore it and press **F5** to check
+again. The [profile commands](../../libs/crowbar-actions/README.md#appearance-profiles)
+and the Agent use the same choices.
+
 ### Appearance history
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
@@ -646,7 +677,8 @@ and choose a monitor. The list shows each screen’s number and connector
 so you can tell identical monitors apart. **Position** places the selected
 screen to the left, right, above or below the named screen. If a screen
 disconnects, choosing the current position leaves the remaining screens
-in place.
+in place. Settings refuses a position that would cover another screen and
+names both.
 
 **Scale** and **Position** apply and save immediately. Click **−** or **+** to
 change scale in 5% steps, or choose **100%**, **125%**, **150%** or **200%**.
@@ -685,6 +717,11 @@ recognize a native mode when the preferred mode has the wrong shape.
 Scale follows the display's pixel density across resolution changes
 until you choose a scale yourself.
 
+A change made elsewhere, as with [`crowbar displays`](../../libs/crowbar-actions/README.md#displays),
+shows when you return to the Settings window or choose **Refresh**. Settings
+reads the displays again before each scale or position change and sends
+nothing if it cannot.
+
 If Settings cannot read the displays back after an apply, the warning stays
 visible until you **Refresh**. In a small window, **Error details** replaces
 the status and includes the result of the last display operation.
@@ -718,7 +755,9 @@ For an app it has yet to see, it uses the desktop file name without
 the same visit restores that app's custom frame if it had one.
 Otherwise the row stays open
 while you choose a frame. **Remove override** returns the app to the global
-rule. Lever Settings always opens beside the drawer and has no override.
+rule. **Lever** in the picker is the Agent's surface popped out into a
+window of its own. Set its placement with the guide. Lever Settings always
+opens beside the drawer and has no override.
 Tab or use the arrow keys to move through controls, Home and End to reach
 the first or last, Enter or Space to choose and Escape to leave a picker.
 F5 refreshes the placement and available windows.
@@ -867,11 +906,38 @@ time it starts. In a small window, look for this status beside **Refresh**.
 | --- | --- |
 | ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
 
+## Date & Time
+
+**Time zone** shows the city whose time every clock on this machine shows,
+and the time there. Choose it to search by city, country or region. The list
+gives each city's time now. Use the arrow keys, then Enter, or click a city.
+Escape closes the list and changes nothing. The new zone takes effect at once
+and needs no password. **Time Zone** in the launcher opens the same list.
+
+The arrow keys move into the list, and typing goes back to the search.
+
+**Use 24-hour time** shows times as `15:05` in place of `3:05 PM`. The bar, the
+lock screen and open apps follow at once.
+
+**Suggest a new time zone when I travel** starts on. On a network in another
+time zone, a notification offers to switch. Each new network is looked up once
+at `ipapi.co`, which sees the machine's public address. With the switch off, no
+lookup is made ([time zone suggestions](../../base/README.md#time-zone-suggestions)).
+
+**Clock sync** says whether the clock follows a time server that still
+answers, and when it last synced. The page reads it again every 15 seconds while it is open.
+
+A zone set by a name outside the list, as `crowbar time-zone set
+Asia/Calcutta` does, shows by its city.
+
+![The time zone list open on Date & Time in Nullkeel Dark](docs/assets/date-time.webp)
+
 ## Default Apps
 
 Choose which apps open web links, folders, text files, images, PDFs,
 audio and video. **Terminal** sets the app that opens with
-**Super+Enter**. With no terminal set, the shortcut opens foot. The
+**Super+Enter**. With no terminal set, the shortcut opens foot.
+**Web Browser** sets the one **Super+Shift+Enter** opens a new window of. The
 Agent can read text in foot. In other terminals it sees pictures.
 
 Click a row with a chevron, or Tab to it and press Enter or Space.
@@ -963,7 +1029,9 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages) or the History comparison |
+| F5 | Refresh a [system page](#system-pages), History or Profiles |
+| Ctrl+P | Open or close [Appearance profiles](#appearance-profiles) |
+| Ctrl+Enter | Apply the profile shown under **To** |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Open or close Customize |
@@ -988,7 +1056,7 @@ you requested the restore. Older images that share a subvolume with
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
 | Ctrl+S | Save draft changes on Appearance |
-| Ctrl+Z | Undo draft changes on Appearance |
+| Ctrl+Z | Undo draft changes on Appearance or the last application in Profiles |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |
@@ -1001,9 +1069,9 @@ through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 `InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/fulcrum.rs`
-provides the `FulcrumControl` port for the Displays page and finds the
-`CROWBAR_DISPLAY_SOCKET` settings bridge, whose display requests and replies
-are `crowbar_actions::displays`, `src/displays.rs` holds the page's layout
+provides the `FulcrumControl` port for the Displays page, which calls the
+functions the [`displays` actions](../../libs/crowbar-actions/README.md#displays)
+share, `src/displays.rs` holds the page's layout
 arithmetic, `src/dbus_props.rs` shares D-Bus `ObjectManager` property
 helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus,
 passing passphrases only in memory through an `iwd` Agent callback and never

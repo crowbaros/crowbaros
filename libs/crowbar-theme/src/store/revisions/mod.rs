@@ -4,6 +4,7 @@ mod favorites;
 pub(super) mod files;
 mod history;
 mod personalization;
+mod profiles;
 mod remembered;
 mod retention;
 
@@ -26,6 +27,7 @@ use personalization::StagedPersonalization;
 pub use personalization::{
     AccentChange, CursorChange, DesignKey, FontChange, IconChange, Personalization, PersonalizationDraft,
 };
+pub use profiles::{AppearanceProfile, ProfilePlan};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -149,6 +151,8 @@ struct Design {
 struct CatalogBackground {
     filename: Option<String>,
     revision: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bundled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +184,10 @@ impl Design {
 }
 
 impl CatalogBackground {
+    fn is_bundled(&self) -> bool {
+        self.bundled || self.revision.is_some()
+    }
+
     fn validate(&self) -> io::Result<()> {
         if self
             .filename
@@ -234,9 +242,13 @@ impl SavedAppearance {
             },
             remembered: Vec::new(),
             personalization: Personalization::default(),
-            background: CatalogBackground {
-                filename: active.background,
-                revision: active.background_revision,
+            background: {
+                let bundled = active.background_revision.is_some();
+                CatalogBackground {
+                    filename: active.background,
+                    revision: active.background_revision,
+                    bundled,
+                }
             },
             artwork: Artwork {
                 wallpaper: prefs.wallpaper,
@@ -281,7 +293,7 @@ impl SavedAppearance {
             if self.source == ChangeSource::Reset {
                 return None;
             }
-            let theme = self.selected_theme(store)?;
+            let theme = self.visible_theme(store)?;
             if store.release_id(&theme).is_some() {
                 return None;
             }
@@ -344,14 +356,42 @@ impl SavedAppearance {
         self.design.matches_theme(theme)
     }
 
-    fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
+    fn visible_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
         store
-            .get_theme(&self.design.theme_id)
+            .get_theme(self.theme_id())
+            .filter(|theme| self.matches_theme(theme))
+    }
+
+    /// Resolve the saved edition even when a personal theme has the same ID.
+    pub fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
+        store
+            .theme_at_origin(self.theme_id(), self.personal_theme())
             .filter(|theme| self.matches_theme(theme))
     }
 
     pub fn background(&self) -> Option<&str> {
         self.background.filename.as_deref()
+    }
+
+    pub fn has_bundled_background(&self) -> bool {
+        self.background.is_bundled()
+    }
+
+    /// The fallback and catalog file a profile can restore, or none for artwork kept from a different design.
+    pub fn profile_wallpaper(&self) -> Option<(Wallpaper, Option<&str>)> {
+        if self.wallpaper_info().is_some_and(|info| {
+            info.origin == wallpaper::Origin::Bundled && self.background.revision.as_ref() != Some(&info.revision)
+        }) {
+            return None;
+        }
+        let wallpaper = self.artwork.wallpaper;
+        let file = self.background().filter(|&name| {
+            self.wallpaper_info().is_some()
+                && (self.background.is_bundled()
+                    || name != wallpaper.background_filename()
+                    || !self.matches_theme(&self.preferences().theme.builtin()))
+        });
+        Some((wallpaper, file))
     }
 
     /// Personal and unidentified pixels stay pinned until an explicit wallpaper choice.
@@ -421,7 +461,7 @@ impl SavedAppearance {
         if self.source == ChangeSource::Reset {
             return vec![self.artwork.wallpaper.background_filename().to_owned()];
         }
-        self.selected_theme(store)
+        self.visible_theme(store)
             .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
     }
 
@@ -664,6 +704,18 @@ impl AppearanceLock {
         &self.current
     }
 
+    /// Capture one committed choice without publishing a new desktop revision.
+    pub fn save_profile(&self, name: &str) -> io::Result<AppearanceProfile> {
+        AppearanceProfile::save(&self.store, &self.current, name)
+    }
+
+    /// Publish a reviewed combination once, with its theme picture or the current personal pin.
+    pub fn apply_profile(&mut self, plan: ProfilePlan, pixels: Option<&[u8]>) -> io::Result<()> {
+        self.staged = None;
+        let next = plan.checked_choice(&self.store, &self.current, pixels)?;
+        self.save(next, ChangeSource::Profile, pixels)
+    }
+
     pub(super) fn is_committed(&self) -> bool {
         matches!(self.verify_current(), Ok(Some(_)))
     }
@@ -752,9 +804,27 @@ impl AppearanceLock {
 
     /// Select a background from the saved design without replacing that design.
     pub fn commit_background(&mut self, name: &str, pixels: &[u8]) -> io::Result<()> {
+        self.commit_background_with_preferences(&self.current.preferences(), name, pixels)
+    }
+
+    /// Restore the saved design's wallpaper and apply the draft's display preferences in one revision.
+    pub fn commit_background_with_preferences(
+        &mut self,
+        prefs: &AppearancePreferences,
+        name: &str,
+        pixels: &[u8],
+    ) -> io::Result<()> {
+        if prefs.schema_version != SCHEMA_VERSION || prefs.theme != self.current.preferences().theme {
+            return Err(invalid("The preferences do not match the selected theme."));
+        }
         let personalization = self.next_personalization();
         let theme = self.current.selected_theme(&self.store);
-        self.publish_picture(self.current.clone(), theme.as_ref(), name, pixels, personalization)
+        let mut next = self.current.clone();
+        next.studio = prefs.studio;
+        next.reduced_motion = prefs.reduced_motion;
+        next.high_contrast = prefs.high_contrast;
+        next.text_size = prefs.text_size;
+        self.publish_picture(next, theme.as_ref(), name, pixels, personalization)
     }
 
     /// Choose artwork from an explicit embedded preset even if a personal entry has the same ID.
@@ -801,6 +871,7 @@ impl AppearanceLock {
         next.background = CatalogBackground {
             filename: Some(name.to_owned()),
             revision: Some(info.revision),
+            bundled: true,
         };
         if let Some(choice) = Wallpaper::of_background(name) {
             next.artwork.wallpaper = choice;

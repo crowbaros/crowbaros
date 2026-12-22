@@ -4,6 +4,7 @@
 //! [`crate::tokens`].
 
 use gpui::{prelude::*, *};
+use unicase::UniCase;
 
 use crate::{
     theme::{Palette, literal_font},
@@ -297,10 +298,12 @@ pub(super) fn icon_control(id: impl Into<ElementId>, label: SharedString, enable
 /// Whether a thread is one the person is looking for: every word they
 /// typed is in its title or its folder, in any case.
 pub(crate) fn thread_matches(title: &str, folder: &str, query: &str) -> bool {
-    let (title, folder) = (title.to_lowercase(), folder.to_lowercase());
-    query
+    let title = UniCase::new(title).to_folded_case();
+    let folder = UniCase::new(folder).to_folded_case();
+    UniCase::new(query)
+        .to_folded_case()
         .split_whitespace()
-        .all(|word| title.contains(&word.to_lowercase()) || folder.contains(&word.to_lowercase()))
+        .all(|word| title.contains(word) || folder.contains(word))
 }
 
 /// A dot and a word for how a thread or an act stands.
@@ -345,6 +348,15 @@ mod tests {
         assert!(thread_matches(title, folder, "default code"));
         assert!(!thread_matches(title, folder, "firefox"));
         assert!(!thread_matches(title, folder, "chrome firefox"));
+    }
+
+    #[test]
+    fn a_partial_word_in_a_title_or_folder_ignores_case_at_both_ends_of_the_match() {
+        for query in ["ΟΣ", "οσ", "ος", "STRASSE", "flower"] {
+            let name = "ΚΟΣΜΟΣ Straße ﬂower";
+            assert!(thread_matches(name, "", query), "{query}");
+            assert!(thread_matches("", name, query), "{query}");
+        }
     }
 
     #[test]

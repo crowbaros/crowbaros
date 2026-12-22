@@ -22,6 +22,7 @@ crowbar-spelling = { path = "../crowbar-spelling" }
 crowbar-theme = { path = "../crowbar-theme", features = ["procedural", "validation"] }
 fulcrum-wire = { path = "../../compositor/wire" }
 image = { workspace = true }
+jiff = { workspace = true }
 libc = { workspace = true }
 rustix = { workspace = true, features = ["event", "fs", "pipe", "process", "time"] }
 serde = { workspace = true }

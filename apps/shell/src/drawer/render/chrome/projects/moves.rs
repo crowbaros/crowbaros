@@ -15,7 +15,7 @@ fn location(proj: &ProjectFormState, place: &ThreadLocation) -> String {
     let name = place
         .project
         .as_deref()
-        .and_then(|id| proj.get(id))
+        .and_then(|id| proj.recoverable(id))
         .map_or_else(|| "No project".into(), |p| rows::project_name(p, &proj.saved));
     format!(
         "{name} · {}",
@@ -72,7 +72,11 @@ pub(super) fn items(proj: &ProjectFormState) -> Vec<ProjectItem> {
             FolderRecovery::TryAgain => vec![
                 action(
                     "search",
-                    "Try again",
+                    if proj.get(&request.project).is_none() {
+                        "Restore project"
+                    } else {
+                        "Try again"
+                    },
                     "Check the original folder without creating anything.",
                     ThreadAction::ConfirmRecovery,
                 ),
@@ -138,10 +142,14 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
             lines.push("Undo restores the previous destination. It can’t recall history already read, restore allowances or replay work.".into());
         }
         ProjectPanel::Recover { request, .. } => {
-            let names = std::iter::once(&request.project)
+            let owners: Vec<_> = std::iter::once(&request.project)
                 .chain(&request.shared)
-                .filter_map(|id| proj.get(id))
-                .map(|p| rows::project_name(p, &proj.saved))
+                .filter_map(|id| proj.recoverable(id))
+                .cloned()
+                .collect();
+            let names = owners
+                .iter()
+                .map(|p| rows::project_name(p, &owners))
                 .collect::<Vec<_>>()
                 .join(", ");
             lines.push(format!("{} · {}", names, path(&request.path)));

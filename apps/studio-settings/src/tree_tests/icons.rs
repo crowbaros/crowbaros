@@ -163,7 +163,7 @@ fn largest_text_that_fits(height: f32) -> u8 {
     if height >= 360. { 20 } else { 13 }
 }
 
-fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
+pub(super) fn large_text(paths: &appearance::AppearancePaths, px: u8, treatment: Option<Treatment>) {
     appearance::set(
         paths,
         &appearance::AppearanceSetArgs {
@@ -320,6 +320,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             ("Bluetooth", "Button icon: bluetooth"),
             ("Input", "Button icon: keyboard"),
             ("Power", "Button icon: power"),
+            ("Date & Time", "Button icon: clock"),
             ("Default Apps", "Button icon: apps"),
             ("About", "Button icon: info"),
             ("Storage", "Button icon: drive"),

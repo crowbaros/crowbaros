@@ -8,7 +8,9 @@ mod changes;
 mod delegate;
 mod forks;
 mod projects;
+mod recovery;
 mod requests;
+mod secrets;
 mod side;
 mod visibility;
 
@@ -608,6 +610,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         AgentCommand::Select { thread } if thread.as_deref() == Some("t-1")
     )));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -633,6 +636,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     assert_eq!(ctrl.draft_for("t-1"), Some("draft one"));
 
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -679,6 +683,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                         name: "Always allow".into(),
                     },
                 ],
+                secret: None,
                 questions: Vec::new(),
                 state: RequestState::Waiting,
                 answer: None,
@@ -722,6 +727,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     assert!(effects.contains(&AgentEffect::SetComposerText("draft one".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -863,6 +869,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved new draft".into()));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -900,6 +907,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -1093,6 +1101,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: st,
         resumed: Some(Box::new(crate::agent::types::ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -1219,11 +1228,11 @@ fn the_project_list_supplies_home_without_having_to_browse_the_folder() {
         cmd,
         AgentCommand::ListDirs { .. }
     )));
-    ctrl.handle_event(AgentEvent::Projects(vec![], Some("/home/crowbar".into())));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![], Some("/home/crowbar".into())));
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
     assert!(!ctrl.project_form_open());
     assert!(ctrl.project().browse_dir.is_none());
-    ctrl.handle_event(AgentEvent::Projects(vec![], None));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![], None));
     ctrl.handle_intent(AgentIntent::DrawerClosed);
     ctrl.handle_intent(AgentIntent::DrawerOpened);
     assert_eq!(ctrl.project().browse_home.as_deref(), Some("/home/crowbar"));
@@ -1425,6 +1434,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-clip".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -1583,6 +1593,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 answer: "once".into(),
                 name: "Once".into(),
             }],
+            secret: None,
             questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
@@ -1825,6 +1836,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2034,6 +2046,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cap".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2195,6 +2208,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-calc".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2306,6 +2320,7 @@ fn multiple_visual_allowances_individual_revoke_workspace_default_and_sent_bind_
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2442,6 +2457,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2497,6 +2513,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-busy".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -2611,6 +2628,7 @@ fn round3_display_unplug_is_authoritative_and_send_preserves_off_workspace_stage
     use crate::compositor::{Client, Snapshot, Workspace};
 
     let make_client = |id: &str, class: &str, title: &str, ws: i32, output: &str| Client {
+        agent: false,
         address: id.into(),
         class: class.into(),
         title: title.into(),
@@ -2754,6 +2772,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.md".into(),
@@ -2766,6 +2785,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         thread: None,
     };
     let terminal = Client {
+        agent: false,
         address: "0x3".into(),
         class: "com.crowbaros.Terminal".into(),
         title: "~/Code/crowbaros".into(),
@@ -2972,6 +2992,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
     use crate::compositor::{Client, ShareAllowance, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.txt".into(),
@@ -2984,6 +3005,7 @@ fn staged_once_use_stays_visible_beside_allowance_and_queued_once_use_is_refused
         thread: None,
     };
     let terminal = Client {
+        agent: false,
         address: "0x3".into(),
         class: "com.crowbaros.Terminal".into(),
         title: "~/Code/crowbaros".into(),
@@ -3168,6 +3190,7 @@ fn mark_shows_using_in_bar_and_fullscreen_overlay_with_correct_precedence() {
         connected: true,
         workspace: 1,
         clients: vec![Client {
+            agent: false,
             address: "0x9".into(),
             class: "mpv".into(),
             title: "Video".into(),
@@ -3301,6 +3324,7 @@ fn mark_shows_looking_while_capture_stream_is_open_and_clears_when_stream_ends()
         connected: true,
         workspace: 1,
         clients: vec![Client {
+            agent: false,
             address: "0x9".into(),
             class: "mpv".into(),
             title: "Video".into(),
@@ -3453,6 +3477,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -3614,6 +3639,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     use crate::compositor::{Client, Snapshot, Workspace};
 
     let editor = Client {
+        agent: false,
         address: "0x2".into(),
         class: "com.crowbaros.Editor".into(),
         title: "notes.md".into(),
@@ -3690,6 +3716,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -3934,6 +3961,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
 
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5097,6 +5125,7 @@ fn answering_structured_question_emits_answer_question_command() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-q".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5159,6 +5188,7 @@ fn answering_structured_question_emits_answer_question_command() {
                 answer: "no".into(),
                 name: "Skip".into(),
             }],
+            secret: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Scope".into()),
@@ -5210,6 +5240,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-qa".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5276,6 +5307,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
                 answer: "no".into(),
                 name: "Skip".into(),
             }],
+            secret: None,
             questions: vec![
                 RequestQuestion {
                     id: "q-1".into(),
@@ -5404,6 +5436,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             detail: "Configure?".into(),
             path: None,
             answers: vec![],
+            secret: None,
             questions: vec![],
             state: RequestState::Answered,
             answer: Some("PostgreSQL".into()),
@@ -5499,6 +5532,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-asks".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -5570,6 +5604,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
                     name: "Reject".into(),
                 },
             ],
+            secret: None,
             questions: Vec::new(),
             state: RequestState::Waiting,
             answer: None,
@@ -5626,6 +5661,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
                 answer: "no".into(),
                 name: "Skip".into(),
             }],
+            secret: None,
             questions: vec![RequestQuestion {
                 id: "q-1".into(),
                 header: Some("Scope".into()),
@@ -5660,6 +5696,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             detail: "id -un".into(),
             path: None,
             answers: vec![],
+            secret: None,
             questions: Vec::new(),
             state: RequestState::Answered,
             answer: Some("once".into()),
@@ -5694,6 +5731,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             detail: "Pick storage".into(),
             path: None,
             answers: vec![],
+            secret: None,
             questions: Vec::new(),
             state: RequestState::Answered,
             answer: Some("no".into()),
@@ -5724,6 +5762,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
             answer: "no".into(),
             name: "Skip".into(),
         }],
+        secret: None,
         questions: vec![RequestQuestion {
             id: "q-1".into(),
             header: Some("Q".into()),
@@ -5744,6 +5783,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
     let open_thread = |ctrl: &mut AgentController, tid: &str| {
         let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(tid.into())));
         let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -5911,6 +5951,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             answer: "no".into(),
             name: "Skip".into(),
         }],
+        secret: None,
         questions: vec![
             RequestQuestion {
                 id: "q-1".into(),
@@ -5942,6 +5983,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         sending: None,
     };
     let resumed_thread = ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6086,6 +6128,7 @@ fn controller_with_two_threads() -> AgentController {
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6249,6 +6292,7 @@ fn controller_with_a_draft_behind() -> AgentController {
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6430,6 +6474,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     assert!(!seen(&effects, "t-2"), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6487,6 +6532,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
     effects.extend(ctrl.handle_event(unread_first()));
     assert!(!seen(&effects), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6595,6 +6641,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     let _ = ctrl.handle_event(list.clone());
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -6681,6 +6728,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
 
     let resume = |id: &str, title: &str| {
         AgentEvent::Resumed(super::types::ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -6768,6 +6816,7 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7017,6 +7066,7 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7249,6 +7299,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7381,6 +7432,11 @@ fn global_quotes_assign_unique_image_ids_refuse_over_six_images_guard_deleted_th
         ..Default::default()
     };
     assert_eq!(chrome_source.card_label(), "Chrome · Guide");
+    let agents_chrome = QuoteSource {
+        app_id: Some(crate::catalog::AGENT_CHROME.into()),
+        ..chrome_source
+    };
+    assert_eq!(agents_chrome.card_label(), "Google Chrome for the Agent · Guide");
 
     let dir_source = QuoteSource {
         app_id: Some("com.crowbaros.Files".into()),
@@ -7524,6 +7580,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -7931,6 +7988,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-off".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -8337,6 +8395,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
     }));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cmd".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        needs_history: false,
         suggestion: None,
         parent: None,
         side: None,
@@ -8562,6 +8621,7 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
     let mut ctrl = controller_with_two_threads();
     let resumed = |thread: &str| {
         AgentEvent::Resumed(ResumedThread {
+            needs_history: false,
             suggestion: None,
             parent: None,
             side: None,
@@ -9148,6 +9208,98 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
     ctrl.handle_event(parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap());
     assert!(!ctrl.elapsed_time_running());
     assert!(!ctrl.state().can_stop());
+}
+
+#[test]
+fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("parent".into()));
+    let mut task = json!({"id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
+        "state":"done","started":1,"ended":2,"child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let mut sibling = task.clone();
+    sibling["id"] = json!("other");
+    sibling["group"] = json!("another");
+    sibling["child"]["thread"] = json!("sibling");
+    sibling["state"] = json!("working");
+    sibling["ended"] = json!(null);
+    ctrl.handle_event(
+        parse_agent_event(
+            &json!({"reply":"resumed","thread":"parent","earlier_tasks":[task, sibling],
+        "turns":[{"turn":2,"message":"Other work","state":"working"}]}),
+        )
+        .unwrap(),
+    );
+    let stop = |ctrl: &mut AgentController, parent: &str, group: &str| {
+        ctrl.handle_intent(AgentIntent::StopGroup {
+            parent: parent.into(),
+            group: group.into(),
+        })
+        .into_iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(command) => Some(command),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let command = |group: &str| {
+        vec![AgentCommand::StopGroup {
+            thread: "parent".into(),
+            group: group.into(),
+        }]
+    };
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    assert!(stop(&mut ctrl, "child", "another").is_empty());
+    let update =
+        |task: &serde_json::Value| parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap();
+    task["return_pending"] = json!(true);
+    ctrl.handle_event(update(&task));
+    assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));
+    let late = update(&task);
+    task["return_pending"] = json!(false);
+    task["group_stopped"] = json!(true);
+    ctrl.handle_event(update(&task));
+    ctrl.handle_event(late);
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    let mut unfinished = sibling.clone();
+    unfinished["id"] = json!("unfinished");
+    unfinished["group"] = json!("check");
+    unfinished["position"] = json!(1);
+    unfinished["child"]["thread"] = json!("unfinished");
+    ctrl.handle_event(update(&unfinished));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    assert_eq!(ctrl.state().earlier_tasks()[0].excerpt.as_deref(), Some("Finding"));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    sibling["independent"] = json!(true);
+    ctrl.handle_event(update(&sibling));
+    assert!(stop(&mut ctrl, "parent", "another").is_empty());
+    ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["sibling".into()],
+        waiting: Vec::new(),
+    });
+    sibling["return_pending"] = json!(true);
+    ctrl.handle_event(update(&sibling));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    assert!(!ctrl.stopping_threads().contains("sibling"));
+    sibling["return_pending"] = json!(false);
+    ctrl.handle_event(update(&sibling));
+    assert!(stop(&mut ctrl, "parent", "another").is_empty());
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(waiting_review("child"));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    sibling["independent"] = json!(false);
+    ctrl.handle_event(update(&sibling));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));
+    assert!(ctrl.pending_question().is_none());
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
 }
 
 #[test]

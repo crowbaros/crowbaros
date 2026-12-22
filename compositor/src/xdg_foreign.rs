@@ -27,16 +27,13 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     model::{
-        ids::{ClientId, ExportId, ImportId, SurfaceId},
+        ids::{ClientId, ExportId, ImportId, SurfaceId, random_handle},
         xdg_foreign::{Export, Import},
     },
 };
 
 /// The `zxdg_exporter_v2` and `zxdg_importer_v2` version Fulcrum offers.
 pub(crate) const XDG_FOREIGN_VERSION: u32 = 1;
-
-/// Random bytes in a handle: 128 bits, written as hex.
-const HANDLE_BYTES: usize = 16;
 
 impl State {
     pub(crate) fn exporter_request(
@@ -84,20 +81,14 @@ impl State {
         Ok(())
     }
 
-    /// A handle no export has: random bytes from the kernel, written as hex.
+    /// A handle no export has.
     fn new_handle(&self) -> Result<String, ProtocolError> {
         loop {
-            let mut bytes = [0u8; HANDLE_BYTES];
-            let mut filled = 0;
-            while filled < bytes.len() {
-                filled += rustix::rand::getrandom(&mut bytes[filled..], rustix::rand::GetRandomFlags::empty())
-                    .map_err(|error| ProtocolError {
-                        object: 1,
-                        code: wl_display::error::IMPLEMENTATION,
-                        message: format!("no random bytes for a handle: {error}"),
-                    })?;
-            }
-            let handle: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            let handle = random_handle().map_err(|error| ProtocolError {
+                object: 1,
+                code: wl_display::error::IMPLEMENTATION,
+                message: format!("no random bytes for a handle: {error}"),
+            })?;
             if !self.foreign.handles.contains_key(&handle) {
                 return Ok(handle);
             }
@@ -174,6 +165,7 @@ impl State {
                 xdg.toplevel.parent = None;
             }
             self.foreign.parent_changed(child);
+            self.queue_redraw_for_frame(child);
             return Ok(());
         }
         let Some(xdg) = self.find_xdg_mut(child) else {
@@ -192,6 +184,7 @@ impl State {
             self.sync_reparented_minimized(child, parent);
         }
         self.lift_children(parent);
+        self.queue_redraw_for_frame(child);
         Ok(())
     }
 
@@ -265,6 +258,7 @@ impl State {
             if let Some(xdg) = self.find_xdg_mut(child) {
                 xdg.toplevel.parent = None;
             }
+            self.queue_redraw_for_frame(child);
         }
     }
 

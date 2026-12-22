@@ -6,6 +6,7 @@ use std::{
 use crate::{
     event_loop::TimerId,
     geometry::Rect,
+    identity::CaptureOwner,
     model::{
         damage::DamageTracker,
         ids::{
@@ -20,7 +21,7 @@ use crate::{
 pub(crate) struct ForeignToplevelList {
     pub client: ClientId,
     pub object: u32,
-    pub thread_socket: u64,
+    pub owner: CaptureOwner,
     pub stopped: bool,
     /// Per-surface handle tracking for this list. `Some(id)` is a live handle;
     /// `None` remembers that the client destroyed its handle while the window
@@ -33,7 +34,7 @@ pub(crate) struct ForeignToplevelHandle {
     pub client: ClientId,
     pub object: u32,
     pub list_id: ToplevelListId,
-    pub thread_socket: u64,
+    pub owner: CaptureOwner,
     pub surface: SurfaceId,
     pub closed: bool,
     pub last_title: String,
@@ -43,6 +44,8 @@ pub(crate) struct ForeignToplevelHandle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaptureSourceKind {
     Output(u64),
+    /// Part of an output, in its logical coordinates from its top left corner.
+    Region(u64, Rect),
     Window(SurfaceId),
     Closed,
 }
@@ -57,7 +60,15 @@ impl CaptureSourceKind {
                 .iter()
                 .find(|o| o.number == number)
                 .map(|o| CaptureOutlineTarget::Display(o.name.clone())),
-            CaptureSourceKind::Closed => None,
+            CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => None,
+        }
+    }
+
+    /// The window it is, if it is one.
+    pub(crate) fn window(self) -> Option<SurfaceId> {
+        match self {
+            CaptureSourceKind::Window(surface) => Some(surface),
+            CaptureSourceKind::Output(_) | CaptureSourceKind::Region(..) | CaptureSourceKind::Closed => None,
         }
     }
 }
@@ -70,7 +81,7 @@ pub(crate) struct CaptureSource {
 pub(crate) struct CaptureSession {
     pub client: ClientId,
     pub object: u32,
-    pub thread_socket: u64,
+    pub owner: CaptureOwner,
     pub source: CaptureSourceKind,
     pub paint_cursors: bool,
     pub last_size: Option<(i32, i32)>,
@@ -133,6 +144,16 @@ pub(crate) struct Captures {
 }
 
 impl CaptureSession {
+    /// Whether the person is shown this session as a thread's watching. What
+    /// their own recorder holds never is.
+    fn may_stream(&self) -> bool {
+        self.session_alive && matches!(self.owner, CaptureOwner::Thread(_))
+    }
+
+    fn records(&self) -> bool {
+        self.owner == CaptureOwner::Recorder && self.session_alive && !self.stopped
+    }
+
     /// Returns whether the session currently counts as an active capture stream
     /// (holding a standing outline and reporting to the shell's Looking mark).
     ///
@@ -170,7 +191,38 @@ impl Captures {
         self.sessions
             .values()
             .filter(|s| s.holds_stream_outline())
-            .map(|s| (s.thread_socket, s.source))
+            .filter_map(|s| match s.owner {
+                CaptureOwner::Thread(socket) => Some((socket, s.source)),
+                CaptureOwner::Recorder => None,
+            })
+    }
+
+    /// Whether the person's recorder holds an open session.
+    pub(crate) fn is_recording(&self) -> bool {
+        self.sessions.values().any(CaptureSession::records)
+    }
+
+    /// Whether the person's recorder holds an open session on this window.
+    pub(crate) fn records_window(&self, surface: SurfaceId) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.records() && s.source == CaptureSourceKind::Window(surface))
+    }
+
+    /// Every session of the recorder's that is not stopped.
+    pub(crate) fn open_recorder_sessions(&self) -> Vec<CaptureSessionId> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| s.owner == CaptureOwner::Recorder && !s.stopped)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Whether the recorder still holds a session, stopped or not.
+    pub(crate) fn recorder_holds_session(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.owner == CaptureOwner::Recorder && s.session_alive)
     }
 
     pub(crate) fn has_active_window_session(&self, surface: SurfaceId) -> bool {
@@ -183,10 +235,7 @@ impl Captures {
         self.sessions
             .values()
             .filter(|s| s.client == client_id && !s.stopped && s.session_alive)
-            .filter_map(|s| match s.source {
-                CaptureSourceKind::Window(surface) => Some(surface),
-                CaptureSourceKind::Output(_) | CaptureSourceKind::Closed => None,
-            })
+            .filter_map(|s| s.source.window())
             .collect()
     }
 
@@ -268,11 +317,11 @@ impl Captures {
     }
 
     /// Non-closed foreign toplevel handles whose parent list has already been destroyed.
-    pub(crate) fn open_orphaned_handles(&self) -> Vec<(ToplevelHandleId, ClientId, u32, u64, SurfaceId)> {
+    pub(crate) fn open_orphaned_handles(&self) -> Vec<(ToplevelHandleId, ClientId, u32, CaptureOwner, SurfaceId)> {
         self.toplevel_handles
             .iter()
             .filter(|(_, h)| !h.closed && !self.toplevel_lists.contains_key(&h.list_id))
-            .map(|(&id, h)| (id, h.client, h.object, h.thread_socket, h.surface))
+            .map(|(&id, h)| (id, h.client, h.object, h.owner, h.surface))
             .collect()
     }
 
@@ -579,7 +628,7 @@ impl Captures {
             session.pending_frame = Some((frame_object, buffer_id));
             if session.is_stream {
                 plan.cancel_idle = session.stream_idle_timer.take();
-            } else if session.session_alive && session.stream_park_timer.is_none() {
+            } else if session.may_stream() && session.stream_park_timer.is_none() {
                 plan.arm_park = true;
             }
             if let Some(deadline) = arm_deadline {
@@ -630,7 +679,7 @@ impl Captures {
         };
         let was = session.is_stream;
         let promote_cadence = session.has_captured_first
-            && session.session_alive
+            && session.may_stream()
             && session
                 .last_capture_at
                 .is_some_and(|prev| now.saturating_duration_since(prev) <= stream_idle_timeout);

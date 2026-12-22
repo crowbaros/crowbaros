@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
+mod choose;
 mod editor;
 mod input;
 mod menu;
 mod notice;
-mod picker;
 mod pins;
 mod quote;
 mod view;
@@ -18,9 +18,11 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use image::RgbaImage;
 
 use crate::{
-    capture::{self, FrozenOutput, LastRegion, OutputStatus, Saved, Selection},
+    capture::{self, FrozenOutput, OutputStatus, Saved, Selection},
+    capture_ui::{FreshPress, Repeat, Shortcuts},
     compositor::Target,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    picker::Picker,
     ui::{CAPTURE_LAYER, layer},
 };
 
@@ -28,7 +30,7 @@ use crowbar_markup::Document;
 use editor::Editor;
 pub(crate) use notice::close_notice;
 use notice::notice;
-use picker::Picker;
+pub(crate) use notice::status;
 pub(crate) use pins::lock_pins;
 
 const NO_RECENT: &str = "No recent screenshot";
@@ -51,19 +53,15 @@ struct Frame {
 
 impl Frame {
     fn capture(target: Target) -> Result<Self> {
-        let captured =
-            crowbar_actions::screencopy::capture_output(&target.output).context("Could not capture the display")?;
-        Self::from_bgra(target, captured.width, captured.height, captured.bgra)
+        let frozen = FrozenOutput::capture(&target)?;
+        Ok(Self::frozen(target, frozen))
     }
 
-    fn from_bgra(target: Target, width: u32, height: u32, bgra: Vec<u8>) -> Result<Self> {
-        let preview = crowbar_ui::render_image_from_bgra(width, height, bgra).context("Empty screenshot")?;
-        let frozen = FrozenOutput::from_bgra(preview.clone(), (f64::from(target.width), f64::from(target.height)))
-            .context("Empty display")?;
-        Ok(Self {
+    fn frozen(target: Target, frozen: FrozenOutput) -> Self {
+        Self {
+            preview: frozen.preview().clone(),
             source: Source::Display(target, Arc::new(frozen)),
-            preview,
-        })
+        }
     }
 
     #[cfg(test)]
@@ -73,7 +71,8 @@ impl Frame {
         for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-        Self::from_bgra(target, width, height, bgra)
+        let frozen = FrozenOutput::from_target(&target, width, height, bgra)?;
+        Ok(Self::frozen(target, frozen))
     }
 
     fn edit(previous: Box<Saved>) -> Result<Self> {
@@ -171,15 +170,12 @@ fn request(model: &Entity<Model>, recall: bool, cx: &mut App) {
 }
 
 enum Screen {
-    Pick(Box<Picker>, Arc<FrozenOutput>),
+    Pick(Box<Picker>),
     Edit(Box<Editor>),
 }
 
-const SHORTCUT_HEIGHT: f32 = 26.;
-
 enum Sheet {
-    Shortcuts(ScrollHandle),
-    Modes(picker::Mode),
+    Shortcuts(Shortcuts),
     Recents(usize),
     Edit {
         menu: menu::EditMenu,
@@ -198,8 +194,8 @@ pub(crate) struct Overlay {
     preview: Arc<RenderImage>,
     focus: FocusHandle,
     sheet: Option<Sheet>,
-    repeat_key: Option<Keystroke>,
-    require_fresh_press: bool,
+    repeat: Repeat,
+    fresh: FreshPress,
     busy: bool,
     error: Option<&'static str>,
     empty_recall: Option<Task<()>>,
@@ -241,8 +237,8 @@ fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Referenc
             w.focus(&focus, cx);
             let (screen, previous) = match frame.source {
                 Source::Display(target, frozen) => {
-                    let pointer = target.pointer.unwrap_or_else(|| coords(&target, w.mouse_position(), w));
-                    (Screen::Pick(Box::new(Picker::new(target, pointer)), frozen), None)
+                    let picker = Picker::new(&choose::SETUP, target, frozen, w);
+                    (Screen::Pick(Box::new(picker)), None)
                 }
                 Source::Preview(mut saved) => {
                     let model = owner.read(cx);
@@ -264,8 +260,8 @@ fn open_with_pin(model: &Entity<Model>, frame: Frame, pin: Option<pins::Referenc
                 preview: frame.preview,
                 focus,
                 sheet: None,
-                repeat_key: None,
-                require_fresh_press: false,
+                repeat: Repeat::default(),
+                fresh: FreshPress::default(),
                 busy: false,
                 error: None,
                 empty_recall: None,
@@ -421,8 +417,15 @@ impl Saved {
 
 impl Overlay {
     fn set_sheet(&mut self, sheet: Option<Sheet>) {
-        self.repeat_key = None;
+        self.repeat.reset();
         self.sheet = sheet;
+        if let Screen::Pick(picker) = &mut self.screen {
+            picker.close_sheet();
+        }
+    }
+
+    fn uncovered(&self) -> bool {
+        self.sheet.is_none() && !matches!(&self.screen, Screen::Pick(picker) if picker.has_sheet())
     }
 
     fn active(&self, w: &Window, cx: &App) -> bool {
@@ -434,14 +437,17 @@ impl Overlay {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         self.model
             .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
-        self.repeat_key = None;
+        self.repeat.reset();
+        if matches!(&self.screen, Screen::Pick(picker) if picker.wants_fresh_press()) {
+            self.fresh.require();
+        }
         self.screen = Screen::Edit(editor(document, self.model.read(cx)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");
     }
 
     fn recall(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.active(w, cx) || !matches!(&self.screen, Screen::Pick(picker, _) if !picker.dragging()) {
+        if self.busy || !self.active(w, cx) || !matches!(&self.screen, Screen::Pick(picker) if !picker.dragging()) {
             return;
         }
         self.set_sheet(None);
@@ -489,30 +495,25 @@ impl Overlay {
     }
 
     fn capture(&mut self, selection: Selection, w: &mut Window, cx: &mut Context<Self>) {
-        let Screen::Pick(picker, frozen) = &self.screen else {
+        let Screen::Pick(picker) = &self.screen else {
             return;
         };
-        let Some(rect) = frozen.pixel_rect(selection) else {
+        let Some(rect) = picker.frozen().pixel_rect(selection) else {
             return;
         };
         if self.busy || !self.active(w, cx) {
             return;
         }
-        if matches!(selection, Selection::Region { .. }) {
-            self.model.update(cx, |m, _| {
-                m.last_region = Some(LastRegion {
-                    output: picker.target.output.clone(),
-                    size: (picker.target.width, picker.target.height),
-                    selection,
-                });
-            });
-        }
-        let frozen = frozen.clone();
+        let frozen = picker.frozen().clone();
         self.empty_recall = None;
         self.origin = (rect.x, rect.y);
-        let annotate = picker.annotate;
-        let output = if picker.ask { Output::Ask } else { Output::Both };
-        let scale = (picker.target.scale_120 as f32 / 120.).clamp(0.25, 4.);
+        let annotate = picker.is_on(choose::EDIT);
+        let output = if picker.is_on(choose::ASK) {
+            Output::Ask
+        } else {
+            Output::Both
+        };
+        let scale = (picker.target().scale_120 as f32 / 120.).clamp(0.25, 4.);
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -750,10 +751,4 @@ impl Overlay {
         })
         .detach();
     }
-}
-
-fn coords(target: &Target, p: Point<Pixels>, w: &Window) -> (f64, f64) {
-    target
-        .lasso_view(input::window_size(w))
-        .logical(crowbar_markup::Point::from_xy(p.x.into(), p.y.into()))
 }

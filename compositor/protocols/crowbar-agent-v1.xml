@@ -39,7 +39,7 @@
     to the person's apps.
   </description>
 
-  <interface name="crowbar_agent_manager_v1" version="3">
+  <interface name="crowbar_agent_manager_v1" version="4">
     <description summary="create and manage per-thread Wayland sockets and thread lifecycle">
       Offered only on Lever's own Wayland connection to Fulcrum. Never offered
       to the shell, the person's apps, or clients of a thread's socket.
@@ -106,6 +106,19 @@
       <arg name="serial" type="uint"/>
       <arg name="allowed" type="uint"/>
     </event>
+
+    <request name="close_unseen_windows" since="4">
+      <description summary="ask an idle thread's unseen windows to close">
+        Ask each of these windows of the thread to close, as its own close
+        button would. Its app may ask first or refuse. A window that is no
+        longer in the thread's Agent's workspace, or that the person is
+        looking at there, is not asked, nor is one that is not named, such as
+        one the person sent back while the request was on its way.
+        Window IDs are separated by newlines.
+      </description>
+      <arg name="thread_id" type="string"/>
+      <arg name="windows" type="string"/>
+    </request>
   </interface>
 
   <interface name="crowbar_thread_socket_v1" version="1">
@@ -252,7 +265,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_ops_v1" version="2">
+  <interface name="crowbar_agent_ops_v1" version="3">
     <description summary="per-thread Agent input ops, clipboard reads, and thread events">
       Offered only on a thread's Wayland socket; never offered to the shell,
       the person's apps, or Lever's manager connection. Every request is scoped
@@ -411,8 +424,9 @@
         name, text, states, the acts it takes, and its place in the window's
         own logical coordinates, the ones the input ops take. Allowed under
         any share that lets this thread see the window (a capture share, a
-        use share, or YOLO mode), never while the desktop is locked. Fulcrum
-        asks Lever's bridge for the tree when it holds none, sends the whole
+        use share, or YOLO mode), only while unlocked. A thread may read its
+        own window even while locked. Fulcrum asks Lever's bridge only when
+        the app has not committed a tree of its own. It sends the whole
         tree followed by done, and then each change followed by done for as
         long as the share holds. The first tree a read is sent is a take, as a
         capture is: it uses up a one-shot share, draws the brief outline, and
@@ -476,7 +490,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_op_v1" version="2">
+  <interface name="crowbar_agent_op_v1" version="3">
     <description summary="result of one Agent input or wait op">
       Created by each input or wait request on crowbar_agent_ops_v1. Fulcrum
       sends either done or refused exactly once. Destroying this object while
@@ -517,7 +531,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_clipboard_read_v1" version="2">
+  <interface name="crowbar_agent_clipboard_read_v1" version="3">
     <description summary="result of one Agent clipboard or primary selection read">
       Created by crowbar_agent_ops_v1.read_clipboard. On success Fulcrum emits
       clipboard/clipboard_empty and/or selection/selection_empty according to
@@ -575,7 +589,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_tree_v1" version="2">
+  <interface name="crowbar_agent_tree_v1" version="3">
     <description summary="a live read of one window's tree of controls">
       Created by crowbar_agent_ops_v1.read_tree. The tree's vocabulary is
       AccessKit's: a role is AccessKit's role name in snake_case, and the
@@ -613,6 +627,18 @@
       <entry name="show_context_menu" value="0x80"/>
       <entry name="replace_selected_text" value="0x100"/>
       <entry name="scroll_into_view" value="0x200"/>
+      <entry name="blur" value="0x400"/>
+      <entry name="custom_action" value="0x800"/>
+      <entry name="hide_tooltip" value="0x1000"/>
+      <entry name="show_tooltip" value="0x2000"/>
+      <entry name="scroll_down" value="0x4000"/>
+      <entry name="scroll_left" value="0x8000"/>
+      <entry name="scroll_right" value="0x10000"/>
+      <entry name="scroll_up" value="0x20000"/>
+      <entry name="scroll_to_point" value="0x40000"/>
+      <entry name="set_scroll_offset" value="0x80000"/>
+      <entry name="set_text_selection" value="0x100000"/>
+      <entry name="set_sequential_focus_navigation_starting_point" value="0x200000"/>
     </enum>
 
     <enum name="reason">
@@ -670,6 +696,15 @@
     <request name="destroy" type="destructor">
       <description summary="stop reading the tree"/>
     </request>
+
+    <event name="commands" since="3">
+      <description summary="the commands the app offers in this window">
+        The app's command names separated by line feeds. The initial list
+        is empty. This replaces the list as part of the change ending in
+        done. Names are untrusted app text. There is no request to run one.
+      </description>
+      <arg name="names" type="string"/>
+    </event>
   </interface>
 
   <interface name="crowbar_agent_tree_bridge_v1" version="1">
@@ -712,7 +747,8 @@
     <event name="unwatch">
       <description summary="Fulcrum no longer wants this window's tree">
         No share lets any thread see the window, the window closed, or the
-        desktop locked. Fulcrum has dropped the tree it held.
+        desktop locked, or the app committed its own tree. Fulcrum has
+        dropped the tree it held from the bridge.
       </description>
       <arg name="window_id" type="string"/>
     </event>

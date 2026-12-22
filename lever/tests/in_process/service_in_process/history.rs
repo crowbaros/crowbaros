@@ -1,4 +1,5 @@
 mod moves;
+mod search;
 
 use super::*;
 use crowbar_lever::channel::PeerProcess;

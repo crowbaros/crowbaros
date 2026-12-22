@@ -65,7 +65,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(|ended| agent::format_finished_time(ended, now))
+                    .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().to_string(),
             },
@@ -257,10 +257,16 @@ impl AgentSurface {
                 }))
         };
 
+        let waiting_ask = narrow
+            .then_some(controller.pending_ask.as_ref())
+            .flatten()
+            .filter(|ask| subagent_owns_ask(turn, &sub.id, ask));
+        let tiny_request =
+            chrome::tiny_display(window, p) && waiting_ask.is_some_and(|ask| ask.private_request().is_some());
         let mut header = div()
             .w_full()
             .flex_none()
-            .h(p.grow(AGENT_HEADER_HEIGHT))
+            .h(p.grow(if tiny_request { 32. } else { AGENT_HEADER_HEIGHT }))
             .px(px(style::GUTTER))
             .flex()
             .items_center()
@@ -286,22 +292,20 @@ impl AgentSurface {
                         .text_color(rgb(p.text))
                         .child(sub.title.clone()),
                 )
-                .child(
-                    div()
-                        .text_size(p.interface.px(style::META))
-                        .text_color(rgb(status_color))
-                        .text_ellipsis()
-                        .child(status),
-                ),
+                .when(!tiny_request, |heading| {
+                    heading.child(
+                        div()
+                            .text_size(p.interface.px(style::META))
+                            .text_color(rgb(status_color))
+                            .text_ellipsis()
+                            .child(status),
+                    )
+                }),
         );
         if !narrow {
             header = header.child(make_close(cx));
         }
 
-        let waiting_ask = narrow
-            .then_some(controller.pending_ask.as_ref())
-            .flatten()
-            .filter(|ask| subagent_owns_ask(turn, &sub.id, ask));
         let fade_top = scroll.offset().y < px(-1.);
         div()
             .w(px(width))
@@ -348,11 +352,13 @@ impl AgentSurface {
                 } else {
                     pane.child(
                         div()
-                            .flex_none()
                             .w(px(column))
                             .mx_auto()
-                            .px(px(style::GUTTER))
-                            .pb(px(12.))
+                            .when_else(
+                                tiny_request,
+                                |area| area.flex().flex_col().min_h_0().px(px(4.)).pb(px(1.)),
+                                |area| area.flex_none().px(px(style::GUTTER)).pb(px(12.)),
+                            )
                             .child(self.pending_ask_panel(controller, ask, p, window, cx)),
                     )
                 }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod secret;
+
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
@@ -158,6 +160,25 @@ fn repeated_command(controller: &AgentRenderSnapshot, request: &agent::Request) 
         })
 }
 
+fn request_details(
+    body: Stateful<Div>,
+    scroll: ScrollHandle,
+    fill: bool,
+    p: Palette,
+    focus: Option<&DecisionFocus>,
+) -> Div {
+    controls::scroll_panel(
+        body.role(Role::Group)
+            .aria_label("Request details")
+            .when(fill, Styled::flex_1),
+        scroll,
+        p.interface.line(20.),
+        p,
+        focus.map(|focus| &focus.details),
+    )
+    .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
+}
+
 fn request_card_heading(
     req: &agent::Request,
     subagent_title: Option<&str>,
@@ -300,6 +321,9 @@ impl AgentSurface {
         p: Palette,
     ) -> Div {
         let view = agent::request_view(turn_state, req);
+        if req.private() {
+            return div().w_full().child(secret::receipt(req, &view, p));
+        }
         let (status, status_color) = match &view {
             agent::RequestView::Waiting if !self.reachable => ("Paused".to_string(), p.muted),
             agent::RequestView::Waiting => ("Waiting for you".to_string(), p.warning()),
@@ -641,7 +665,7 @@ impl AgentSurface {
             .relative()
             .child(tracked(&self.frame, toggle_id, false))
             .role(Role::Button)
-            .aria_label(description)
+            .aria_label(description.clone())
             .aria_expanded(!collapsed)
             .tab_index(0)
             .when_some(self.decision_focus(), |d, focus| d.track_focus(&focus.heading))
@@ -651,7 +675,7 @@ impl AgentSurface {
             .focus(style::button_focus(p))
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.06))))
-            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(toggle, p)).into())
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(description.clone(), p)).into())
             .map(|button| {
                 activate_button(
                     button,
@@ -760,7 +784,9 @@ impl AgentSurface {
                     .when(!interactive, |d| d.opacity(0.45))
                     .child(if short_label { "Decline" } else { "Decline to answer" })
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Send no answer to this request", p)).into())
-                    .when(interactive, |button| activate_once(button, decline, cx)),
+                    .when(interactive, |button| {
+                        activate_once(self.decision_button(button, DecisionButton::Decline, cx), decline, cx)
+                    }),
             );
         }
 
@@ -841,7 +867,9 @@ impl AgentSurface {
             .aria_label(label.clone())
             .aria_disabled(!answerable)
             .relative()
-            .when(answerable, |d| d.tab_index(0))
+            .when(answerable, |d| {
+                self.decision_button(d.tab_index(0), DecisionButton::Choice(index), cx)
+            })
             .when(!compact, |d| d.w_full().min_h(p.grow(36.)).px(px(10.)).gap(px(8.)))
             .when(compact, |d| d.flex_1().min_w_0().flex_col().px(px(4.)).gap(px(2.)))
             .py(px(if compact { 4. } else { 6. }))
@@ -936,18 +964,6 @@ impl AgentSurface {
         activate_once(row_btn.child(visible), choose, cx)
     }
 
-    fn request_details(body: Stateful<Div>, scroll: ScrollHandle, fill: bool, p: Palette) -> Div {
-        controls::scroll_panel(
-            body.role(Role::Group)
-                .aria_label("Request details")
-                .when(fill, Styled::flex_1),
-            scroll,
-            p.interface.line(20.),
-            p,
-        )
-        .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
-    }
-
     fn show_window_button(
         &self,
         ask: &Arc<agent::PendingAskSnapshot>,
@@ -990,7 +1006,8 @@ impl AgentSurface {
         if !self.reachable || !matches!(ask.kind, agent::PendingAskKind::Share { sending: None, .. }) {
             return button.aria_disabled(true).opacity(0.45);
         }
-        let button = button
+        let button = self
+            .decision_button(button, DecisionButton::ShowWindow, cx)
             .tab_index(0)
             .focus(style::button_focus(p))
             .cursor_pointer()
@@ -1159,6 +1176,35 @@ impl AgentSurface {
                 subagent_title,
                 sending,
             } => {
+                let badges = match (self.reachable, sending) {
+                    (false, _) => vec!["Paused".into()],
+                    (_, Some(_)) if request.private() => vec!["Sending…".into()],
+                    (_, Some(status)) => vec![format!("Sending: {status}…")],
+                    (_, None) if ask.pending_count > 1 => vec![format!("Ask 1/{}", ask.pending_count)],
+                    _ => Vec::new(),
+                };
+                if request.private() {
+                    let label = request_card_heading(request, subagent_title.as_deref(), &request.title, false);
+                    let header = self
+                        .docked_ask_header(
+                            DockedAskHeader {
+                                toggle_id: format!("pending-ask-toggle:{}", request.id),
+                                lead: icon("clock", p.muted, 15.).into_any_element(),
+                                label,
+                                topic: None,
+                                collapsed: ask.collapsed,
+                                collapsed_summary: None,
+                                badges,
+                                dismiss: None,
+                            },
+                            p,
+                            cx,
+                        )
+                        .when(tight, |d| d.py(px(3.)))
+                        .when(chrome::tiny_display(window, p), gpui::Styled::py_0);
+                    let panel = decision(false).child(header);
+                    return self.private_panel(panel, compact || small, scroll, p, window, cx);
+                }
                 let waiting = sending.is_none();
                 let interactive = self.reachable && waiting;
                 let glyph = if request.kind == "command" { "terminal" } else { "clock" };
@@ -1190,15 +1236,6 @@ impl AgentSurface {
                             .find(|l| !l.is_empty())
                             .map(str::to_string)
                     });
-
-                let mut badges = Vec::new();
-                if !self.reachable {
-                    badges.push("Paused".to_string());
-                } else if let Some(status) = sending {
-                    badges.push(format!("Sending: {status}…"));
-                } else if ask.pending_count > 1 {
-                    badges.push(format!("Ask 1/{}", ask.pending_count));
-                }
 
                 let mut panel = decision(interactive).child(
                     self.docked_ask_header(
@@ -1267,7 +1304,7 @@ impl AgentSurface {
                         );
                     }
                 }
-                panel = panel.child(Self::request_details(body, scroll, minimal, p));
+                panel = panel.child(request_details(body, scroll, minimal, p, self.decision_focus()));
 
                 if !request.answers.is_empty() {
                     let mut choices_col = choices();
@@ -1390,7 +1427,7 @@ impl AgentSurface {
                             .child(err.to_string()),
                     );
                 }
-                panel = panel.child(Self::request_details(body, scroll, minimal, p));
+                panel = panel.child(request_details(body, scroll, minimal, p, self.decision_focus()));
 
                 let mut choices_col = choices();
                 for (i, (answer_key, label)) in share_request_choices(request).iter().enumerate() {
@@ -1423,14 +1460,16 @@ impl AgentSurface {
     }
 
     pub(super) fn answer_field(
+        &self,
         input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
-        focused: bool,
+        view: chrome::ComposerView,
         window: &Window,
         actions: Option<Div>,
-        p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = view.palette;
+        let focused = view.focused && self.reachable;
         let tiny = chrome::tiny_display(window, p);
         let tight = tiny || actions.is_some();
         let short = style::shorter_than(window, 560., p);
@@ -1477,7 +1516,13 @@ impl AgentSurface {
                     |b| b.child(if tight { "Other answer" } else { label }),
                 )
                 .cursor_text()
-                .map(|button| activate_button(button, focus_answer, cx))
+                .map(|button| {
+                    activate_button(
+                        self.decision_button(button, DecisionButton::CustomAnswer, cx),
+                        focus_answer,
+                        cx,
+                    )
+                })
         });
         div()
             .w_full()
@@ -1779,7 +1824,7 @@ impl AgentSurface {
                     .when(interactive, |b| activate_once(b.tab_index(0), select, cx));
 
                 let row_btn = row_btn.when(interactive, |d| {
-                    super::super::focus::reveal_on_focus(d.relative(), &[&scroll], window, cx)
+                    self.scrolling_decision_button(d.relative(), DecisionButton::Choice(opt_idx), &scroll, window, cx)
                 });
                 let mut opt_block = div().w_full().flex().flex_col().child(row_btn);
                 if let Some(preview) = opt.preview.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -1804,7 +1849,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(Self::request_details(body, scroll, tiny, p));
+        panel = panel.child(request_details(body, scroll, tiny, p, self.decision_focus()));
         panel
     }
 

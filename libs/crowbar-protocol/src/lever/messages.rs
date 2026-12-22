@@ -22,9 +22,10 @@ use super::serde_helpers::{
 use super::starts::{ProjectStart, SetProjectStart};
 use super::thread::{
     ActWire, ChangeSummary, ChangedFile, CompactionWire, DirListing, DocumentAttachmentWire, ForkOrigin, ForkThread,
-    ImageAttachmentWire, NoteWire, PendingMoveWire, ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire,
-    ReviewEvidence, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire,
-    ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire, WorkingFolderIdentity,
+    HistoryLink, HistoryPage, HistoryPassage, HistoryQuery, ImageAttachmentWire, NoteWire, PendingMoveWire,
+    ProjectSummary, QueuedWire, RequestLink, RequestWire, ResumedWire, ReviewEvidence, SendDocument, SendImage,
+    SteerWire, SubagentEventWire, TaskHistory, TaskSummary, TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText,
+    TurnsWire, WaitWire, WorkingFolderIdentity,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -191,6 +192,11 @@ pub enum ClientRequest {
     Resume {
         thread: String,
     },
+    SearchHistory(HistoryQuery),
+    OpenHistory {
+        request: u64,
+        link: HistoryLink,
+    },
     OpenRequest {
         link: RequestLink,
     },
@@ -202,6 +208,7 @@ pub enum ClientRequest {
         thread: String,
         parent: String,
     },
+    RecoverTasks(super::RecoverTasks),
     ReviewParent {
         thread: String,
     },
@@ -290,6 +297,10 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
+    StopGroup {
+        thread: String,
+        group: String,
+    },
     StopAll,
     Answer {
         thread: String,
@@ -349,6 +360,9 @@ pub enum ClientRequest {
     },
     ListProjects(super::ListProjects),
     UpdateProject(super::UpdateProject),
+    RemoveProject {
+        project: String,
+    },
     RunProjectScript(super::RunProjectScript),
     CancelProjectScript(super::CancelProjectScript),
     SetProjectStart(SetProjectStart),
@@ -501,6 +515,7 @@ pub enum ClientRequest {
     SetTitleModel {
         titles: TitleModel,
     },
+    AgentHome(super::AgentHomeRequest),
     CapabilityStatus,
     ThreadImageStatus {
         thread: String,
@@ -634,6 +649,16 @@ pub enum Reply {
         threads: Vec<ThreadSummary>,
     },
     Resumed(Box<ResumedWire>),
+    HistoryResults {
+        request: u64,
+        page: Option<HistoryPage>,
+    },
+    HistorySource {
+        request: u64,
+        source: Option<Box<ResumedWire>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passage: Option<HistoryPassage>,
+    },
     RequestSource {
         link: RequestLink,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -697,6 +722,8 @@ pub enum Reply {
         #[serde(default)]
         home: Option<String>,
         projects: Vec<ProjectSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden: Vec<ProjectSummary>,
     },
     ProjectList(super::ProjectPage),
     ProjectScript(Box<super::ProjectScriptRun>),
@@ -800,6 +827,7 @@ pub enum Reply {
     TitleModel {
         titles: TitleModel,
     },
+    AgentHome(super::AgentHomeReply),
     CapabilityStatus(CapabilityStatus),
     ThreadImageStatus(ThreadImageStatus),
     GeneratedImage(GeneratedImageResult),
@@ -917,6 +945,8 @@ pub enum Event {
     ProjectScript(Box<super::ProjectScriptRun>),
     Projects {
         projects: Vec<ProjectSummary>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hidden: Vec<ProjectSummary>,
     },
     ThreadChanges {
         #[serde(default, deserialize_with = "deserialize_lenient_vec")]

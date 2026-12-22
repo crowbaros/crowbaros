@@ -1,0 +1,120 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1505,6 +1505,10 @@
+     fn set_layer_pixel_size(&self, _size: Option<Size<DevicePixels>>) -> bool {
+         false
+     }
++    fn set_layer_margin(&self, _margin: (Pixels, Pixels, Pixels, Pixels)) {}
++    fn layer_margin(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
++        None
++    }
+     fn set_layer_mapped(&self, _mapped: bool) {}
+     fn is_layer_mapped(&self) -> bool {
+         true
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2891,6 +2891,19 @@
+         self.platform_window.set_input_region(region);
+     }
+ 
++    /// Move an open Wayland layer-shell window by its margins from the edges
++    /// it is anchored to: top, right, bottom and left.
++    /// (Wayland layer-shell windows only)
++    pub fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
++        self.platform_window.set_layer_margin(margin);
++    }
++
++    /// The margins of a Wayland layer-shell window as they were set last.
++    /// `None` for other windows.
++    pub fn layer_margin(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
++        self.platform_window.layer_margin()
++    }
++
+     /// Show or hide a Wayland layer-shell window without destroying its
+     /// surface or GPU renderer. Unmapping attaches no buffer and drops
+     /// keyboard interactivity; mapping again restores keyboard interactivity
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -70,6 +70,7 @@
+     pub(crate) a11y_commands: Vec<&'static str>,
+     layer_pixels: Option<Size<DevicePixels>>,
+     layer_mapped: bool,
++    layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
+ }
+ 
+ #[derive(Clone)]
+@@ -157,6 +158,7 @@
+             a11y_commands: Vec::new(),
+             layer_pixels: None,
+             layer_mapped: true,
++            layer_margin: None,
+         })))
+     }
+     pub fn simulate_close(&self) {
+@@ -797,6 +799,14 @@
+         state.a11y_commands = commands();
+     }
+ 
++    fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
++        self.0.lock().layer_margin = Some(margin);
++    }
++
++    fn layer_margin(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
++        self.0.lock().layer_margin
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         self.0.lock().layer_mapped = mapped;
+     }
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -2359,6 +2359,45 @@
+         state.surface.commit();
+     }
+ 
++    fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
++        let mut state = self.borrow_mut();
++        let state = &mut *state;
++        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
++            return;
++        };
++        let margin = (
++            f32::from(margin.0) as i32,
++            f32::from(margin.1) as i32,
++            f32::from(margin.2) as i32,
++            f32::from(margin.3) as i32,
++        );
++        if layer.margin == Some(margin) {
++            return;
++        }
++        layer.margin = Some(margin);
++        if layer.mapped {
++            let (top, right, bottom, left) = margin;
++            layer.layer_surface.set_margin(top, right, bottom, left);
++            // Commit to apply it immediately, otherwise it only takes effect
++            // on the next frame.
++            state.surface.commit();
++        }
++    }
++
++    fn layer_margin(&self) -> Option<(Pixels, Pixels, Pixels, Pixels)> {
++        let state = self.borrow();
++        let WaylandSurfaceState::LayerShell(layer) = &state.surface_state else {
++            return None;
++        };
++        let (top, right, bottom, left) = layer.margin.unwrap_or_default();
++        Some((
++            px(top as f32),
++            px(right as f32),
++            px(bottom as f32),
++            px(left as f32),
++        ))
++    }
++
+     fn set_layer_mapped(&self, mapped: bool) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;

@@ -1,7 +1,11 @@
 mod history;
+mod profiles;
+mod record;
+mod time_zone;
 mod transfer;
 
 use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
+use crate::displays::{DisplayConfigured, DisplayDecided, DisplayList};
 
 use crate::appearance::{
     AppReport, Appearance, HistoryPage, HistoryResult, PinResult, RemovalResult, ThemeList, TrialCanceled, TrialInfo,
@@ -182,6 +186,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceReset
+        | ActionId::ProfileApply
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
@@ -381,6 +386,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 }
             },
         ),
+        ActionId::ProfileList | ActionId::ProfileSave | ActionId::ProfileCompare => {
+            profiles::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
+        }
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(
@@ -516,6 +524,17 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::RecordStart => record::started(output),
+        ActionId::RecordStop => record::saved(output),
+        ActionId::RecordStatus | ActionId::RecordPause | ActionId::RecordResume => record::status(output),
+        ActionId::RecordDiscard => "Moved the recording to the Trash.".into(),
+        ActionId::TimeZoneGet => time_zone::current(output),
+        ActionId::TimeZoneSet => time_zone::changed(output),
+        ActionId::TimeZoneList => time_zone::list(output),
+        ActionId::ClockStatus => time_zone::clock(output),
+        ActionId::ZoneSuggestionsGet | ActionId::ZoneSuggestionsSet => {
+            format!("Suggest a time zone on a network in another one: {}", output["enabled"])
+        }
         ActionId::TransferStatus => transfer::status(output),
         ActionId::TransferSet => transfer::config(output),
         ActionId::TransferDevices => transfer::devices(output),
@@ -524,6 +543,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             output["id"].as_str().unwrap_or_default().escape_debug()
         ),
         ActionId::SpellingGet | ActionId::SpellingSet => format!("Check spelling as I type: {}", output["enabled"]),
+        ActionId::TimeFormatGet | ActionId::TimeFormatSet => {
+            format!("Times show in {}.", output["format"].as_str().unwrap_or_default())
+        }
         ActionId::SpellingAdd => "The word is in your personal dictionary.".to_owned(),
         ActionId::SpellingRemove => "The word is absent from your personal dictionary.".to_owned(),
         ActionId::InputGet | ActionId::InputSet => {
@@ -541,6 +563,26 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::DisplaysList => serde_json::from_value::<DisplayList>(output.clone()).map_or_else(
+            |_| serde_json::to_string_pretty(output).unwrap_or_default(),
+            |list| format_displays(&list),
+        ),
+        ActionId::DisplaysConfigure => serde_json::from_value::<DisplayConfigured>(output.clone()).map_or_else(
+            |_| serde_json::to_string_pretty(output).unwrap_or_default(),
+            |done| format_configured(&done),
+        ),
+        ActionId::DisplaysKeep | ActionId::DisplaysRevert => serde_json::from_value::<DisplayDecided>(output.clone())
+            .map_or_else(
+                |_| serde_json::to_string_pretty(output).unwrap_or_default(),
+                |done| {
+                    let name = printable(&done.name);
+                    if done.kept {
+                        format!("{name} keeps its new mode.")
+                    } else {
+                        format!("That trial on {name} has ended.")
+                    }
+                },
+            ),
         ActionId::PowerGet | ActionId::PowerSet => {
             if let Ok(cfg) = serde_json::from_value::<Power>(output.clone()) {
                 [
@@ -966,6 +1008,54 @@ fn printable(text: &str) -> String {
             }
         })
         .collect()
+}
+
+fn hertz(refresh: i32) -> String {
+    format!("{}", f64::from(refresh) / 1000.)
+}
+
+fn format_displays(list: &DisplayList) -> String {
+    if list.displays.is_empty() {
+        return "No displays are connected.".to_string();
+    }
+    list.displays
+        .iter()
+        .map(|display| {
+            let modes: Vec<_> = display
+                .modes
+                .iter()
+                .map(|mode| format!("{}x{}@{}", mode.width, mode.height, hertz(mode.refresh)))
+                .collect();
+            format!(
+                "{}  {}\n  mode: {}x{}@{}\n  scale: {}%\n  place: {},{} covering {}x{}\n  modes: {}",
+                printable(&display.name),
+                printable(&display.identity),
+                display.width,
+                display.height,
+                hertz(display.refresh),
+                display.scale_percent,
+                display.x,
+                display.y,
+                display.logical_width,
+                display.logical_height,
+                modes.join(" ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_configured(done: &DisplayConfigured) -> String {
+    let name = printable(&done.name);
+    match &done.trial {
+        Some(trial) => format!(
+            "{name} is trying the new mode. Seconds left: {}\nKeep it:    crowbar displays keep {name} {trial_id}\nEnd it now: crowbar displays revert {name} {trial_id}",
+            trial.expires_in_seconds,
+            trial_id = printable(&trial.trial_id)
+        ),
+        None if done.changed => format!("{name} is set."),
+        None => format!("{name} already has these settings."),
+    }
 }
 
 /// A table of windows for a person: the workspace that shows, then one row

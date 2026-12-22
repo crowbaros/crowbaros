@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 async-channel = { workspace = true }
 futures-lite = { workspace = true }
-libloading = "0.8"
+libloading = { workspace = true }
 serde = { workspace = true }
 libc = { workspace = true }
 chrono = { workspace = true, features = ["unstable-locales"] }
@@ -37,6 +37,7 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 
 [dev-dependencies]
+base64 = { workspace = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["test-support"] }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }

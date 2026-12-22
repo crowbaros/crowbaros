@@ -8,7 +8,8 @@ use common::Compositor;
 
 /// Globals shared by ordinary apps and the shell. The test compositor names a GPU,
 /// so linux-dmabuf is among them. Explicit sync needs a real render node.
-const EVERY_CLIENT: [&str; 21] = [
+const EVERY_CLIENT: [&str; 23] = [
+    "crowbar_app_tree_v1",
     "org_kde_kwin_server_decoration_manager",
     "wl_compositor",
     "wl_data_device_manager",
@@ -20,6 +21,7 @@ const EVERY_CLIENT: [&str; 21] = [
     "wp_fractional_scale_manager_v1",
     "wp_presentation",
     "wp_viewporter",
+    "xdg_activation_v1",
     "xdg_wm_base",
     "zwlr_screencopy_manager_v1",
     "zwp_idle_inhibit_manager_v1",
@@ -73,6 +75,26 @@ fn a_global_made_while_clients_are_connected_still_passes_the_table() {
     assert_eq!(outputs(client.interfaces()), 2);
     assert_eq!(outputs(shell.interfaces()), 2);
     assert!(!client.interfaces().iter().any(|name| name == "zwlr_layer_shell_v1"));
+}
+
+#[test]
+fn the_recorders_socket_offers_only_what_a_capture_needs() {
+    let compositor = Compositor::start();
+    let recorder = common::connect(&compositor.recorder_socket()).expect("the recorder's socket accepts the person");
+    assert_eq!(
+        recorder.interfaces(),
+        [
+            "crowbar_recorder_source_manager_v1",
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+            "ext_foreign_toplevel_list_v1",
+            "ext_image_copy_capture_manager_v1",
+            "ext_output_image_capture_source_manager_v1",
+            "wl_output",
+            "wl_shm",
+            "zwp_linux_dmabuf_v1",
+            "zxdg_output_manager_v1",
+        ]
+    );
 }
 
 #[test]

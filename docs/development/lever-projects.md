@@ -10,8 +10,9 @@ in the right folder with one press.
 experience. The [architecture](../architecture.md#projects-in-lever)
 sets ownership and access. The 54 decisions here have
 [delivery dependencies and acceptance checks](lever-project-issues.md).
-[Tracker #1318](https://github.com/crowbaros/crowbaros/issues/1318) follows
-the work on GitHub.
+The [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046) follows
+the work on GitHub, with most project issues in
+[stage 4](https://github.com/crowbaros/crowbaros/issues/1318).
 The [first milestone](lever-project-issues.md#first-milestone-walkthrough)
 covers the whole trip from opening a folder to returning after a restart.
 
@@ -45,6 +46,13 @@ same thread to its previous folder. In the project menu, **Recover folder**
 checks a reconnected drive, locates a renamed folder or lets the person
 review a replacement. The [move check](../../lab/void/README.md#review-project-moves-and-folder-recovery)
 covers both choices and a lost reply.
+
+Choose **Remove project…** in the heading menu and check the folder before
+confirming. The project leaves the drawer, launcher and Lever Settings.
+Files stay in place and work continues under **Other threads**. Losing
+all registered folders also hides the project until one returns. For a
+project you removed or a folder that moved, open **Recover projects**
+with `Ctrl+P` and choose the project and folder to check.
 
 Find a saved project in the launcher by name or folder. Open its
 primary or additional folders in Files or a terminal. From Files,
@@ -183,12 +191,13 @@ the invoking control. Preserve the existing text editing shortcuts.
 | Key | Effect in the drawer |
 | --- | --- |
 | Super+Space | Summon or put away the Agent, following the existing focus rules |
-| Ctrl+K | Open the command palette |
+| Ctrl+K | Find a project, thread, saved message or command on this machine |
+| Tab in search | Switch between the selected project and all projects |
 | Ctrl+N | Start in the focused project, otherwise without a project |
 | Ctrl+Shift+N | Start in the selected thread's project or on the focused project heading. Offer a project choice when neither names one |
 | Ctrl+L | Focus the thread list |
 | Ctrl+Shift+L | Open the waiting request or choose among several |
-| Alt+Left | Return from a request or the thread list to the previous work |
+| Alt+Left | Return to search results from a match, or to previous work from a request or the thread list |
 | Ctrl+O | Pop out or return to the drawer |
 | Up and Down | Move through visible rows without opening them |
 | Left and Right | Fold or unfold a project or a thread's details |
@@ -249,6 +258,16 @@ alone gives no control over another thread.
 A harness's native helpers stay within its lifecycle. Super+Escape
 stops all Agent work.
 
+- **P22. Independent launch.** In the drawer, type `/launch` with an
+  optional first message and choose a destination by name or folder.
+  From a terminal use `crowbar-agent launch "My book" "Check the ending"`.
+  When names coincide, choose the row by folder or use the ID from
+  `crowbar-agent projects`. Only the person can choose another project.
+  A verified main session can [launch](../../lever/README.md#launch-thread)
+  in its own project or explicitly choose **No project**. Resolve explicit
+  choices before destination preferences and Lever Settings. Retry a lost
+  reply with the same request and key to recover one link. Keep the
+  source's history, Shares and allowances with it.
 - **P54. Fork.** Offer **Fork** in the thread menu and command palette.
   Open an independent thread in the same project, or without one if the
   source has none. Focus its empty message box and link to the reply it

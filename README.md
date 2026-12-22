@@ -20,8 +20,6 @@ anywhere, and out of the way until the person asks.
 ## Status
 
 CrowbarOS started again on November 17, 2026.
-The substrate vision before it is archived, and its code is at the
-[`substrate-final`](https://github.com/crowbaros/crowbaros/tree/substrate-final) tag.
 
 | Area | State |
 | --- | --- |
@@ -44,13 +42,13 @@ the Agent do its work. The first investigation is code review.
 | [`compositor/`](compositor/) | Fulcrum, the Wayland compositor: its own Cargo project, with its own CI workflow |
 | [`lever/`](lever/) | [Lever](lever/README.md) (`crowbar-lever`), the Rust service that runs from boot as the person, speaks ACP v1 to a harness, and keeps every thread's record; its scripted ACP stub harness (`crowbar-stub-harness`); and [`lever/client/`](lever/client/README.md) (`crowbar-agent`) |
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
+| [`hone/`](hone/README.md) | Offline experiments with code review and grading saved answers |
 | [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
 | [`docs/appearance/`](docs/appearance/README.md) | Appearance design, theme specification and implementation plan |
-| [`docs/research/`](docs/research/) | Prior-art research and compositor records |
-| [`docs/branding/`](docs/branding/) | The approved brand kit and the rounds that led to it |
+| [`docs/research/`](docs/research/) | Prior-art research and hardware records |
+| [`docs/branding/`](docs/branding/) | The approved brand kit |
 | [`docs/development/`](docs/development/) | Current Void build and run guidance, and dated validation records |
-| [`docs/archive/`](docs/archive/) | The Fedora blueprint and the substrate vision. Not current. Do not build on them |
 | [`DESIGN.md`](DESIGN.md), [`PRODUCT.md`](PRODUCT.md), [`docs/design-craft.md`](docs/design-craft.md), [`.impeccable/`](.impeccable/) | The design system, the product brief, the UI craft defaults, and the design review evidence |
 
 ## Build and test
@@ -85,8 +83,6 @@ how to build and run the GPUI apps.
   change the glossary first.
 - A decision that is hard to reverse amends the [vision](docs/VISION.md) or the
   [architecture guide](docs/architecture.md).
-- [`docs/archive/`](docs/archive/) is history. Where it disagrees with the
-  vision, the vision is right.
 - CrowbarOS is [MIT](LICENSE). Third-party parts keep their own terms: the GPUI
   patches and the adapted GPUI text input in `apps/shell` and
   `libs/crowbar-ui` are Apache-2.0, and the bundled fonts are OFL-1.1.

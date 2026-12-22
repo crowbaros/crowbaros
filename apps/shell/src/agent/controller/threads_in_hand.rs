@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{HashMap, HashSet};
 
-use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction};
+use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction, UnsentThreadDraft};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary};
 use crowbar_protocol::lever::RequestLink;
@@ -62,13 +62,35 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
     active
 }
 
+type Origin = (ThreadAction, Option<ReadingPlace>);
+
+#[derive(Debug)]
+pub(super) enum Visit {
+    Activity(Origin),
+    Search {
+        origin: Origin,
+        activity: Option<Box<Origin>>,
+        request: Option<super::asks::RequestPlace>,
+        unsaved_input: Option<Box<UnsentThreadDraft>>,
+    },
+}
+
+impl Visit {
+    pub(super) fn origin(&self) -> &Origin {
+        match self {
+            Self::Activity(origin) | Self::Search { origin, .. } => origin,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
     pub(super) forks: super::forks::Forks,
+    pub(super) launch: super::launch::Launch,
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
-    pub(super) before_visit: Option<(ThreadAction, Option<ReadingPlace>)>,
+    pub(super) before_visit: Option<Visit>,
     pub(super) before_list: Option<ThreadAction>,
     pub(super) covered: bool,
     confirm_delete: bool,
@@ -100,6 +122,7 @@ impl ThreadsInHand {
         Self {
             review: Default::default(),
             forks: Default::default(),
+            launch: Default::default(),
             history: Default::default(),
             opening_request: None,
             before_visit: None,
@@ -171,6 +194,7 @@ impl ThreadsInHand {
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
         self.forks.on_event(event, effects);
+        self.launch.on_event(event);
         match event {
             AgentEvent::Error {
                 code, request: None, ..

@@ -5,13 +5,15 @@
 mod ops;
 mod projects;
 mod providers;
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod test_stores;
 
 use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
-    ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
-    ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult,
-    ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
+    ActionFolders, AssignmentCheck, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion,
+    DirectoryRequest, ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove,
+    ProjectResult, ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 
@@ -35,6 +37,8 @@ use std::sync::Arc;
 /// probing, keyring access, and persisted `last_pick`.
 pub(super) struct InstanceCoordinator {
     settings: SettingsManager,
+    #[cfg(any(test, feature = "test-support"))]
+    store_home_for_test: Option<std::path::PathBuf>,
     keyring: Arc<dyn Keyring>,
     keyring_signal: Option<KeyringSignal>,
     last_desktop_locked: bool,
@@ -47,6 +51,8 @@ pub(super) struct InstanceCoordinator {
     projects: Vec<projects::PendingProject>,
     copies: Vec<projects::PendingCopy>,
     match_projects: bool,
+    project_watchers: HashSet<u64>,
+    next_project_scan: Option<std::time::Instant>,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -70,12 +76,17 @@ pub(super) struct InstanceCoordinator {
     last_capabilities: Option<CapabilityStatus>,
 }
 
-fn compute_continuation_keys(settings: &LeverSettings) -> HashMap<String, String> {
+fn compute_continuation_keys(
+    settings: &LeverSettings,
+    #[cfg(any(test, feature = "test-support"))] store_home_for_test: Option<&std::path::Path>,
+) -> HashMap<String, String> {
     let home = std::path::PathBuf::from(default_cwd());
     settings
         .instances
         .iter()
         .map(|inst| {
+            #[cfg(any(test, feature = "test-support"))]
+            let inst = &test_stores::store_instance(inst, store_home_for_test);
             (
                 inst.id.clone(),
                 factory::describe(inst.kind).continuation_key(inst, &home),
@@ -92,6 +103,7 @@ impl InstanceCoordinator {
         last_pick: LastPick,
         dynamic_discovery: bool,
         run_initial_probe: bool,
+        #[cfg(any(test, feature = "test-support"))] store_home_for_test: Option<std::path::PathBuf>,
     ) -> Self {
         let mut probed = HashMap::new();
         for inst in &settings.settings().instances {
@@ -119,7 +131,11 @@ impl InstanceCoordinator {
                 settings_probe_gen = requested_gen;
             }
         }
-        let continuation_keys = compute_continuation_keys(settings.settings());
+        let continuation_keys = compute_continuation_keys(
+            settings.settings(),
+            #[cfg(any(test, feature = "test-support"))]
+            store_home_for_test.as_deref(),
+        );
         let mut provider_keys = ProviderKeys::default();
         provider_keys.refresh(
             probe_runner.as_ref().map(ProbeRunner::wake_sender),
@@ -128,6 +144,8 @@ impl InstanceCoordinator {
         );
         Self {
             settings,
+            #[cfg(any(test, feature = "test-support"))]
+            store_home_for_test,
             keyring,
             keyring_signal: None,
             last_desktop_locked: false,
@@ -138,6 +156,8 @@ impl InstanceCoordinator {
             projects: Vec::new(),
             copies: Vec::new(),
             match_projects: true,
+            project_watchers: HashSet::new(),
+            next_project_scan: None,
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,
@@ -161,6 +181,9 @@ impl InstanceCoordinator {
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
         self.provider_keys.forget(peer_id);
+        if self.project_watchers.remove(&peer_id) && self.project_watchers.is_empty() {
+            self.next_project_scan = None;
+        }
         for job in &mut self.projects {
             job.forget(peer_id);
         }
@@ -194,7 +217,11 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn refresh_continuation_keys(&mut self) {
-        self.continuation_keys = compute_continuation_keys(self.settings.settings());
+        self.continuation_keys = compute_continuation_keys(
+            self.settings.settings(),
+            #[cfg(any(test, feature = "test-support"))]
+            self.store_home_for_test.as_deref(),
+        );
     }
 
     pub(super) fn continuation_key(&self, instance_id: &str) -> Option<&str> {

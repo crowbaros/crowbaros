@@ -410,6 +410,7 @@ impl State {
                 }
                 self.unmap_xdg(surface);
                 self.forget_foreign_toplevel(surface);
+                self.launches_mut().forget(surface);
                 if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.role = XdgRole::None;
                     xdg.clear_sent_configure();
@@ -442,6 +443,7 @@ impl State {
                     }
                     self.lift_children(parent);
                 }
+                self.queue_redraw_for_frame(surface);
             }
             xdg_toplevel::Request::SetTitle { title } => self.xdg_mut(surface).toplevel.title = title,
             xdg_toplevel::Request::SetAppId { app_id } => {
@@ -644,6 +646,7 @@ impl State {
                 });
             }
             xdg.initial_commit = true;
+            self.note_window_the_person_opens(surface);
             self.configure(surface);
             return Ok(());
         }

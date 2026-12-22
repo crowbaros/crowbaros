@@ -196,6 +196,10 @@ pub enum FieldKind {
     Boolean,
 }
 
+/// The app ID of the Agent's surface when it is a window of its own. Fulcrum
+/// takes a window with it for the Agent's surface only from the shell.
+pub const AGENT_APP_ID: &str = "com.crowbaros.Agent";
+
 pub fn valid_app_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 255
@@ -576,7 +580,7 @@ pub enum Reply {
 }
 
 /// Features Fulcrum advertises for this frame protocol version.
-/// Older peers omit the icon and cursor flags when they lack those features.
+/// Older peers omit the icon, cursor and Agent flags when they lack those features.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FrameCapabilities {
     pub version: u8,
@@ -586,6 +590,8 @@ pub struct FrameCapabilities {
     pub icons: bool,
     #[serde(default)]
     pub cursor: bool,
+    #[serde(default)]
+    pub agent: bool,
 }
 
 impl FrameCapabilities {

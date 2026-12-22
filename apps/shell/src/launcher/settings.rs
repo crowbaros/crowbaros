@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use crowbar_protocol::settings::{ALL_SETTINGS_PAGES, SettingsPageEntry};
+use crowbar_protocol::settings::{ALL_SETTINGS_PAGES, SettingsPageEntry, TIME_ZONE_PICKER};
 use crowbar_ui::Icon;
 
-pub(super) fn pages() -> &'static [SettingsPageEntry] {
-    &ALL_SETTINGS_PAGES
+pub(super) fn pages() -> impl Iterator<Item = &'static SettingsPageEntry> {
+    ALL_SETTINGS_PAGES.iter().chain([&TIME_ZONE_PICKER])
 }
 
 pub(super) fn matches_intent(page: &SettingsPageEntry, phrase: &str) -> bool {
@@ -22,6 +22,7 @@ pub(super) fn icon(name: &str) -> Icon {
         "wifi" => Icon::Wifi,
         "volume" => Icon::Volume,
         "bluetooth" => Icon::Bluetooth,
+        "clock" => Icon::Clock,
         "keyboard" => Icon::Keyboard,
         "power" => Icon::Power,
         "apps" => Icon::Apps,
@@ -47,7 +48,6 @@ mod tests {
 
     fn settings_items() -> Vec<LauncherItem> {
         pages()
-            .iter()
             .map(|entry| {
                 LauncherItem::new(
                     entry.uri.to_owned(),
@@ -63,8 +63,8 @@ mod tests {
     #[test]
     fn every_settings_registry_entry_maps_to_its_exact_icon_and_setting_domain() {
         let items = settings_items();
-        assert_eq!(items.len(), ALL_SETTINGS_PAGES.len());
-        for (item, entry) in items.iter().zip(&ALL_SETTINGS_PAGES) {
+        assert_eq!(items.len(), ALL_SETTINGS_PAGES.len() + 1);
+        for (item, entry) in items.iter().zip(pages()) {
             assert_eq!(item.kind.domain(), Domain::Setting);
             assert_eq!(item.kind.label(), "Setting");
             assert_eq!(item.kind.icon().name(), entry.icon);
@@ -85,7 +85,7 @@ mod tests {
         ));
 
         let scoped = ranked(&items, &Query::parse(":"), &Default::default(), 0);
-        assert_eq!(scoped.len(), ALL_SETTINGS_PAGES.len());
+        assert_eq!(scoped.len(), ALL_SETTINGS_PAGES.len() + 1);
         assert!(
             scoped
                 .iter()
@@ -103,6 +103,10 @@ mod tests {
             (":screensaver", "crowbar-studio-settings://power"),
             ("wake on mouse", "crowbar-studio-settings://power"),
             ("mouse", "crowbar-studio-settings://input"),
+            ("time zone", "crowbar-studio-settings://time-zone"),
+            ("timezone", "crowbar-studio-settings://time-zone"),
+            ("date", "crowbar-studio-settings://date-time"),
+            ("ntp", "crowbar-studio-settings://date-time"),
             ("snapshots", "crowbar-studio-settings://storage"),
             ("harnesses", "crowbar-lever-settings://harnesses"),
             ("providers", "crowbar-lever-settings://providers"),

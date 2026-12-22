@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Result, bail};
+use crowbar_protocol::launcher::ActivationToken;
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use crowbar_protocol::lever::{
     SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
@@ -45,6 +46,10 @@ pub(crate) struct Client {
     /// and stays the thread's wherever the person moves it. `None` for the
     /// person's own window.
     pub(crate) thread: Option<String>,
+    /// Fulcrum frames the window as the Agent's: a thread opened it, or it is
+    /// a dialog of a window one opened. It only names the window to assistive
+    /// technology; `thread` says what may be done with it.
+    pub(crate) agent: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -138,6 +143,18 @@ pub(crate) struct Target {
     pub(crate) scale_120: u32,
     pub(crate) pointer: Option<(f64, f64)>,
     pub(crate) windows: Vec<[i32; 4]>,
+    /// The ID of each of `windows`, in the same order.
+    #[serde(default)]
+    pub(crate) window_ids: Vec<String>,
+}
+
+impl Target {
+    /// The ID of the window at `index` of `windows`, if Fulcrum named each one.
+    pub(crate) fn window_id(&self, index: usize) -> Option<&str> {
+        (self.window_ids.len() == self.windows.len())
+            .then(|| self.window_ids.get(index))?
+            .map(String::as_str)
+    }
 }
 
 /// One JSON frame received from Fulcrum on the control channel.
@@ -210,10 +227,13 @@ impl IncomingEvent {
 enum WireEvent {
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
+    RecordingMenu,
     ClipboardChanged,
     Clipboard,
     Characters,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,
@@ -242,6 +262,7 @@ enum WireEvent {
         outputs: Vec<String>,
     },
     DisplayScale(DisplayScale),
+    WindowBounds(WindowBounds),
     #[serde(other)]
     Unknown,
 }
@@ -251,10 +272,13 @@ impl WireEvent {
         match self {
             Self::Screenshot => Some(Event::Screenshot),
             Self::EditLastScreenshot => Some(Event::EditLastScreenshot),
+            Self::RecordScreen => Some(Event::RecordScreen),
+            Self::RecordingMenu => Some(Event::RecordingMenu),
             Self::ClipboardChanged => Some(Event::ClipboardChanged),
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
             Self::Terminal => Some(Event::Terminal),
+            Self::Browser => Some(Event::Browser),
             Self::ThemeSwitcher => Some(Event::ThemeSwitcher),
             Self::BackgroundSwitcher => Some(Event::BackgroundSwitcher),
             Self::AppearanceSettings => Some(Event::AppearanceSettings),
@@ -279,6 +303,7 @@ impl WireEvent {
             Self::ShareTake(take) => Some(Event::ShareTake(take)),
             Self::Outputs { outputs } => Some(Event::Displays(outputs)),
             Self::DisplayScale(scale) => Some(Event::DisplayScale(scale)),
+            Self::WindowBounds(bounds) => Some(Event::WindowBounds(bounds)),
             Self::Unknown => None,
         }
     }
@@ -567,12 +592,15 @@ pub(crate) fn update_minimized_order(order: &mut Vec<String>, clients: &[Client]
 pub(crate) enum Event {
     Toggle,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,
     ResetAppearance,
     Screenshot,
     EditLastScreenshot,
+    RecordScreen,
+    RecordingMenu,
     Picker(Kind),
     ClipboardChanged,
     Summon(Summon),
@@ -588,6 +616,27 @@ pub(crate) enum Event {
     AsksWaiting(Vec<String>),
     RootState(RootState),
     ShareTake(ShareTake),
+    WindowBounds(WindowBounds),
+}
+
+/// Where the window the shell follows is.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct WindowBounds {
+    pub(crate) id: String,
+    /// The display it is on, or empty once it is gone.
+    pub(crate) output: String,
+    /// Its left, top, width and height on that display.
+    pub(crate) bounds: Option<[i32; 4]>,
+    /// Every display, wherever the window is.
+    pub(crate) displays: Vec<DisplayBounds>,
+}
+
+/// Where a display is on the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DisplayBounds {
+    pub(crate) output: String,
+    /// Its left, top, width and height.
+    pub(crate) bounds: [i32; 4],
 }
 
 fn is_false(b: &bool) -> bool {
@@ -902,6 +951,11 @@ pub(crate) struct SharesGrantRequest<'a> {
 }
 
 #[derive(Deserialize)]
+pub(super) struct LaunchingReply {
+    pub(super) token: ActivationToken,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub(super) enum FrameReply {
     FrameCapabilities(FrameCapabilities),
@@ -947,6 +1001,9 @@ pub(super) enum ControlRequest<'a> {
     MinimizeWindow {
         id: &'a str,
     },
+    FollowWindow {
+        id: Option<&'a str>,
+    },
     MoveWindow {
         id: &'a str,
         workspace: i32,
@@ -966,6 +1023,8 @@ pub(super) enum ControlRequest<'a> {
         version: u8,
         #[serde(flatten)]
         colors: FrameColors,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         border: u8,
         radius: u8,
         shadow: u8,
@@ -1052,6 +1111,8 @@ pub(crate) trait Adapter: Send + Sync {
     fn focus_window(&self, address: &str) -> Result<()>;
     /// Minimizes a window in-place on its workspace.
     fn minimize_window(&self, address: &str) -> Result<()>;
+    /// Asks to be told where a window is from here on, in place of any other, or of none.
+    fn follow_window(&self, address: Option<&str>) -> Result<()>;
     fn window_icon(&self, address: &str, rgba: &str) -> Result<()>;
     /// Shows a thread's Agent's workspace in place of the person's, on the
     /// display the pointer is on.
@@ -1063,9 +1124,9 @@ pub(crate) trait Adapter: Send + Sync {
     fn close_window(&self, address: &str) -> Result<()>;
     /// Sends a thread's window back to its thread's Agent's workspace.
     fn return_window(&self, address: &str) -> Result<()>;
-    /// Says the person is launching an app, whose first window then takes
-    /// the keyboard.
-    fn launching(&self) -> Result<()>;
+    /// Says the person is launching an app. The token is for that app, whose
+    /// window it brings to the person.
+    fn launching(&self) -> Result<ActivationToken>;
     /// Reads the events the compositor sent while no request was waiting.
     fn pump(&self);
     /// Waits up to `timeout` for the compositor to send something.
@@ -1188,6 +1249,7 @@ struct WireWindow {
     output: String,
     #[serde(default)]
     thread: Option<String>,
+    agent: Option<bool>,
 }
 
 /// The desktop state carried by a `snapshot` reply or `snapshot` event.
@@ -1217,6 +1279,7 @@ impl SnapshotPayload {
                 fullscreen: w.fullscreen,
                 minimized: w.minimized,
                 output: w.output,
+                agent: w.agent.unwrap_or(w.thread.is_some()),
                 thread: w.thread,
             })
             .collect();

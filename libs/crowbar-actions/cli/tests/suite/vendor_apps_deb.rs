@@ -349,6 +349,7 @@ impl Drop for Person {
 
 const APP: &str = ".local/share/crowbaros/apps/google-chrome";
 const PROGRAM: &str = ".local/share/crowbaros/apps/google-chrome/opt/google/chrome/google-chrome";
+const START: &str = ".local/share/crowbaros/apps/google-chrome/crowbar-start";
 const LAUNCHER_ENTRY: &str = ".local/share/applications/google-chrome.desktop";
 
 #[test]
@@ -395,7 +396,7 @@ fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_an
     );
 
     let link = person.at(".local/bin/google-chrome");
-    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(PROGRAM));
+    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(START));
     let said = Command::new(&link).arg("--version").output().unwrap();
     assert_eq!(
         String::from_utf8_lossy(&said.stdout).trim(),
@@ -403,8 +404,28 @@ fn chrome_s_package_is_checked_against_the_index_unpacked_without_its_scripts_an
     );
 
     let entry = std::fs::read_to_string(person.at(LAUNCHER_ENTRY)).unwrap();
-    let program = person.at(PROGRAM);
+    let start = std::fs::read_to_string(person.at(START)).unwrap();
+    let vendors = person.at(PROGRAM);
+    let vendors = vendors.to_str().unwrap();
+    assert!(
+        start.contains(&format!(
+            "exec \"/usr/local/lib/crowbaros/start/google-chrome\" \"{vendors}\" \"$@\""
+        )),
+        "{start}"
+    );
+    assert!(start.ends_with(&format!("\nexec \"{vendors}\" \"$@\"\n")), "{start}");
+    let program = person.at(START);
     let program = program.to_str().unwrap();
+    assert!(
+        entry.contains("\nActions=new-window;new-private-window;agent-sign-in;agent-clear;\n"),
+        "{entry}"
+    );
+    assert!(
+        entry.contains(&format!(
+            "\n[Desktop Action agent-sign-in]\nName=Sign in for the Agent\nExec={program} --crowbar-agent-sign-in\n"
+        )),
+        "{entry}"
+    );
     assert!(entry.contains(&format!("\nExec={program} %U\n")), "{entry}");
     assert!(entry.contains(&format!("\nExec={program} --incognito\n")), "{entry}");
     assert!(entry.contains(&format!("\nTryExec={program}\n")), "{entry}");
@@ -452,6 +473,81 @@ fn update_installs_the_newer_version_the_index_names() {
             .contains("google-chrome  installed (Google Chrome 158.0.8127.101)")
     );
     assert!(!person.mark().exists());
+}
+
+#[test]
+fn an_update_of_a_chrome_installed_before_start_programs_puts_the_script_in_place() {
+    let person = Person::new();
+    let shipped = person.root.join("shipped/google-chrome.toml");
+    let recipe = std::fs::read_to_string(&shipped).unwrap();
+    let (before, rest) = recipe.split_once("[start]").unwrap();
+    let (_, signature) = rest.split_once("[signature]").unwrap();
+    std::fs::write(&shipped, format!("{before}[signature]{signature}")).unwrap();
+    person.publish("158.0.8127.88");
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
+    let link = person.at(".local/bin/google-chrome");
+    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(PROGRAM));
+    assert!(!person.at(START).exists());
+
+    std::fs::write(&shipped, recipe).unwrap();
+    person.publish("158.0.8127.101");
+    person.ok(&["vendor-apps", "update"]);
+    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(START));
+    let entry = std::fs::read_to_string(person.at(LAUNCHER_ENTRY)).unwrap();
+    assert!(entry.contains(" --crowbar-agent-sign-in\n"), "{entry}");
+    assert!(
+        entry.contains(&format!("\nExec={} %U\n", person.at(START).display())),
+        "{entry}"
+    );
+}
+
+#[test]
+fn without_base_s_start_program_chrome_starts_itself_for_the_person_alone() {
+    let person = Person::new();
+    person.publish("158.0.8127.88");
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
+    let program = "#!/bin/sh\nprintf '%s\\n' started \"$@\"\n";
+    std::fs::write(person.at(PROGRAM), program).unwrap();
+    let start = std::fs::read_to_string(person.at(START)).unwrap();
+    let start = start.replace("/usr/local/lib/crowbaros/start/", "/nonexistent/");
+    let script = person.root.join("start");
+    std::fs::write(&script, start).unwrap();
+    let run_as = |thread: &str, args: &[&str]| {
+        Command::new("/bin/sh")
+            .arg(&script)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("CROWBAR_THREAD_ID", thread)
+            .output()
+            .unwrap()
+    };
+    let run = |args: &[&str]| run_as("", args);
+    let ordinary = run(&["--incognito", "https://example.org/a b"]);
+    assert!(ordinary.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ordinary.stdout),
+        "started\n--incognito\nhttps://example.org/a b\n"
+    );
+    for args in [&[][..], &["https://example.org"], &["--version", "https://example.org"]] {
+        let refused = run_as("t-0123456789ab", args);
+        assert_eq!(refused.status.code(), Some(64), "{args:?}");
+        assert!(refused.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("google-chrome: a thread needs a newer CrowbarOS"),
+            "{args:?}"
+        );
+    }
+    assert!(run_as("t-0123456789ab", &["--version"]).status.success());
+    for action in ["--crowbar-agent-sign-in", "--crowbar-agent-clear"] {
+        let refused = run(&[action]);
+        assert_eq!(refused.status.code(), Some(64), "{action}");
+        assert!(refused.stdout.is_empty(), "{action}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("google-chrome: this action needs a newer CrowbarOS"),
+            "{action}"
+        );
+    }
 }
 
 #[test]
@@ -506,9 +602,22 @@ fn removing_chrome_takes_its_files_its_link_its_entry_and_icons_and_keeps_its_pr
     let profile = person.at(".config/google-chrome/Default/Preferences");
     std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
     std::fs::write(&profile, "the person's").unwrap();
+    let sign_ins = ".local/state/crowbaros/agent-browser/google-chrome/saved/Default/Cookies";
+    std::fs::create_dir_all(person.at(sign_ins).parent().unwrap()).unwrap();
+    std::fs::write(person.at(sign_ins), "the Agent's").unwrap();
     let out = person.ok(&["vendor-apps", "remove", "google-chrome"]);
     assert!(out.contains("Removed its launcher entry and icons, 4 files."), "{out}");
-    assert_eq!(person.files_in_local(), Vec::<String>::new());
+    for kept in [
+        ".config/google-chrome",
+        ".local/state/crowbaros/agent-browser/google-chrome",
+    ] {
+        assert!(
+            out.contains(&format!("its own settings and data in ~/{kept}, ")),
+            "{out}"
+        );
+        assert!(out.contains(&format!("rm -r ~/{kept}")), "{out}");
+    }
+    assert_eq!(person.files_in_local(), [sign_ins]);
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), "the person's");
 }
 

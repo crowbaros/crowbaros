@@ -97,6 +97,7 @@ impl TreeNode {
 pub(crate) enum TreeEvent {
     Node(TreeNode),
     Removed(u32),
+    Commands(String),
     Done(u32),
     Refused(u32, String),
 }
@@ -110,6 +111,10 @@ pub(crate) struct TreeReader {
 
 impl TreeReader {
     pub(crate) fn connect(path: &Path) -> Result<Self, WireFailure> {
+        Self::connect_version(path, crowbar_agent_ops_v1::VERSION)
+    }
+
+    pub(crate) fn connect_version(path: &Path, version: u32) -> Result<Self, WireFailure> {
         let mut raw = RawWayland::connect(path)?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -125,7 +130,7 @@ impl TreeReader {
             .object
             != sync_id
         {}
-        let ops_id = raw.bind_global(crowbar_agent_ops_v1::NAME, 1)?;
+        let ops_id = raw.bind_global(crowbar_agent_ops_v1::NAME, version)?;
         let mut reader = Self {
             raw,
             ops_id,
@@ -191,6 +196,7 @@ impl TreeReader {
                 rect: (x, y, width, height),
             }),
             crowbar_agent_tree_v1::Event::Removed { id } => TreeEvent::Removed(id),
+            crowbar_agent_tree_v1::Event::Commands { names } => TreeEvent::Commands(names),
             crowbar_agent_tree_v1::Event::Done { focus } => TreeEvent::Done(focus),
             crowbar_agent_tree_v1::Event::Refused { reason, message } => TreeEvent::Refused(reason, message),
         });

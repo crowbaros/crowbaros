@@ -8,8 +8,8 @@
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, MAX_SHELL_REQUEST_BYTES, Request, is_dock_pin_id};
 
 use crate::{
-    catalog::AppEntry,
-    compositor::{Client, Snapshot, update_minimized_order},
+    catalog::{AGENT_CHROME, AppEntry, unlisted_name},
+    compositor::{AGENT_WORKSPACE, Client, Snapshot, update_minimized_order},
     launcher_client::LauncherClient,
 };
 
@@ -169,9 +169,9 @@ impl Dock {
 
 /// The app a window belongs to: a pinned one first, in pin order, and then
 /// the first in the launcher's list whose entry names its class. A thread's
-/// window is the thread's, and none of the person's apps.
+/// window in its Agent's workspace is none of the person's apps.
 pub(crate) fn app_for<'a>(pins: &[String], apps: &'a [AppEntry], client: &Client) -> Option<&'a AppEntry> {
-    if client.thread.is_some() {
+    if client.thread.is_some() && client.workspace.id == AGENT_WORKSPACE {
         return None;
     }
     pins.iter()
@@ -225,6 +225,15 @@ pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snap
     windows.first().map(|client| client.address.clone())
 }
 
+/// A window's name for assistive technology: its title, that it is the
+/// Agent's where Fulcrum frames it so and the title does not, and then
+/// `detail`.
+pub(crate) fn spoken(title: &str, agent: bool, detail: Option<&str>) -> String {
+    let agent = agent && title != unlisted_name(AGENT_CHROME);
+    let parts = [Some(title), agent.then_some("Agent"), detail];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 /// Which icon a minimized shelf entry draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShelfIcon {
@@ -242,11 +251,18 @@ pub(crate) struct ShelfEntry {
     pub(crate) workspace: i32,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
+    /// Fulcrum frames the window as the Agent's.
+    pub(crate) agent: bool,
 }
 
 impl ShelfEntry {
     pub(crate) fn place(&self) -> String {
         format!("Workspace {}", self.workspace)
+    }
+
+    /// The window's whole name for assistive technology.
+    pub(crate) fn spoken(&self) -> String {
+        spoken(&self.title, self.agent, Some(&self.place()))
     }
 }
 
@@ -277,7 +293,8 @@ pub(crate) fn minimized_shelf_entries(
         .into_iter()
         .map(|client| {
             let matched_app = app_for(pins, apps, client);
-            let icon = if client.thread.is_some() || client.class == crate::agent::WINDOW_APP_ID {
+            let agents = [crate::agent::WINDOW_APP_ID, AGENT_CHROME].contains(&client.class.as_str());
+            let icon = if client.thread.is_some() || agents {
                 ShelfIcon::AgentMark
             } else if let Some(app) = matched_app {
                 ShelfIcon::App(app.id.clone())
@@ -291,7 +308,7 @@ pub(crate) fn minimized_shelf_entries(
                 } else if let Some(app) = matched_app {
                     app.name.clone()
                 } else if !client.class.trim().is_empty() {
-                    client.class.trim().to_string()
+                    unlisted_name(&client.class).to_string()
                 } else {
                     "Window".to_string()
                 }
@@ -302,6 +319,7 @@ pub(crate) fn minimized_shelf_entries(
                 workspace: client.workspace.id,
                 icon,
                 attention: client.attention,
+                agent: client.agent,
             }
         })
         .collect()
@@ -463,6 +481,49 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_google_chrome_is_never_taken_for_the_persons() {
+        let apps = vec![app("google-chrome.desktop", "")];
+        let pins = ids(&["google-chrome.desktop"]);
+        let mut signing_in = window("0x1", AGENT_CHROME, 1);
+        let mut threads = window("0x2", AGENT_CHROME, 1);
+        threads.thread = Some("t-1".into());
+        let mut snapshot = Snapshot {
+            workspace: 1,
+            clients: vec![signing_in.clone(), threads.clone()],
+            active: signing_in.clone(),
+            ..Default::default()
+        };
+        assert_eq!(window_to_focus(&pins, &apps, "google-chrome.desktop", &snapshot), None);
+        assert!(running_apps(&pins, &apps, &snapshot.clients).is_empty());
+        snapshot.clients.push(window("0x3", "google-chrome", 1));
+        assert_eq!(
+            window_to_focus(&pins, &apps, "google-chrome.desktop", &snapshot).as_deref(),
+            Some("0x3")
+        );
+
+        signing_in.minimized = true;
+        snapshot.clients = vec![signing_in];
+        let shelf = minimized_shelf_entries(&pins, &apps, &[], &snapshot);
+        assert_eq!(shelf[0].title, "Google Chrome for the Agent");
+        threads.minimized = true;
+        threads.agent = true;
+        for (title, name) in [
+            ("", "Google Chrome for the Agent · Workspace 1"),
+            ("Example", "Example · Agent · Workspace 1"),
+        ] {
+            threads.title = title.into();
+            snapshot.clients = vec![threads.clone()];
+            assert_eq!(minimized_shelf_entries(&pins, &apps, &[], &snapshot)[0].spoken(), name);
+        }
+        assert_eq!(shelf[0].icon, ShelfIcon::AgentMark);
+        assert_eq!(
+            crate::catalog::icon_entry(&apps, AGENT_CHROME).unwrap().id,
+            "google-chrome.desktop"
+        );
+        assert!(crate::catalog::icon_entry(&apps, "unknown").is_none());
+    }
+
+    #[test]
     fn a_window_with_no_entry_or_a_threads_window_is_not_in_the_dock() {
         let apps = apps();
         let mut dock = Dock::with_pins(Vec::new());
@@ -470,6 +531,44 @@ mod tests {
         thread_window.thread = Some("t-1".into());
         dock.reconcile(&apps, &[window("0x1", "helper", 1), thread_window]);
         assert!(dock.slots.is_empty());
+    }
+
+    #[test]
+    fn a_threads_window_counts_as_its_apps_only_on_the_persons_workspaces() {
+        let apps = apps();
+        let owned = |address: &str, workspace: i32| Client {
+            thread: Some("t-1".into()),
+            ..window(address, "editor", workspace)
+        };
+        let mut snapshot = Snapshot {
+            workspace: 1,
+            clients: vec![owned("0x1", AGENT_WORKSPACE)],
+            ..Default::default()
+        };
+        for visiting in [None, Some("t-1".to_string())] {
+            snapshot.visiting = visiting;
+            assert!(windows_of(&[], &apps, "editor.desktop", &snapshot).is_empty());
+            assert_eq!(window_to_focus(&[], &apps, "editor.desktop", &snapshot), None);
+        }
+        snapshot.visiting = None;
+        for workspace in 1..=9 {
+            snapshot.clients = vec![
+                owned("0x1", AGENT_WORKSPACE),
+                owned("0x2", workspace),
+                window("0x3", "editor", workspace),
+            ];
+            let addresses: Vec<&str> = windows_of(&[], &apps, "editor.desktop", &snapshot)
+                .iter()
+                .map(|client| client.address.as_str())
+                .collect();
+            assert_eq!(addresses, ["0x2", "0x3"]);
+            assert_eq!(running_apps(&[], &apps, &snapshot.clients), ids(&["editor.desktop"]));
+            snapshot.active = owned("0x2", workspace);
+            assert_eq!(
+                window_to_focus(&[], &apps, "editor.desktop", &snapshot).as_deref(),
+                Some("0x3")
+            );
+        }
     }
 
     #[test]
@@ -691,6 +790,7 @@ mod tests {
             workspace: Workspace { id: ws },
             minimized,
             thread: thread.map(str::to_string),
+            agent: thread.is_some(),
             ..Default::default()
         };
 
@@ -733,6 +833,8 @@ mod tests {
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[1].title, "make check");
         assert_eq!(entries[1].place(), "Workspace 2");
+        assert_eq!(entries[1].spoken(), "make check · Agent · Workspace 2");
+        assert_eq!(entries[2].spoken(), "Scratch · Workspace 1");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
         assert_eq!(entries[2].title, "Scratch");
         assert_eq!(entries[2].place(), "Workspace 1");
