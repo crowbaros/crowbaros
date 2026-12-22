@@ -299,3 +299,11 @@ read the requests from a socket pair, check skipped frames, limits and the
 bus fallback, and render a test window whose controls and commands change.
 The [compositor check](../../../lab/void/README.md) reads Calculator after
 an input op waits for its frame.
+
+### layer-margin
+
+A layer's margins were fixed when its window opened, so the shell could not
+move one. `Window::set_layer_margin` sets them on an open layer and commits,
+and the shell moves the camera's bubble with it. `Window::layer_margin` gives
+those set last. `TestWindow` keeps them, so the shell's tests can assert where
+a layer is.

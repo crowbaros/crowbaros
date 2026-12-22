@@ -375,6 +375,18 @@ fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
     assert!(set_mapped.contains("state.surface.commit();"));
 }
 
+/// `patches/gpui-pre-0.3.15-layer-margin.patch`: a layer that is open moves.
+#[test]
+fn a_layer_moves_once_its_margin_is_set() {
+    let window = source("gpui/src/window.rs");
+    assert!(window.contains("pub fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels))"));
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let set = between(&wayland, "fn set_layer_margin(", "fn layer_margin(");
+    let place = |what: &str| set.find(what).unwrap_or_else(|| panic!("{what} is missing"));
+    assert!(place("layer.margin = Some(margin);") < place("if layer.mapped {"));
+    assert!(place(".set_margin(top, right, bottom, left);") < place("state.surface.commit();"));
+}
+
 #[test]
 fn wayland_targets_the_layer_at_the_output_named_by_its_display_id() {
     let display = source("gpui_linux/src/linux/wayland/display.rs");
