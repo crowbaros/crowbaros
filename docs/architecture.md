@@ -577,8 +577,9 @@ that takes no other program's word for who is asking.
   changed. Google Chrome can start a thread with sign-ins the person saved for
   the Agent through a launcher action of their own. They are copied one way,
   when a thread first opens it. Its windows have an app ID of their own, so
-  the shell never takes one for the person's Google Chrome. Threads run as the person's account, so this keeps
-  sign-ins apart and is not a boundary against a thread's processes.
+  the shell never takes one for the person's Google Chrome. Threads run as the
+  person's account, so this keeps sign-ins apart and is not a boundary against
+  a thread's processes.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.

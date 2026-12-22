@@ -24,6 +24,7 @@ for a in "$@"; do
 done
 echo "started $*" >> "$ROOT/log"
 printf %s "${CHROME_CONFIG_HOME:-}" > "$ROOT/config-home"
+printf %s "${BREAKPAD_DUMP_LOCATION:-}" > "$ROOT/crash-folder"
 [ -n "${profile:-}" ] && [ -d "$profile" ] || exit "${CODE:-0}"
 [ -z "${SLOW:-}" ] || sleep "$SLOW"
 holder=$(readlink "$profile/SingletonLock") && [ -e "/proc/${holder##*-}" ] && {
@@ -50,8 +51,8 @@ PAUSE = '''while [ -e "$ROOT/pause-{name}" ]; do
 done
 '''
 SYNC = '#!/bin/sh\necho "$*" >> "$ROOT/synced"\n' + PAUSE.replace('{name}', 'sync')
-REMOVE = ('#!/bin/sh\nif [ -d "$ROOT/home/.local/state/crowbaros/agent-browser/google-chrome/cleared" ]; then\n'
-          + PAUSE.replace('{name}', 'rm') + 'fi\nexec /bin/rm "$@"\n')
+REMOVE = ('#!/bin/sh\nfor last do :; done\ncase "$last" in */cleared) [ ! -d "$last" ] || {\n'
+          + PAUSE.replace('{name}', 'rm') + '} ;; esac\nexec /bin/rm "$@"\n')
 FOOT = '''#!/bin/sh
 printf '%s\\n' "$@" >> "$ROOT/asked"
 [ -n "${REPLY+set}" ] || exit 230
@@ -63,6 +64,8 @@ QUICK = ('relaunch_wait=2', 'relaunch_wait=0')
 
 
 class GoogleChromeStart(unittest.TestCase):
+    shell = 'sh'
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -99,7 +102,7 @@ class GoogleChromeStart(unittest.TestCase):
         env = {'HOME': str(self.home), 'ROOT': str(self.root), 'PATH': f'{self.bin}:{os.environ["PATH"]}', **extra}
         if thread is not None:
             env['CROWBAR_THREAD_ID'] = thread
-        return ['sh', str(self.program), str(self.app), *args], env
+        return [self.shell, str(self.program), str(self.app), *args], env
 
     def start(self, *args, thread=None, **extra):
         command, env = self.command(*args, thread=thread, **extra)
@@ -152,7 +155,7 @@ class GoogleChromeStart(unittest.TestCase):
             result = self.start('--incognito', 'https://example.org/a b', thread=thread)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ['--incognito', 'https://example.org/a b'])
-        self.assertEqual(self.read('config-home'), '')
+        self.assertEqual(self.read('crash-folder'), '')
         self.assertFalse((self.home / '.local').exists())
 
     def test_a_threads_chrome_has_a_profile_of_its_own_and_its_page_in_the_tree(self):
@@ -164,7 +167,8 @@ class GoogleChromeStart(unittest.TestCase):
             'https://example.org'])
         for made in (self.profile(), self.profile().parent, self.threads):
             self.assertEqual(stat.S_IMODE(made.stat().st_mode), 0o700, made)
-        self.assertEqual(self.read('config-home'), f'{self.threads}/{THREAD}/google-chrome-config')
+        self.assertEqual(self.read('crash-folder'), f'{self.threads}/{THREAD}/google-chrome-crashes')
+        self.assertEqual(self.read('config-home'), '')
         self.assertFalse((self.profile() / 'Default/Cookies').exists())
         self.assertNotIn(str(self.profile()), self.start(thread='t-other').stdout)
 
@@ -180,7 +184,8 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(saved.returncode, 0, saved.stderr)
         for flag in (f'--user-data-dir={self.agent}/open', '--class=google-chrome-agent', '--disable-background-mode'):
             self.assertIn(flag, saved.stdout.splitlines())
-        self.assertEqual(self.read('config-home'), f'{self.agent}/open')
+        self.assertEqual(self.read('crash-folder'), f'{self.agent}/open/Crash Reports')
+        self.assertEqual(self.read('config-home'), '')
         self.assertEqual(self.read('synced'), f'-f {self.agent}/saved.new\n')
         self.assertIn('Sign-ins saved for the Agent', (self.root / 'told').read_text())
         self.assertEqual(self.start(thread=THREAD).returncode, 0)
@@ -216,6 +221,7 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertIn("Could not save the Agent's sign-ins", result.stderr)
         self.program = self.write_program(QUICK, ('max_kib=524288', 'max_kib=1'))
         self.assertEqual(self.start(SIGN_IN, SITE='large').returncode, 1)
+        self.assertFalse((self.agent / 'saved.new').exists())
         self.start(thread=THREAD)
         self.assertEqual(self.cookie(), 'good')
 
@@ -273,10 +279,68 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(self.start(SIGN_IN).returncode, 0)
         self.assertIn('handed-over', self.read('log'))
         self.assertIsNone(first.poll())
+        self.assertEqual(self.read('told'), '')
         hold.unlink()
         self.assertEqual(first.wait(20), 0)
         self.assertEqual(self.saved(), 'good')
         self.assertEqual(self.read('told').count('Sign-ins saved'), 1)
+
+    def test_a_second_sign_in_that_opens_after_the_first_closed_is_saved_itself(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        second = self.begin(SIGN_IN, SITE='second', SLOW='1.5')
+        self.until(lambda: self.read('log').count('started') == 2)
+        hold.unlink()
+        self.assertEqual(first.wait(20), 0)
+        self.assertIsNone(second.poll())
+        self.assertEqual(self.saved(), 'first')
+        self.assertEqual(second.wait(20), 0)
+        self.assertNotIn('handed-over', self.read('log'))
+        self.assertEqual(self.saved(), 'second')
+        self.assertNotIn('Could not', self.read('told'))
+
+    def test_a_second_sign_in_that_opens_during_the_first_ones_save_is_in_it(self):
+        hold = self.hold('hold')
+        pause = self.hold('pause-sync')
+        first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        window = self.hold('second-window')
+        second = self.begin(SIGN_IN, SITE='second', SLOW='1', HOLD=str(window))
+        self.until(lambda: self.read('log').count('started') == 2)
+        hold.unlink()
+        self.until((self.root / 'paused-sync').exists)
+        self.until(lambda: (self.agent / 'open/Default/Cookies').read_text() == 'second')
+        pause.unlink()
+        time.sleep(0.4)
+        self.assertFalse((self.agent / 'saved').exists())
+        window.unlink()
+        self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
+        self.assertEqual(self.saved(), 'second')
+
+    def test_a_save_that_cannot_take_its_lock_fails_and_says_so(self):
+        (self.agent / 'lock').mkdir(parents=True)
+        result = self.start(SIGN_IN, SITE='good')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not save the Agent's sign-ins", result.stderr)
+
+    def test_a_linked_default_folder_never_reaches_chrome(self):
+        for profile, thread in ((self.agent / 'open', None), (self.profile(), THREAD)):
+            profile.mkdir(parents=True)
+            (profile / 'Default').symlink_to(self.person / 'Default')
+            result = self.start(*([] if thread else [SIGN_IN]), thread=thread, SITE='bad')
+            self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertEqual(self.read('log'), '')
+        self.assertIn("Could not open the Agent's Chrome", self.read('told'))
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 0)
+        self.assertEqual(self.start(SIGN_IN, SITE='good').returncode, 0)
+
+    def test_a_save_replaces_a_saved_copy_that_is_a_broken_link(self):
+        self.agent.mkdir(parents=True)
+        (self.agent / 'saved').symlink_to('nowhere')
+        self.assertEqual(self.start(SIGN_IN, SITE='good').returncode, 0)
+        self.assertEqual(self.saved(), 'good')
+        self.assertFalse((self.agent / 'saved').is_symlink())
 
     def test_a_chrome_whose_start_program_was_killed_is_said_and_still_saved(self):
         hold = self.hold('hold')
@@ -296,15 +360,33 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(self.saved(), 'good')
         self.assertNotIn('Could not', self.read('told'))
 
-    def test_a_chrome_that_opens_during_the_copy_is_copied_again_once_closed(self):
-        pause = self.hold('pause-sync')
-        first = self.begin(SIGN_IN, SITE='torn')
-        self.until((self.root / 'paused-sync').exists)
+    def open_elsewhere(self):
         code = 'import sys, time; time.sleep(60)'
         other = subprocess.Popen([sys.executable, '-c', code, f'--user-data-dir={self.agent}/open'])
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
         (self.agent / 'open/SingletonLock').symlink_to(f'host-{other.pid}')
+
+    def test_a_chrome_that_opens_before_the_copy_is_not_copied_until_closed(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='good', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        with open(self.agent / 'work.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            hold.unlink()
+            time.sleep(0.6)
+            self.open_elsewhere()
+        time.sleep(0.5)
+        self.assertEqual(self.read('synced'), '')
+        (self.agent / 'open/SingletonLock').unlink()
+        self.assertEqual(first.wait(20), 0)
+        self.assertEqual(self.saved(), 'good')
+
+    def test_a_chrome_that_opens_during_the_copy_is_copied_again_once_closed(self):
+        pause = self.hold('pause-sync')
+        first = self.begin(SIGN_IN, SITE='torn')
+        self.until((self.root / 'paused-sync').exists)
+        self.open_elsewhere()
         pause.unlink()
         time.sleep(0.5)
         self.assertFalse((self.agent / 'saved').exists())
@@ -378,6 +460,7 @@ class GoogleChromeStart(unittest.TestCase):
         pause = self.hold('pause-rm')
         clear = self.begin(CLEAR, REPLY='yes')
         self.until((self.root / 'paused-rm').exists)
+        self.assertEqual(self.begin(thread='t-during').wait(5), 0)
         self.end(clear)
         pause.unlink()
         self.assertTrue((self.agent / 'cleared/saved').exists())
@@ -462,6 +545,11 @@ class GoogleChromeStart(unittest.TestCase):
             time.sleep(0.4)
             self.profile().symlink_to(self.person)
         self.assertEqual(waiting.wait(10), 1)
+
+
+@unittest.skipUnless(shutil.which('dash'), 'dash, the shell Base runs it with, is not installed')
+class GoogleChromeStartUnderDash(GoogleChromeStart):
+    shell = 'dash'
 
 
 if __name__ == '__main__':

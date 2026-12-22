@@ -1,8 +1,6 @@
 #!/bin/sh
 # Starts Google Chrome, whose program is the first argument. The person's starts as it is. A thread's gets a
 # profile of its own, which begins with the sign-ins the person saved for the Agent.
-# In the Agent's folder, run.lock is held while its Chrome runs, work.lock while it is saved or cleared, and lock
-# while the saved copy is read or replaced. Whoever needs more than one takes them as work, run, lock.
 app=${1:?usage: google-chrome-start PROGRAM [ARGUMENT]...}
 shift
 browser=google-chrome
@@ -13,6 +11,7 @@ max_kib=524288
 work_wait=90
 start_tries=150
 relaunch_wait=2
+reopened=75
 
 tell() {
   echo "google-chrome: $1. $2" >&2
@@ -21,6 +20,10 @@ tell() {
 
 is_folder() {
   [ -d "$1" ] && [ ! -L "$1" ]
+}
+
+is_linked() {
+  [ -L "$1" ] || [ -L "$1/Default" ]
 }
 
 new_profile() {
@@ -72,7 +75,7 @@ take_locks() {
     fi
     flock -u 6
     if is_open; then
-      return 2
+      return "$reopened"
     fi
     sleep 0.2
     tries=$((tries + 1))
@@ -82,12 +85,12 @@ take_locks() {
 
 publish() {
   (
-    ! is_open || exit 2
+    ! is_open || exit "$reopened"
     new_profile "$agent/saved.new" && copy_sign_ins "$agent/open" "$agent/saved.new" || exit 1
     [ "$(du -sk "$agent/saved.new" | cut -f1)" -le "$max_kib" ] || exit 1
     sync -f "$agent/saved.new" && flock -w 60 8 || exit 1
-    ! is_open || exit 2
-    if [ -e "$agent/saved" ]; then
+    ! is_open || exit "$reopened"
+    if [ -e "$agent/saved" ] || [ -L "$agent/saved" ]; then
       rm -rf "${agent:?}/saved.old" && mv -T "$agent/saved" "$agent/saved.old" || exit 1
     fi
     mv -T "$agent/saved.new" "$agent/saved" && rm -rf "${agent:?}/saved.old"
@@ -104,45 +107,63 @@ save_once_closed() {
     flock -w "$work_wait" 6 || return 1
     publish
     outcome=$?
-    [ "$outcome" -eq 2 ] || return "$outcome"
+    if [ "$outcome" -ne "$reopened" ]; then
+      [ "$outcome" -eq 0 ] || rm -rf "${agent:?}/saved.new"
+      return "$outcome"
+    fi
     flock -u 6
   done
+}
+
+join_open() {
+  "$app" "$@" 6>&- 7>&-
+  joined=$?
+  flock -w "$work_wait" 6 || return 1
+  flock -n 7 || exit "$joined"
+  [ -d "$agent/open" ] || exit "$joined"
+  flock -u 6
+  [ "$joined" -eq 0 ] && save_once_closed
+}
+
+start_own() {
+  drop_leftovers
+  [ -d "$agent/open" ] || new_profile "$agent/open" || return 1
+  if is_open; then
+    tell "The Agent's Chrome was already open" 'Its sign-ins are saved when you close all its windows.' 6>&- 7>&-
+  fi
+  flock -u 6
+  "$app" "$@" file:///usr/share/crowbaros/agent-browser/sign-in.html 6>&- 7>&- && save_once_closed
 }
 
 sign_in() {
   person_only
   set -- --user-data-dir="$agent/open" --class="$window_class" --no-first-run --no-default-browser-check \
     --disable-background-mode "$@"
-  export CHROME_CONFIG_HOME="$agent/open"
+  export BREAKPAD_DUMP_LOCATION="$agent/open/Crash Reports"
   take_locks
-  case $? in
-    0) ;;
-    2)
-      exec 6>&- 7>&-
-      exec "$app" "$@" ;;
-    *)
-      exec 6>&- 7>&-
-      tell "Could not open the Agent's Chrome" 'Its sign-ins are still being saved or cleared. Try again in a minute.'
-      exit 1 ;;
-  esac
-  drop_leftovers
-  if [ -L "$agent/open" ]; then
-    echo "google-chrome: $agent/open is a link" >&2
+  taken=$?
+  if [ "$taken" -ne 0 ] && [ "$taken" -ne "$reopened" ]; then
+    exec 7>&- 6>&-
+    tell "Could not open the Agent's Chrome" 'It is still starting, or being saved or cleared. Try again in a minute.'
     exit 1
   fi
-  [ -d "$agent/open" ] || new_profile "$agent/open" || exit 1
-  if is_open; then
-    tell "The Agent's Chrome was already open" 'Its sign-ins are saved when you close all its windows.' 6>&- 7>&-
+  if is_linked "$agent/open"; then
+    exec 7>&- 6>&-
+    tell "Could not open the Agent's Chrome" "Its profile is a link to another folder. Clear the Agent's sign-ins to start again."
+    exit 1
   fi
-  flock -u 6
-  if "$app" "$@" file:///usr/share/crowbaros/agent-browser/sign-in.html 6>&- 7>&- && save_once_closed; then
-    exec 6>&- 7>&-
-    tell 'Sign-ins saved for the Agent' 'Threads that open Google Chrome for the first time start with them.'
+  if [ "$taken" -eq 0 ]; then
+    start_own "$@"
   else
-    exec 6>&- 7>&-
+    join_open "$@"
+  fi
+  finished=$?
+  exec 7>&- 6>&-
+  if [ "$finished" -ne 0 ]; then
     tell "Could not save the Agent's sign-ins" 'Threads start with the ones saved before. Open it and close it again to retry.'
     exit 1
   fi
+  tell 'Sign-ins saved for the Agent' 'Threads that open Google Chrome for the first time start with them.'
 }
 
 confirm_clear() {
@@ -172,12 +193,11 @@ clear_files() {
         mv -T "$agent/$name" "$agent/cleared/$name" || exit 1
       fi
     done
-    rm -rf "${agent:?}/cleared"
-  ) 8>> "$agent/lock"
+  ) 8>> "$agent/lock" && rm -rf "${agent:?}/cleared"
 }
 
 refuse_open() {
-  exec 6>&- 7>&-
+  exec 7>&- 6>&-
   tell "The Agent's Chrome is open" 'Close all its windows, then clear its sign-ins.'
   exit 1
 }
@@ -193,17 +213,17 @@ clear_sign_ins() {
   take_locks
   case $? in
     0) ! is_open || refuse_open ;;
-    2) refuse_open ;;
+    "$reopened") refuse_open ;;
     *)
-      exec 6>&- 7>&-
-      tell "Could not clear the Agent's sign-ins" 'They are still being saved. Try again in a minute.'
+      exec 7>&- 6>&-
+      tell "Could not clear the Agent's sign-ins" 'Its Chrome is still starting or being saved. Try again in a minute.'
       exit 1 ;;
   esac
   if drop_leftovers && clear_files; then
-    exec 6>&- 7>&-
+    exec 7>&- 6>&-
     tell "The Agent's sign-ins are cleared" 'Threads that already opened Google Chrome keep their copy until you delete them.'
   else
-    exec 6>&- 7>&-
+    exec 7>&- 6>&-
     tell "Could not clear the Agent's sign-ins" 'Try again.'
     exit 1
   fi
@@ -228,7 +248,7 @@ thread_profile() {
   (
     umask 077
     flock -w 90 9 || exit 1
-    [ ! -L "$profile" ] || exit 1
+    ! is_linked "$profile" || exit 1
     [ ! -d "$profile" ] || exit 0
     new_profile "$profile.new" || exit 1
     add_saved_sign_ins "$profile.new" || exit 1
@@ -241,7 +261,7 @@ case "${1:-}" in
   --crowbar-agent-clear) clear_sign_ins; exit ;;
 esac
 if [ -n "$thread" ]; then
-  export CHROME_CONFIG_HOME="$thread_dir/google-chrome-config"
+  export BREAKPAD_DUMP_LOCATION="$thread_dir/google-chrome-crashes"
   own_profile=true
   for arg do
     case "$arg" in

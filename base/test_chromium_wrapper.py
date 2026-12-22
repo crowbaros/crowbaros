@@ -3,6 +3,7 @@ the flag that puts a page in its tree, and the person's own neither."""
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -15,6 +16,8 @@ BASE_FLAGS = ['--ozone-platform=wayland', '--no-first-run', '--no-default-browse
 
 
 class ChromiumWrapper(unittest.TestCase):
+    shell = 'sh'
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -33,7 +36,7 @@ class ChromiumWrapper(unittest.TestCase):
         env = {'HOME': str(self.home), 'PATH': os.environ['PATH']}
         if thread is not None:
             env['CROWBAR_THREAD_ID'] = thread
-        return subprocess.run(['sh', str(self.wrapper), *args], env=env,
+        return subprocess.run([self.shell, str(self.wrapper), *args], env=env,
                               capture_output=True, text=True, timeout=10)
 
     def test_the_persons_chromium_starts_without_the_flag_or_a_profile_of_ours(self):
@@ -109,7 +112,7 @@ class ChromiumWrapper(unittest.TestCase):
     def test_a_thread_with_no_home_starts_nothing(self):
         env = {'PATH': os.environ['PATH'], 'CROWBAR_THREAD_ID': 't-0123456789ab'}
         for home in ({}, {'HOME': ''}):
-            result = subprocess.run(['sh', str(self.wrapper)], env={**env, **home},
+            result = subprocess.run([self.shell, str(self.wrapper)], env={**env, **home},
                                     capture_output=True, text=True, timeout=10, cwd=self.home)
             self.assertEqual((result.returncode, result.stdout), (64, ''), home)
 
@@ -119,6 +122,11 @@ class ChromiumWrapper(unittest.TestCase):
             self.assertEqual(result.returncode, 64, thread)
             self.assertEqual(result.stdout, '', thread)
         self.assertFalse((self.home / '.local').exists())
+
+
+@unittest.skipUnless(shutil.which('dash'), 'dash, the shell Base runs it with, is not installed')
+class ChromiumWrapperUnderDash(ChromiumWrapper):
+    shell = 'dash'
 
 
 if __name__ == '__main__':

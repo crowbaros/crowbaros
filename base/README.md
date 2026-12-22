@@ -594,9 +594,12 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   An installed Chrome gets this when it next updates or is installed again.
 - The Agent's Google Chrome windows, a thread's and the one below, have the
   app ID `google-chrome-agent`. The shell names them Google Chrome for the
-  Agent, and a click on Google Chrome never goes to one. `CHROME_CONFIG_HOME`
-  keeps their crash reports out of the person's folder too, so the person's
-  own profile is never read, copied or changed.
+  Agent, and a click on Google Chrome never goes to one. Their crash
+  reports go beside their own profiles through `BREAKPAD_DUMP_LOCATION`, since
+  Chrome writes those to the person's folder whatever profile it runs. The
+  person's own profile is never read, copied or changed. Every Chrome in a
+  home shares the certificate store in `~/.local/share/pki/nssdb`, so a client
+  certificate the person imported may be offered in the Agent's too.
 - **Sign in for the Agent**, an action on Google Chrome's launcher entry,
   opens a Chrome kept for the Agent in
   `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person has
@@ -608,6 +611,11 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   kept, and a site may still ask a thread to sign in. The copy is limited to
   512 MiB; past that, the one saved before stays.
   Signing in again while it is being saved or cleared waits up to 90 seconds.
+  In that folder, `run.lock` is held from a sign-in's start until its save
+  ends, `work.lock` while something is saved, cleared or about to start, and
+  `lock` while the saved copy is read or replaced. A start holding `work.lock`
+  only tries `run.lock` and never waits for it, so a save can wait for
+  `work.lock` while it holds `run.lock`.
   When Chrome restarts itself, the save waits for the new one to close. A new
   one that takes more than two seconds to start can miss that save, and its
   changes are saved after the next Sign in for the Agent.
