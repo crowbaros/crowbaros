@@ -102,11 +102,11 @@ def suggestion(session):
 
     A stand-in answers in place of curl, so nothing leaves the guest."""
     session.run(f"""set -eu
-printf '#!/bin/sh\\necho "$*" >>{LOOKUPS}\\nprintf "Europe/Paris\\\\n200"\\n' >/run/stand-in-curl
-chmod 755 /run/stand-in-curl
+printf '#!/bin/sh\\necho "$*" >>{LOOKUPS}\\nprintf "Europe/Paris\\\\n200"\\n' >/tmp/stand-in-curl
+chmod 755 /tmp/stand-in-curl
 : >{LOOKUPS}
 chmod 666 {LOOKUPS}
-mount --bind /run/stand-in-curl /usr/bin/curl""")
+mount --bind /tmp/stand-in-curl /usr/bin/curl""")
     try:
         answer = session.run('/usr/bin/curl probe').strip()
         session.check('the stand-in answers in place of curl', answer == 'Europe/Paris\n200', repr(answer))

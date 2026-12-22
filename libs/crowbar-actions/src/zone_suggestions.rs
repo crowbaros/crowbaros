@@ -3,7 +3,7 @@
 //! another one (`zone-suggestions get`, `zone-suggestions set`), and the
 //! lookup a suggestion comes from.
 //!
-//! The setting is the person's, in `$XDG_CONFIG_HOME/crowbaros`, and starts
+//! The setting is the person's, in `~/.config/crowbaros`, and starts
 //! on. [`ZoneSuggestionsWatcher`](crate::watch::ZoneSuggestionsWatcher)
 //! follows it. Base's zone suggestion service is the only caller of
 //! [`look_up`], and makes none while the setting is off or cannot be read.
@@ -16,7 +16,7 @@ use crowbar_ipc::time_zone::MAX_ZONE_BYTES;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Name of the saved setting's file in `$XDG_CONFIG_HOME/crowbaros`.
+/// Name of the saved setting's file in `~/.config/crowbaros`.
 pub const ZONE_SUGGESTIONS_FILE_NAME: &str = "zone-suggestions.json";
 
 /// Where a network's time zone is looked up. It answers with the zone's name
@@ -45,7 +45,7 @@ pub struct ZoneSuggestionsPaths {
 
 impl ZoneSuggestionsPaths {
     pub fn for_user() -> Result<Self, ActionError> {
-        Ok(Self::in_dir(settings_store::user_crowbar_config_dir()?))
+        Ok(Self::in_dir(settings_store::home_crowbar_config_dir()?))
     }
 
     pub fn in_dir(dir: PathBuf) -> Self {

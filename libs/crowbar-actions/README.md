@@ -570,7 +570,7 @@ crowbar zone-suggestions set off
 
 For JSON input, `get` takes `{}` and `set` takes `{"enabled":false}`. Both
 return `enabled`, which starts as true. The setting is
-`$XDG_CONFIG_HOME/crowbaros/zone-suggestions.json`, private (0600), in schema
+`~/.config/crowbaros/zone-suggestions.json`, private (0600), in schema
 1. A file that cannot be read is an error for `get`, and `set` replaces it.
 `crowbar_actions::zone_suggestions::{get, set}` are the functions, and
 `ZoneSuggestionsWatcher::spawn_with` delivers the setting at once and then

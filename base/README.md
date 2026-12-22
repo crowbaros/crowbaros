@@ -988,7 +988,7 @@ minutes, then twice as long each time, up to a day.
 
 **Turning it off.** `crowbar zone-suggestions set off` stops a lookup under
 way and makes no more. The setting is
-`$XDG_CONFIG_HOME/crowbaros/zone-suggestions.json`, and one that cannot be read
+`~/.config/crowbaros/zone-suggestions.json`, and one that cannot be read
 counts as off. An image with the lab account ships with suggestions off, so
 no check calls the service.
 
