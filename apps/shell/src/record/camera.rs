@@ -42,8 +42,8 @@ pub(crate) struct CameraView {
     drag: Option<Drag>,
     /// The size its input region was last made for.
     input: Pixels,
-    /// The scale of its display when its frames were last asked for.
-    scale: f32,
+    /// How many pixels across it was when its frames were last asked for.
+    pixels: u32,
 }
 
 /// The part of the display that is recorded, or nothing while that is not known.
@@ -326,7 +326,7 @@ fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
                 hover: false,
                 drag: None,
                 input: px(0.),
-                scale: 0.,
+                pixels: 0,
             }
         })
     })?;
@@ -418,8 +418,8 @@ impl Render for CameraView {
             self.input = side;
             w.set_input_region(Some(&disc(side)));
         }
-        if self.scale != w.scale_factor() {
-            self.scale = w.scale_factor();
+        let pixels = (f32::from(side) * w.scale_factor()).round() as u32;
+        if std::mem::replace(&mut self.pixels, pixels) != pixels {
             let model = self.model.clone();
             cx.defer(move |cx| place(&model, cx));
         }

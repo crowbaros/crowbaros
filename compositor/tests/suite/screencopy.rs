@@ -172,10 +172,9 @@ fn an_apps_picture_of_the_display_leaves_out_the_camera_the_person_sees_themselv
     let manager = client.bind(manager::NAME, 1).unwrap();
     let output = client.bind("wl_output", 4).unwrap();
     let (width, height) = OUTPUT_SIZE;
-    let size = (width as i32, height as i32);
-    let frame = region(&mut client, manager, output, (0, 0, size.0, size.1));
+    let frame = region(&mut client, manager, output, (0, 0, width, height));
     client.roundtrip().unwrap();
-    let picture = client.shm_buffer(size, 0).unwrap();
+    let picture = client.shm_buffer(OUTPUT_SIZE, 0).unwrap();
     let buffer = ObjectId(picture.buffer);
     client.request(frame, frame::Request::Copy { buffer }).unwrap();
     client.roundtrip().unwrap();
