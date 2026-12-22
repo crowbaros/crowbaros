@@ -273,13 +273,18 @@ available on its focused dispatch path or through app listeners. Looking
 up those names neither constructs nor runs an action. The adapter keeps
 only the latest undrawn frame. The renderer calls it after a successful
 render, immediately before `present` commits the surface. On a skipped
-draw no tree requests leave the app.
+draw no tree requests leave the app. If presentation itself fails after
+the callback, the renderer gives no result and the staged changes can
+wait for a later commit.
 
 The adapter maps AccessKit IDs to stable nonzero wire IDs, clips controls
 to the window in logical coordinates, omits hidden subtrees and password
-values, and limits the tree in breadth-first order. It sends only changes
-since the last presentation, removing and shrinking nodes before growing
-others to stay within the bounds throughout.
+values, and limits the tree in breadth-first order. Text runs stay out
+of the control tree. A field or document without a value can supply up
+to 2,048 bytes from its direct text runs. The adapter skips hidden runs
+and runs with bounds outside the window. It sends only changes since the
+last presentation, removing and shrinking nodes before growing others to
+stay within the bounds throughout.
 
 When updating GPUI, check that `end_frame` still supplies a full tree and
 that no surface commit can intervene between the callback and presentation.

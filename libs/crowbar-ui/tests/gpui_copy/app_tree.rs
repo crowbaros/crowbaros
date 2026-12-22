@@ -344,6 +344,117 @@ fn ids_stay_distinct_and_stable_and_only_visible_safe_fields_are_sent() {
     assert_eq!(changed, [Change::Removed(code.id), Change::Commands(String::new())]);
 }
 
+#[test]
+fn clipping_to_a_fractional_window_keeps_every_target_within_the_wire_root() {
+    let wire = Wire::new();
+    let mut adapter = wire.direct();
+    let mut edge = Node::new(Role::Button);
+    edge.set_label("Edge");
+    edge.set_bounds(Rect::new(390., 289., 410., 305.));
+    let mut outside = Node::new(Role::Button);
+    outside.set_label("Outside");
+    outside.set_bounds(Rect::new(400., 292., 410., 305.));
+    stage(
+        &mut adapter,
+        tree(vec![(NodeId(1), edge), (NodeId(2), outside)]),
+        vec![],
+    );
+    adapter.before_present(
+        &wire.surface,
+        Bounds::new(point(px(0.), px(0.)), size(px(400.25), px(300.25))),
+        1.,
+    );
+    let frame = wire.commit();
+    assert_eq!(by_name(&frame, "").rect, [0, 0, 400, 300]);
+    assert_eq!(by_name(&frame, "Edge").rect, [390, 289, 10, 11]);
+    assert!(
+        !frame
+            .iter()
+            .any(|c| matches!(c, Change::Node(n) if n.name == "Outside"))
+    );
+}
+
+#[test]
+fn text_runs_leave_room_for_controls_after_a_long_document() {
+    let wire = Wire::new();
+    let mut adapter = wire.direct();
+    let mut field = Node::new(Role::MultilineTextInput);
+    field.set_label("Editor");
+    field.set_value("é".repeat(1500));
+    field.set_children((10..5010).map(NodeId).collect::<Vec<_>>());
+    let mut menu = Node::new(Role::Group);
+    menu.set_label("Spelling");
+    menu.set_children([NodeId(3)]);
+    let mut update = tree(vec![(NodeId(1), field), (NodeId(2), menu)]);
+    let mut replace = Node::new(Role::Button);
+    replace.set_label("Replace");
+    replace.add_action(Action::Click);
+    update.nodes.push((NodeId(3), replace));
+    for key in 10..5010 {
+        let mut run = Node::new(Role::TextRun);
+        run.set_value("An internal line\n");
+        update.nodes.push((NodeId(key), run));
+    }
+    stage(&mut adapter, update.clone(), vec![]);
+    let frame = wire.present(&mut adapter);
+    assert_eq!(frame.iter().filter(|c| matches!(c, Change::Node(_))).count(), 4);
+    assert_eq!(
+        by_name(&frame, "Editor").value,
+        "é".repeat(Limit::ValueBytes as usize / 2)
+    );
+    let button = by_name(&frame, "Replace");
+    assert_eq!(button.parent, by_name(&frame, "Spelling").id);
+    assert!(button.actions.contains(wire::Action::Click));
+    update.nodes.last_mut().unwrap().1.set_value("Another internal line\n");
+    stage(&mut adapter, update, vec![]);
+    assert!(wire.present(&mut adapter).is_empty());
+}
+
+#[test]
+fn a_document_without_a_value_gets_one_bounded_visible_excerpt() {
+    let wire = Wire::new();
+    let mut adapter = wire.direct();
+    let mut document = Node::new(Role::Document);
+    document.set_label("Preview");
+    document.set_children((2..8).map(NodeId).collect::<Vec<_>>());
+    let mut update = tree(vec![(NodeId(1), document)]);
+    let tail = "é".repeat(Limit::ValueBytes as usize);
+    for (id, value) in [
+        (2, "First\n"),
+        (3, "hidden"),
+        (4, "outside"),
+        (5, "A\0B"),
+        (6, tail.as_str()),
+        (7, "end"),
+    ] {
+        let mut run = Node::new(Role::TextRun);
+        run.set_value(value);
+        if id == 3 {
+            run.set_hidden();
+        }
+        if id == 4 {
+            run.set_bounds(Rect::new(900., 10., 950., 90.));
+        }
+        update.nodes.push((NodeId(id), run));
+    }
+    stage(&mut adapter, update, vec![]);
+    let frame = wire.present(&mut adapter);
+    let value = &by_name(&frame, "Preview").value;
+    let prefix = "First\nA\u{fffd}B";
+    assert_eq!(
+        *value,
+        format!(
+            "{prefix}{}",
+            "é".repeat((Limit::ValueBytes as usize - prefix.len()) / 2)
+        )
+    );
+    assert!(
+        !frame
+            .iter()
+            .any(|c| matches!(c, Change::Node(n) if n.role == "text_run"))
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 

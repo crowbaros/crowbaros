@@ -141,7 +141,7 @@
  pub use linux::{current_platform, linux_platform};
 --- /dev/null
 +++ b/gpui_linux/src/linux/wayland/app_tree.rs
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,409 @@
 +use std::{
 +    cell::Cell,
 +    collections::{HashMap, HashSet, VecDeque},
@@ -330,7 +330,7 @@
 +                index,
 +                role: role_name(node.role()),
 +                name: text(node.label().unwrap_or_default(), Limit::NameBytes),
-+                value: value(&node),
++                value: value(&node, &source, geometry, scale),
 +                states: state_bits(&node, focused, actions),
 +                actions,
 +                rect,
@@ -347,6 +347,7 @@
 +                queue.extend(
 +                    node.children()
 +                        .iter()
++                        .filter(|child| source.get(child).is_some_and(|n| n.role() != Role::TextRun))
 +                        .enumerate()
 +                        .map(|(i, &child)| (child, id, i as u32, child_actions)),
 +                );
@@ -425,24 +426,38 @@
 +    result
 +}
 +
-+fn value(node: &Node) -> String {
++fn value(node: &Node, source: &HashMap<NodeId, Node>, geometry: Bounds<Pixels>, scale: f32) -> String {
 +    if node.role() == Role::PasswordInput {
 +        String::new()
 +    } else if let Some(value) = node.value() {
 +        text(value, Limit::ValueBytes)
++    } else if let Some(n) = node.numeric_value() {
++        n.to_string()
 +    } else {
-+        node.numeric_value().map_or_else(String::new, |n| n.to_string())
++        let mut excerpt = String::new();
++        for child in node.children().iter().filter_map(|id| source.get(id)) {
++            if child.role() != Role::TextRun || child.is_hidden() || logical_bounds(child, false, geometry, scale).is_none() {
++                continue;
++            }
++            let run = child.value().unwrap_or_default();
++            let left = Limit::ValueBytes as usize - excerpt.len();
++            excerpt.push_str(&run[..run.floor_char_boundary(left)]);
++            if run.len() >= left {
++                break;
++            }
++        }
++        text(&excerpt, Limit::ValueBytes)
 +    }
 +}
 +
 +fn logical_bounds(node: &Node, root: bool, geometry: Bounds<Pixels>, scale: f32) -> Option<(i32, i32, i32, i32)> {
 +    let pixels = |n: Pixels| f64::from(f32::from(n));
 +    let (width, height) = (
-+        pixels(geometry.size.width).max(0.),
-+        pixels(geometry.size.height).max(0.),
++        pixels(geometry.size.width).max(0.).round(),
++        pixels(geometry.size.height).max(0.).round(),
 +    );
 +    if root {
-+        return Some((0, 0, width.round() as i32, height.round() as i32));
++        return Some((0, 0, width as i32, height as i32));
 +    }
 +    let Some(rect) = node.bounds().filter(|r| r.width() > 0. && r.height() > 0.) else {
 +        return Some((0, 0, 0, 0));
