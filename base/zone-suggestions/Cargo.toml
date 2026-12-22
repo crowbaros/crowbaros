@@ -11,6 +11,7 @@ name = "crowbar-zone-suggestions"
 path = "src/main.rs"
 
 [dependencies]
+chrono = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }

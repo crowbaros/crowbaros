@@ -13,6 +13,7 @@ mod notice;
 mod plan;
 mod words;
 
+use crowbar_actions::time_format::{self, TimeFormatPaths};
 use crowbar_actions::time_zone::{self, TimeZonePaths};
 use crowbar_actions::watch::ZoneSuggestionsWatcher;
 use crowbar_actions::zone_suggestions::{self, ZoneSuggestionsPaths};
@@ -185,7 +186,9 @@ impl Service {
         else {
             return false;
         };
-        match self.notices.offer(&words::offer(offer, at, there, here)) {
+        let format = TimeFormatPaths::for_user().and_then(|paths| time_format::get(&paths));
+        let format = format.map(|saved| saved.format).unwrap_or_default();
+        match self.notices.offer(&words::offer(offer, at, there, here, format)) {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("could not offer the network's time zone: {error}");

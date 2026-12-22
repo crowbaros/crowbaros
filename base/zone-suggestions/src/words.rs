@@ -2,17 +2,9 @@
 //! What the cards say.
 
 use crate::plan::{Offer, Stale};
+use chrono::{DateTime, NaiveDateTime, TimeDelta};
+use crowbar_actions::time_format::{TimeFormat, clock};
 use crowbar_actions::time_zone::city;
-
-const DAYS: [&str; 7] = [
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-    "Monday",
-    "Tuesday",
-    "Wednesday",
-];
 
 /// A card's summary and body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,28 +13,22 @@ pub(crate) struct Words {
     pub(crate) body: String,
 }
 
-fn local_minutes(at: u64, offset: i32) -> i64 {
-    i64::try_from(at / 60).unwrap_or_default() + i64::from(offset)
-}
-
-fn time_of_day(at: u64, offset: i32) -> String {
-    let minutes = local_minutes(at, offset).rem_euclid(24 * 60);
-    let (hour, minute) = (minutes / 60, minutes % 60);
-    let half = if hour < 12 { "AM" } else { "PM" };
-    format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+fn local(at: u64, offset: i32) -> NaiveDateTime {
+    let utc = i64::try_from(at).ok().and_then(|at| DateTime::from_timestamp(at, 0));
+    utc.unwrap_or_default().naive_utc() + TimeDelta::minutes(offset.into())
 }
 
 /// The offer, at `at`, where the offered zone's clocks are `there` minutes
 /// ahead of UTC and the machine's are `here`. The day is named where the two
 /// have different ones.
-pub(crate) fn offer(offer: &Offer, at: u64, there: i32, here: i32) -> Words {
-    let day = |offset| local_minutes(at, offset).div_euclid(24 * 60);
-    let time = |offset| {
-        let time = time_of_day(at, offset);
-        if day(there) == day(here) {
+pub(crate) fn offer(offer: &Offer, at: u64, there: i32, here: i32, format: TimeFormat) -> Words {
+    let (there, here) = (local(at, there), local(at, here));
+    let time = |local: NaiveDateTime| {
+        let time = clock(format, &local);
+        if there.date() == here.date() {
             time
         } else {
-            format!("{time} {}", DAYS[day(offset).rem_euclid(7) as usize])
+            format!("{time} {}", local.format("%A"))
         }
     };
     let (to, from) = (city(&offer.to), city(&offer.from));
@@ -78,6 +64,7 @@ pub(crate) fn failed(why: &str) -> Words {
 mod tests {
     use super::*;
     use crate::memory::Memory;
+    use chrono::{Datelike, Timelike, Weekday};
     use proptest::prelude::*;
 
     const NOON_FRIDAY: u64 = 1_767_355_200;
@@ -90,45 +77,47 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_card_shows_both_times_and_names_the_days_when_they_differ() {
-        let words = offer(&from_to("America/New_York", "Europe/Paris"), NOON_FRIDAY, 60, -300);
-        assert_eq!(words.summary, "Switch to Paris time?");
-        assert_eq!(
-            words.body,
-            "It is 1:00 PM in Paris, where this network seems to be, and 7:00 AM in New York."
-        );
-        let words = offer(&from_to("America/New_York", "Pacific/Auckland"), NOON_FRIDAY, 780, -300);
-        assert_eq!(
-            words.body,
-            "It is 1:00 AM Saturday in Auckland, where this network seems to be, and 7:00 AM Friday in New York."
-        );
+    fn body(to: &str, there: i32, format: TimeFormat) -> String {
+        offer(&from_to("America/New_York", to), NOON_FRIDAY, there, -300, format).body
     }
 
     #[test]
-    fn midnight_and_noon_are_twelve() {
-        for (minutes, text) in [
-            (0, "12:00 AM"),
-            (5, "12:05 AM"),
-            (11 * 60 + 59, "11:59 AM"),
-            (12 * 60, "12:00 PM"),
-            (15 * 60 + 5, "3:05 PM"),
-            (23 * 60 + 59, "11:59 PM"),
-        ] {
-            assert_eq!(time_of_day(NOON_FRIDAY - 12 * 3600 + minutes * 60, 0), text);
-        }
+    fn the_card_shows_both_times_as_the_person_reads_them_and_names_the_days_when_they_differ() {
+        use TimeFormat::{TwelveHour, TwentyFourHour};
+        let paris = offer(
+            &from_to("America/New_York", "Europe/Paris"),
+            NOON_FRIDAY,
+            60,
+            -300,
+            TwelveHour,
+        );
+        assert_eq!(paris.summary, "Switch to Paris time?");
+        assert_eq!(
+            paris.body,
+            "It is 1:00 PM in Paris, where this network seems to be, and 7:00 AM in New York."
+        );
+        assert_eq!(
+            body("Europe/Paris", 60, TwentyFourHour),
+            "It is 13:00 in Paris, where this network seems to be, and 07:00 in New York."
+        );
+        assert_eq!(
+            body("Pacific/Auckland", 780, TwelveHour),
+            "It is 1:00 AM Saturday in Auckland, where this network seems to be, and 7:00 AM Friday in New York."
+        );
+        assert_eq!(
+            body("Pacific/Auckland", 780, TwentyFourHour),
+            "It is 01:00 Saturday in Auckland, where this network seems to be, and 07:00 Friday in New York."
+        );
     }
 
     proptest! {
         #[test]
-        fn a_time_reads_back_as_the_minute_it_was(at in 0u64..4_000_000_000, offset in -720i32..=840) {
-            let text = time_of_day(at, offset);
-            let (clock, half) = text.split_once(' ').unwrap();
-            let (hour, minute) = clock.split_once(':').unwrap();
-            let (hour, minute): (i64, i64) = (hour.parse().unwrap(), minute.parse().unwrap());
-            prop_assert!((1..=12).contains(&hour));
-            let read = (hour % 12 + if half == "PM" { 12 } else { 0 }) * 60 + minute;
-            prop_assert_eq!(read, (at as i64 / 60 + i64::from(offset)).rem_euclid(1440));
+        fn a_zones_minute_and_day_are_utcs_moved_by_its_offset(at in 0u64..4_000_000_000, offset in -720i32..=840) {
+            let local = local(at, offset);
+            let minutes = at as i64 / 60 + i64::from(offset);
+            prop_assert_eq!(i64::from(local.hour() * 60 + local.minute()), minutes.rem_euclid(1440));
+            let thursday = minutes.div_euclid(1440).rem_euclid(7) == 0;
+            prop_assert_eq!(local.weekday() == Weekday::Thu, thursday);
         }
     }
 }

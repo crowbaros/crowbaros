@@ -967,7 +967,9 @@ runit starts [`crowbar-zone-suggestions`](zone-suggestions/) through
 [`desktop/zone-suggestions-run`](desktop/zone-suggestions-run), as the person
 in the apps' environment. When the machine joins a network whose clocks show
 another time, it sends one notification, such as "Switch to Paris time?",
-with both times, **Switch** and **Keep**.
+with both times in the person's
+[time format](../libs/crowbar-actions/README.md#time-format), **Switch** and
+**Keep**.
 
 - **Switch** changes the time zone through `time-zone set`, if the machine is
   still on that network and its time zone has not changed since. Otherwise a

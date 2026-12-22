@@ -1816,6 +1816,7 @@ dependencies = [
 name = "crowbar-zone-suggestions"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-protocol",
