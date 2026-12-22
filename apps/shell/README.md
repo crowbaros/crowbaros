@@ -5,9 +5,7 @@ and changes the person's `crowbar-transfer` setting through the launcher
 service. Incoming transfer approval stays in the Transfer app.
 
 The Rust/GPUI desktop slice: workspace bar, dock, command launcher,
-Signal Feather wallpaper, and the Agent's surface. The interface and its assets carry forward to
-Void; Fedora packaging and session hooks are
-[archived](../../docs/archive/fedora-workflow/README.md).
+Signal Feather wallpaper, and the Agent's surface.
 
 ## Build and run
 
@@ -122,10 +120,8 @@ nested, same-user rendering experiment, which runs no launcher service and has
 no separate accounts. The shell needs Base's launcher service, so that
 experiment starts an app and not the shell.
 
-The [Void NVIDIA record](../../docs/research/compositor-nvidia-2026-11-15.md)
-shows rendering, resize, and suspend/resume for the tested setup. The earlier
-[shell validation](../../docs/development/shell-validation-2026-11-14.md) remains
-historical behavior evidence, not a current Fedora workflow.
+The [RTX 5060 record](../../docs/research/fulcrum-rtx-5060-2026-11-20.md)
+shows the shell on Fulcrum on real hardware.
 
 ## How it behaves on the desktop
 
@@ -215,6 +211,11 @@ historical behavior evidence, not a current Fedora workflow.
   away the popped-out Agent window. After five icons, `+N` opens a scrollable
   list of the remaining windows. Hover or focus a row to reveal Close.
   A double-click on a shelf icon restores just that window.
+- When a window Fulcrum frames as the Agent's is on one of the person's
+  workspaces, the dock's menus, its shelf and the launcher name it to a screen
+  reader with "Agent" after its title. The launcher's visible text does not
+  say so, since other apps can capture it. The shelf does show the Agent mark
+  for a minimized thread's window, in captures as well.
 - When the dock fills up, use the arrows to page through the apps and
   minimized windows, or scroll the wheel over the dock to move by whole
   icons. Applications stays on the left and the minimized count stays on
@@ -2198,8 +2199,7 @@ Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in
 syntect, which colours code, is MIT, and the Sublime Text grammars it carries
 keep their own permissive notices in its source.
 The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
-Brand origins remain in [assets/README.md](assets/README.md). No source, font,
-license, asset, or Cargo lockfile was removed with the RPM recipe.
+Brand origins remain in [assets/README.md](assets/README.md).
 
 ## Themes in the launcher
 

@@ -14,7 +14,7 @@ The shape, in the terms the rest of this guide uses:
   call the same one.
 - **A root helper apart from everything else.** One program acts as root. It
   links none of the desktop's other contracts, and on the desktop it acts only
-  on Fulcrum's word.
+  on Fulcrum's word, but for the person's own change of time zone.
 - **Ports at the edges, and nowhere else.** A port is an interface one crate
   defines and another implements. The vendor-app installer and theme
   archive reader implement ports in `crowbar-actions`. Lever's harness
@@ -62,6 +62,7 @@ in `PROGRAMS`.
 | The unlock helper, `crowbar-unlock` | runit (`unlock-run`), and zzz's suspend hook to lock | root |
 | `crowbar-ctrl-alt-del` | runit (`ctrl-alt-del-run`) | root |
 | PipeWire | runit (`pipewire-run`) | The person's account |
+| chrony, `chronyd` | runit, with Void's own service and its default pool | root, then its own account, `chrony` |
 | The service report | runit (`monitor-status-run`), which writes `sv status` to a file every five seconds | root |
 | The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
@@ -138,10 +139,32 @@ from the desktop canvas. On its control channel the shell asks for
 and remembers the reply for that connection. It sends the three colors
 and bounded frame measurements together in `set_frame_style`. If Fulcrum
 also advertises `icons`, the same message names the resolved symbol
-treatment. A peer without that field uses Outline. A missing frame
+treatment. A peer without that field uses Outline. If it advertises
+`agent`, the message carries the palette's
+[Agent color](../DESIGN.md#the-agents-color) too. A missing frame
 capability or rejected update leaves the color-only `set_theme` path
 available. The border, top corners and shadow affect drawing only.
 Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
+
+Fulcrum alone says whose a window is. It draws the Agent's ring and sign
+from the thread it recorded when the window opened, or the thread of the
+window a dialog belongs to. Neither the app nor the shell can set or clear
+them on a window a thread opened. An app's own window gains or loses them
+as the app makes it a dialog of a thread's window or stops. The ring wears
+the shell's color, or a built-in one until the shell sends it. The sign
+wears the ring's color, or the titlebar's own ink where that color would be
+lost on the bar. Both appear on the person's display, in the shell's own
+screencopy and in the person's recording of a display. Other apps' screencopy and every capture under a thread's shares
+show the plain frame, and leave out the screenshot picker with the person's
+own picture.
+
+A frame can reach a display its app's surface is not on. When a frame
+changes or moves, Fulcrum checks every display, and one that shows nothing
+new draws nothing. A commit that leaves the frame alone draws only the
+displays the app's surface is on.
+
+The snapshot gives the shell the same answer as `agent`, for a window's
+accessible name. What may be done with a window goes by its `thread`.
 
 The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
 holds the shell and Fulcrum to the same names. The shell draws the
@@ -563,6 +586,18 @@ that takes no other program's word for who is asking.
   the act only when Fulcrum answers yes with the same act, every word byte
   for byte. A no, a dropped
   connection, or a mismatch runs nothing. Lever's word is never enough.
+- **The person's own change of time zone needs no word.** `time-zone set`
+  from a program of the person's account on the desktop, outside Lever's
+  control groups, runs with no ask and no password. The root helper decides
+  that itself, from the control group and login the kernel reports. The act
+  can only point `/etc/localtime` at a zone the system ships, harms nothing
+  and is undone the same way, so an ask would guard nothing. It also means any
+  program the person runs could change the zone, and so could one a thread has
+  the launcher service start, which runs outside Lever's control groups
+  ([what is not separated](#what-is-not-separated)). A thread's own call raises
+  Fulcrum's ask as every act as root does, and one from a console or over SSH
+  takes the password. So is the person asked when Lever runs with no control
+  groups to tell a thread by. No other act is exempt, and neither is a list of acts.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
   root owns, and answers no at once when it has none.
   A yes counts only from the person's own keyboard or pointer, after the ask
@@ -781,8 +816,8 @@ A thread is told from another by its control group and its socket, and by no
 account of its own. The apps' socket takes any program of the person's
 account, so the shares bound what a thread is given on its own socket and
 are no wall around a program that runs as the person. The vision keeps it
-so: the Agent acts with the person's permissions, and the substrate vision's
-compartments are not part of the plan. See [the trade-offs](#trade-offs).
+so: the Agent acts with the person's permissions, and compartments are not
+part of the plan. See [the trade-offs](#trade-offs).
 
 ## The action layer
 
@@ -1924,6 +1959,47 @@ proposed work from what Lever supports today.
   act/turn so `crowbar-shell` renders previews inline without reading personal
   paths directly; opening the full image in Viewer goes through Base's
   launcher.
+
+### Remote access
+
+Design for [remote access](VISION.md#remote-access). The
+[remote access plan](development/remote-access.md) and
+[delivery checks](development/remote-access-issues.md) separate the proposed
+work from what CrowbarOS ships today.
+
+- **Dedicated companion service.** Remote access runs as a separate service,
+  `crowbar-remote`, under the person's account rather than adding HTTP,
+  WebSocket or device-auth handling to Lever's event loop. It connects locally
+  to Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and is
+  shipped as an opt-in runit service, disabled by default and bound strictly
+  to `127.0.0.1` when enabled.
+- **Transport without cloud relays or Base bloat.** `crowbar-remote` exposes
+  its loopback listener through the user's installed `tailscale` CLI via
+  `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
+  collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
+  fallback and no cloud relay sits between the phone and the machine.
+- **Versioned remote contract and replay.** `crowbar-remote` serves a narrow,
+  versioned HTTP and WebSocket surface (`/api/v1/auth/*`, `/api/v1/lever/*`,
+  `/ws/v1`, reserving `/api/v1/system/*` for v2 OS controls) with explicit
+  capability negotiation, an allowlist of v1 Lever operations and an in-memory
+  monotonic-sequence ring buffer that replays brief disconnects by cursor and
+  falls back to an authoritative snapshot on gaps or Lever restarts.
+- **Key-bound device sessions and scopes.** Tailscale supplies the encrypted
+  network route, never device authorization. Single-use, 5-minute pairing
+  grants (hashed at rest) exchange for P-256 DPoP key-bound sessions
+  (in-place renewal for active sessions, 30-day inactivity expiry, individual
+  revocation) with explicit scopes (`lever:read`, `lever:operate`,
+  `lever:secrets`, `remote:manage`, reserving `os:read` / `os:operate`).
+  WebSocket upgrades use short-lived, single-use, proof-key-bound tickets
+  minted over HTTP so long-lived tokens never appear in socket URLs.
+- **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
+  Unix control socket checks `SO_PEERCRED` and refuses any caller inside
+  Lever's control group (matching `crowbar-recorder`), and `crowbar remote`
+  actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+  them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
+  v1: root asks display read-only as *"Waiting on desktop"*, desktop window
+  shares stay desktop-only, and remote access continues working while the
+  desktop is locked.
 
 ## Hone
 

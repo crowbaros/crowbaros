@@ -1,12 +1,13 @@
 use super::Backend;
 use crate::snapshots::Change;
 use crowbar_ipc::root_helper::{
-    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ActRow, ActWords, AskAct, CORES_DIR, CORES_IN_HOME,
+    ARG_LABEL, ARG_NAME, ARG_PACKAGES, ARG_SYNC, ARG_ZONE, ActRow, ActWords, AskAct, CORES_DIR, CORES_IN_HOME,
     MAX_COMMAND_ARG_BYTES, MAX_COMMAND_ARGS, MAX_PACKAGES_PER_ACT, RootAct, RootAction, RootErrorCode, SERVICE_DIR,
     SnapshotChange, core_program, is_valid_service_name, is_valid_snapshot_label, is_valid_xbps_package_name,
     service_act_refusal,
 };
 pub(super) use crowbar_ipc::root_helper::{PowerAct, ServiceAct};
+use crowbar_ipc::time_zone::{ZONEINFO_DIR, is_valid_zone_name};
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -48,6 +49,8 @@ pub(super) enum ResolvedAct {
     },
     /// A core in [`CORES_DIR`] copied to the person.
     Core(CoreAct),
+    /// The machine's time zone changed to this one in [`ZONEINFO_DIR`].
+    TimeZone(String),
 }
 
 /// A core the person asked for: its name, the program that dumped it, and,
@@ -103,8 +106,8 @@ impl SnapshotAct {
 
 impl ResolvedAct {
     /// Exact executable path and argv spawned as root on yes, or `None` for a
-    /// snapshot change, which the root helper makes itself, or a core's copy,
-    /// which the person's account makes.
+    /// snapshot or time zone change, which the root helper makes itself, or a
+    /// core's copy, which the person's account makes.
     pub(super) fn command_spec(&self) -> Option<(String, Vec<String>)> {
         let (program, args) = match self {
             Self::Software(SoftwareAct::Install { packages, sync }) => {
@@ -126,7 +129,7 @@ impl ResolvedAct {
             Self::Power(act) => (act.program(), Vec::new()),
             // sv waits up to 7s for the service to reach its target state and exits nonzero otherwise.
             Self::Service { verb, name } => ("/usr/bin/sv", vec![verb.name().into(), format!("{SERVICE_DIR}/{name}")]),
-            Self::Snapshots(_) | Self::Core(_) => return None,
+            Self::Snapshots(_) | Self::Core(_) | Self::TimeZone(_) => return None,
         };
         Some((program.to_string(), args))
     }
@@ -162,6 +165,7 @@ impl ResolvedAct {
             },
             Self::Command { .. } => "act:command",
             Self::Core(_) => "act:diagnostics.core",
+            Self::TimeZone(_) => "act:time-zone.set",
         }
     }
 
@@ -248,6 +252,11 @@ impl ResolvedAct {
                     ActRow::words("Size", size_words(core.bytes)),
                     ActRow::machine("Copy to", quote_word(&core.copy)),
                 ],
+            ),
+            Self::TimeZone(zone) => act(
+                "Change the time zone",
+                Some("Every clock on this machine shows the time in this zone."),
+                vec![ActRow::machine("Time zone", zone.clone())],
             ),
         }
     }
@@ -348,10 +357,11 @@ impl ResolvedAct {
                     copy: String::new(),
                 }))
             }
+            Some(RootAction::TimeZoneSet) => Ok(Self::TimeZone(parse_zone_name(args)?)),
             Some(RootAction::SnapshotsList) | None => Err((
                 RootErrorCode::PermissionDenied,
                 format!(
-                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, and diagnostics actions are allowed."
+                    "The root helper does not carry out system-changing or unsupported action '{thing} {act}' yet; only read-only root queries and the software, power, snapshot, service, diagnostics, and time zone actions are allowed."
                 ),
             )),
         }
@@ -603,8 +613,32 @@ pub(super) fn against_the_system(
                 ..core
             }))
         }
+        ResolvedAct::TimeZone(zone) if !backend.time_zone_exists(&zone) => Err((
+            RootErrorCode::InvalidInput,
+            format!("No time zone named '{zone}' is in {ZONEINFO_DIR}."),
+        )),
         act => Ok(act),
     }
+}
+
+fn parse_zone_name(args: &Value) -> Result<String, (RootErrorCode, String)> {
+    let invalid = |message: String| (RootErrorCode::InvalidInput, message);
+    let obj = args
+        .as_object()
+        .ok_or_else(|| invalid("Action 'time-zone set' requires a JSON object of arguments.".into()))?;
+    if let Some(key) = obj.keys().find(|key| *key != ARG_ZONE) {
+        return Err(invalid(format!(
+            "Action 'time-zone set' does not accept argument '{key}'."
+        )));
+    }
+    let zone = obj
+        .get(ARG_ZONE)
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid(format!("Action 'time-zone set' requires a '{ARG_ZONE}' string.")))?;
+    if !is_valid_zone_name(zone) {
+        return Err(invalid(format!("Invalid time zone '{}'.", zone.escape_default())));
+    }
+    Ok(zone.to_string())
 }
 
 /// The audit outcome of an act refused before its ask.
@@ -692,5 +726,12 @@ impl ResolvedPlan {
             Self::Single(act) => act.audit_label().to_string(),
             Self::Batch(acts) => format!("batch:{}", acts.len()),
         }
+    }
+
+    /// Whether the person's own program on the desktop makes this change with
+    /// no ask: the machine's time zone alone, which only ever becomes another
+    /// zone the system ships and is changed back the same way.
+    pub(super) fn is_the_persons_to_make(&self) -> bool {
+        matches!(self, Self::Single(ResolvedAct::TimeZone(_)))
     }
 }

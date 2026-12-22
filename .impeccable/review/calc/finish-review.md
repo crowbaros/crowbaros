@@ -4,7 +4,7 @@ Inputs: no approved comp, quality-bar card, detector, or concept roll applies to
 
 ## persistence
 
-Pass. PRODUCT.md and incumbent DESIGN.md exist. The surface contract records the concrete calculator and launcher behavior, native components, typography, theme following, and evidence scope. Its prose supplies the five direction promises without a new-world seed or comp round. The pre-existing substrate wording is disclosed and is not a new product decision in this change. All 17 required captures exist, depict their named states, and show valid 1280×960 desktop views with the default or compact application window.
+Pass. PRODUCT.md and incumbent DESIGN.md exist. The surface contract records the concrete calculator and launcher behavior, native components, typography, theme following, and evidence scope. Its prose supplies the five direction promises without a new-world seed or comp round. All 17 required captures exist, depict their named states, and show valid 1280×960 desktop views with the default or compact application window.
 
 ## fidelity
 

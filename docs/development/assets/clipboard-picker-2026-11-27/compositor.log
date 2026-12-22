@@ -94,7 +94,7 @@
 [06:18:28]     /proc/1028/fd/0 /proc/1028/fd/1 /proc/1028/fd/2 /proc/1028/fd/3 /proc/1028/fd/4
 [06:18:28] PASS: every descriptor the compositor opened on the TTY is close-on-exec
 [06:18:28] 
-[06:18:28] == routes around the compositor that ADR 0014 names: input devices and tracing
+[06:18:28] == routes around the compositor: input devices and tracing
 [06:18:28] guest$ modprobe uinput 2>&1; ls -l /dev/uinput /dev/input/ 2>&1
 [06:18:28]     crw------- 1 root root 10, 223 Nov 28 06:18 /dev/uinput
 [06:18:28]     
@@ -525,7 +525,7 @@ EOF
 [06:18:40]        5.767 key 46 released
 [06:18:40] PASS: back on the desktop, the keyboard that stayed still types into the window
 [06:18:40] 
-[06:18:40] == a still desktop draws no frames (ADR 0020)
+[06:18:40] == a still desktop draws no frames
 [06:18:53]     frames drawn: 6 then 6; times the compositor's process ran: 266 then 276
 [06:18:53] PASS: ten seconds with a window on screen and nothing changing draw no frame
 [06:18:53] PASS: the compositor's process barely ran in those ten seconds - it ran 10 times, of 276 since it started

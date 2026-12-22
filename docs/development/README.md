@@ -2,16 +2,15 @@
 
 Use the [Void development guide](local-vms.md) for current build/run commands
 and the [desktop check](../../lab/void/README.md#the-desktop-check).
-The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 
 | Page | Purpose |
 | --- | --- |
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [formal-verification.md](formal-verification.md) | Formal verification with Kani: standards, local runner, counterexamples, test rationalization, and CI integration |
-| [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
 | [Spelling plan](spelling-plan.md) | Offline spelling in the drawer, Editor and screenshot labels, with shared settings, delivery issues and acceptance checks |
 | [Projects in Lever](lever-projects.md) | Starting and finding threads in a project, Side, copies and [delivery checks](lever-project-issues.md) |
 | [Capabilities in Lever](lever-capabilities.md) | Specialized Providers, harness-backed image generation, MCP/app seam and [delivery checks](lever-capabilities-issues.md) |
+| [Remote access](remote-access.md) | Phone control for Lever over Tailscale, `crowbar-remote`, P-256 DPoP pairing, `crowbar-mobile` and [delivery checks](remote-access-issues.md) |
 | [Lever plan](lever-plan.md) | Eight goals, design decisions, current behavior and [remaining issues and acceptance checks](lever-issues.md) |
 | [Delegation in Lever](lever-delegation.md) | The first 16 deliveries, from turn ownership to one local assignment and a council of independent reviewers |
 | [Running the council](lever-council-2026-12-13.md) | Installed harnesses, scripted providers, three independent reviews, one stopped reviewer and the limits of the trials |
@@ -30,23 +29,13 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | [Vendor apps on Base](vendor-apps-on-base-2026-11-30.md) | The three shipped recipes, Codex, Claude Code, and T3 Code, installed, started, listed, and removed in the graphical guest with `crowbar-install`, the command `crowbar vendor-apps` has since replaced; a second run shows Codex starting once its recipe takes Codex's package |
 | [Google Chrome on Base](google-chrome-on-base-2026-11-30.md) | Google Chrome installed from Google's apt repository with `crowbar-install`, the command `crowbar vendor-apps` has since replaced, in the launcher with its icon, started with its user-namespace sandbox, listed, and checked for updates, on real hardware |
 | [Google Chrome and the desktop's appearance](google-chrome-appearance-2026-12-18.md) | Google Chrome following the desktop's dark and light through the portal, live, for its window and web content; Chrome's own themes and modes, a theme extension, and what high contrast reaches, on real hardware; motion and accent are not served yet |
-| [Fedora retirement acceptance](fedora-retirement-completion-2026-11-15.md) | Post-retirement desktop/Base checks and preservation audit |
-| [Fedora retirement preparation](fedora-retirement-2026-11-15.md) | Earlier archive preservation and build checks, recorded before desktop acceptance |
 | [Radeon 610M record](../research/fulcrum-radeon-610m-2026-11-20.md) | The same machine with its integrated Radeon, on Mesa: the desktop flow, the GPU, the cursor plane, the monitor, and suspend |
 | [RTX 5060 record](../research/fulcrum-rtx-5060-2026-11-20.md) | Base's image and Fulcrum on real hardware with NVIDIA's driver: the desktop flow, the GPU, the cursor plane, the monitor, and suspend |
 | [NVIDIA suspend record](../research/nvidia-suspend-2026-11-21.md) | Base's image keeping NVIDIA's video memory across suspend, on the RTX 5060 machine |
 | [Still desktop on the RTX 5060](../research/rtx-5060-still-desktop-2026-11-21.md) | A still desktop, locked and unlocked, drawing one frame a minute on the RTX 5060 machine |
 | [Radeon 610M, after the fixes](../research/radeon-610m-rerun-2026-11-21.md) | The integrated Radeon again on `main` with the fixes: a still desktop, which GPU each app draws on, the monitor unplugged, and locked across suspend |
 | [Lever's footprint](../research/lever-footprint-2026-11-25.md) | Lever's idle memory (4.27 MiB) and start-to-answer time (9 ms warm, 20 ms cold) under runit in the VM, against 50 MiB and 1 second |
-| [The Harness's footprint](../research/harness-footprint-2026-11-22.md) | Historical record of the retired Pi Durable Harness's idle memory and start time under runit in the VM, against the limits set for it then |
-| [NVIDIA/DRM record](../research/compositor-nvidia-2026-11-15.md) | GPUI and compositor on Void hardware, resize, and suspend/resume |
-| [shell validation](shell-validation-2026-11-14.md) | Historical shell behavior checks and captures |
-| [Settings validation](studio-settings-validation-2026-11-14.md) | Historical persistence, input, and visual checks |
-| [GPUI validation](gpui-validation-2026-11-14.md) | Historical toolkit rendering/input evidence |
-| [GPU validation](gpu-validation-2026-11-14.md) | Historical Intel VirtIO results |
-| [VM validation](vm-validation-2026-11-14.md) | Historical Fedora VM results |
 
 Dated validation pages and their assets stay unchanged. Historical commands in
-them are evidence, not supported setup instructions. The archive manifest maps
-retired script/recipe paths to their copies. Current Base work uses the
+them are evidence, not supported setup instructions. Current Base work uses the
 [Void lab](../../lab/void/README.md).

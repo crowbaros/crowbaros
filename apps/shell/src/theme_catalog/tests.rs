@@ -1079,6 +1079,7 @@ fn appearance_journey_shell() {
                 json!({
                     "op": "set_frame_style", "version": 1, "focused": crowbar_theme::hex(colors.focus),
                     "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas),
+                    "agent": crowbar_theme::hex(colors.agent()),
                     "border": frame.frame_border, "radius": frame.corners, "shadow": frame.shadow,
                     "opacity": 100, "icons": icons,
                     "cursor_family": cursor.family, "cursor_size": cursor.size,

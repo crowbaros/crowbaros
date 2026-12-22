@@ -1481,6 +1481,7 @@ dependencies = [
  "crowbar-theme",
  "fulcrum-wire",
  "image",
+ "jiff 1.1.0",
  "libc",
  "proptest",
  "rustix",
@@ -1557,8 +1558,10 @@ name = "crowbar-ipc"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "proptest",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1956,6 +1959,7 @@ name = "crowbaros-studio-settings"
 version = "0.1.3"
 dependencies = [
  "async-channel",
+ "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",

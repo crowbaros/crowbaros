@@ -46,6 +46,10 @@ pub(crate) struct Client {
     /// and stays the thread's wherever the person moves it. `None` for the
     /// person's own window.
     pub(crate) thread: Option<String>,
+    /// Fulcrum frames the window as the Agent's: a thread opened it, or it is
+    /// a dialog of a window one opened. It only names the window to assistive
+    /// technology; `thread` says what may be done with it.
+    pub(crate) agent: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -990,6 +994,8 @@ pub(super) enum ControlRequest<'a> {
         version: u8,
         #[serde(flatten)]
         colors: FrameColors,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
         border: u8,
         radius: u8,
         shadow: u8,
@@ -1212,6 +1218,7 @@ struct WireWindow {
     output: String,
     #[serde(default)]
     thread: Option<String>,
+    agent: Option<bool>,
 }
 
 /// The desktop state carried by a `snapshot` reply or `snapshot` event.
@@ -1241,6 +1248,7 @@ impl SnapshotPayload {
                 fullscreen: w.fullscreen,
                 minimized: w.minimized,
                 output: w.output,
+                agent: w.agent.unwrap_or(w.thread.is_some()),
                 thread: w.thread,
             })
             .collect();

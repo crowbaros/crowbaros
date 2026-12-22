@@ -42,8 +42,9 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         if client.minimized {
             details.push("Minimized".into());
         }
-        items.push(
-            LauncherItem::new(
+        items.push(LauncherItem {
+            agent: client.agent && client.workspace.id != AGENT_WORKSPACE,
+            ..LauncherItem::new(
                 format!("crowbaros:window/{}", client.address),
                 title.to_owned(),
                 details.join(" · "),
@@ -53,8 +54,8 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
                     app: app.map(|a| a.id.clone()),
                 },
             )
-            .with_metadata(&client.class),
-        );
+            .with_metadata(&client.class)
+        });
     }
 
     if snapshot.connected {

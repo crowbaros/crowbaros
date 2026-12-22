@@ -4,7 +4,7 @@ Issue [#54](https://github.com/crowbaros/crowbaros/issues/54) now has a repeatab
 fresh-guest smoke command. This branch also supplies its session and Settings
 prerequisites, [#136](https://github.com/crowbaros/crowbaros/issues/136) and
 [#38](https://github.com/crowbaros/crowbaros/issues/38), under the Alpha rules
-accepted in [ADR 0016](../archive/substrate-vision/adr/0016-the-warden-starts-every-compartment.md).
+of that date.
 The work is based on main `0c164dd`. It is not a production Warden or a claim of
 per-compartment isolation.
 
@@ -122,4 +122,4 @@ all additional graphical scenarios.
 The implementation and evidence are local until pushed and merged. #54 and its
 open prerequisites should be closed through their reviewed changes landing;
 only then is [#65](https://github.com/crowbaros/crowbaros/issues/65) unblocked in
-GitHub. The local Fedora-retirement branch remains separate.
+GitHub.

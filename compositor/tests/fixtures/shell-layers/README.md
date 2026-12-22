@@ -16,6 +16,10 @@ recording. Fulcrum draws `mark` and `recording_floating_mark`, and gives
 them the pointer, only while their display shows a fullscreen window.
 `recording_mark` is an ordinary layer in the top band.
 
+Only the shell can open a layer. Apps' and threads' captures leave out the
+screenshot capture layer and its menus, since its picture shows which windows
+are the Agent's.
+
 When the launcher opens the drawer on the same display, Fulcrum keeps
 the incoming drawer and its asks out of view until the launcher releases
 the keyboard. Opening the launcher over an existing drawer leaves that

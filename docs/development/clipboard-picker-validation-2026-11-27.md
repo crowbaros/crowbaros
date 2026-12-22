@@ -23,8 +23,7 @@ The compositor keeps text history only in memory, after the shell opts in:
 Clear, lock, and the owning shell connection's disconnect clear the history
 and cancel any pending capture. Binary, invalid UTF-8, empty, and oversized
 selections are skipped. A stalled capture expires after two seconds. The
-Agent has no history-reading operation. These decisions are recorded in
-[ADR 0039](../adr/0039-the-shell-keeps-a-bounded-clipboard-history.md).
+Agent has no history-reading operation.
 
 Read and Clear requests show their pending or failed status above existing
 rows. A failed request retains those rows, blocks copying stale data, and

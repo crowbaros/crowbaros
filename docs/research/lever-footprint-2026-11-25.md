@@ -7,8 +7,7 @@ are far below the starting limits of 50 MiB and 1 second.**
 
 This is the record
 [issue 373](https://github.com/crowbaros/crowbaros/issues/373) asks for, from
-the second slice of [Milestone 3](https://github.com/crowbaros/crowbaros/issues/371)
-([ADR 0036](../adr/0036-lever-drives-the-harnesses-a-person-has-and-crowbaros-builds-none.md)).
+the second slice of [Milestone 3](https://github.com/crowbaros/crowbaros/issues/371).
 A coding agent built Base's image, ran the full desktop check, booted the
 image in the VM, and ran the measurements over SSH. The evidence is in
 [`evidence/lever-footprint-2026-11-25/`](evidence/lever-footprint-2026-11-25/).
@@ -54,8 +53,7 @@ image in the VM, and ran the measurements over SSH. The evidence is in
 
 ## Comparison with the retired Pi Durable Harness
 
-For reference against the historical
-[Harness footprint record](harness-footprint-2026-11-22.md) (Node.js + Pi
+For reference against the historical Harness footprint record (Node.js + Pi
 Durable):
 
 | | Retired Harness (Nov 22) | Lever (Nov 25) |

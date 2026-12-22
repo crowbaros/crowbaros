@@ -40,6 +40,16 @@ impl Layout {
         }
     }
 
+    pub(crate) const TAB: f32 = 34.;
+
+    pub(crate) fn sidebar_has_room(tabs: usize, p: crate::theme::Palette, window: &Window) -> bool {
+        const PADDING: f32 = 32.;
+        const GAP: f32 = 4.;
+        let tab = f32::from(p.grow(Self::TAB)) + GAP;
+        let footer = f32::from(p.grow(20.)) + GAP;
+        Self::height(window) >= PADDING + tab * tabs as f32 + footer
+    }
+
     pub(crate) fn tight(window: &Window) -> bool {
         window.viewport_size().width < px(252.)
     }

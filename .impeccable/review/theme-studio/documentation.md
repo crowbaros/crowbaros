@@ -27,8 +27,6 @@ The correction captures show an explicit Keep editing / Discard & close footer, 
 
 ## Drift retained, not canonized
 
-`PRODUCT.md` and `DESIGN.md` still cite the archived substrate vision and describe the shell drawing Tool interfaces and trusted surfaces under that older model. The current `docs/VISION.md` defines the small Void Linux OS and its Agent. This pre-existing product prose is outside the extension's documentation scope and was not repaired.
-
 The root design record and sidecar principally document the earlier Studio Settings slice. Their palette-source wording (`Palette::for_preferences`), three-choice scope, and limited component inventory do not fully describe the already-existing shared theme engine, seven built-ins, semantic status colors, inputs, and chip primitives. That documentation lag predates this extension; adding those concepts to the root system here would exceed the authorized ordinary-extension pass. Local heading sizes and generated palette values are likewise not canonized as shared rules. No craft-floor violation is promoted into a design-system rule.
 
 ## Limits
