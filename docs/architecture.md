@@ -192,6 +192,16 @@ where the client has no input. The
 [design system](../DESIGN.md#window-titlebar-and-controls) gives
 the measurements.
 
+### Terminal and browser shortcuts
+
+On the unlocked desktop Fulcrum sends the shell a `terminal` event for
+Super+Enter and a `browser` event for Super+Shift+Enter. The shell cannot
+read the person's settings, so it asks the
+[launcher service](../base/launcher/README.md) for `open_terminal` or
+`open_browser` with the launch's token. The launcher service reads the
+person's default apps and starts the terminal or a new browser window as
+the person.
+
 ### Screenshot
 
 On the unlocked desktop Fulcrum sends the shell a `screenshot` event for
