@@ -1327,10 +1327,8 @@ impl AgentSurface {
         }
         match effect {
             ViewEffect::History(delivery) => {
-                let agent = &self.model.read(cx).agent;
-                let input = self.input.read(cx);
                 if let Some(w) = window
-                    && let Some(intent) = self.navigation_mut().receive_history(delivery, agent, input)
+                    && let Some(intent) = self.receive_history(delivery, cx)
                 {
                     let returning = matches!(intent, AgentIntent::ReturnHistory(_));
                     self.dispatch_intent(intent, w, cx);

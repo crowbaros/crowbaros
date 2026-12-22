@@ -994,7 +994,7 @@ pub(super) fn start_with_stream_clone(
                                     } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
-                                            && matches!(&*active, Some(ThreadSource::Conversation(id)) if id == &thread)
+                                            && matches!(&*active, Some(ThreadSource::Conversation(id) | ThreadSource::Returned(id)) if id == &thread)
                                             && let Ok(mut guard) = writer.lock()
                                             && let Some(stream) = guard.as_mut()
                                         {

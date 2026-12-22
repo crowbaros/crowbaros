@@ -4868,21 +4868,38 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
 
 #[test]
 fn working_after_a_transient_resume_failure_resubscribes_without_resending() {
-    transient_resume_recovery(false);
+    for returned in [false, true] {
+        transient_resume_recovery(false, returned);
+    }
 }
 
 #[test]
 fn a_recovery_reply_does_not_reopen_a_thread_the_person_left() {
-    transient_resume_recovery(true);
+    for returned in [false, true] {
+        transient_resume_recovery(true, returned);
+    }
 }
 
-fn transient_resume_recovery(leave_thread: bool) {
+fn transient_resume_recovery(leave_thread: bool, returned: bool) {
+    use serde_json::json;
     let dir = short_temp_dir("cs-recover-busy");
     let sock = dir.join("surface");
     let state_path = dir.join("active-thread");
-    save_active_thread(Some(&state_path), Some("t-drawer"));
+    if !returned {
+        save_active_thread(Some(&state_path), Some("t-drawer"));
+    }
     let listener = UnixListener::bind(&sock).unwrap();
     let server = std::thread::spawn(move || {
+        if returned {
+            let mut first = accept_status_request(&listener);
+            send_bootstrap_status(&mut first);
+            assert_eq!(read_frame(&mut first).unwrap()["op"], "list");
+            first
+                .write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+                .unwrap();
+            answer_watches(&mut first);
+            assert_eq!(read_frame(&mut first).unwrap()["op"], "status");
+        }
         let (mut peer, _) = listener.accept().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         assert_eq!(read_frame(&mut peer).unwrap(), serde_json::json!({"version":1}));
@@ -4892,7 +4909,16 @@ fn transient_resume_recovery(leave_thread: bool) {
         peer.write_all(&encode_frame(&serde_json::json!({"reply":"status","version":"0.1.0",
                 "harness_started":true,"harnesses":[{"name":"OpenCode"}],"free_hosted_models":false})))
             .unwrap();
-        assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        if returned {
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "list");
+            peer.write_all(&encode_frame(&json!({"reply":"list","threads":[
+                {"thread":"t-drawer","project":"books","cwd":"/books","turns":1}
+            ]})))
+            .unwrap();
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "open-history");
+        } else {
+            assert_eq!(read_frame(&mut peer).unwrap()["op"], "resume");
+        }
         peer.write_all(&encode_frame(
             &serde_json::json!({"reply":"error","code":"storage-error","message":"busy"}),
         ))
@@ -4944,11 +4970,16 @@ fn transient_resume_recovery(leave_thread: bool) {
     let (tx, mut rx) = events::channel();
     let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, Some(state_path));
     let mut state = AgentState::new(true);
+    let mut first = returned;
     run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
         let connected = matches!(event, AgentEvent::Connected { .. });
         let busy = matches!(&event, AgentEvent::Error { code, .. } if code.as_str() == "working");
         state.apply(event, true);
-        if connected {
+        if connected && std::mem::take(&mut first) {
+            sender.dispatch(AgentCommand::RememberThread(ThreadSource::Returned("t-drawer".into())));
+            sender.dispatch(AgentCommand::RefreshStatus);
+        } else if connected {
+            assert_eq!(state.thread(), Some("t-drawer"));
             sender.send_message(state.thread().map(str::to_string), "continue".into(), None);
         }
         if busy && leave_thread {

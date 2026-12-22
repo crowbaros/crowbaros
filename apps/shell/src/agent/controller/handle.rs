@@ -547,7 +547,9 @@ impl AgentController {
                 ..
             }
         ) && self.state.thread().is_some()
-            && (self.visiting_history() || !self.current_draft().is_empty());
+            && (self.visiting_history()
+                || !self.current_draft().is_empty()
+                || self.composer.has_current_content(&self.state));
         let leaving_thread =
             (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });

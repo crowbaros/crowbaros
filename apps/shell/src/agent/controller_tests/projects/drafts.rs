@@ -344,6 +344,34 @@ fn active(ctrl: &AgentController) -> String {
 }
 
 #[test]
+fn losing_a_thread_with_staged_content_and_no_text_returns_to_the_list() {
+    for content in [
+        attachment("older".into(), "outline.txt"),
+        quote_for(QuoteTarget::Thread("older".into())),
+    ] {
+        let mut ctrl = restored();
+        ctrl.handle_event(AgentEvent::Threads {
+            threads: vec![listed_thread("older", "Read on", "/work/Books")],
+            finished: false,
+        });
+        act(&mut ctrl, ThreadAction::Open("older".into()));
+        ctrl.handle_event(
+            crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed","thread":"older","cwd":"/work/Books","turns":[]
+            }))
+            .unwrap(),
+        );
+        ctrl.handle_intent(content);
+        assert!(ctrl.current_draft().is_empty());
+        assert!(ctrl.has_staged_quotes() || !ctrl.render_snapshot().staged_documents.is_empty());
+        ctrl.handle_event(AgentEvent::Disconnected);
+        ctrl.handle_event(connected(true));
+        assert!(ctrl.state().list_view());
+        no_replay(&ctrl.handle_intent(AgentIntent::Enter));
+    }
+}
+
+#[test]
 fn changing_draft_material_keeps_the_folder_warning_until_a_fresh_check() {
     use crowbar_protocol::lever::DirectoryIdentity;
 

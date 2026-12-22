@@ -397,6 +397,58 @@ fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, com
 }
 
 #[gpui::test]
+fn back_follows_the_original_thread_if_it_moves_while_its_reply_is_in_flight(cx: &mut TestAppContext) {
+    let original = json!({"thread":"parent","cwd":"/studio/Books","turns":turns(1,1)});
+    for stale in [Value::Null, original] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_keystrokes("end shift-left");
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        assert_eq!(link.project.as_deref(), Some("one"));
+        let mut rows = threads();
+        rows["threads"][0]["project"] = json!("two");
+        rows["threads"][0]["cwd"] = json!("/walks");
+        deliver(&view, win, rows);
+        let late = json!({"reply":"history-source","request":request,"source":stale});
+        deliver(&view, win, late.clone());
+        let (retry, current) = open(&commands);
+        assert_ne!(request, retry);
+        assert_eq!(
+            current,
+            HistoryLink {
+                project: Some("two".into()),
+                ..link
+            }
+        );
+        deliver(&view, win, late);
+        assert!(has(win, Role::Button, "Back to results"));
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":retry,
+                "source":{"thread":"parent","cwd":"/walks","turns":turns(1,1)}}),
+        );
+        assert_eq!(focused(win), "Find work or a command");
+        assert!(selected(win).contains(EXCERPT));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().thread(), Some("parent"));
+            assert_eq!(agent.selected_project(), Some("two"));
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+            assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+        });
+        no_harness(&commands.try_iter().collect::<Vec<_>>());
+    }
+}
+
+#[gpui::test]
 fn a_draft_on_the_thread_restored_by_back_never_turns_into_a_new_conversation(cx: &mut TestAppContext) {
     for outcome in ["moved", "preserved", "missing"] {
         let model = from_thread(cx, "parent");

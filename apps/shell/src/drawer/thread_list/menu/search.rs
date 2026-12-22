@@ -643,21 +643,25 @@ impl Navigation {
         }
         Some(AgentEffect::SendLeverCommand(search.scan(text.to_owned())))
     }
+}
 
+impl AgentSurface {
     pub(in crate::drawer) fn receive_history(
         &mut self,
         delivery: HistoryDelivery,
-        agent: &agent::AgentController,
-        input: &crate::composer::Composer,
+        cx: &mut Context<Self>,
     ) -> Option<AgentIntent> {
+        let agent = &self.model.read(cx).agent;
+        let input = self.input.read(cx);
+        let nav = self.navigation_mut();
         if matches!(delivery, HistoryDelivery::Disconnected) {
-            self.search.as_mut()?.disconnect();
+            nav.search.as_mut()?.disconnect();
             return None;
         }
-        self.check_search(agent);
-        let open = self.search_open();
+        nav.check_search(agent);
+        let open = nav.search_open();
         let state = agent.state();
-        let search = self.search.as_mut()?;
+        let search = nav.search.as_mut()?;
         match delivery {
             HistoryDelivery::Results { request, page } if search.pending == Some(request) => {
                 search.pending = None;
@@ -672,7 +676,7 @@ impl Navigation {
                     && (!search.page.matches.is_empty() || search.page.next.is_none())
                 {
                     let later = search.cursors.len() > 1;
-                    let targets = self.search_targets(agent);
+                    let targets = nav.search_targets(agent);
                     let first = later
                         .then(|| {
                             targets
@@ -680,7 +684,7 @@ impl Navigation {
                                 .position(|t| matches!(t, Target::Work(link) if link.point.is_some()))
                         })
                         .flatten();
-                    self.select_index(&targets, first.or_else(|| targets.iter().position(Target::enabled)));
+                    nav.select_index(&targets, first.or_else(|| targets.iter().position(Target::enabled)));
                 }
             }
             HistoryDelivery::Source {
@@ -694,9 +698,17 @@ impl Navigation {
                     if !visit.is_current(state) || !agent.visiting_history() {
                         return None;
                     }
-                    return Some(AgentIntent::ReturnHistory(source.filter(|source| {
-                        source.thread == link.thread && agent.history_return().as_ref() == Some(&link)
-                    })));
+                    let Some(current) = agent.history_return().filter(|target| target.thread == link.thread) else {
+                        return Some(AgentIntent::ReturnHistory(None));
+                    };
+                    if current != link {
+                        let command = search.open_source(current);
+                        self.send_search(command, cx);
+                        return None;
+                    }
+                    return Some(AgentIntent::ReturnHistory(
+                        source.filter(|source| source.thread == link.thread),
+                    ));
                 }
                 let hit = SearchHit::new(&link, passage);
                 let Some(source) = source.filter(|source| {
@@ -714,7 +726,7 @@ impl Navigation {
                     search.busy = true;
                     return None;
                 }
-                let menu = self.thread_menu.take()?;
+                let menu = nav.thread_menu.take()?;
                 search.suspended = None;
                 search.visit = Some(Visit {
                     hit,
@@ -729,7 +741,9 @@ impl Navigation {
         }
         None
     }
+}
 
+impl Navigation {
     pub(in crate::drawer) fn search_hit(&self, state: &agent::AgentState) -> Option<&SearchHit> {
         let search = self.search.as_ref()?;
         let visit = search
