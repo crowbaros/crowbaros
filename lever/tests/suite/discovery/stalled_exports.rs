@@ -2216,8 +2216,10 @@ fn expect_archive_recheck(watcher: &mut UnixStream, exports: &Path, confirming: 
 }
 
 #[test]
-fn an_archive_beside_a_listing_startup_write_invalidates_a_foreground_confirmation() {
-    check_confirmation_startup(false, true, true);
+fn an_archive_beside_a_listing_startup_write_invalidates_a_confirmation() {
+    for delayed in [false, true] {
+        check_confirmation_startup(delayed, true, true);
+    }
 }
 
 #[test]

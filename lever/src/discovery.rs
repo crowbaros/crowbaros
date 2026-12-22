@@ -175,6 +175,13 @@ impl Verification {
     }
 }
 
+/// The last time a listing checked its store and whether it watched every target.
+#[derive(Debug)]
+pub struct StoreCheck {
+    at: Instant,
+    covered: bool,
+}
+
 /// What classifying a listing found.
 #[derive(Debug, Default)]
 pub struct Classified {
@@ -188,6 +195,7 @@ pub struct Classified {
     /// ran commands of the harness's own then, which write to its store, or
     /// the listing saw a write then.
     pub changed_after: bool,
+    pub final_check: Option<StoreCheck>,
     /// Whether sessions were left for the next pass.
     pub more: bool,
     /// Sessions newly found empty or archived, with their stamps.
@@ -206,7 +214,7 @@ pub struct Classified {
 }
 
 /// What a job found, and a fingerprint of the listing it classified.
-type JobResult = Result<(Classified, u64, Instant), String>;
+type JobResult = Result<(Classified, u64), String>;
 type PendingScan = Arc<Mutex<Option<JobResult>>>;
 /// A finished job: what it found and the fingerprint of its listing, or
 /// why it failed, and whether another pass was asked for while it ran.
@@ -303,7 +311,16 @@ impl DiscoveryRunner {
             // Fold changes observed during the job so only post-handoff changes re-trigger.
             let checked_at = Instant::now();
             found.changed_after |= changed_before_exports || known.listing_writes > 0 || listing.changed_since();
-            Ok((found, known.listing_fingerprint, checked_at))
+            if !found.changed_after {
+                found.final_check = Some(StoreCheck {
+                    at: checked_at,
+                    covered: listing
+                        .watcher
+                        .as_ref()
+                        .is_some_and(|w| w.covers(&discoverer.watch_specs())),
+                });
+            }
+            Ok((found, known.listing_fingerprint))
         });
     }
 
@@ -316,7 +333,7 @@ impl DiscoveryRunner {
             let mut found = discoverer.classify_sessions(sessions, &known);
             // Mark changed_after since a live harness cannot be store-watched apart from its own turn.
             found.changed_after = true;
-            Ok((found, known.listing_fingerprint, Instant::now()))
+            Ok((found, known.listing_fingerprint))
         });
     }
 
@@ -346,7 +363,7 @@ impl DiscoveryRunner {
             let deferred = outcome
                 .as_mut()
                 .ok()
-                .and_then(|(found, _, _)| found.rescan_when_done.take());
+                .and_then(|(found, _)| found.rescan_when_done.take());
             if let Ok(mut guard) = result_slot.lock() {
                 *guard = Some(outcome);
             }
@@ -368,25 +385,16 @@ impl DiscoveryRunner {
 
     /// Drains the wake pipe and returns any completed scan result, the
     /// fingerprint of what it listed, and whether another scan was requested
-    /// while it ran. Drain the store watcher first and pass the time of its
-    /// latest change to cover the interval since the job's last check. A listing that saw
+    /// while it ran. Drain the store watcher first. A listing that saw
     /// writes during startup or either request can wake the service here
     /// so both watchers have seen those writes before the first export.
-    pub fn take_result(&mut self, last_write: Option<Instant>) -> Option<FinishedJob> {
+    pub fn take_result(&mut self) -> Option<FinishedJob> {
         self.wake.drain();
         if let Some(resume) = self.resume_classification.lock().ok()?.take() {
             let _ = resume.send(());
             return None;
         }
-        let outcome =
-            self.result
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())?
-                .map(|(mut found, fingerprint, checked_at)| {
-                    found.changed_after |= last_write >= Some(checked_at);
-                    (found, fingerprint)
-                });
+        let outcome = self.result.lock().ok().and_then(|mut g| g.take())?;
         self.in_flight = false;
         let rescan = std::mem::take(&mut self.rescan_wanted);
         Some((outcome, rescan))
@@ -507,6 +515,17 @@ impl DiscoverySchedule {
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
+    }
+
+    pub(crate) fn observe_handoff(&mut self, found: &mut Classified) {
+        if let Some(check) = &found.final_check
+            && self.missed >= Some(check.at)
+        {
+            if check.covered {
+                self.unchanged_followups = 0;
+            }
+            found.changed_after = true;
+        }
     }
 
     fn revisit_after_write(&mut self, write: Instant, allow_background: bool) {

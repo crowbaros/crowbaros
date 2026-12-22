@@ -1159,7 +1159,7 @@ fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
 fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Some((outcome, _)) = runner.take_result(None) {
+        if let Some((outcome, _)) = runner.take_result() {
             return outcome.unwrap().0;
         }
         assert!(Instant::now() < deadline, "waiting for classification");
@@ -1209,7 +1209,7 @@ done
         assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
         assert!(watcher.drain_changed());
         assert!(fake.calls().is_empty(), "write on request {request}");
-        assert!(runner.take_result(Some(Instant::now())).is_none());
+        assert!(runner.take_result().is_none());
         let found = finished_scan(&mut runner);
         assert!(watcher.drain_changed());
         assert_eq!(fake.calls(), ["export ses_ready"]);
@@ -1260,7 +1260,7 @@ done
             if watcher.drain_changed() {
                 writes.latest = Some(Instant::now());
             }
-            if let Some((outcome, _)) = runner.take_result(writes.latest) {
+            if let Some((outcome, _)) = runner.take_result() {
                 break outcome.unwrap().0;
             }
         };
@@ -1276,14 +1276,27 @@ done
 fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected() {
     let fake = FakeOpenCode::new();
     std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
-    let mut runner = DiscoveryRunner::new(Box::new(fake.discoverer(Duration::from_secs(5)))).unwrap();
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[]}}'
+done
+"#,
+    );
+    let mut runner = DiscoveryRunner::new(discoverer(&fake.config(), None, vec![]).unwrap()).unwrap();
     let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
         .unwrap()
         .unwrap();
     let debounce = Duration::from_millis(40);
-    for late in [false, true] {
+    for (reconciling, late) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut schedule = crate::discovery::DiscoverySchedule::new(debounce, Duration::from_secs(2));
-        let first = Instant::now();
+        let first = Instant::now()
+            .checked_sub(crate::discovery::RECONCILE_AFTER + Duration::from_secs(1))
+            .unwrap();
         schedule.request_followup(first);
         assert!(schedule.take_due(first));
         let quiet = crate::discovery::PassEnd::Listed {
@@ -1294,6 +1307,22 @@ fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected(
         schedule.pass_finished(first, quiet);
         schedule.request_followup(first);
         assert!(schedule.take_due(first));
+        let overlap = crate::discovery::PassEnd::Listed {
+            fingerprint: crate::discovery::listing_fingerprint(&[]),
+            changed_after: true,
+            progressed: false,
+        };
+        if reconciling {
+            let mut at = first;
+            for delay in [debounce, debounce, debounce, crate::discovery::RECONCILE_AFTER] {
+                schedule.store_changed(at, true);
+                schedule.pass_finished(at, overlap);
+                assert_eq!(schedule.wait(at), Some(delay));
+                at += delay;
+                assert!(schedule.take_due(at));
+            }
+        }
+        let background = schedule.writes.background;
         if !late {
             fake.write("data/opencode/opencode.db-wal", "already in the listing");
             assert!(watcher.drain_changed());
@@ -1311,8 +1340,9 @@ fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected(
             assert!(watcher.drain_changed());
             schedule.store_changed(Instant::now(), true);
         }
-        let (outcome, _) = runner.take_result(schedule.writes.latest).unwrap();
-        let (found, fingerprint) = outcome.unwrap();
+        let (outcome, _) = runner.take_result().unwrap();
+        let (mut found, fingerprint) = outcome.unwrap();
+        schedule.observe_handoff(&mut found);
         let now = Instant::now();
         schedule.pass_finished(
             now,
@@ -1322,7 +1352,25 @@ fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected(
                 progressed: false,
             },
         );
-        assert_eq!(schedule.take_due(now + debounce), late);
+        assert_eq!(
+            schedule.take_due(now + debounce),
+            late,
+            "reconciling={reconciling}, late={late}"
+        );
+        if reconciling && late {
+            let mut at = now + debounce;
+            for _ in 0..2 {
+                schedule.store_changed(at, true);
+                schedule.pass_finished(at, overlap);
+                assert_eq!(schedule.wait(at), Some(debounce));
+                at += debounce;
+                assert!(schedule.take_due(at));
+            }
+            schedule.store_changed(at, true);
+            schedule.pass_finished(at, overlap);
+            assert_eq!(schedule.wait(at), None);
+            assert_eq!(schedule.writes.background, background);
+        }
     }
 }
 

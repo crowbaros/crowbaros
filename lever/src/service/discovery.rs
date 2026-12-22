@@ -585,7 +585,7 @@ impl Service {
         let Some(runner) = d.runner.as_mut() else {
             return Effects::default();
         };
-        let result = runner.take_result(d.schedule.writes.latest);
+        let result = runner.take_result();
         let deferred_ready = runner.take_deferred_rescan();
         if deferred_ready {
             d.schedule.request_followup(Instant::now());
@@ -598,6 +598,7 @@ impl Service {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
+        d.schedule.observe_handoff(&mut found);
         if found.unreadable > 0 {
             let _ = log.write(
                 Event::Error,

@@ -1628,18 +1628,21 @@ ACP today:
     harness, where a write during listing can be its own turn's or the
     person's. A pass that finishes without an overlapping write ends
     that run of follow-ups. A write between passes can bring up to
-    three more while an export is still running, even if the delayed
-    pass saw a write. It renews neither that delayed pass nor the
-    export's deadline.
+    three more while an export is still running. The same holds when
+    the listing watched every target, saw no further change and a write
+    arrives as Lever collects its result. Even after the delayed pass,
+    these writes can start another short run without renewing the
+    delayed pass or the export's deadline.
     A failed pass brings at most one follow-up. A listing that fails
     while a session waits to be tried again or to be written, or a session a
     pass found and could not write, brings another pass after a wait that
     doubles from 1 s to 60 s and starts again once a pass's writes all
     succeed; such a pass is a follow-up, and brings no run of its own. A
     change seen once a pass has ended always brings a pass. What a pass
-    cannot tell from its own writes is a write in the moment a pass hands
-    what it found to Lever, or one while that later pass lists; a session's
-    next write brings it. Opening or closing a file by itself never
+    cannot always tell from its own writes is another change that Linux
+    combines with one of them, or one during the last check of a store
+    that keeps changing. A session's next write brings it. Opening or
+    closing a file by itself never
     requests a listing. No listing starts a harness while the
     harness's store has no data, as starting it would make one, nor, once
     the store appears, until it has gone 1 s unwritten or 3 s have passed:
