@@ -221,6 +221,92 @@ fn a_fast_video_and_one_of_an_odd_size_are_cut_exactly() {
     cuts_exactly(odd, (30, 80), Way::Encoded, "", ("320x180", 30, 3.));
 }
 
+/// Has the sound tracks `which` of an MP4 be of a kind that nothing knows.
+pub(super) fn unknown_sound(path: &Path, which: &[usize]) {
+    let mut bytes = fs::read(path).unwrap();
+    for (kind, other) in [(b"mp4a", b"apac"), (b"esds", b"dapa")] {
+        let at: Vec<_> = (0..bytes.len() - 4).filter(|at| &bytes[*at..at + 4] == kind).collect();
+        for track in which {
+            bytes[at[*track]..at[*track] + 4].copy_from_slice(other);
+        }
+    }
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn sound_that_cannot_be_read_is_left_out_and_the_rest_is_saved() {
+    for (unknown, left) in [(&[1][..], 1), (&[0], 1), (&[0, 1], 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let whole = footage::make(dir.path(), PLAIN, SMALL, (1., 4.));
+        let path = dir.path().join("phone.mp4");
+        let [from, to] = [&whole, &path].map(|path| path.to_str().unwrap());
+        footage::ffmpeg([
+            "-i",
+            from,
+            "-map",
+            "0:v",
+            "-map",
+            "0:a",
+            "-map",
+            "0:a",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            to,
+        ]);
+        unknown_sound(&path, unknown);
+        for (first, last) in [(60, 239), (125, 200)] {
+            let saved = run(&job(&path, first, last, None)).unwrap();
+            assert_eq!(
+                footage::numbers(&saved.path, &[], ""),
+                (first as u32..=last as u32).collect::<Vec<_>>()
+            );
+            let tracks = footage::probe(
+                &saved.path,
+                &["-select_streams", "a", "-show_entries", "stream=codec_name"],
+            );
+            assert_eq!(
+                tracks.lines().filter(|line| line.contains("aac")).count(),
+                left,
+                "{unknown:?}: {tracks}"
+            );
+        }
+    }
+}
+
+#[test]
+fn colors_of_red_green_and_blue_are_saved_as_an_hd_player_reads_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("screen.mkv");
+    let picture = "color=0xC81E28:s=1280x720:r=30:d=1,format=gbrp";
+    footage::ffmpeg(["-f", "lavfi", "-i", picture, "-c:v", "ffv1", path.to_str().unwrap()]);
+    let saved = run(&job(&path, 5, 20, None)).unwrap();
+    let raw = footage::ffmpeg([
+        "-i",
+        saved.path.to_str().unwrap(),
+        "-frames:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "-",
+    ]);
+    let (luma, chroma) = (1280 * 720, 640 * 360);
+    let middle = 640 * 180 + 320;
+    let color = [raw[luma / 2 + 640], raw[luma + middle], raw[luma + chroma + middle]];
+    for (got, wanted) in color.iter().zip([73_u8, 115, 202]) {
+        assert!(got.abs_diff(wanted) <= 2, "{color:?}");
+    }
+    let tags = footage::probe(
+        &saved.path,
+        &[
+            "-show_entries",
+            "stream=color_range,color_space,color_transfer,color_primaries",
+        ],
+    );
+    assert_eq!(tags.trim(), "tv,bt709,bt709,bt709");
+}
+
 #[test]
 fn a_video_of_an_odd_size_loses_no_row_or_column() {
     let dir = tempfile::tempdir().unwrap();

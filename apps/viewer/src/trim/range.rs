@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Which frames of a video are kept, and where its two handles stand.
 
-use crowbar_actions::ffmpeg::trim::Frame;
+use crowbar_actions::ffmpeg::trim::{Frame, margin};
 
 /// How far around a handle its frames are read, in microseconds.
 pub(super) const REACH: u64 = 2_500_000;
 const WIDEST_REACH: u64 = 160_000_000;
-/// A time may be rounded down to just before the frame it means.
-const HAIR: u64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Edge {
@@ -26,15 +24,39 @@ pub(super) struct Near {
 }
 
 impl Near {
-    /// The frame shown at `time`, or `None` if it is not among these.
+    /// The frame shown at `time`, which may be rounded down to just before the one it
+    /// means. `None` if it is not among these, or the frame before it is not.
     fn at(&self, time: u64) -> Option<Frame> {
-        let time = time.saturating_add(HAIR);
         let after = self.frames.partition_point(|frame| frame.start <= time);
-        let Some(index) = after.checked_sub(1) else {
-            return self.frames.first().copied().filter(|_| self.from_start);
-        };
-        let frame = *self.frames.get(index)?;
-        (after < self.frames.len() || self.to_end || time < frame.end).then_some(frame)
+        let now = after.checked_sub(1).and_then(|index| self.frames.get(index));
+        let next = self.frames.get(after);
+        if let Some(next) = next
+            && next.start - time <= margin(next.before, next.start)
+        {
+            return self.known(after);
+        }
+        match now {
+            None => self.frames.first().copied().filter(|_| self.from_start),
+            Some(frame) if next.is_some() || self.to_end || time < frame.end => self.known(after - 1),
+            Some(_) => None,
+        }
+    }
+
+    /// The last frame that begins before `time`, which is what an end there keeps.
+    fn until(&self, time: u64) -> Option<Frame> {
+        let after = self.frames.partition_point(|frame| frame.start < time);
+        if after == self.frames.len() && !self.to_end && self.frames.last().is_none_or(|frame| frame.end < time) {
+            return None;
+        }
+        match after.checked_sub(1) {
+            None => self.frames.first().copied().filter(|_| self.from_start),
+            Some(index) => self.known(index),
+        }
+    }
+
+    /// The frame at `index`, unless there is one before it that was not read.
+    fn known(&self, index: usize) -> Option<Frame> {
+        self.frames.get(index).copied().filter(|_| index > 0 || self.from_start)
     }
 
     /// The frame `by` frames after `from`, or the video's first or last if there are not so many.
@@ -45,10 +67,8 @@ impl Near {
             .ok()?;
         match index.checked_add_signed(isize::try_from(by).ok()?) {
             None => self.frames.first().copied().filter(|_| self.from_start),
-            Some(index) => match self.frames.get(index) {
-                Some(frame) => Some(*frame),
-                None => self.frames.last().copied().filter(|_| self.to_end),
-            },
+            Some(index) if index < self.frames.len() => self.known(index),
+            Some(_) => self.frames.last().copied().filter(|_| self.to_end),
         }
     }
 }
@@ -58,12 +78,16 @@ impl Near {
 struct Wanted {
     at: u64,
     steps: i64,
+    /// Whether `at` is where the frame ends and not where it is shown.
+    until: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Move {
     /// To the frame shown at a time.
     To(u64),
+    /// To the last frame that begins before a time.
+    Until(u64),
     /// By frames.
     Steps(i64),
 }
@@ -104,7 +128,11 @@ impl Range {
                 enter: 0,
             },
             near: Near::default(),
-            wanted: Some(Wanted { at, steps: 0 }),
+            wanted: Some(Wanted {
+                at,
+                steps: 0,
+                until: false,
+            }),
             reach: REACH,
         };
         Self {
@@ -181,7 +209,7 @@ impl Range {
         let (first, last) = (self.start.frame.start, self.end.frame.start);
         let handle = self.handle_mut(edge);
         let wanted = match (to, handle.wanted) {
-            (Move::To(at), _) => {
+            (Move::To(at) | Move::Until(at), _) => {
                 let at = match edge {
                     Edge::Start => at.min(last),
                     Edge::End => at.max(first),
@@ -189,6 +217,7 @@ impl Range {
                 Wanted {
                     at: at.min(length),
                     steps: 0,
+                    until: matches!(to, Move::Until(_)),
                 }
             }
             (Move::Steps(by), Some(wanted)) => Wanted {
@@ -198,6 +227,7 @@ impl Range {
             (Move::Steps(by), None) => Wanted {
                 at: handle.frame.start,
                 steps: by,
+                until: false,
             },
         };
         handle.wanted = Some(wanted);
@@ -208,11 +238,13 @@ impl Range {
         let (first, last) = (self.start.frame, self.end.frame);
         let handle = self.handle_mut(edge);
         let Some(wanted) = handle.wanted else { return true };
-        let Some(frame) = handle
-            .near
-            .at(wanted.at)
-            .and_then(|frame| handle.near.step(frame, wanted.steps))
-        else {
+        let near = &handle.near;
+        let found = if wanted.until {
+            near.until(wanted.at)
+        } else {
+            near.at(wanted.at)
+        };
+        let Some(frame) = found.and_then(|frame| handle.near.step(frame, wanted.steps)) else {
             return false;
         };
         handle.frame = match edge {

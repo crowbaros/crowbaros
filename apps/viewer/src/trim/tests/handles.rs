@@ -46,6 +46,15 @@ fn read(video: &[Frame], reading: Reading) -> Vec<Frame> {
         .collect()
 }
 
+/// The frame shown at a time that may be rounded down.
+fn shown(video: &[Frame], at: u64) -> usize {
+    let now = video.partition_point(|frame| frame.start <= at) - 1;
+    match video.get(now + 1) {
+        Some(next) if next.start - at <= ((next.start - next.before) / 2).min(500) => now + 1,
+        _ => now,
+    }
+}
+
 fn settle(range: &mut Range, video: &[Frame]) {
     for _ in 0..20 {
         let Some(reading) = range.reading() else { break };
@@ -61,7 +70,7 @@ fn opened(video: &[Frame]) -> Range {
 }
 
 fn timings() -> impl Strategy<Value = Vec<(u64, bool)>> {
-    let lasts = prop_oneof![8 => 4_000..=60_000_u64, 1 => 1_000_000..9_000_000_u64];
+    let lasts = prop_oneof![2 => 100..=900_u64, 8 => 4_000..=60_000_u64, 1 => 1_000_000..9_000_000_u64];
     proptest::collection::vec((lasts, proptest::bool::weighted(0.1)), 2..400)
 }
 
@@ -92,7 +101,7 @@ proptest! {
             let to = match hand {
                 Hand::To(share) => {
                     let at = (length as f64 * share) as u64;
-                    *place = video.partition_point(|frame| frame.start <= at + 500) - 1;
+                    *place = shown(&video, at);
                     Move::To(at)
                 }
                 Hand::Steps(by) => {
@@ -112,6 +121,28 @@ proptest! {
         }
     }
 
+    /// A handle's place, given back to it, is the frame it stands on.
+    #[test]
+    fn taking_hold_of_a_handle_moves_nothing(
+        lasts in prop_oneof![Just(41_667_u64), Just(33_367), Just(16_667), Just(8_333), Just(4_167), 100..60_000_u64],
+        start in 0..300_usize, end in 0..300_usize, times in 1..5_usize,
+    ) {
+        let video = video(&vec![(lasts, false); 300]);
+        let mut range = opened(&video);
+        let (start, end) = (start.min(end), start.max(end));
+        range.go(Edge::Start, Move::To(video[start].start));
+        settle(&mut range, &video);
+        range.go(Edge::End, Move::To(video[end].start));
+        settle(&mut range, &video);
+        for _ in 0..times {
+            range.go(Edge::Start, Move::To(range.place(Edge::Start)));
+            settle(&mut range, &video);
+            range.go(Edge::End, Move::Until(range.place(Edge::End)));
+            settle(&mut range, &video);
+            prop_assert_eq!((range.frame(Edge::Start), range.frame(Edge::End)), (video[start], video[end]));
+        }
+    }
+
     /// Keys pressed faster than frames are read all count.
     #[test]
     fn steps_taken_while_frames_are_read_add_up(steps in proptest::collection::vec(-3..=3_i64, 1..20), share in 0.3..0.7_f64) {
@@ -123,7 +154,7 @@ proptest! {
             range.go(Edge::Start, Move::Steps(*step));
         }
         settle(&mut range, &video);
-        let expected = (video.partition_point(|frame| frame.start <= at + 500) - 1).saturating_add_signed(steps.iter().sum::<i64>() as isize);
+        let expected = shown(&video, at).saturating_add_signed(steps.iter().sum::<i64>() as isize);
         prop_assert_eq!(range.frame(Edge::Start), video[expected]);
     }
 
@@ -163,6 +194,38 @@ fn times_and_what_is_left_read_plainly() {
     ] {
         assert_eq!(view::left(Duration::from_secs(seconds)), text);
     }
+}
+
+/// Frames that were read from a key frame on say nothing of the one before it.
+#[test]
+fn a_handle_never_stands_on_a_frame_whose_neighbour_was_not_read() {
+    let mut frames = video(&vec![(16_667, false); 1200]);
+    for at in [0, 450, 600, 750] {
+        frames[at].key = true;
+    }
+    let mut enter = 0;
+    for frame in &mut frames {
+        if frame.key {
+            enter = frame.start;
+        }
+        frame.enter = enter;
+    }
+    let mut range = opened(&frames);
+    let late = |reading: Reading| {
+        let mut found = read(&frames, reading);
+        if reading.reach == range::REACH && reading.at > range::REACH {
+            found.retain(|frame| frame.start >= frames[600].start);
+        }
+        if let Some(first) = found.first_mut() {
+            first.before = 0;
+        }
+        found
+    };
+    range.go(Edge::Start, Move::To(frames[600].start));
+    while let Some(reading) = range.reading() {
+        assert!(range.take(reading, late(reading)));
+    }
+    assert_eq!(range.frame(Edge::Start), frames[600]);
 }
 
 #[test]

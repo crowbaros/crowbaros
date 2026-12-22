@@ -605,21 +605,25 @@ mod waiting {
     use super::super::{Commands, Control, Frame};
     use proptest::prelude::*;
 
+    fn frame(start: u64) -> Frame {
+        Frame {
+            before: 0,
+            start,
+            end: 9,
+            key: false,
+            enter: 0,
+        }
+    }
+
     fn command() -> impl Strategy<Value = Control> {
         prop_oneof![
             any::<bool>().prop_map(Control::Pause),
             (0..9_u64).prop_map(Control::Seek),
-            (0..9_u64).prop_map(|start| Control::Show(Frame {
-                before: 0,
-                start,
-                end: 9,
-                key: false,
-                enter: 0
-            })),
+            (0..9_u64).prop_map(|start| Control::Show(frame(start))),
             (-3..3_i64).prop_map(Control::Relative),
             any::<bool>().prop_map(Control::FrameStep),
             any::<bool>().prop_map(Control::SetLoop),
-            proptest::option::of(0..9_u64).prop_map(Control::EndBefore),
+            proptest::option::of(0..9_u64).prop_map(|start| Control::EndWith(start.map(frame))),
             (0..100_u8).prop_map(|level| Control::SetVolume(f64::from(level))),
         ]
     }
@@ -639,7 +643,7 @@ mod waiting {
             match command {
                 Control::Pause(paused) => left.paused = Some(*paused),
                 Control::SetLoop(looped) => left.looped = Some(*looped),
-                Control::EndBefore(end) => left.end = Some(*end),
+                Control::EndWith(last) => left.end = Some(last.map(|last| last.start)),
                 Control::Seek(at) => left.picture = Some((*at, false)),
                 Control::Show(frame) => left.picture = Some((frame.start, true)),
                 _ => {}

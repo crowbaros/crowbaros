@@ -50,7 +50,8 @@ pub(crate) struct Source {
     opened: (u64, Option<SystemTime>),
 }
 
-fn version(file: &File) -> std::io::Result<(u64, Option<SystemTime>)> {
+/// How long a file is and when it was last written to.
+pub(crate) fn version(file: &File) -> std::io::Result<(u64, Option<SystemTime>)> {
     let metadata = file.metadata()?;
     Ok((metadata.len(), metadata.modified().ok()))
 }

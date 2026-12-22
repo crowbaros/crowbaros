@@ -5,7 +5,7 @@
 
 use crate::{
     child::{self, Failure},
-    media_worker::Source,
+    media_worker::{Source, version},
 };
 use crowbar_actions::ffmpeg::{
     FFMPEG,
@@ -16,13 +16,13 @@ use std::{
     ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const REPORT: &str = "progress";
@@ -30,8 +30,8 @@ const REPORT_TAIL: u64 = 2048;
 /// How far to look for the first key frame after the start of what is kept.
 const HEAD: u64 = 4_000_000;
 const MAX_HEAD_BYTES: u64 = 1 << 30;
-/// A container may round a frame's time to a whole millisecond.
-const ROUNDING: u64 = 1_500;
+/// How far a frame's time may be off in the new file, for the ticks it counts in.
+const ROUNDING: u64 = 100;
 /// How much longer than its picture the sound of a file may be.
 const SOUND_TAIL: u64 = 100_000;
 const FULL: u64 = 1 << 20;
@@ -150,15 +150,30 @@ pub(crate) struct Saved {
     pub(crate) way: Way,
 }
 
-/// The new file by its name, and by what it is wherever that name leads later.
+/// The new file by its name, and the file itself, which stays open until all is
+/// settled so that no other can be taken for it.
 pub(super) struct Named {
     pub(super) path: PathBuf,
-    identity: (u64, u64),
+    file: File,
+    written: (u64, Option<SystemTime>),
 }
 
 impl Named {
+    fn new(path: PathBuf, file: File) -> io::Result<Self> {
+        let written = version(&file)?;
+        Ok(Self { path, file, written })
+    }
+
+    /// Whether the file at `path` is the one that was made, as it was made.
+    fn is_at(&self, path: &Path) -> bool {
+        let identity = self.file.metadata().map(|file| (file.dev(), file.ino())).ok();
+        identity.is_some()
+            && item_identity(path) == identity
+            && version(&self.file).is_ok_and(|now| now == self.written)
+    }
+
     fn is_there(&self) -> bool {
-        item_identity(&self.path) == Some(self.identity)
+        self.is_at(&self.path)
     }
 }
 
@@ -185,11 +200,15 @@ fn no_file(error: &io::Error) -> String {
 }
 
 impl Job {
-    fn kept(&self) -> Kept {
-        Kept {
-            start: self.first.start,
-            end: self.last.end,
+    fn cut(&self) -> Cut {
+        Cut {
+            first: self.first,
+            last: self.last,
         }
+    }
+
+    fn kept(&self) -> Kept {
+        self.cut().kept()
     }
 
     fn original(&self) -> &Path {
@@ -274,25 +293,28 @@ impl Job {
     }
 
     /// The frames before the first key frame, encoded into `scratch` so that a file
-    /// has one set of parameters for them and for the original's frames after them.
-    fn head(&self, scratch: &Path, enter: u64, threads: usize, course: &Course) -> Option<(Kept, &'static str)> {
+    /// has one set of parameters for them and for the original's frames after them. With
+    /// them comes that key frame.
+    fn head(&self, scratch: &Path, threads: usize, course: &Course) -> Option<(Frame, &'static str)> {
         let (source, cancelled) = (&self.source, &course.stopped);
         let sets = source.info.joins().then(|| source.parameter_sets(cancelled))?.ok()??;
         let near = source.frames_near(self.first.start, HEAD, cancelled).ok()?;
-        let key = near
+        let (at, key) = near
             .iter()
-            .find(|frame| frame.key && frame.start > self.first.start && frame.start <= self.last.start)?;
-        let whole = Kept {
-            start: self.first.start,
-            end: key.start,
+            .enumerate()
+            .find(|(_, frame)| frame.key && frame.start > self.first.start && frame.start <= self.last.start)?;
+        let whole = Cut {
+            first: self.first,
+            last: *near.get(at.checked_sub(1)?)?,
         };
-        let sample = Kept {
-            end: self.first.end,
-            ..whole
+        let sample = Cut {
+            first: self.first,
+            last: self.first,
         };
         let name = "head.mp4";
-        let encoded = |head: Kept, preset| {
-            let args = source.info.head_args(head, enter, preset, threads).ok()?;
+        let encoded = |cut: Cut, preset| {
+            let head = cut.kept();
+            let args = source.info.head_args(cut, preset, threads).ok()?;
             let file = File::options()
                 .create(true)
                 .truncate(true)
@@ -321,7 +343,7 @@ impl Job {
             .into_iter()
             .find(|preset| encoded(sample, preset).is_some())
             .and_then(|preset| encoded(whole, preset))
-            .map(|()| (whole, name))
+            .map(|()| (*key, name))
     }
 
     fn fill(&self, output: &File, dir: &Path, course: &Course) -> Result<Way, String> {
@@ -335,16 +357,12 @@ impl Job {
         }
         let most = most.min(trim::most_bytes(self.source.bytes()));
         let kept = self.kept();
-        let cut = Cut {
-            kept,
-            last: self.last.start,
-            enter: self.first.enter,
-        };
-        let (args, way) = if let Some((head, encoded)) = self.head(scratch.path(), cut.enter, threads, course) {
+        let cut = self.cut();
+        let (args, way) = if let Some((key, encoded)) = self.head(scratch.path(), threads, course) {
             let list = "list.txt";
             fs::write(
                 scratch.path().join(list),
-                crowbar_actions::ffmpeg::Info::join_list(kept, head, encoded),
+                crowbar_actions::ffmpeg::Info::join_list(cut, key, encoded),
             )
             .map_err(failed)?;
             (info.join_args(cut, list, REPORT), Way::Joined)
@@ -368,7 +386,7 @@ impl Job {
         let ends = near.last().is_some_and(|frame| frame.start.abs_diff(last) <= ROUNDING);
         let starts = begins.first().is_some_and(|frame| frame.start == 0 && frame.key);
         let whole = written.info.length().abs_diff(kept.length()) <= SOUND_TAIL;
-        let heard = written.info.audio_tracks().count() == self.source.info.audio_tracks().count();
+        let heard = written.info.kept_sound().count() == self.source.info.kept_sound().count();
         let one_set =
             way == Way::Encoded || written.parameter_sets(cancelled)? == self.source.parameter_sets(cancelled)?;
         if !(starts && ends && whole && heard && one_set) {
@@ -410,9 +428,8 @@ impl Job {
     }
 
     /// The original's name with `mark` and `.mp4` for its ending, cut short where a
-    /// folder takes no name that long with a number for a copy after it.
-    fn named(&self, mark: &str) -> OsString {
-        const COPY: usize = " (copy 9999)".len();
+    /// folder takes no name that long. `room` is for what may still come into it.
+    fn named(&self, mark: &str, room: usize) -> OsString {
         let longest = self
             .folder()
             .ok()
@@ -421,8 +438,7 @@ impl Job {
             .unwrap_or(255);
         let ending = format!("{mark}.mp4");
         let stem = self.original().file_stem().unwrap_or(OsStr::new("Video"));
-        let room = longest.saturating_sub(ending.len() + COPY).max(1);
-        let mut name = shortened(stem, room);
+        let mut name = shortened(stem, longest.saturating_sub(ending.len() + room).max(1));
         name.push(ending);
         name
     }
@@ -450,7 +466,6 @@ impl Job {
 
     pub(super) fn publish(&self, unfinished: Unfinished, course: &Course) -> Result<(Named, Standing), String> {
         let standing = self.standing()?;
-        let identity = unfinished.identity().map_err(|error| no_file(&error))?;
         if !course.go_through() {
             return Err(STOPPED_IT.into());
         }
@@ -459,10 +474,11 @@ impl Job {
             .file
             .metadata()
             .map_or(0o600, |file| file.permissions().mode());
-        let path = unfinished
-            .publish(&self.named("-trimmed"), mode)
+        let named = unfinished
+            .publish(&self.named("-trimmed", " (copy 9999)".len()), mode)
+            .and_then(|(path, file)| Named::new(path, file))
             .map_err(|error| no_file(&error))?;
-        Ok((Named { path, identity }, standing))
+        Ok((named, standing))
     }
 
     pub(super) fn discard_original(&self, trash: &Path) -> Result<(), String> {
@@ -475,7 +491,7 @@ impl Job {
         if !named.is_there() {
             return (named.path, Original::InTrashAlone);
         }
-        let wanted = named.path.with_file_name(self.named(""));
+        let wanted = named.path.with_file_name(self.named("", 0));
         if crowbar_fs::placement::rename_noreplace(&named.path, &wanted).is_err() {
             let original = if named.is_there() {
                 Original::NameTaken
@@ -484,7 +500,7 @@ impl Job {
             };
             return (named.path, original);
         }
-        if item_identity(&wanted) != Some(named.identity) {
+        if !named.is_at(&wanted) {
             let _ = crowbar_fs::placement::rename_noreplace(&wanted, &named.path);
             return (named.path, Original::InTrashAlone);
         }

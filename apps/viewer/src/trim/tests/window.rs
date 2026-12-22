@@ -222,10 +222,10 @@ fn the_handles_follow_the_pointer_and_stop_at_each_other(cx: &mut TestAppContext
     let frame =
         |view: &View, win: Win, edge| win.update(|_, cx| view.read(cx).trim.as_ref().unwrap().range.frame(edge).start);
     for (name, edge, share, expected) in [
-        ("Trim start", Edge::Start, 0.4, 2_000_000),
-        ("Trim end", Edge::End, 0.7, 3_500_000),
+        ("Trim start", Edge::Start, 0.401, 2_000_000),
+        ("Trim end", Edge::End, 0.701, 3_500_000),
         ("Trim end", Edge::End, 0.1, 2_000_000),
-        ("Trim end", Edge::End, 0.6, 3_000_000),
+        ("Trim end", Edge::End, 0.601, 3_000_000),
         ("Trim start", Edge::Start, 0.95, 3_000_000),
     ] {
         let grip = win.debug_bounds(name).unwrap();
@@ -244,11 +244,218 @@ fn the_handles_follow_the_pointer_and_stop_at_each_other(cx: &mut TestAppContext
         win.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
         settled(&view, win);
         let got = frame(&view, win, edge);
-        assert!(got.abs_diff(expected) < 25_000, "{name} to {share}: {got}");
+        assert_eq!(got, expected, "{name} to {share}");
         assert_eq!(focused(win), name);
         win.simulate_mouse_move(at(0.5), None, Modifiers::default());
         assert_eq!(frame(&view, win, edge), got, "a pointer that let go moves nothing");
     }
+}
+
+#[gpui::test]
+fn taking_hold_of_a_handle_and_letting_go_changes_nothing(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right right tab shift-left left left");
+    settled(&view, win);
+    let ends = |view: &View, win: Win| {
+        win.update(|_, cx| {
+            let range = &view.read(cx).trim.as_ref().unwrap().range;
+            (range.frame(Edge::Start).start, range.frame(Edge::End).start)
+        })
+    };
+    let before = ends(&view, win);
+    for name in ["Trim end", "Trim start", "Trim end", "Trim end", "Trim start"] {
+        let at = win.debug_bounds(name).unwrap().center();
+        win.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        for by in [0., 0., 40., 0.] {
+            win.simulate_mouse_move(
+                at + point(px(by), px(0.)),
+                Some(MouseButton::Left),
+                Modifiers::default(),
+            );
+            settled(&view, win);
+        }
+        win.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        settled(&view, win);
+        assert_eq!(ends(&view, win), before, "{name}");
+    }
+}
+
+/// At 480 fps a player's five milliseconds are more than two frames.
+#[gpui::test]
+fn playing_and_seeking_never_show_a_frame_before_the_first_kept_one(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = odd::uneven(dir.path()).pop().unwrap();
+    let numbers = footage::numbers(&path, &[], "");
+    let (view, win) = open(cx, &path);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            go(view, Edge::Start, Move::Steps(50), cx);
+        });
+    });
+    settled(&view, win);
+    win.simulate_keystrokes("tab left");
+    settled(&view, win);
+    let first = win.update(|_, cx| view.read(cx).trim.as_ref().unwrap().range.frame(Edge::Start).start);
+    for ms in [0, first / 1000, first / 1000 + 1, first / 1000 + 4] {
+        win.update(|_, cx| view.update(cx, |view, cx| media_view::control(view, Control::Seek(150), cx)));
+        until(&view, win, "the middle", |view| {
+            shown(view).is_some_and(|frame| frame > numbers[62])
+        });
+        win.update(|_, cx| view.update(cx, |view, cx| media_view::control(view, Control::Seek(ms), cx)));
+        shows(&view, win, numbers[50]);
+        std::thread::sleep(Duration::from_millis(30));
+        win.run_until_parked();
+        assert_eq!(
+            win.update(|_, cx| shown(view.read(cx))),
+            Some(numbers[50]),
+            "a seek to {ms} ms"
+        );
+    }
+    win.simulate_keystrokes("end space");
+    let began = Instant::now();
+    let mut seen = Vec::new();
+    while seen.len() < 2 || began.elapsed() < Duration::from_millis(800) {
+        win.run_until_parked();
+        let (frame, playing) = win.update(|_, cx| {
+            let view = view.read(cx);
+            let Some(Document::Media(media)) = &view.document else {
+                panic!()
+            };
+            (shown(view), !media.state().paused)
+        });
+        if playing {
+            seen.extend(frame);
+        }
+        assert!(began.elapsed() < Duration::from_secs(10), "{seen:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        seen.iter().all(|frame| *frame >= numbers[50]),
+        "{:?}",
+        seen.iter().min()
+    );
+}
+
+#[gpui::test]
+fn a_save_that_fails_at_the_end_stays_whatever_was_asked_meanwhile(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right");
+    settled(&view, win);
+    stand_in(
+        &view,
+        win,
+        &room,
+        "case \"$*\" in *faststart*) sleep 1; exit 1;; esac; exec /usr/bin/ffmpeg \"$@\"",
+    );
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    win.update(|_, cx| {
+        let course = view
+            .read(cx)
+            .trim
+            .as_ref()
+            .unwrap()
+            .saving
+            .as_ref()
+            .unwrap()
+            .course
+            .clone();
+        assert!(course.go_through());
+    });
+    assert!(!win.simulate_close());
+    until(&view, win, "the end of it", |view| {
+        view.trim.as_ref().is_some_and(|trim| trim.saving.is_none())
+    });
+    assert_eq!(win.cx.windows().len(), 1, "the window stays to say what failed");
+    assert!(
+        tree(win)
+            .find(Role::Status, "Could not write this video as an MP4.")
+            .is_some()
+    );
+    assert_eq!(names(&room.videos), ["recording.mp4"]);
+}
+
+#[gpui::test]
+fn a_reading_of_an_earlier_visit_ends_with_it(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    let earlier = win.update(|_, cx| view.read(cx).trim.as_ref().unwrap().reads.token());
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            go(view, Edge::Start, Move::To(4_900_000), cx);
+            assert!(view.trim.as_ref().unwrap().reading, "a reading is on its way");
+            leave(view, cx);
+            begin(view, cx);
+        });
+    });
+    assert!(earlier.load(std::sync::atomic::Ordering::Acquire), "it is cancelled");
+    settled(&view, win);
+    win.update(|_, cx| {
+        let trim = view.read(cx).trim.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&trim.reads.token(), &earlier));
+        assert_eq!((trim.range.frame(Edge::Start).start, trim.error.as_deref()), (0, None));
+    });
+}
+
+#[gpui::test]
+fn trim_says_which_sound_it_leaves_out(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let path = room.videos.join("phone.mp4");
+    let [from, to] = [&room.path, &path].map(|path| path.to_str().unwrap());
+    footage::ffmpeg([
+        "-i",
+        from,
+        "-map",
+        "0:v",
+        "-map",
+        "0:a",
+        "-map",
+        "0:a",
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        to,
+    ]);
+    saving::unknown_sound(&path, &[1]);
+    let none = room.videos.join("none.mp4");
+    std::fs::copy(&path, &none).unwrap();
+    saving::unknown_sound(&none, &[0]);
+    let (view, win) = open(cx, &path);
+    assert!(
+        tree(win)
+            .find(Role::Status, "One track of its sound cannot be read and is left out.")
+            .is_some()
+    );
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            leave(view, cx);
+            view.open_at(vec![none.clone()], Location::Trim, cx);
+        });
+    });
+    until(&view, win, "the next video", |view| {
+        !view.busy && view.path.as_ref() == Some(&none)
+    });
+    settled(&view, win);
+    let says = "The trimmed video will have no sound, since it cannot be read.";
+    assert!(tree(win).find(Role::Status, says).is_some());
 }
 
 #[gpui::test]

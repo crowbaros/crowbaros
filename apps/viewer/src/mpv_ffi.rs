@@ -290,11 +290,12 @@ impl Player {
         self.command(&["seek", &seconds(aim), "absolute+exact"])
     }
 
-    /// Ends playback before the frame that begins `micros` after the start, instead
-    /// of with the file.
-    pub(crate) fn end_before(&self, micros: Option<u64>) -> Result<(), String> {
-        const HAIR: u64 = 500;
-        let end = micros.map_or_else(|| "none".into(), |micros| seconds(micros.saturating_sub(HAIR)));
+    /// Ends playback with `last`, before the frame after it, or with the file.
+    pub(crate) fn end_with(&self, last: Option<crowbar_actions::ffmpeg::trim::Frame>) -> Result<(), String> {
+        let end = last.map_or_else(
+            || "none".into(),
+            |last| seconds(last.end - crowbar_actions::ffmpeg::trim::margin(last.start, last.end)),
+        );
         self.command(&["set", "end", &end])
     }
 

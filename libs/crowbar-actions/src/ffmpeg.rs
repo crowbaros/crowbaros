@@ -84,7 +84,7 @@ pub fn info_args() -> Vec<OsString> {
         "-show_entries",
         concat!(
             "format=format_name,start_time,duration:stream=index,codec_name,codec_type,width,height,avg_frame_rate,",
-            "pix_fmt,has_b_frames,time_base,channels:",
+            "pix_fmt,has_b_frames,time_base,channels,sample_fmt:",
             "stream_disposition=attached_pic,default:stream_tags=language:stream_side_data=rotation:",
             "chapter=start_time,end_time:chapter_tags=title"
         ),
@@ -169,6 +169,7 @@ pub struct Stream {
     has_b_frames: Option<u32>,
     time_base: Option<String>,
     channels: Option<u32>,
+    sample_fmt: Option<String>,
     #[serde(default)]
     disposition: Disposition,
     #[serde(default)]

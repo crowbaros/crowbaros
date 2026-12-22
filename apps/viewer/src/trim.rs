@@ -10,6 +10,7 @@ mod view;
 pub(crate) use view::render;
 
 use crate::{
+    animation,
     app::{Document, Viewer},
     media::Control,
     media_view::{self, Media},
@@ -58,6 +59,8 @@ impl Drop for Saving {
 pub(crate) struct Trim {
     range: Range,
     reading: bool,
+    /// The reading of frames, which ends with this visit to Trim.
+    reads: animation::Job,
     dragging: Option<view::Grip>,
     track: Rc<Cell<Option<Bounds<Pixels>>>>,
     asking: Option<Leave>,
@@ -66,7 +69,7 @@ pub(crate) struct Trim {
     focus: FocusPool<&'static str>,
     focus_next: Option<&'static str>,
     error: Option<String>,
-    left_out: Option<&'static str>,
+    left_out: Option<String>,
     writer: Writer,
 }
 
@@ -117,14 +120,36 @@ pub(crate) fn holds(view: &Viewer) -> bool {
         .is_some_and(|trim| trim.saving.is_some() || trim.asking.is_some())
 }
 
-fn left_out(media: &Media) -> Option<&'static str> {
-    let info = &media.source().info;
-    match (info.subtitle_tracks().next().is_some(), !info.chapters.is_empty()) {
-        (true, true) => Some("The trimmed video will have no subtitles and no chapters."),
-        (true, false) => Some("The trimmed video will have no subtitles."),
-        (false, true) => Some("The trimmed video will have no chapters."),
-        (false, false) => None,
+/// What the new file will not have of the original.
+fn left_out(info: &Info) -> Option<String> {
+    let lost = info.audio_tracks().count() - info.kept_sound().count();
+    let without: Vec<_> = [
+        (info.subtitle_tracks().next().is_some(), "no subtitles"),
+        (!info.chapters.is_empty(), "no chapters"),
+        (
+            lost > 0 && info.kept_sound().next().is_none(),
+            "no sound, since it cannot be read",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(is_left_out, what)| is_left_out.then_some(what))
+    .collect();
+    let mut sentences = Vec::new();
+    if let Some((last, others)) = without.split_last() {
+        let all = if others.is_empty() {
+            (*last).to_owned()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        sentences.push(format!("The trimmed video will have {all}."));
     }
+    if lost > 0 && info.kept_sound().next().is_some() {
+        sentences.push(match lost {
+            1 => "One track of its sound cannot be read and is left out.".into(),
+            tracks => format!("{tracks} tracks of its sound cannot be read and are left out."),
+        });
+    }
+    (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
 pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
@@ -144,6 +169,7 @@ pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
     let trim = Trim {
         range: Range::new(info.length()),
         reading: false,
+        reads: animation::Job::default(),
         dragging: None,
         track: Rc::default(),
         asking: None,
@@ -152,7 +178,7 @@ pub(crate) fn begin(view: &mut Viewer, cx: &mut Context<Viewer>) {
         focus: FocusPool::new(),
         focus_next: Some(view::START),
         error: None,
-        left_out: left_out(media),
+        left_out: left_out(info),
         writer: Writer::default(),
     };
     view.trim = Some(trim);
@@ -175,18 +201,18 @@ fn read_next(view: &mut Viewer, cx: &mut Context<Viewer>) {
     };
     let Some(reading) = trim.range.reading() else { return };
     trim.reading = true;
-    let generation = view.generation;
-    let cancelled = view.output_job.token();
+    let visit = trim.reads.token();
+    let cancelled = visit.clone();
     let task = cx
         .background_executor()
         .spawn(async move { source.frames_near(reading.at, reading.reach, &cancelled) });
     cx.spawn(async move |this, cx| {
         let frames = task.await;
         let _ = this.update(cx, |view, cx| {
-            if view.generation != generation {
+            let of_this_visit = |trim: &&mut Trim| Arc::ptr_eq(&trim.reads.token(), &visit);
+            let Some(trim) = view.trim.as_mut().filter(of_this_visit) else {
                 return;
-            }
-            let Some(trim) = &mut view.trim else { return };
+            };
             trim.reading = false;
             let was_known = trim.range.is_known();
             let found = frames.and_then(|frames| {
@@ -443,8 +469,8 @@ fn said(saved: &Saved) -> String {
             eprintln!("VIEWER trim=original-kept {error}");
             format!("Saved as {name}. The original could not go to the Trash.")
         }
-        Original::KeptAlone => "The new file was moved or deleted at once. The original stays.".into(),
-        Original::InTrashAlone => "The original is in the Trash. The new file was moved or deleted meanwhile.".into(),
+        Original::KeptAlone => "The new file was changed or moved at once. The original stays.".into(),
+        Original::InTrashAlone => "The original is in the Trash. The new file was changed or moved meanwhile.".into(),
     }
 }
 
@@ -453,6 +479,7 @@ fn finish(view: &mut Viewer, result: Result<Saved, String>, w: &mut Window, cx: 
     let Some(saving) = trim.saving.take() else { return };
     trim.asking = None;
     let leaving = trim.leaving.take();
+    let leaves = result.is_ok() || saving.course.was_stopped();
     match result {
         Ok(saved) => {
             eprintln!("VIEWER trim=saved way={:?}", saved.way);
@@ -478,7 +505,7 @@ fn finish(view: &mut Viewer, result: Result<Saved, String>, w: &mut Window, cx: 
             trim.focus_next = Some(if saving.replaces { view::REPLACE } else { view::SAVE });
         }
     }
-    if let Some(to) = leaving {
+    if let Some(to) = leaving.filter(|_| leaves) {
         go_to(view, to, w, cx);
     }
     cx.notify();

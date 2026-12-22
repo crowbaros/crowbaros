@@ -64,32 +64,36 @@ impl Unfinished {
         format!("/proc/self/fd/{}", self.file.as_raw_fd())
     }
 
-    /// The device and inode of the file, to know it by once it has a name, as
-    /// [`crate::placement::item_identity`] gives them.
-    pub fn identity(&self) -> io::Result<(u64, u64)> {
-        let metadata = self.file.metadata()?;
-        Ok((metadata.dev(), metadata.ino()))
+    /// Whether the file's hidden name, if it has one, still leads to it.
+    fn is_at(&self, temp: &Path) -> bool {
+        let metadata = self.file.metadata();
+        metadata.is_ok_and(|file| crate::placement::item_identity(temp) == Some((file.dev(), file.ino())))
     }
 
     /// Sync the file, give it `mode`, and then `name` or the first free name after
     /// it. An entry that already has a name keeps it. On an error nothing is left.
-    pub fn publish(self, name: &OsStr, mode: u32) -> io::Result<PathBuf> {
+    /// Returns where it is and the file, still open.
+    pub fn publish(self, name: &OsStr, mode: u32) -> io::Result<(PathBuf, File)> {
         self.file.set_permissions(Permissions::from_mode(mode & 0o777))?;
         self.file.sync_all()?;
+        let file = self.file.try_clone()?;
         let path = crate::placement::place_new(&self.dir, name, false, |target| match &self.temp {
-            Some(temp) => crate::placement::rename_noreplace(temp, target),
+            Some(temp) if self.is_at(temp) => crate::placement::rename_noreplace(temp, target),
+            Some(_) => Err(io::Error::other("Another file took the place of the one being written")),
             None => {
                 rustix::fs::linkat(CWD, self.descriptor(), CWD, target, AtFlags::SYMLINK_FOLLOW).map_err(Into::into)
             }
         })?;
         let _ = crate::sync_parent_dir(&path);
-        Ok(path)
+        Ok((path, file))
     }
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        if let Some(temp) = &self.temp {
+        if let Some(temp) = &self.temp
+            && self.is_at(temp)
+        {
             let _ = fs::remove_file(temp);
         }
     }
@@ -123,14 +127,32 @@ mod tests {
                 assert!(!during.contains(&expected.to_owned()));
                 assert_eq!(io::read_to_string(unfinished.reader().unwrap()).unwrap(), expected);
 
-                let identity = unfinished.identity().unwrap();
-                let path = unfinished.publish(OsStr::new("clip.mp4"), 0o100_644).unwrap();
-                assert_eq!(crate::placement::item_identity(&path), Some(identity));
+                let (path, file) = unfinished.publish(OsStr::new("clip.mp4"), 0o100_644).unwrap();
+                let file = file.metadata().unwrap();
+                assert_eq!(crate::placement::item_identity(&path), Some((file.dev(), file.ino())));
                 assert_eq!(path, dir.path().join(expected));
                 assert_eq!(fs::read_to_string(&path).unwrap(), expected);
                 assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o644);
                 assert_eq!(entries(dir.path()).len(), before.len() + 1);
             }
+        }
+    }
+
+    #[test]
+    fn a_file_that_someone_put_at_its_hidden_name_is_neither_named_nor_removed() {
+        for publishes in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let unfinished = Unfinished::hidden(dir.path()).unwrap();
+            let temp = unfinished.temp.clone().unwrap();
+            fs::rename(&temp, dir.path().join("elsewhere")).unwrap();
+            fs::write(&temp, b"another").unwrap();
+            if publishes {
+                assert!(unfinished.publish(OsStr::new("clip.mp4"), 0o644).is_err());
+            } else {
+                drop(unfinished);
+            }
+            assert_eq!(fs::read(&temp).unwrap(), b"another");
+            assert_eq!(entries(dir.path()).len(), 2);
         }
     }
 

@@ -234,7 +234,7 @@ impl Media {
             let _ = self.control(Control::SetLoop(false));
         }
         self.kept = kept;
-        let _ = self.playback.send(Control::EndBefore(kept.map(|(_, last)| last.end)));
+        let _ = self.playback.send(Control::EndWith(kept.map(|(_, last)| last)));
         if kept.is_none() {
             let _ = self.control(Control::SetLoop(self.looped));
         }
@@ -262,13 +262,12 @@ impl Media {
         let Some((first, last)) = self.kept else {
             return Some(command);
         };
-        let (first, last) = (first.start.div_ceil(1000), last.start.div_ceil(1000));
         let at = self.position();
         match command {
-            Control::Seek(ms) => Some(Control::Seek(ms.clamp(first, last))),
-            Control::Relative(ms) => Some(Control::Seek(at.saturating_add_signed(ms).clamp(first, last))),
+            Control::Seek(ms) => Some(within(ms, first, last)),
+            Control::Relative(ms) => Some(within(at.saturating_add_signed(ms), first, last)),
             Control::FrameStep(true) if self.ended() => None,
-            Control::FrameStep(false) if at <= first => None,
+            Control::FrameStep(false) if at <= first.start.div_ceil(1000) => None,
             Control::SetLoop(true) => None,
             other => Some(other),
         }
@@ -279,9 +278,9 @@ impl Media {
             return Ok(());
         };
         if let (Some((first, last)), Control::Pause(false)) = (self.kept, &command)
-            && (self.ended() || self.position() < first.start / 1000 || self.position() >= last.start / 1000)
+            && let Some(restart) = before_playing(self.position(), self.ended(), first, last)
         {
-            self.playback.send(Control::Seek(first.start.div_ceil(1000)))?;
+            self.playback.send(restart)?;
         }
         self.playback.send(command.clone())?;
         if command.supersedes_jump()
@@ -428,6 +427,26 @@ impl Media {
 
     pub(crate) fn freeze(&self) -> Result<(), String> {
         self.playback.send(Control::Pause(true))
+    }
+}
+
+/// Where playing goes first when it is at `ms`: to the first of two frames, unless it is
+/// between them and has not come to the end.
+fn before_playing(ms: u64, ended: bool, first: VideoFrame, last: VideoFrame) -> Option<Control> {
+    (ended || ms < first.start / 1000 || ms >= last.start / 1000).then_some(Control::Show(first))
+}
+
+/// A seek to `ms` that stays between two frames. A player shows the first frame from a
+/// little before the time it is given, so near an end it is given the frame there.
+fn within(ms: u64, first: VideoFrame, last: VideoFrame) -> Control {
+    const EARLY: u64 = 5_000;
+    let at = ms.saturating_mul(1000);
+    if at >= last.start {
+        Control::Show(last)
+    } else if at <= first.start.saturating_add(EARLY) {
+        Control::Show(first)
+    } else {
+        Control::Seek(ms)
     }
 }
 
@@ -1308,6 +1327,32 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         false
+    }
+
+    /// A seek to a time shows the first frame from 5 ms before it, so one to where the first
+    /// frame begins would show a frame that was cut.
+    #[test]
+    fn playing_and_seeks_to_an_end_go_to_the_frame_itself() {
+        let frame = |n: u64| VideoFrame {
+            before: n.saturating_sub(1) * 2_083,
+            start: n * 2_083,
+            end: (n + 1) * 2_083,
+            key: false,
+            enter: 0,
+        };
+        let (first, last) = (frame(48), frame(150));
+        let shows = |control: Option<Control>, wanted: VideoFrame| matches!(control, Some(Control::Show(frame)) if frame == wanted);
+        for (ms, ended) in [(0, false), (98, false), (200, true), (312, false), (400, false)] {
+            assert!(shows(before_playing(ms, ended, first, last), first), "from {ms} ms");
+        }
+        assert!(before_playing(100, false, first, last).is_none() && before_playing(200, false, first, last).is_none());
+        for ms in [0, 99, 100, 104] {
+            assert!(shows(Some(within(ms, first, last)), first), "to {ms} ms");
+        }
+        for ms in [313, 400, u64::MAX] {
+            assert!(shows(Some(within(ms, first, last)), last), "to {ms} ms");
+        }
+        assert!(matches!(within(200, first, last), Control::Seek(200)));
     }
 
     #[gpui::test]

@@ -25,7 +25,7 @@ fn picture(rate: &str, frames: usize) -> String {
 
 #[derive(Clone, Debug)]
 struct Made {
-    /// When each frame begins, in milliseconds.
+    /// When each frame begins, in tenths of a millisecond.
     begins: Vec<u32>,
     last_stays: u32,
     between_keys: u32,
@@ -45,12 +45,12 @@ impl Made {
             self.begins.last().unwrap(),
             self.begins.last().unwrap() + self.last_stays,
         );
-        let video = format!("{},settb=1/1000,setpts='{times}'", picture("30", self.begins.len()));
-        let sound = format!("sine=f=440:r=48000:d={}", f64::from(end) / 1000.);
+        let video = format!("{},settb=1/10000,setpts='{times}'", picture("30", self.begins.len()));
+        let sound = format!("sine=f=440:r=48000:d={}", f64::from(end) / 10_000.);
         let stays = format!(
             "setts=duration=if(gte(PTS*TB\\,{})\\,{}/TB\\,DURATION)",
-            f64::from(*last) / 1000. - 0.0005,
-            f64::from(self.last_stays) / 1000.
+            f64::from(*last) / 10_000. - 0.000_05,
+            f64::from(self.last_stays) / 10_000.
         );
         let keys = self.between_keys.to_string();
         let mut args = vec!["-f", "lavfi", "-i", &video];
@@ -61,7 +61,7 @@ impl Made {
             "-fps_mode",
             "passthrough",
             "-enc_time_base:v",
-            "1/1000",
+            "1/10000",
             "-c:v",
             "libx264",
             "-preset",
@@ -77,7 +77,7 @@ impl Made {
             whole.to_str().unwrap(),
         ]);
         ffmpeg(args);
-        let from = format!("{}", f64::from(self.hides) / 1000.);
+        let from = format!("{}", f64::from(self.hides) / 10_000.);
         let mut args = vec![];
         if self.hides > 0 {
             args.extend(["-ss", &from]);
@@ -119,8 +119,11 @@ fn shown_at(path: &Path) -> Vec<u64> {
 }
 
 fn made() -> impl Strategy<Value = Made> {
-    let gaps = proptest::collection::vec(prop_oneof![4 => 30..40_u32, 2 => 2..30_u32, 1 => 40..1500_u32], 6..40);
-    let stays = prop_oneof![Just(33_u32), 1..200_u32, 1000..6000_u32];
+    let gaps = proptest::collection::vec(
+        prop_oneof![4 => 300..400_u32, 2 => 1..20_u32, 2 => 20..300_u32, 1 => 400..15_000_u32],
+        6..40,
+    );
+    let stays = prop_oneof![Just(333_u32), 1..2000_u32, 10_000..60_000_u32];
     (
         gaps,
         stays,
@@ -169,7 +172,7 @@ proptest! {
         }
         let written = shown_at(&saved);
         for (new, old) in written.iter().zip(&at[first..=last]) {
-            prop_assert!(new.abs_diff(old - at[first]) <= 1_000, "{new} for {}", old - at[first]);
+            prop_assert!(new.abs_diff(old - at[first]) <= 100, "{new} for {}", old - at[first]);
         }
         let length: f64 = probe(&saved, &["-select_streams", "v:0", "-show_entries", "stream=duration"]).trim().trim_end_matches(',').parse().unwrap();
         let kept = (listed[last].end - listed[first].start) as f64 / 1_000_000.;
@@ -269,14 +272,16 @@ fn old_and_broadcast_containers_are_cut_exactly() {
 /// Uneven, fast and hidden, for a window to show.
 pub(super) fn uneven(dir: &Path) -> Vec<PathBuf> {
     let made = Made {
-        begins: vec![0, 33, 36, 39, 42, 75, 77, 110, 600, 603, 640, 700, 703, 750, 1200],
-        last_stays: 900,
+        begins: vec![
+            0, 330, 360, 390, 420, 750, 770, 1100, 6000, 6030, 6400, 7000, 7030, 7500, 12_000,
+        ],
+        last_stays: 9000,
         between_keys: 5,
         hides: 0,
         sound: true,
     };
     let mut paths = Vec::new();
-    for (name, hides) in [("uneven.mp4", 0), ("hidden.mp4", 100)] {
+    for (name, hides) in [("uneven.mp4", 0), ("hidden.mp4", 1000)] {
         let path = dir.join(name);
         std::fs::rename(Made { hides, ..made.clone() }.write(dir), &path).unwrap();
         paths.push(path);
@@ -307,8 +312,8 @@ pub(super) fn uneven(dir: &Path) -> Vec<PathBuf> {
 fn a_day_that_holds_next_to_nothing_is_soon_done_and_small() {
     let dir = tempfile::tempdir().unwrap();
     let made = Made {
-        begins: vec![0, 86_400_000],
-        last_stays: 1000,
+        begins: vec![0, 864_000_000],
+        last_stays: 10_000,
         between_keys: 1,
         hides: 0,
         sound: false,

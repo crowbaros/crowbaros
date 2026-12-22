@@ -35,8 +35,8 @@ pub(crate) enum Control {
     },
     /// Shows one frame.
     Show(Frame),
-    /// Ends playback before the frame at a time in microseconds, or with the file.
-    EndBefore(Option<u64>),
+    /// Ends playback with a frame, or with the file.
+    EndWith(Option<Frame>),
 }
 
 impl Control {
@@ -75,7 +75,7 @@ impl Commands {
                 waiting.retain(|earlier| !places(earlier));
                 true
             }
-            Control::Pause(_) | Control::SetLoop(_) | Control::EndBefore(_) => {
+            Control::Pause(_) | Control::SetLoop(_) | Control::EndWith(_) => {
                 let kind = std::mem::discriminant(&command);
                 waiting.retain(|earlier| std::mem::discriminant(earlier) != kind);
                 true
@@ -347,9 +347,9 @@ fn play(
                 Control::Seek(ms) => player.seek(ms)?,
                 Control::Relative(ms) => player.seek_relative(ms)?,
                 Control::Show(frame) => player.show(frame, source.info.is_entered_late())?,
-                Control::EndBefore(micros) => {
-                    player.end_before(micros)?;
-                    end = micros;
+                Control::EndWith(last) => {
+                    player.end_with(last)?;
+                    end = last.map(|last| last.end);
                 }
                 Control::FrameStep(forward) => player.frame_step(forward)?,
                 Control::SetVolume(value) => player.volume(value, &state)?,

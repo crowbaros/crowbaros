@@ -284,9 +284,10 @@ a crash. An original that changes while Viewer saves is left as it became, and
 nothing is saved.
 
 The new file begins and ends with exactly the frames at the handles, and holds
-nothing of what was cut. It keeps every track of sound with its language. It
-has no subtitles and no chapters, which Trim says when the video has some, and
-none of the original's title, date or place. A turned video is saved the way it
+nothing of what was cut. It keeps every track of sound with its language, except
+one that Viewer cannot read, as some phones write beside the ordinary one. It has
+no subtitles and no chapters. Trim says which of these a video has. The new file
+has none of the original's title, date or place. A turned video is saved the way it
 is shown. One with an odd width or height gets a black row or column, since H.264
 needs even ones. Ten-bit color stays ten-bit, as HEVC, without the HDR mastering
 details.

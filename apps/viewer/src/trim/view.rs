@@ -27,10 +27,15 @@ const HANDLE: f32 = 24.;
 const TRACK: f32 = 52.;
 const SECOND: i64 = 1_000_000;
 
-/// What the pointer drags, and how far from its middle it was taken.
+/// What the pointer drags.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Grip {
-    Edge(Edge, f32),
+    /// A handle, where the pointer took it and where it was drawn then.
+    Edge {
+        edge: Edge,
+        from: Pixels,
+        place: u64,
+    },
     Position,
 }
 
@@ -114,10 +119,15 @@ fn drag(view: &mut Viewer, event: &MouseMoveEvent, cx: &mut Context<Viewer>) {
         return;
     }
     match grip {
-        Grip::Edge(edge, off) => {
-            if let Some(at) = time_at(trim, event.position.x - px(off)) {
-                go(view, edge, Move::To(at), cx);
-            }
+        Grip::Edge { edge, from, place } => {
+            let Some(track) = trim.track.get() else { return };
+            let share = f64::from(f32::from(event.position.x - from)) / f64::from(f32::from(track.size.width).max(1.));
+            let at = (place as f64 + share * trim.range.length() as f64).max(0.) as u64;
+            let to = match edge {
+                Edge::Start => Move::To(at),
+                Edge::End => Move::Until(at),
+            };
+            go(view, edge, to, cx);
         }
         Grip::Position => {
             if let Some(at) = time_at(trim, event.position.x) {
@@ -276,10 +286,11 @@ fn handle(
             let Some(trim) = view.trim.as_mut().filter(|trim| trim.is_editable()) else {
                 return;
             };
-            let Some(track) = trim.track.get() else { return };
-            let place = trim.range.place(edge) as f32 / trim.range.length().max(1) as f32;
-            let off = f32::from(event.position.x - track.origin.x) - place * f32::from(track.size.width);
-            trim.dragging = Some(Grip::Edge(edge, off));
+            trim.dragging = Some(Grip::Edge {
+                edge,
+                from: event.position.x,
+                place: trim.range.place(edge),
+            });
             trim.focus.handle(name, cx).focus(w, cx);
             super::show(view, edge);
             cx.notify();
@@ -550,8 +561,8 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             .child(mono(precise(position * 1000)));
         if let Some(error) = &trim.error {
             line = Some((error.clone(), p.danger));
-        } else if let Some(note) = trim.left_out {
-            line = Some((note.to_owned(), p.muted));
+        } else if let Some(note) = &trim.left_out {
+            line = Some((note.clone(), p.muted));
         }
         let ready = trim.may_save();
         buttons.push(Button {

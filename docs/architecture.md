@@ -1435,7 +1435,9 @@ recorder and not in `head_args` costs the fast way and nothing else. The guest
 check fails then, since it expects a join.
 
 The sound is always encoded, because a copied AAC packet can hold 21 ms of what
-was cut. Every track keeps its language. Subtitles, chapters and the file's own
+was cut. Every track keeps its language. One that `ffmpeg` knows no decoder of, as
+the spatial track of a phone, is left out, and Trim says so. Red, green and blue
+become BT.709 and are tagged so. Subtitles, chapters and the file's own
 tags are left out.
 
 **The original is only ever moved, and last.** The steps are in this order, and
@@ -1451,9 +1453,9 @@ what goes wrong at one leaves what the steps before it made:
 5. Name the file `<name>-trimmed.mp4`, or the first free name after it. A long
    name is cut short.
 6. To replace, move the original to the Trash, then rename the new file. If
-   another file has that name, it keeps `-trimmed`. Viewer knows the new file by
-   its device and inode, and checks them before each of the two, so nothing that
-   someone put at its path takes the original's name.
+   another file has that name, it keeps `-trimmed`. Viewer holds the new file
+   open, and before each of the two checks that its path still leads to it and that
+   nobody wrote to it. So nothing else takes the original's name.
 
 A Trash on another disk gets a copy. The original goes only after that disk has
 written the copy and its record out (`crowbar_fs`), as for every Delete.
@@ -1463,8 +1465,14 @@ child of Viewer's may. It has no limit on time. It is stopped after 30 seconds
 in which `ffmpeg` reports nothing new, longer only while a large file's index is
 moved to its front. A file can say that it is a day long and hold two frames, so
 processor time and the size of the new file are bounded by what the original
-holds, and a track without sound gets at most a second of silence. The handles stand on frames read with `ffprobe` a few
-seconds around them, so a long video opens as fast as a short one.
+holds. A late start of a track and a gap inside it are filled with silence in full,
+within those bounds. A track that ends early ends early in the copy too, and one with
+no sound in what is kept has a second of silence, since a track cannot be empty.
+
+The handles stand on frames read with `ffprobe` a few seconds around them, so a long
+video opens as fast as a short one. A time given to `ffmpeg` or the player lies
+between two frames and never reaches the one before, however close they are
+(`trim::margin`).
 
 ## Inside Fulcrum and inside Lever
 

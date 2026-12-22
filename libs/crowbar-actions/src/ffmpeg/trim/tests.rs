@@ -22,7 +22,7 @@ fn recorded() -> Value {
 
 fn sound(index: u32, language: &str) -> Value {
     json!({
-        "index": index, "codec_type": "audio", "codec_name": "aac", "channels": 2, "time_base": "1/48000",
+        "index": index, "codec_type": "audio", "codec_name": "aac", "channels": 2, "time_base": "1/48000", "sample_fmt": "fltp",
         "tags": {"language": language}, "disposition": {"default": u8::from(index == 1)},
     })
 }
@@ -41,9 +41,27 @@ const KEPT: Kept = Kept {
     end: 8_733_333,
 };
 const CUT: Cut = Cut {
-    kept: KEPT,
-    last: 8_716_667,
-    enter: 2_000_000,
+    first: Frame {
+        before: 2_400_000,
+        start: KEPT.start,
+        end: 2_433_333,
+        key: false,
+        enter: 2_000_000,
+    },
+    last: Frame {
+        before: 8_700_000,
+        start: 8_716_667,
+        end: KEPT.end,
+        key: false,
+        enter: 8_000_000,
+    },
+};
+const KEY: Frame = Frame {
+    before: 3_983_333,
+    start: 4_000_000,
+    end: 4_016_667,
+    key: true,
+    enter: 4_000_000,
 };
 
 proptest! {
@@ -123,10 +141,17 @@ fn only_what_the_recorder_could_have_written_is_joined() {
 #[test]
 fn a_writer_reads_the_open_file_alone_and_writes_only_to_its_output() {
     let info = info(recorded(), &[sound(1, "eng"), sound(2, "deu;x=1")], "0");
-    let head = Kept { end: 4_000_000, ..KEPT };
+    let head = Cut {
+        last: Frame {
+            start: KEY.before,
+            end: KEY.start,
+            ..KEY
+        },
+        ..CUT
+    };
     let whole = info.encode_args(CUT, 4, "progress").unwrap();
     let join = info.join_args(CUT, "list.txt", "progress");
-    let start = info.head_args(head, 2_000_000, "veryfast", 4).unwrap();
+    let start = info.head_args(head, "veryfast", 4).unwrap();
     for args in [&whole, &join, &start] {
         let words = words(args);
         assert_eq!(words.last(), Some(&"file:/proc/self/fd/1"));
@@ -166,7 +191,7 @@ fn a_writer_reads_the_open_file_alone_and_writes_only_to_its_output() {
     assert_eq!(after(&join, "-c:v"), Some("copy"));
     assert_eq!(after(&whole, "-c:v"), Some("libx264"));
     assert_eq!(
-        Info::join_list(KEPT, head, "head.mp4"),
+        Info::join_list(CUT, KEY, "head.mp4"),
         "ffconcat version 1.0\nfile 'head.mp4'\nduration 1.583833\nfile '/proc/self/fd/0'\ninpoint 4.000500\noutpoint 8.732833\n"
     );
 }
@@ -236,6 +261,35 @@ fn work_and_size_are_bounded_by_what_the_file_holds_and_not_by_what_it_says() {
             .unwrap()
             .contains("apad=whole_dur=1.000000")
     );
+}
+
+proptest! {
+    #[test]
+    fn a_margin_never_reaches_the_frame_before(earlier in 0..1_000_000_u64, gap in 1..50_000_u64) {
+        let later = earlier + gap;
+        let between = between(earlier, later);
+        prop_assert!(between > earlier && between <= later);
+        prop_assert!(later - between <= HAIR);
+    }
+}
+
+#[test]
+fn sound_that_nothing_decodes_is_left_out_and_the_rest_keeps_its_place() {
+    let mut spatial = sound(1, "und");
+    spatial.as_object_mut().unwrap().remove("sample_fmt");
+    let both = info(recorded(), &[spatial.clone(), sound(2, "eng")], "0");
+    assert_eq!((both.audio_tracks().count(), both.kept_sound().count()), (2, 1));
+    let args = both.encode_args(CUT, 4, "p").unwrap();
+    let graph = after(&args, "-filter_complex").unwrap();
+    assert!(graph.contains("[0:2]atrim") && !graph.contains("[0:1]atrim"), "{graph}");
+    assert_eq!(after(&args, "-metadata:s:a:0"), Some("language=eng"));
+    let none = info(recorded(), &[spatial], "0");
+    assert!(
+        !after(&none.encode_args(CUT, 4, "p").unwrap(), "-filter_complex")
+            .unwrap()
+            .contains("atrim")
+    );
+    assert!(!words(&none.join_args(CUT, "list.txt", "p")).contains(&"-filter_complex"));
 }
 
 #[test]

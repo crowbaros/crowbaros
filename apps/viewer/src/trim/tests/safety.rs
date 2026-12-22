@@ -333,6 +333,41 @@ fn no_file_that_has_a_name_is_ever_replaced() {
     assert!(said(&saved).contains("its name taken by another file"));
 }
 
+/// The new file is still at its path and is written to while the original goes.
+#[test]
+fn a_new_file_that_someone_writes_to_does_not_take_the_originals_name() {
+    use std::io::Write;
+    for early in [true, false] {
+        let place = Place::new();
+        let job = place.job(true);
+        let course = Course::default();
+        let (whole, _) = job.write_whole(&course).unwrap();
+        let (named, standing) = job.publish(whole, &course).unwrap();
+        let new = named.path.clone();
+        let meddle = || {
+            let mut file = fs::File::options().append(true).open(&new).unwrap();
+            file.write_all(b"more").unwrap();
+        };
+        let (path, original) = if early {
+            meddle();
+            job.settle(named, standing)
+        } else {
+            job.discard_original(&place.trash).unwrap();
+            meddle();
+            job.take_its_name(named)
+        };
+        assert_eq!((path, place.path.exists()), (new, early));
+        assert_eq!(
+            original,
+            if early {
+                Original::KeptAlone
+            } else {
+                Original::InTrashAlone
+            }
+        );
+    }
+}
+
 /// Someone moves the new file away, or puts another in its place, before the end.
 #[test]
 fn only_the_file_that_was_made_takes_the_originals_name() {
@@ -418,6 +453,8 @@ fn a_long_name_is_cut_short_between_letters_and_leaves_room_for_a_copy() {
             assert!(name.starts_with(&letter.repeat(200 / letter.len())), "{name}");
             if replaces {
                 assert_eq!(saved.original, Original::Replaced);
+                let whole = format!("{}.mp4", film.file_stem().unwrap().to_str().unwrap());
+                assert_eq!(name, whole, "a name that fits is not cut");
             } else {
                 assert!(name.contains("-trimmed"), "{name}");
             }
