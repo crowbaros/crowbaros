@@ -191,12 +191,12 @@ impl Notifications {
             }
             return id;
         }
-        if !actions.is_empty() {
+        let card = card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions);
+        if matches!(&card, ToShell::Show { actions, .. } if !actions.is_empty()) {
             state.remember(id, sender);
         }
         drop(state);
-        self.link
-            .send(card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions));
+        self.link.send(card);
         id
     }
 
@@ -333,6 +333,13 @@ mod tests {
         assert_eq!(state.id_for(offer, ":1.7"), offer);
         let plain = state.id_for(0, ":1.7");
         assert_eq!(state.id_for(plain, ":1.9"), plain, "as notify-send replaces its own");
+    }
+
+    #[test]
+    fn a_card_whose_one_action_draws_no_button_is_replaced_by_any() {
+        let (service, _) = service();
+        let plain = send_as(&service, ":1.7", "Chat", 0, &["default", "Open"]);
+        assert_eq!(send_as(&service, ":1.9", "Chat", plain, &[]), plain);
     }
 
     #[test]
