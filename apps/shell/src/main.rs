@@ -95,6 +95,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Screenshot => screenshot::start(model, cx),
             Event::EditLastScreenshot => screenshot::edit_last(model, cx),
             Event::RecordScreen => record::toggle(model, cx),
+            Event::RecordingMenu => record::toggle_menu(model, cx),
             Event::Recorder(event) => record::heard(model, event, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {

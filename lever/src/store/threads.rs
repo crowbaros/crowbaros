@@ -3,6 +3,7 @@
 mod forks;
 mod launches;
 mod projects;
+mod recovery;
 mod reviews;
 mod search;
 mod sides;
@@ -124,6 +125,23 @@ pub(in crate::store::threads) const REVIEW_THREADS: &str = "WITH reviews AS (
        AND NOT EXISTS (SELECT 1 FROM tasks later WHERE later.child_thread=t.child_thread AND later.child_turn>t.child_turn)
 )";
 
+pub(super) const UNSETTLED_ASSIGNMENT_WORK: &str = "EXISTS (
+    SELECT 1 FROM (
+        SELECT turn_number FROM subagents WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state IN ('working','interrupted')
+        UNION ALL
+        SELECT turn_number FROM requests WHERE thread_id=t.child_thread
+          AND turn_number>=t.child_turn AND state='waiting'
+        UNION ALL
+        SELECT turn_number FROM turns WHERE thread_id=t.child_thread
+          AND turn_number>t.child_turn AND origin='harness' AND state IN ('working','interrupted')
+    ) related WHERE NOT EXISTS (
+        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+          AND later.turn_number>t.child_turn AND later.turn_number<=related.turn_number
+          AND later.origin IS NOT 'harness'
+    )
+)";
+
 const THREAD_ROOT: &str = "WITH RECURSIVE roots(id,turn) AS (VALUES (?1,?2)),";
 
 pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
@@ -144,7 +162,10 @@ pub(super) const ATTACHED_BRANCH: &str = "branch(child) AS (
 )";
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
+                    t.child_thread,t.child_turn,COALESCE(
+                        (SELECT c.created_at FROM turns c WHERE c.review_admission IN ('resume','send-again')
+                         AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn), t.created_at),
+                    t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind,
                     EXISTS (SELECT 1 FROM promotions p WHERE p.child_thread=t.child_thread),
                     CASE WHEN t.state IN ('starting','working') AND t.child_thread IS NOT NULL THEN COALESCE(
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn AND a.state='working' ORDER BY a.seq DESC LIMIT 1),
@@ -153,12 +174,38 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
+                    ) WHEN t.ended_at IS NOT NULL THEN (
+                        SELECT COALESCE(nullif(substr(p.answer,1,512),''), p.act_title)
+                        FROM interrupted_progress p WHERE p.task=t.id
                     ) END,
-                    CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
-                        (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
+                    CASE WHEN t.state IN ('done','interrupted') AND t.child_thread IS NOT NULL THEN
+                        (SELECT substr(ct.answer,1,512) FROM turns ct
+                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
                     END,
-                    t.at,t.seq,g.stopped,g.delivery";
+                    t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.return_turn,
+                    CASE WHEN g.return_turn IS NOT NULL THEN
+                        (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
+                    END AS return_state,
+                    CASE WHEN t.progress_turn IS NOT NULL THEN
+                        (SELECT nullif(p.turn_number,t.child_turn) FROM interrupted_progress p WHERE p.task=t.id)
+                    END AS progress_turn,
+                    (SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=t.id)
+                        AS prompt_may_have_been_sent,
+                    CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
+                        SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
+                        WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                          AND c.state='interrupted' AND c.origin=g.kind AND c.mode=t.access
+                          AND NOT h.archived AND NOT h.waits_stopped
+                          AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
+                          AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
+                    ELSE 0 END AS eligible_for_recovery,
+                    t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
+                      AND q.turn_number>=t.child_turn AND q.state='waiting' AND NOT EXISTS (
+                        SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
+                          AND later.turn_number>t.child_turn AND later.turn_number<=q.turn_number
+                          AND later.origin IS NOT 'harness')) AS waiting_for_person";
 
+const TASK_HISTORY_GROUPS: i64 = 16;
 const MAX_TASK_PREVIEW_CHARS: usize = 160;
 
 fn first_line_preview(raw: Option<String>) -> Option<String> {
@@ -210,7 +257,7 @@ fn single_line_preview(raw: Option<String>) -> Option<String> {
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let independent = r.get(17)?;
     let ended: Option<i64> = r.get(12)?;
-    let delivery: String = r.get(23)?;
+    let delivery: String = r.get("delivery")?;
     let child = match r.get::<_, Option<String>>(9)? {
         Some(thread) => Some(TaskChild {
             thread,
@@ -219,6 +266,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     Ok(TaskSummary {
+        recovery: recovery::summary(r, independent)?,
+        waiting: r.get("waiting_for_person")?,
         independent,
         kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
@@ -236,10 +285,12 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         group_purpose: r.get(14)?,
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
+        progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
+        prompt_may_have_been_sent: r.get("prompt_may_have_been_sent")?,
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
-        group_stopped: r.get(22)?,
+        group_stopped: r.get("stopped")?,
         return_pending: delivery == "ready" || (delivery == "collecting" && independent && ended.is_none()),
     })
 }
@@ -376,8 +427,10 @@ impl Store {
             .execute(
                 &format!(
                     "{THREAD_ROOT} {ATTACHED_BRANCH}
-                 UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
-                   (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                 UPDATE tasks SET stop_scope='thread' WHERE
+                   (ended_at IS NULL OR (state='interrupted' AND child_thread=?1
+                    AND group_id IN (SELECT id FROM task_groups WHERE delivery='held')))
+                   AND (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
                     OR child_thread IN (SELECT child FROM branch))"
                 ),
                 params![thread, turn],
@@ -424,11 +477,16 @@ impl Store {
             let count = self
                 .conn
                 .execute(
-                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_scope IS NOT NULL THEN 'stopped' ELSE c.state END,ended_at=?3
+                    &format!(
+                        "UPDATE tasks AS t SET state=CASE
+                     WHEN t.stop_scope IS NOT NULL THEN 'stopped'
+                     WHEN {UNSETTLED_ASSIGNMENT_WORK} THEN 'interrupted'
+                     ELSE c.state END,ended_at=?3
                  FROM turns c
                  WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
                    AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL",
+                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL"
+                    ),
                     params![thread, turn as i64, now],
                 )
                 .map_err(|e| format!("could not finish the task: {e}"))?;
@@ -438,8 +496,15 @@ impl Store {
                 }
                 return Ok(None);
             }
-            let assignment = self.child_assignment(thread, Some(turn))?.ok_or("The finished task has no parent.")?;
+            let read = || {
+                self.child_assignment(thread, Some(turn))?
+                    .ok_or("The finished task has no parent.".to_string())
+            };
+            let mut assignment = read()?;
             let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            if assignment.1.state == TaskState::Interrupted || ready.is_some() && assignment.1.recovery.is_some() {
+                assignment = read()?;
+            }
             Ok(Some(FinishedTask { assignment, ready }))
         })
     }
@@ -448,7 +513,7 @@ impl Store {
         self.child_assignment(thread, None)
     }
 
-    pub(crate) fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+    fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read the child's assignments: {e}");
         self.conn
             .prepare(&format!(
@@ -484,8 +549,11 @@ impl Store {
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
                  FROM (SELECT group_id FROM tasks WHERE ended_at IS NULL
-                       UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready') active
-                 CROSS JOIN task_groups g ON g.id=active.group_id
+                       UNION SELECT id FROM task_groups WHERE parent_thread=?1 AND delivery='ready'
+                       UNION SELECT id FROM (SELECT id FROM task_groups
+                         WHERE parent_thread=?1 AND parent_turn<?2 AND delivery='held'
+                         ORDER BY parent_turn DESC,seq DESC LIMIT {TASK_HISTORY_GROUPS})) pending
+                 CROSS JOIN task_groups g ON g.id=pending.group_id
                  JOIN tasks t ON t.group_id=g.id
                  WHERE g.parent_thread=?1 AND g.parent_turn<?2
                  ORDER BY g.parent_turn,g.seq,t.position"
@@ -535,14 +603,13 @@ impl Store {
     }
 
     pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
-        const GROUPS: i64 = 16;
         let parent = self.task_parent(thread)?;
         let failed = |e| format!("could not read task history: {e}");
         let mut stmt = self
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn,purpose,kind,stopped,delivery FROM task_groups
+             FROM (SELECT seq,id,parent_thread,parent_turn,purpose,kind,stopped,delivery,recovery_version,return_turn FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
@@ -554,7 +621,7 @@ impl Store {
             .query(params![
                 thread,
                 before.and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
-                GROUPS + 1
+                TASK_HISTORY_GROUPS + 1
             ])
             .map_err(failed)?;
         let mut page = TaskHistory {
@@ -569,7 +636,7 @@ impl Store {
         while let Some(row) = rows.next().map_err(failed)? {
             let seq = row.get::<_, i64>(0).map_err(failed)? as u64;
             if last != Some(seq) {
-                if groups == GROUPS {
+                if groups == TASK_HISTORY_GROUPS {
                     page.before = last;
                     break;
                 }
@@ -2724,8 +2791,15 @@ impl Store {
     /// subagents' sessions as deleted in the same transaction, so a listing
     /// of the harness's sessions taken before the delete never brings them
     /// back as threads.
-    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<(), String> {
+    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("delete thread", || {
+            let failed = |e| format!("could not read the deleted thread’s assignments: {e}");
+            let assignments: String = self.conn.query_row(
+                "SELECT json_group_array(id) FROM (
+                    SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                    WHERE t.child_thread=?1 AND g.delivery<>'held' ORDER BY t.child_turn
+                )", [thread], |row| row.get(0),
+            ).map_err(failed)?;
             self.conn
                 .execute("DELETE FROM meta WHERE key IN (SELECT 'queued_folder:' || id FROM queued WHERE thread_id=?1)", [thread])
                 .map_err(|e| format!("could not forget the thread's queued folders: {e}"))?;
@@ -2777,10 +2851,23 @@ impl Store {
                     [thread],
                 )
                 .map_err(|e| format!("could not release the thread's reserved copies: {e}"))?;
+            self.conn.execute(
+                "UPDATE tasks SET progress_turn=NULL,deleted_prompt_may_have_been_sent=(
+                    SELECT d.prompt_may_have_been_sent FROM task_dispatch d WHERE d.task=tasks.id
+                ) WHERE child_thread=?1",
+                [thread],
+            ).map_err(|e| format!("could not preserve the assignment's dispatch history: {e}"))?;
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
-            Ok(())
+            self.conn.prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM json_each(?1) deleted
+                 CROSS JOIN tasks t ON t.id=deleted.value JOIN task_groups g ON g.id=t.group_id
+                 ORDER BY deleted.key"
+            )).map_err(failed)?
+                .query_map([assignments], |row| Ok((row.get(0)?, task_summary(row)?)))
+                .map_err(failed)?
+                .collect::<Result<_,_>>().map_err(failed)
         })
     }
 

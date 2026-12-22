@@ -5,7 +5,7 @@ use anyhow::Result;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{
-    choose::{self, POINTER, SETUP},
+    choose::{self, DESKTOP_SOUND, MICROPHONE, POINTER, SETUP},
     tell,
 };
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
     compositor::Target,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     picker::{Around, Event, Host, Picker},
-    recorder::{self, Area, Input, Place},
+    recorder::{self, Area, Chosen, Input, Place},
     screenshot,
     ui::{CAPTURE_LAYER, display_palette, layer},
 };
@@ -136,13 +136,18 @@ impl Choice {
             output: on.output.clone(),
             display: w.display(cx).map(|display| display.id()),
         };
-        let pointer = self.picker.is_on(POINTER);
+        let chosen = Chosen {
+            target,
+            pointer: self.picker.is_on(POINTER),
+            desktop_sound: self.picker.is_on(DESKTOP_SOUND),
+            microphone: self.picker.is_on(MICROPHONE),
+        };
         self.model.update(cx, |m, _| {
             m.recording.place = Some(place);
             m.recording.area = Some(area);
             m.recording.finding = None;
         });
-        self.leave(Input::Chose(target, pointer), cx);
+        self.leave(Input::Chose(chosen), cx);
     }
 }
 

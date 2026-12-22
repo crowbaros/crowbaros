@@ -70,6 +70,7 @@ pub(crate) const CAPTURE_PINS_LAYER: &str = "capture-pins";
 pub(crate) const RECORDING_COUNTDOWN_LAYER: &str = "recording-countdown";
 pub(crate) const RECORDING_FLOATING_MARK_LAYER: &str = "recording-floating-mark";
 pub(crate) const RECORDING_MARK_LAYER: &str = "recording-mark";
+pub(crate) const RECORDING_MENU_LAYER: &str = "recording-menu";
 pub(crate) const NOTIFICATIONS_LAYER: &str = "notifications";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
@@ -310,6 +311,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("AgentWindowMenu")),
         KeyBinding::new("escape", Close, Some("Yolo")),
         KeyBinding::new("escape", Close, Some("Workspaces")),
+        KeyBinding::new("escape", Close, Some("RecordingMenu")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
@@ -338,6 +340,7 @@ mod key_tests {
             "AgentWindowMenu",
             "Yolo",
             "Workspaces",
+            "RecordingMenu",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];
             let closes = key_bindings().iter().any(|binding| {
@@ -355,7 +358,7 @@ mod layer_tests {
     use super::{
         AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, CAPTURE_PINS_LAYER, CAPTURE_STATUS_LAYER, LAUNCHER_LAYER,
         LOCK_LAYER, MARK_LAYER, NOTIFICATIONS_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, RECORDING_COUNTDOWN_LAYER,
-        RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, layer,
+        RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, RECORDING_MENU_LAYER, layer,
     };
     use gpui::{
         WindowKind,
@@ -399,6 +402,7 @@ mod layer_tests {
             ("recording_countdown", RECORDING_COUNTDOWN_LAYER),
             ("recording_floating_mark", RECORDING_FLOATING_MARK_LAYER),
             ("recording_mark", RECORDING_MARK_LAYER),
+            ("recording_menu", RECORDING_MENU_LAYER),
             ("quote", QUOTE_LAYER),
             ("quote_landing", QUOTE_LANDING_LAYER),
         ]

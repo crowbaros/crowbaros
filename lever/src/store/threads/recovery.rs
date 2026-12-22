@@ -1,0 +1,239 @@
+use super::{RecoveryPlan, RecoveryTurn, ReviewFolder, ReviewReturn, Store, TASK_COLUMNS, TaskSummary, task_summary};
+use crate::harness::REVIEW_ACCESS;
+use crowbar_protocol::lever::{
+    MAX_ACTIVE_REVIEWS, RecoverTasks, RecoveryAction, RecoveryState, TaskKind, TaskRecovery, TurnOrigin,
+};
+use rusqlite::{OptionalExtension, params};
+
+pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::Result<Option<TaskRecovery>> {
+    let revision = row.get::<_, i64>("recovery_version")? as u64;
+    let state = match row.get::<_, String>("delivery")?.as_str() {
+        "held" if !independent && row.get::<_, bool>("eligible_for_recovery")? => {
+            if row.get::<_, Option<bool>>("prompt_may_have_been_sent")? == Some(false) {
+                RecoveryState::Unsent
+            } else {
+                RecoveryState::Uncertain
+            }
+        }
+        "held" => RecoveryState::Held,
+        "suppressed" if revision > 0 => RecoveryState::Suppressed,
+        "collecting" if revision > 0 => RecoveryState::Resumed,
+        "ready" if revision > 0 => RecoveryState::Returning,
+        "delivered" => {
+            let turn = row.get::<_, i64>("return_turn")? as u64;
+            if row.get::<_, Option<String>>("return_state")?.as_deref() == Some("interrupted") {
+                RecoveryState::ReturnInterrupted { turn }
+            } else if revision > 0 {
+                RecoveryState::Claimed { turn }
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(TaskRecovery { revision, state }))
+}
+
+impl Store {
+    pub(crate) fn take_recovery_changes(&self) -> Result<Vec<(String, TaskSummary)>, String> {
+        let failed = |e| format!("could not read assignment changes: {e}");
+        if !self
+            .conn
+            .prepare_cached("SELECT 1 FROM changed_recoveries LIMIT 1")
+            .map_err(failed)?
+            .exists([])
+            .map_err(failed)?
+        {
+            return Ok(Vec::new());
+        }
+        let mut query = self
+            .conn
+            .prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_recoveries r
+             CROSS JOIN task_groups g ON g.id=r.id JOIN tasks t ON t.group_id=g.id
+             WHERE NOT g.stopped ORDER BY g.seq,t.position"
+            ))
+            .map_err(failed)?;
+        let changes = query
+            .query_map([], |r| Ok((r.get(0)?, task_summary(r)?)))
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
+        self.conn
+            .execute("DELETE FROM changed_recoveries", [])
+            .map_err(failed)?;
+        Ok(changes)
+    }
+
+    pub(crate) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(review_admission IN ('resume','send-again'),0)
+                 FROM turns WHERE thread_id=?1 AND turn_number=?2",
+                params![child, turn as i64],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the assignment's recovery decision: {e}"))
+    }
+
+    pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
+        let tasks = self.group_tasks(&request.thread, &request.group)?;
+        if tasks.len() > MAX_ACTIVE_REVIEWS || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
+        {
+            return Ok(Vec::new());
+        }
+        Ok(tasks)
+    }
+
+    pub(crate) fn recovery_plan(
+        &self,
+        request: &RecoverTasks,
+        folder: &ReviewFolder,
+    ) -> Result<Option<RecoveryPlan>, String> {
+        let failed = |e| format!("could not check the interrupted group: {e}");
+        let target = self
+            .conn
+            .query_row(
+                "SELECT g.parent_turn,p.harness_instance FROM task_groups g JOIN threads p ON p.id=g.parent_thread
+             WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='held' AND g.return_turn IS NULL
+               AND g.recovery_version=?3 AND g.folder_id=?4 AND p.cwd=?5
+               AND NOT p.archived AND NOT p.waits_stopped AND NOT p.pending_task_move AND NOT p.needs_history
+               AND p.harness_instance=p.session_instance
+               AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=g.id AND cwd<>p.cwd)",
+                params![
+                    request.group,
+                    request.thread,
+                    request.revision as i64,
+                    folder.identity,
+                    folder.cwd
+                ],
+                |row| {
+                    Ok(ReviewReturn {
+                        recovered: true,
+                        parent: request.thread.clone(),
+                        group: request.group.clone(),
+                        turn: row.get::<_, i64>(0)? as u64,
+                        instance: row.get(1)?,
+                        cwd: folder.cwd.clone(),
+                    })
+                },
+            )
+            .optional()
+            .map_err(failed)?;
+        let Some(target) = target else { return Ok(None) };
+        let tasks = self.recovery_tasks(request)?;
+        if tasks.is_empty() {
+            return Ok(None);
+        }
+        let mut turns = Vec::new();
+        if !matches!(request.action, RecoveryAction::ReturnResults {}) {
+            for task in tasks.iter().filter(|task| request.action.selects(task)) {
+                let Some(child) = &task.child else { return Ok(None) };
+                let origin = match task.kind {
+                    TaskKind::Review => TurnOrigin::Review,
+                    TaskKind::Research => TurnOrigin::Research,
+                    TaskKind::Other(_) => return Ok(None),
+                };
+                let turn = self.conn.query_row(
+                    "SELECT c.message,c.done_when,c.stop_when,h.harness_session_id,h.session_continuation_key,
+                         c.turn_number=(SELECT count(*) FROM unsent_assignments u WHERE u.thread_id=h.id
+                                         AND u.mode=t.access AND u.turn_number BETWEEN 1 AND c.turn_number)
+                     FROM tasks t JOIN threads h ON h.id=t.child_thread
+                     JOIN turns c ON c.thread_id=h.id AND c.turn_number=t.child_turn
+                     WHERE t.id=?1 AND t.access=?2 AND h.mode=t.access AND h.cwd=t.cwd
+                       AND h.harness_instance=t.instance AND h.session_instance=t.instance
+                       AND h.model=t.model AND h.effort=t.effort
+                       AND NOT h.needs_history AND NOT h.needs_handoff AND c.ended_at IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=h.id AND state='working')
+                       AND NOT EXISTS (SELECT 1 FROM requests WHERE thread_id=h.id AND state='waiting')
+                       AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=h.id AND state IN ('queued','steering','confirming','uncertain'))
+                       AND NOT EXISTS (SELECT 1 FROM subagents WHERE thread_id=h.id AND state='working')",
+                    params![task.id, REVIEW_ACCESS.id()],
+                    |r| Ok(RecoveryTurn {
+                        child: child.clone(),
+                        task: task.id.clone(),
+                        instance: task.instance.clone(),
+                        model: task.model.clone(),
+                        effort: task.effort.clone().unwrap_or_default(),
+                        origin,
+                        message: r.get(0)?,
+                        done_when: r.get(1)?,
+                        stop_when: r.get(2)?,
+                        session: r.get(3)?,
+                        continuation_key: r.get(4)?,
+                        session_empty: r.get(5)?,
+                    }),
+                ).optional().map_err(failed)?;
+                let Some(turn) = turn else { return Ok(None) };
+                turns.push(turn);
+            }
+            if turns.is_empty() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(RecoveryPlan { target, turns }))
+    }
+
+    pub(crate) fn recover_assignments(
+        &self,
+        request: &RecoverTasks,
+        folder: &ReviewFolder,
+        plan: &RecoveryPlan,
+        now: i64,
+    ) -> Result<Vec<TaskSummary>, String> {
+        let changed = "The group changed. Check the assignments again.";
+        self.all_or_none("resume the assignments", || {
+            if self.recovery_plan(request, folder)?.as_ref() != Some(plan)
+                || !plan.turns.is_empty()
+                    && self.active_reviews(&request.thread)?.len() + plan.turns.len() > MAX_ACTIVE_REVIEWS
+            {
+                return Err(changed.into());
+            }
+            let updated = self
+                .conn
+                .execute(
+                    "UPDATE task_groups SET delivery=CASE
+                        WHEN ?3=0 THEN 'ready'
+                        WHEN ?3<(SELECT count(*) FROM tasks WHERE group_id=?1 AND state='interrupted') THEN 'held'
+                        ELSE 'collecting' END
+                     WHERE id=?1 AND delivery='held' AND recovery_version=?2 AND return_turn IS NULL",
+                    params![request.group, request.revision as i64, plan.turns.len() as i64],
+                )
+                .map_err(|e| format!("could not save the recovery decision: {e}"))?;
+            if updated != 1 {
+                return Err(changed.into());
+            }
+            for saved in &plan.turns {
+                let child = &saved.child;
+                let turn = self.create_turn(&child.thread, &saved.message, None, Some(saved.origin.clone()), now)?;
+                let admission = match request.action {
+                    RecoveryAction::SendAgain { .. } => "send-again",
+                    _ => "resume",
+                };
+                self.record_assignment(
+                    &child.thread,
+                    turn as i64,
+                    admission,
+                    saved.done_when.as_deref(),
+                    saved.stop_when.as_deref(),
+                )?;
+                let updated = self
+                    .conn
+                    .execute(
+                        "UPDATE tasks SET child_turn=?4,state='working',ended_at=NULL,error=NULL,
+                        progress_turn=CASE WHEN ?5='send-again' THEN (
+                            SELECT p.turn_number FROM interrupted_progress p WHERE p.task=tasks.id
+                              AND (p.answer<>'' OR p.act_title IS NOT NULL)
+                        ) END
+                     WHERE id=?1 AND child_thread=?2 AND child_turn=?3 AND state='interrupted' AND stop_scope IS NULL",
+                        params![saved.task, child.thread, child.turn as i64, turn as i64, admission],
+                    )
+                    .map_err(|e| format!("could not resume the assignment: {e}"))?;
+                if updated != 1 {
+                    return Err(changed.into());
+                }
+            }
+            self.group_tasks(&request.thread, &request.group)
+        })
+    }
+}

@@ -402,6 +402,12 @@ impl State {
         self.lock.locked()
     }
 
+    /// Whether the displays stay blank though there is a lock screen, for the
+    /// recorder to let go of the microphone (see `lock.rs`).
+    pub fn lock_screen_held(&self) -> bool {
+        self.lock.screen_held()
+    }
+
     /// Whether a surface belongs to the lock screen: the shell's layer
     /// surface of the lock namespace, or one of its subsurfaces.
     pub(crate) fn is_lock_screen(&self, surface: SurfaceId) -> bool {

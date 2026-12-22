@@ -773,6 +773,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
     ];
     first.tasks = vec![
         TaskSummary {
+            recovery: None,
+            waiting: false,
             group_stopped: false,
             return_pending: false,
             independent: false,
@@ -795,11 +797,15 @@ pub(super) fn timeline_thread() -> ResumedThread {
             ended: Some(now - 310),
             error: None,
             activity: None,
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: Some("Score: 9/10. Retry cap and jitter look solid.".into()),
             at: None,
             seq: None,
         },
         TaskSummary {
+            recovery: None,
+            waiting: false,
             group_stopped: false,
             return_pending: false,
             independent: false,
@@ -822,6 +828,8 @@ pub(super) fn timeline_thread() -> ResumedThread {
             ended: None,
             error: None,
             activity: Some("Waiting on scope clarification".into()),
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
             seq: None,

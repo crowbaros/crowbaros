@@ -15,6 +15,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Longer than the recorder takes to do what it is asked, or to give up.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The recorder answers a stop once the file is saved, however long it is.
 const STOP_TIMEOUT: Duration = Duration::from_secs(660);
 
@@ -32,6 +34,14 @@ pub struct RecordStartArgs {
     /// Whether the pointer is in the recording. It is when this is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<bool>,
+    /// Whether what the desktop plays is in the recording. It is when this is
+    /// left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_sound: Option<bool>,
+    /// Whether the microphone is in the recording. It is not when this is left
+    /// out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<bool>,
 }
 
 /// Part of a display, in its logical pixels from its top left corner.
@@ -54,6 +64,21 @@ pub struct RecordStopArgs {}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecordStatusArgs {}
+
+/// Typed arguments for `record pause` (none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordPauseArgs {}
+
+/// Typed arguments for `record resume` (none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordResumeArgs {}
+
+/// Typed arguments for `record discard` (none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecordDiscardArgs {}
 
 /// Typed answer returned by `record start`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,6 +174,8 @@ pub fn start_with(args: &RecordStartArgs, fulcrum: &dyn FulcrumBridge) -> Result
     let start = Request::Start {
         target: target.clone(),
         pointer: args.pointer.unwrap_or(true),
+        desktop_sound: args.desktop_sound.unwrap_or(true),
+        microphone: args.microphone.unwrap_or(false),
     };
     match ask(&start, START_ANSWER)? {
         Reply::Started => Ok(RecordStarted { target }),
@@ -158,8 +185,38 @@ pub fn start_with(args: &RecordStartArgs, fulcrum: &dyn FulcrumBridge) -> Result
 
 /// Ends the recording (`record stop`), answering once its file is saved.
 pub fn stop(_: &RecordStopArgs) -> Result<Saved, ActionError> {
-    match ask(&Request::Stop, STOP_TIMEOUT)? {
+    match ask(&Request::Stop { id: None }, STOP_TIMEOUT)? {
         Reply::Saved(saved) => Ok(saved),
+        Reply::Discarded => Err(ActionError::conflict("The recording was moved to the Trash.")),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Leaves out what comes until `record resume` (`record pause`).
+pub fn pause(_: &RecordPauseArgs) -> Result<State, ActionError> {
+    change(&Request::Pause { id: None })
+}
+
+/// Goes on with a paused recording (`record resume`).
+pub fn resume(_: &RecordResumeArgs) -> Result<State, ActionError> {
+    change(&Request::Resume { id: None })
+}
+
+fn change(request: &Request) -> Result<State, ActionError> {
+    match ask(request, CHANGE_TIMEOUT)? {
+        Reply::Changed => status(&RecordStatusArgs {}),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Ends the recording and moves its file to the Trash (`record discard`).
+pub fn discard(_: &RecordDiscardArgs) -> Result<(), ActionError> {
+    match ask(&Request::Discard { id: None }, STOP_TIMEOUT)? {
+        Reply::Discarded => Ok(()),
+        Reply::Saved(saved) => Err(ActionError::conflict(format!(
+            "The recording was saved before it could be discarded: {}",
+            saved.path
+        ))),
         _ => Err(unexpected()),
     }
 }

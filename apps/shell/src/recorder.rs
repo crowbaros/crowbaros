@@ -6,7 +6,7 @@ mod link;
 
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
 
-pub(crate) use flow::{Asked, Effect, Flow, Input, Layer, Mark};
+pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run};
 pub(crate) use link::{Client, Event, start_from_env};
 
 /// The display a recording is of, and the part of it that is recorded.

@@ -87,7 +87,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
     let mut task = task_summary(row)?;
-    let answer = bytes.map(|mut bytes| {
+    let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
             text[text.ceil_char_boundary(text.len().saturating_sub(REVIEW_EXCERPT_BYTES))..].to_owned()
@@ -96,6 +96,12 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
+    let activity = task.activity.take();
+    let partial = if row.get::<_, bool>("unfinished")? {
+        answer.take().filter(|text| !text.is_empty()).or(activity)
+    } else {
+        None
+    };
     let next_task_result = answer
         .as_ref()
         .filter(|_| truncated && task.ended.is_some())
@@ -106,7 +112,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
-    task.activity = None;
+    task.recovery = None;
     task.excerpt = None;
     task.at = None;
     task.seq = None;
@@ -117,6 +123,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         untrusted_evidence: true,
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         answer,
+        partial,
         truncated,
         next_task_result,
     })
@@ -138,7 +145,7 @@ impl Store {
              LEFT JOIN tasks t ON t.group_id=g.id AND t.ended_at IS NULL AND NOT g.stopped
                AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=t.child_thread)
              WHERE g.parent_thread=?1 AND g.id=?2
-               AND (g.stopped OR g.delivery IN ('collecting','ready') OR t.id IS NOT NULL)
+               AND (g.stopped OR g.delivery IN ('collecting','ready','held') OR t.id IS NOT NULL)
                AND (?3 OR NOT EXISTS (SELECT 1 FROM tasks m WHERE m.group_id=g.id AND m.cwd<>p.cwd))
              ORDER BY t.position",
             )
@@ -186,19 +193,19 @@ impl Store {
                     params![stop.group, stop.by_person, now],
                 )
                 .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
-            self.group_tasks(&stop.group)
+            self.group_tasks(&stop.parent, &stop.group)
         })
     }
 
-    pub(crate) fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
+    pub(crate) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read the review tasks: {e}");
         self.conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id
-            WHERE g.id=?1 ORDER BY t.position"
+            WHERE g.parent_thread=?1 AND g.id=?2 ORDER BY t.position"
             ))
             .map_err(failed)?
-            .query_map([group], task_summary)
+            .query_map(params![parent, group], task_summary)
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
@@ -217,7 +224,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let tasks = self.group_tasks(&group)?;
+        let tasks = self.group_tasks(&request.thread, &group)?;
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
     }
 
@@ -308,13 +315,42 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(super) fn record_assignment(
+        &self,
+        thread: &str,
+        turn: i64,
+        admission: &str,
+        done_when: Option<&str>,
+        stop_when: Option<&str>,
+    ) -> Result<(), String> {
+        let saved = self
+            .conn
+            .execute(
+                "UPDATE turns SET review_admission=?3,done_when=?4,stop_when=?5
+             WHERE thread_id=?1 AND turn_number=?2 AND state='working' AND review_admission IS NULL",
+                params![thread, turn, admission, done_when, stop_when],
+            )
+            .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
+        if saved != 1 {
+            return Err("This assignment no longer matches the turn.".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn record_review_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
         let saved = self
             .conn
             .execute(
                 &format!("{REVIEW_THREADS}
                  UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
-                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)"),
+                 AND review_source IS NULL AND EXISTS (SELECT 1 FROM reviews WHERE child_thread=?1 AND access=turns.mode)
+                 AND (review_admission IS NULL OR review_admission='initial' OR EXISTS (
+                    SELECT 1 FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                    JOIN threads p ON p.id=g.parent_thread JOIN threads c ON c.id=t.child_thread
+                    WHERE t.child_thread=?1 AND t.child_turn=?2 AND g.delivery IN ('collecting','held')
+                      AND NOT p.archived AND NOT p.waits_stopped AND NOT c.archived AND NOT c.waits_stopped
+                      AND t.stop_scope IS NULL AND t.ended_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM promotions WHERE child_thread=?1)))"),
                 params![
                     thread,
                     turn as i64,
@@ -540,13 +576,14 @@ impl Store {
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
                 };
-                if child.is_some() && choice.has_conditions() {
-                    self.conn
-                        .execute(
-                            "UPDATE turns SET done_when=?3,stop_when=?4 WHERE thread_id=?1 AND turn_number=?2",
-                            params![child, turn, choice.done_when, choice.stop_when],
-                        )
-                        .map_err(|e| format!("could not save the assignment conditions: {e}"))?;
+                if let (Some(child), Some(turn)) = (child, turn) {
+                    self.record_assignment(
+                        child,
+                        turn,
+                        "initial",
+                        choice.done_when.as_deref(),
+                        choice.stop_when.as_deref(),
+                    )?;
                 }
                 let task_at = self.turn_answer_bytes(&request.thread, request.turn)?;
                 let task_seq = self.next_activity_seq(&request.thread)?;
@@ -577,7 +614,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
             }
-            let tasks = self.group_tasks(&group)?;
+            let tasks = self.group_tasks(&request.thread, &group)?;
             if tasks.len() != plans.len() {
                 return Err("The review group is incomplete.".into());
             }
@@ -586,15 +623,25 @@ impl Store {
     }
 
     pub(super) fn finish_review_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<ReviewReturn>, String> {
+        if task.state == TaskState::Interrupted {
+            self.conn
+                .execute(
+                    "UPDATE task_groups SET delivery='held' WHERE id=?1 AND delivery IN ('collecting','held')",
+                    [&task.group],
+                )
+                .map_err(|e| format!("could not hold the interrupted assignment: {e}"))?;
+            return Ok(None);
+        }
         self.conn
             .query_row(
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)
-                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3)",
+                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3), recovery_version>0",
                 params![task.group, parent, task.id],
                 |row| {
                     Ok(ReviewReturn {
+                        recovered: row.get(2)?,
                         parent: parent.into(),
                         turn: task.turn,
                         group: task.group.clone(),
@@ -628,7 +675,11 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
-                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3) END AS excerpt
+                    t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+                    CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
+                         WHEN t.ended_at IS NOT NULL THEN
+                           (SELECT substr(CAST(p.answer AS BLOB),1,?3) FROM interrupted_progress p WHERE p.task=t.id)
+                    END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
@@ -651,8 +702,11 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery='suppressed' AS report_suppressed,
-                CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
+                t.ended_at IS NOT NULL AND c.state IS NOT 'done' AS unfinished,
+                CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                     WHEN t.ended_at IS NOT NULL THEN
+                       (SELECT substr(CAST(p.answer AS BLOB),1,?2) FROM interrupted_progress p WHERE p.task=t.id)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
                 CASE WHEN t.ended_at IS NULL THEN

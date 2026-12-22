@@ -267,11 +267,7 @@ impl Service {
                     outcome
                 }
                 ProjectCheck::Automatic { start, .. } => {
-                    starts.push(super::ops::CheckedStart {
-                        start,
-                        destination: result.destination,
-                        copy: result.checked_copy,
-                    });
+                    starts.push(super::ops::CheckedStart { start, result });
                     continue;
                 }
                 ProjectCheck::Capture { id, cwd, .. } => {
@@ -326,19 +322,25 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_draft(Some(request.draft_key)));
                     outcome
                 }
-                ProjectCheck::Assign {
+                ProjectCheck::Recover {
                     request,
+                    parent,
                     folders,
-                    caller,
                 } => {
-                    if let Some(caller) = caller {
-                        review_reply(if caller.valid(self, &request.thread) {
-                            self.launch_review(&request, ReviewRequester::Agent, &folders, &result, log)
+                    let mut outcome = self.launch_recovery(&request, &parent, &folders, &result, log);
+                    outcome.reply = outcome.reply.map(|reply| reply.for_request(request.group));
+                    outcome
+                }
+                ProjectCheck::Assign(check) => {
+                    let Some(peer) = peer_id else { continue };
+                    if let Some(caller) = &check.caller {
+                        review_reply(if caller.valid(self, &check.request.thread) {
+                            self.launch_review(peer, check, ReviewRequester::Agent, &result, log)
                         } else {
                             stale_review_caller()
                         })
                     } else {
-                        self.launch_review(&request, ReviewRequester::Person, &folders, &result, log)
+                        self.launch_review(peer, check, ReviewRequester::Person, &result, log)
                     }
                 }
                 ProjectCheck::Steer {
@@ -494,6 +496,15 @@ impl Service {
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
         effects.broadcasts.extend(self.record().changed_returns(log));
+        let previous = effects.broadcasts.len();
+        for change in self.recorded().recovery_changes(log) {
+            if !effects.broadcasts[..previous]
+                .iter()
+                .any(|event| event.message == change.message)
+            {
+                effects.broadcasts.push(change);
+            }
+        }
         effects
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));

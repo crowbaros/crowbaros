@@ -20,6 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
+| [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -40,7 +41,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Large originals](#review-large-originals) | `lab/void/desktop_check.py --only viewer-originals` | Native detail, memory use, switching, seeking and consent for a large selection |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
-| Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, and chrony starts again after a resume in `results.json` |
+| Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, that a network in another zone brings one card whose **Switch** changes the zone, and chrony starts again after a resume in `results.json`. A stand-in answers the lookup, so nothing leaves the guest |
 | Text size | `lab/void/desktop_check.py --only text-size` | `text-size-*.png` at 20 and 11 px: the bar, Quick Settings, the launcher's sizes, the Agent drawer and Studio Settings; a running GTK 4 app, Chromium and a GTK 3 window at 13 and 20 px; a new terminal's font, the portal's and GSettings' factor and the display scale in `results.json` |
 | Time format | `lab/void/desktop_check.py --only time-format` | `time-format-*.png`: the bar and the lock screen in 12-hour and 24-hour, on the full display and at 640 × 400 with the timer running |
 | Command Launcher | `lab/void/desktop_check.py --only launcher` | `launcher-entries-*.png`, Home, search, math, Settings, window actions, shell tools, power confirmation, display scale and text size |
@@ -482,6 +483,24 @@ text size, then with larger interface text in a 760-pixel drawer and a
 Use the [drawer check](#review-a-drawer-change)
 for actual answers, withdrawal and return.
 
+### Review assignment recovery
+
+Run `lab/void/desktop_check.py --only assignment-recovery` on its own.
+The [scenario](scenarios/assignment_recovery.py) interrupts Lever twice
+in the disposable guest. It uses the scripted Codex app server and needs
+no live Model or account.
+
+Open the eight `drawer-recovery-*.png` captures in order. Compare the
+choices with `crowbar-agent tasks` in `desktop.log`.
+
+| Input | Frames | What to check |
+| --- | --- | --- |
+| Interrupt before dispatch. Resume the second assignment. | 01–02 | All three prompts start unsent. The second answer stays visible beside the two remaining Resume controls. |
+| Resume both unsent prompts. Let them finish out of order. | 03–04 | The parent receives one report with all three results in assignment order. |
+| Interrupt a fourth assignment after a partial reply. Choose **Send again…** | 05–06 | The last progress and warning about repeating an action or charge are readable. No prompt repeats. |
+| Cancel, open the warning again and stop that group from the terminal. | 07 | The warning closes and the group offers no retry. The first three answers remain available. |
+| Restart Lever. | 08 | Both clients keep the group stopped. The interrupted child still has its partial answer. |
+
 ### Review stopping a task group
 
 Run `lab/void/desktop_check.py --only group-stop` on its own. The
@@ -708,6 +727,7 @@ ends in `frame` comes from the video. The others show the display.
 | Record a covered window, then close it | `window-covered`, `window-frame` | The frame holds that window alone |
 | Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
 | Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
+| Sound, the menu, a pause and Discard | `sound-*`, `discarded` | Each beep comes with its flash, the pause is absent, a lost microphone is said, and the menu is readable |
 | Lock while recording | `locked`, `lock-last-frame` | The last frame is the desktop |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
 | Open a file in Viewer and Chromium | `in-viewer`, `in-chromium` | Both play it |

@@ -18,7 +18,7 @@ crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 fulcrum-wire = { path = "../../compositor/wire" }
 libloading = { workspace = true }
 nix = { workspace = true, features = ["signal"] }
-rustix = { workspace = true, features = ["event", "fs", "pipe"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe", "time"] }
 serde_json = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 

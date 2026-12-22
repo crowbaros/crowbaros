@@ -209,7 +209,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Screen recording",
-        actions: &["RecordStart", "RecordStop", "RecordStatus"],
+        actions: &[
+            "RecordStart",
+            "RecordStop",
+            "RecordStatus",
+            "RecordPause",
+            "RecordResume",
+            "RecordDiscard",
+        ],
         required_calls: &[],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["Command::new(\"crowbar-recorder\")"])],
         forbidden_files: &[],
@@ -230,6 +237,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
             Scan::EveryDesktopSurface,
             &["/etc/localtime", "/usr/share/zoneinfo", "chronyc"],
         )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Time zone suggestions",
+        actions: &["ZoneSuggestionsGet", "ZoneSuggestionsSet"],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &[
+                "crowbar_actions::zone_suggestions::get",
+                "crowbar_actions::zone_suggestions::set",
+            ],
+        )],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["zone-suggestions.json", "ipapi.co"])],
         forbidden_files: &[],
         only_options: &[],
     },

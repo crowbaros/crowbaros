@@ -120,6 +120,7 @@ const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
     ("time-format.lock", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("windows.json", "libs/crowbar-actions"),
+    ("zone-suggestions.json", "libs/crowbar-actions"),
     ("windows.lock", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
     ("lever.json", "libs/crowbar-protocol"),
@@ -351,6 +352,21 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         name: "ffmpeg",
         spelled_by: &[],
         started_by: &["apps/viewer", "base/recorder"],
+    },
+    OutsideInterface {
+        name: "pw-metadata",
+        spelled_by: &[],
+        started_by: &["base/recorder"],
+    },
+    OutsideInterface {
+        name: "pw-record",
+        spelled_by: &["base/recorder"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "setpriv",
+        spelled_by: &[],
+        started_by: &["base/recorder"],
     },
     OutsideInterface {
         name: "ffprobe",

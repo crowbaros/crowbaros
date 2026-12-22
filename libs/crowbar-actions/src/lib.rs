@@ -10,6 +10,7 @@ pub mod appearance;
 pub mod apps;
 pub mod bluez;
 pub mod chrony;
+mod curl;
 pub mod describe;
 pub mod diagnostics;
 pub mod dispatch;
@@ -42,6 +43,7 @@ pub mod viewer;
 pub mod watch;
 pub mod windows;
 pub mod wpctl;
+pub mod zone_suggestions;
 
 pub use describe::{ActionDescriptor, ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, describe};
 pub use error::{ActionError, AskRefusal, ErrorKind};

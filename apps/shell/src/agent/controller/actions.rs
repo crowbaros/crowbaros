@@ -43,6 +43,7 @@ impl AgentController {
                 | ThreadAction::CancelMakeProject
                 | ThreadAction::CancelClone
                 | ThreadAction::EditClone
+                | ThreadAction::CancelRepeat
                 | ThreadAction::CancelPromotion
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
@@ -1012,6 +1013,32 @@ impl AgentController {
                 }
                 effects.push(AgentEffect::Focus(FocusTarget::Composer));
             }
+            ThreadAction::AskRepeat(request) => {
+                if !matches!(
+                    request.action,
+                    crowbar_protocol::lever::RecoveryAction::SendAgain { .. }
+                ) || self.stopping_threads().contains(&request.thread)
+                    || !self.in_hand.review.can_recover(&self.state, &request)
+                {
+                    return false;
+                }
+                self.in_hand.review.repeat = Some(request);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            ThreadAction::CancelRepeat => {
+                if self.in_hand.review.repeat.take().is_some() {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+            }
+            ThreadAction::RecoverTasks(request) => {
+                if self.stopping_threads().contains(&request.thread)
+                    || !self.in_hand.review.recover(&self.state, request, effects)
+                {
+                    return false;
+                }
+                self.state.clear_error();
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
             ThreadAction::AskPromotion(thread) => {
                 if self.state.thread() != Some(&thread) || self.state.list_view() || !self.state.connected() {
                     return false;
@@ -1717,6 +1744,9 @@ impl AgentController {
     }
 
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
+        if self.in_hand.review.repeat.as_ref().is_some_and(|r| r.thread == thread) {
+            self.apply_action(ThreadAction::CancelRepeat, effects);
+        }
         self.in_hand.stop(&self.state, &thread, turn);
         self.send_stop(AgentCommand::Stop { thread, turn }, effects);
     }
@@ -1743,6 +1773,15 @@ impl AgentController {
             .filter_map(|task| task.child.as_ref())
         {
             self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
+        }
+        if self
+            .in_hand
+            .review
+            .repeat
+            .as_ref()
+            .is_some_and(|r| r.thread == thread && r.group == group)
+        {
+            self.apply_action(ThreadAction::CancelRepeat, effects);
         }
         self.send_stop(AgentCommand::StopGroup { thread, group }, effects);
     }

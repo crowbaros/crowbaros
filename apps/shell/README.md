@@ -43,7 +43,8 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `generated-image`, `generated-image-missing`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quote-comment`, `quote-structure`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-warning`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `project-list`, `project-activity`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
-`reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
+`reviews`, `reviews-done`, `reviews-failed`, the [assignment recovery scenes](#assignment-recovery-scenes),
+`review-child`, `review-question`,
 `review-finding`, `review-stale`, `review-proof`, `review-recheck`,
 `review-unknown`, `timeline`, `timeline-expanded`, `live-reasoning`, `live-command-tail`, `live-compaction`, `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
@@ -122,6 +123,28 @@ experiment starts an app and not the shell.
 
 The [RTX 5060 record](../../docs/research/fulcrum-rtx-5060-2026-11-20.md)
 shows the shell on Fulcrum on real hardware.
+
+### Assignment recovery scenes
+
+Use the drawer gallery command above with `--width 480` and again at
+`--width 900`. Check the labels, the order of the actions under Tab and
+that the confirmation wraps without hiding **Cancel**.
+
+| Scene | What to check |
+| --- | --- |
+| `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
+| `reviews-continuing` | One review continues while another still needs a decision. |
+| `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
+| `reviews-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
+| `reviews-repeat-stopped` | A stopped repeat shows its earlier progress. A failed repeat with a deleted child keeps only the warning. |
+| `reviews-resumed` | A long command and a question waiting for the person. |
+| `reviews-saved` | All answers are saved. Return them to the parent. |
+| `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |
+| `reviews-stopped` | A saved answer remains available. No continuation or report is offered. |
+
+Compare the labels with [the terminal](../../lever/README.md#recover-tasks).
+The gallery uses fixed records. The [scripted socket checks](../../lever/tests/suite/codex/groups/recovery.rs)
+exercise the choices and verify which prompts reach the harness.
 
 ## How it behaves on the desktop
 
@@ -1249,6 +1272,17 @@ shows the shell on Fulcrum on real hardware.
   earlier page. Lever brings results back automatically when the parent is free; if the parent
   reuses an idle child, each task still opens at its assigned turn and only the latest task
   shows live activity. The brief and answer are labelled separately from personal follow-ups.
+- When [an assignment is interrupted](../../lever/README.md#recover-tasks),
+  choose **Resume** beside an unsent prompt or resume the unsent members
+  together. For a prompt that might already have reached the Model, open
+  the child to check its work first. **Send again…** asks for confirmation.
+  **Cancel** or Escape keeps the report on hold. If the repeat fails or
+  stops before sending, the row warns about the earlier prompt and shows
+  its last progress when available. Deleting the child removes its link
+  and progress. The warning stays with the outcome. Once the group has no
+  active members, **Report and close group** sends the saved answers and
+  partial progress to the parent without repeating work. If the parent
+  already claimed the report, open the indicated turn to see how far it got.
 - The child shows the Agent’s brief, the Model, effort, folder access and
   a separate conversation. Type a follow-up or answer a question there.
   It can reference paths. Its assignment fixes the Model and access.
@@ -1976,8 +2010,10 @@ shows the shell on Fulcrum on real hardware.
   replaces it before you release the button, the replacement stays up.
   A double-click leaves the next card in place. The app can also withdraw
   a card.
-- Cards take no keyboard focus, have no buttons or actions and keep no
-  history. They sit left of the drawer while it is up, or over it at the
+- A card may have up to two buttons, under its text. A press tells the app
+  which one and takes the card down. A click anywhere else on the card only
+  dismisses it. Cards squeezed to one line each show no buttons.
+- Cards take no keyboard focus and keep no history. They sit left of the drawer while it is up, or over it at the
   display's edge when it is too wide to leave a card room. Locking takes
   every card down and the shell drops any that arrive while locked. It
   bounds and cleans the text again, clamps every timeout and takes at most
@@ -2562,7 +2598,8 @@ Press **Super+Print**, or choose **Record Screen** in the launcher. The
 [screenshot picker](#screenshots) opens in Record mode with **Region**,
 **Window** and **Display**. Drag a region, or press `W` or `D`, then press
 Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
-(`P`) starts on. The other keys aim as they do for a screenshot, and `?`
+(`P`) and **Desktop sound** (`S`) start on. **Microphone** (`V`) starts off
+every time. The other keys aim as they do for a screenshot, and `?`
 lists them.
 
 A 3-second countdown follows in a small card (layer
@@ -2581,7 +2618,18 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**. **Stop** takes a click in at least 24
+command reads **Stop Recording**.
+
+A microphone takes the place of the mark's dot while the microphone hears.
+The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
+**Super+Shift+Print** opens or closes the same menu with the keyboard in it:
+**Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. The
+arrows, Tab, Home and End move through it, and Enter or Space chooses. While
+paused, the mark is outlined with a pause sign and its time stands still. A
+lost microphone says so in its row, and choosing it tries again. **Discard**
+moves the file to the Trash and says so in the notice above the dock.
+
+**Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
 whole height of the strip the bar reserves, however low the bar. The
 mark says **Starting…** and **Saving…** in words, on a plain ground with
@@ -2605,7 +2653,8 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `saving` and `floating`.
+`starting`, `recording`, `microphone`, `paused`, `menu`, `saving` and
+`floating`.
 
 ## Clipboard history and characters
 

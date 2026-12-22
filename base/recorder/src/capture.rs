@@ -148,6 +148,8 @@ pub(crate) struct Capture {
     buffers: Vec<u32>,
     asked: Option<(u32, usize)>,
     settled: Option<u32>,
+    /// The frame asked for is already given back to Fulcrum.
+    recalled: bool,
     locked: bool,
     happenings: VecDeque<Happening>,
 }
@@ -176,6 +178,7 @@ impl Capture {
             buffers: Vec::new(),
             asked: None,
             settled: None,
+            recalled: false,
             locked: false,
             happenings: VecDeque::new(),
         };
@@ -462,6 +465,27 @@ impl Capture {
             .map_or(Ok(()), |(frame, _)| self.send(frame, frame::Request::Destroy))
     }
 
+    /// Take back the picture asked for, by `by`, and give its buffer. One that
+    /// was already on its way happens instead.
+    pub(crate) fn recall(&mut self, by: Instant) -> io::Result<Option<usize>> {
+        let Some((frame, _)) = self.asked else {
+            return Ok(None);
+        };
+        self.send(frame, frame::Request::Destroy)?;
+        self.recalled = true;
+        let settled = self.settle(by);
+        self.recalled = false;
+        settled?;
+        Ok(self.asked.take().map(|(_, buffer)| buffer))
+    }
+
+    /// End the session. Fulcrum shows a lock screen once every session a lock
+    /// stopped is ended.
+    pub(crate) fn close(&mut self) -> io::Result<()> {
+        self.send(self.session, session::Request::Destroy)?;
+        self.flush(Instant::now() + WAIT_SLICE)
+    }
+
     fn take_in(&mut self, incoming: Incoming) -> io::Result<()> {
         match self.wayland.sort(incoming) {
             Received::Error(error) => return Err(lost(error.message)),
@@ -574,7 +598,9 @@ impl Capture {
             _ => return,
         };
         if let Some((frame, buffer)) = self.asked.take() {
-            let _ = self.wayland.queue(frame, frame::Request::Destroy);
+            if !self.recalled {
+                let _ = self.wayland.queue(frame, frame::Request::Destroy);
+            }
             self.happenings.push_back(if filled {
                 Happening::Filled(buffer)
             } else {

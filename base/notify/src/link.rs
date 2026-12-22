@@ -5,7 +5,8 @@
 //! from 200 ms up to every 5 s, and what apps send meanwhile is dropped: there
 //! is no history. A close for a card the service passed on and has not heard
 //! go always reaches the shell, once; any other close goes only while a small
-//! bucket of its own has tokens.
+//! bucket of its own has tokens. When the shell goes, so did every card it
+//! had, and each app is told.
 
 use crate::limits::Bucket;
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
@@ -38,6 +39,9 @@ const STRAY_PER_SECOND: u64 = 1;
 /// reached the shell.
 pub(crate) type OnClosed = Arc<dyn Fn(u32, CloseReason) + Send + Sync>;
 
+/// Called with a button's key when the person presses it.
+pub(crate) type OnPressed = Arc<dyn Fn(u32, String) + Send + Sync>;
+
 /// The cards passed to the shell that have not gone, oldest last shown
 /// first. A close for one of these always goes; any other close takes a
 /// token from a small bucket of its own. Closes then never outnumber the
@@ -68,8 +72,8 @@ impl Open {
         self.ids.contains(&id)
     }
 
-    fn clear(&mut self) {
-        self.ids.clear();
+    fn clear(&mut self) -> VecDeque<u32> {
+        std::mem::take(&mut self.ids)
     }
 
     /// Whether `id` was open. It is not any more.
@@ -102,7 +106,7 @@ pub(crate) struct Link {
 
 impl Link {
     /// Starts the link to the shell's socket at `path` on a thread of its own.
-    pub(crate) fn start(path: PathBuf, on_closed: OnClosed) -> io::Result<Self> {
+    pub(crate) fn start(path: PathBuf, on_closed: OnClosed, on_pressed: OnPressed) -> io::Result<Self> {
         let (queue, waiting) = sync_channel(QUEUE);
         let link = Self::new(queue, on_closed);
         let connected = link.connected.clone();
@@ -110,7 +114,7 @@ impl Link {
         let on_closed = link.on_closed.clone();
         std::thread::Builder::new()
             .name("shell-link".into())
-            .spawn(move || run(&path, &waiting, &connected, &open, &on_closed))?;
+            .spawn(move || run(&path, &waiting, &connected, &open, &on_closed, &on_pressed))?;
         Ok(link)
     }
 
@@ -197,7 +201,14 @@ fn next_retry(last: Duration) -> Duration {
     (last * 2).clamp(FIRST_RETRY, LAST_RETRY)
 }
 
-fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, open: &Mutex<Open>, on_closed: &OnClosed) {
+fn run(
+    path: &Path,
+    waiting: &Receiver<ToShell>,
+    connected: &AtomicBool,
+    open: &Mutex<Open>,
+    on_closed: &OnClosed,
+    on_pressed: &OnPressed,
+) {
     let mut retry = FIRST_RETRY;
     let mut said_waiting = false;
     loop {
@@ -209,13 +220,22 @@ fn run(path: &Path, waiting: &Receiver<ToShell>, connected: &AtomicBool, open: &
                 said_waiting = false;
                 retry = FIRST_RETRY;
                 connected.store(true, Ordering::Release);
-                serve(stream, waiting, on_closed);
-                {
+                serve(stream, waiting, on_closed, on_pressed);
+                let mut lost = {
                     let mut open = open.lock().unwrap_or_else(PoisonError::into_inner);
                     connected.store(false, Ordering::Release);
-                    open.clear();
+                    open.clear()
+                };
+                while let Ok(message) = waiting.try_recv() {
+                    if let ToShell::Show { id, .. } = message
+                        && !lost.contains(&id)
+                    {
+                        lost.push_back(id);
+                    }
                 }
-                drop_waiting(waiting, on_closed);
+                for id in lost {
+                    on_closed(id, CloseReason::Undefined);
+                }
                 log::info!("NOTIFY shell connected=false");
             }
             Err(error) => {
@@ -242,7 +262,7 @@ fn connect(path: &Path) -> Result<UnixStream, crowbar_ipc::frames::FrameError> {
 
 /// Writes what waits to the shell, and reads what the shell answers, until
 /// either end fails.
-fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed) {
+fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed, on_pressed: &OnPressed) {
     let Ok(reading) = stream.try_clone() else {
         return;
     };
@@ -250,10 +270,14 @@ fn serve(stream: UnixStream, waiting: &Receiver<ToShell>, on_closed: &OnClosed) 
     let reader = {
         let open = open.clone();
         let on_closed = on_closed.clone();
+        let on_pressed = on_pressed.clone();
         std::thread::spawn(move || {
             let mut framed = FramedStream::from_stream(reading, MAX_FRAME);
-            while let Ok(ToService::Closed { id, reason }) = framed.read_frame::<ToService>() {
-                on_closed(id, reason);
+            while let Ok(message) = framed.read_frame::<ToService>() {
+                match message {
+                    ToService::Pressed { id, key } => on_pressed(id, key),
+                    ToService::Closed { id, reason } => on_closed(id, reason),
+                }
             }
             open.store(false, Ordering::Release);
             let _ = framed.into_inner().shutdown(std::net::Shutdown::Both);
@@ -300,6 +324,7 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             timeout_ms: Some(8000),
+            actions: Vec::new(),
         }
     }
 
@@ -312,6 +337,10 @@ mod tests {
             Arc::new(move |id, reason| record.lock().unwrap().push((id, reason))),
             seen,
         )
+    }
+
+    fn unpressed() -> OnPressed {
+        Arc::new(|id, key| panic!("card {id} has no button {key:?}"))
     }
 
     fn wait_for(what: impl Fn() -> bool) {
@@ -337,7 +366,7 @@ mod tests {
     #[test]
     fn with_no_shell_a_notification_is_dropped_and_closed() {
         let (on_closed, seen) = recorder();
-        let link = Link::start(temp_sock("absent"), on_closed).unwrap();
+        let link = Link::start(temp_sock("absent"), on_closed, unpressed()).unwrap();
         link.send(show(3));
         link.send(ToShell::Close { id: 3 });
         assert_eq!(*seen.lock().unwrap(), [(3, CloseReason::Undefined)]);
@@ -352,13 +381,15 @@ mod tests {
             let (mut peer, _) = listener.accept().unwrap();
             let _ = read_frame_bytes(&mut peer, 64).unwrap();
             write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
-            read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap()
+            let first = read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap();
+            (peer, first)
         });
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed).unwrap();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         assert!(link.wait_connected(Duration::from_secs(5)));
         link.send(show(1));
-        assert_eq!(shell.join().unwrap(), show(1));
+        let (_peer, first) = shell.join().unwrap();
+        assert_eq!(first, show(1));
         assert!(seen.lock().unwrap().is_empty());
         let _ = std::fs::remove_file(&path);
     }
@@ -366,7 +397,7 @@ mod tests {
     #[test]
     fn with_no_shell_waiting_for_it_ends_at_its_limit() {
         let (on_closed, _) = recorder();
-        let link = Link::start(temp_sock("never"), on_closed).unwrap();
+        let link = Link::start(temp_sock("never"), on_closed, unpressed()).unwrap();
         let started = Instant::now();
         assert!(!link.wait_connected(Duration::from_millis(300)));
         assert!(started.elapsed() >= Duration::from_millis(300));
@@ -376,7 +407,7 @@ mod tests {
     fn the_link_states_its_version_sends_frames_hears_closes_and_comes_back() {
         let path = temp_sock("shell");
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed).unwrap();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         for round in 0..2u32 {
             let _ = std::fs::remove_file(&path);
@@ -411,12 +442,75 @@ mod tests {
     }
 
     #[test]
+    fn every_card_the_shell_had_is_closed_once_when_it_goes() {
+        let path = temp_sock("lost");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let (on_closed, seen) = recorder();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        assert!(link.wait_connected(Duration::from_secs(5)));
+        for id in 1..=3 {
+            link.send(show(id));
+            assert_eq!(read_frame::<ToShell>(&mut peer, MAX_FRAME).unwrap(), show(id));
+        }
+        let reason = CloseReason::Dismissed;
+        write_frame(&mut peer, &ToService::Closed { id: 2, reason }).unwrap();
+        wait_for(|| seen.lock().unwrap().len() == 1);
+        drop(listener);
+        drop(peer);
+        wait_for(|| seen.lock().unwrap().len() == 3);
+        link.send(show(4));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (2, CloseReason::Dismissed),
+                (1, CloseReason::Undefined),
+                (3, CloseReason::Undefined),
+                (4, CloseReason::Undefined)
+            ]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_pressed_button_is_told_by_its_key_before_the_card_goes() {
+        let path = temp_sock("pressed");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (closing, pressing) = (told.clone(), told.clone());
+        let link = Link::start(
+            path.clone(),
+            Arc::new(move |id, reason| closing.lock().unwrap().push((id, format!("{reason:?}")))),
+            Arc::new(move |id, key| pressing.lock().unwrap().push((id, key))),
+        )
+        .unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        let _ = read_frame_bytes(&mut peer, 64).unwrap();
+        write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
+        assert!(link.wait_connected(Duration::from_secs(5)));
+        let key = "switch".to_string();
+        write_frame(&mut peer, &ToService::Pressed { id: 4, key }).unwrap();
+        let reason = CloseReason::Dismissed;
+        write_frame(&mut peer, &ToService::Closed { id: 4, reason }).unwrap();
+        wait_for(|| told.lock().unwrap().len() == 2);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [(4, "switch".to_string()), (4, "Dismissed".to_string())]
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn a_quiet_shell_keeps_the_link() {
         let path = temp_sock("quiet");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let (on_closed, seen) = recorder();
-        let link = Link::start(path.clone(), on_closed).unwrap();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();
@@ -439,7 +533,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let (on_closed, _) = recorder();
-        let link = Link::start(path.clone(), on_closed).unwrap();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": 2 })).unwrap();
@@ -508,7 +602,7 @@ mod tests {
     #[test]
     fn a_card_never_sent_is_not_kept_as_open() {
         let (on_closed, _) = recorder();
-        let link = Link::start(temp_sock("unsent"), on_closed).unwrap();
+        let link = Link::start(temp_sock("unsent"), on_closed, unpressed()).unwrap();
         link.send(show(4));
         assert!(!link.open.lock().unwrap().contains(4));
     }
@@ -579,7 +673,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
         let (on_closed, _) = recorder();
-        let link = Link::start(path.clone(), on_closed).unwrap();
+        let link = Link::start(path.clone(), on_closed, unpressed()).unwrap();
         let (mut peer, _) = listener.accept().unwrap();
         let _ = read_frame_bytes(&mut peer, 64).unwrap();
         write_frame(&mut peer, &json!({ "version": VERSION_1 })).unwrap();

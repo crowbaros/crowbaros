@@ -13,7 +13,7 @@ impl InstanceCoordinator {
     }
 }
 
-pub(super) fn store_instance<'a>(
+pub(in crate::service) fn store_instance<'a>(
     instance: &'a HarnessInstanceConfig,
     fixture_home: Option<&Path>,
 ) -> Cow<'a, HarnessInstanceConfig> {

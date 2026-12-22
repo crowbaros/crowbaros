@@ -246,6 +246,10 @@ impl AgentController {
         self.in_hand.confirm_delete()
     }
 
+    pub(crate) fn confirming_repeat(&self) -> bool {
+        self.in_hand.review.repeat.is_some()
+    }
+
     pub(crate) fn confirm_promotion(&self) -> bool {
         self.in_hand.review.confirming_promotion(&self.state)
     }

@@ -935,6 +935,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "read-text",
                 "read-turns",
                 "recover-project-folder",
+                "recover-tasks",
                 "research",
                 "resolve-draft",
                 "resume",
@@ -1590,6 +1591,27 @@ fn lever_speaks_every_message_documented_in_readme() {
         blocks.iter().find(|block| block["reply"] == "agent-home").unwrap()
     );
     record(resolved, &mut seen_replies, &mut seen_events);
+    {
+        let fixture = TempDir::new();
+        let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);
+        let mut request = example("review");
+        request["thread"] = json!(owner);
+        request["instance"] = json!("fixture");
+        request["model"] = json!("fixture");
+        request["brief"] = json!("restart the harness");
+        let receipt = ask_lever(&mut peer, request);
+        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        let mut recover = example("recover-tasks");
+        recover["thread"] = json!(owner);
+        recover["group"] = receipt["group"].clone();
+        wait_until("the interrupted assignment", || {
+            let history = ask_lever(&mut peer, json!({"op":"tasks","thread":owner}));
+            recover["revision"] = history["tasks"][0]["recovery"]["revision"].clone();
+            history["tasks"][0]["recovery"]["state"] == "uncertain"
+        });
+        let sent = ask_lever(&mut peer, recover);
+        assert_eq!(sent["reply"], "ok", "{sent}");
+    }
     for op in ["add-provider", "set-capabilities"] {
         let result = ask_lever(&mut person, example(op));
         assert_eq!(result["reply"], "capability-status", "{result}");

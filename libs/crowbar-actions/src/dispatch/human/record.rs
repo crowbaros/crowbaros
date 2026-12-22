@@ -2,7 +2,7 @@
 
 use super::printable;
 use crate::record::RecordStarted;
-use crowbar_protocol::recorder::{Ending, Saved, State, Target};
+use crowbar_protocol::recorder::{Ending, Saved, Source, State, Target};
 use serde_json::Value;
 
 fn named(target: &Target) -> String {
@@ -52,13 +52,42 @@ pub(super) fn saved(output: &Value) -> String {
     format!("Saved {path}\nIt had already stopped because {reason}.")
 }
 
+fn heard(desktop: Source, microphone: Source) -> String {
+    let source = |name: &str, source: Source| match source {
+        Source::Off => None,
+        Source::On => Some(name.to_owned()),
+        Source::Lost => Some(format!("{name} (lost)")),
+    };
+    let on: Vec<_> = [source("desktop sound", desktop), source("microphone", microphone)]
+        .into_iter()
+        .flatten()
+        .collect();
+    if on.is_empty() {
+        "Sound: none.".into()
+    } else {
+        format!("Sound: {}.", on.join(", "))
+    }
+}
+
 pub(super) fn status(output: &Value) -> String {
     match serde_json::from_value::<State>(output.clone()) {
         Ok(State::Idle) => "Nothing is being recorded.".into(),
-        Ok(State::Starting { target }) => format!("Starting to record {}.", named(&target)),
-        Ok(State::Recording { target, elapsed_ms }) => {
-            let seconds = elapsed_ms / 1000;
-            format!("Recording {} for {}:{:02}.", named(&target), seconds / 60, seconds % 60)
+        Ok(State::Starting { target, .. }) => format!("Starting to record {}.", named(&target)),
+        Ok(State::Recording {
+            target,
+            elapsed_ms,
+            paused,
+            desktop_sound,
+            microphone,
+            ..
+        }) => {
+            let (minutes, seconds) = (elapsed_ms / 60_000, elapsed_ms / 1000 % 60);
+            let state = if paused {
+                format!("Paused at {minutes}:{seconds:02}, recording {}.", named(&target))
+            } else {
+                format!("Recording {} for {minutes}:{seconds:02}.", named(&target))
+            };
+            format!("{state}\n{}", heard(desktop_sound, microphone))
         }
         Ok(State::Saving) => "Saving a recording.".into(),
         Err(_) => raw(output),

@@ -263,6 +263,17 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::LoadHistory(_) => "load-history".into(),
         ThreadAction::EarlierTurns => "earlier-turns".into(),
         ThreadAction::ReviewDetails(_) => "review-evidence".into(),
+        ThreadAction::AskRepeat(request) => format!("ask-repeat:{}", request.action.task().unwrap_or_default()),
+        ThreadAction::CancelRepeat => "cancel-repeat".into(),
+        ThreadAction::RecoverTasks(request) => {
+            use crowbar_protocol::lever::RecoveryAction;
+            match &request.action {
+                RecoveryAction::Resume { task } => format!("resume-task:{task}"),
+                RecoveryAction::ResumeRemaining {} => format!("resume-remaining:{}", request.group),
+                RecoveryAction::SendAgain { task } => format!("repeat-task:{task}"),
+                RecoveryAction::ReturnResults {} => format!("report-group:{}", request.group),
+            }
+        }
         ThreadAction::AskPromotion(_) => "ask-promotion".into(),
         ThreadAction::ConfirmPromotion(_) => "confirm-promotion".into(),
         ThreadAction::CancelPromotion => "cancel-promotion".into(),

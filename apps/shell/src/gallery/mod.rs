@@ -70,7 +70,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 80] = [
+pub(crate) const SCENES: [&str; 89] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -131,6 +131,15 @@ pub(crate) const SCENES: [&str; 80] = [
     "reviews",
     "reviews-done",
     "reviews-failed",
+    "reviews-interrupted",
+    "reviews-uncertain",
+    "reviews-repeat-failed",
+    "reviews-repeat-stopped",
+    "reviews-continuing",
+    "reviews-resumed",
+    "reviews-saved",
+    "reviews-return-interrupted",
+    "reviews-stopped",
     "review-child",
     "review-question",
     "review-finding",
@@ -713,6 +722,75 @@ mod tests {
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "reviews-interrupted"
+                | "reviews-uncertain"
+                | "reviews-repeat-failed"
+                | "reviews-repeat-stopped"
+                | "reviews-continuing"
+                | "reviews-resumed"
+                | "reviews-saved"
+                | "reviews-return-interrupted"
+                | "reviews-stopped" => {
+                    use crowbar_protocol::lever::{RecoveryAction, RecoveryState, TaskState};
+                    let tasks = &state.turns()[1].tasks;
+                    assert_eq!(tasks[0].state, TaskState::Done);
+                    let unsent = RecoveryAction::ResumeRemaining {};
+                    let left = tasks.iter().filter(|task| unsent.selects(task)).count();
+                    assert_eq!(
+                        left,
+                        match name {
+                            "reviews-interrupted" => 2,
+                            "reviews-uncertain" | "reviews-continuing" => 1,
+                            _ => 0,
+                        },
+                        "{name}"
+                    );
+                    assert_eq!(controller.confirming_repeat(), name == "reviews-uncertain", "{name}");
+                    if name == "reviews-uncertain" {
+                        assert_eq!(tasks[2].child.as_ref().unwrap().turn, 2);
+                        assert_eq!(tasks[2].progress_turn, Some(1));
+                    }
+                    if matches!(name, "reviews-repeat-failed" | "reviews-repeat-stopped") {
+                        assert!(
+                            tasks[1..]
+                                .iter()
+                                .all(|t| t.dispatch_warning().is_some() && RecoveryAction::for_task(t).is_none())
+                        );
+                        assert_eq!(tasks[1].state, TaskState::Failed);
+                        assert_eq!(tasks[1].child.is_none(), name == "reviews-repeat-stopped");
+                        assert_eq!(
+                            tasks[2].state,
+                            if name == "reviews-repeat-stopped" {
+                                TaskState::Stopped
+                            } else {
+                                TaskState::Failed
+                            }
+                        );
+                        assert!(tasks[1..].iter().filter_map(|t| t.child.as_ref()).all(|c| c.turn == 2));
+                        assert!(tasks[2].child.is_some());
+                        assert!(tasks[1].activity.is_none() && tasks[1].progress_turn.is_none());
+                        assert_eq!(tasks[2].progress_turn, Some(1));
+                        assert!(state.turns()[2].from_task);
+                    }
+                    assert_eq!(
+                        RecoveryAction::ReturnResults {}.request("parent", tasks).is_some(),
+                        matches!(name, "reviews-interrupted" | "reviews-uncertain" | "reviews-saved"),
+                        "{name}"
+                    );
+                    if name == "reviews-return-interrupted" {
+                        assert_eq!(
+                            tasks[0].recovery.unwrap().state,
+                            RecoveryState::ReturnInterrupted { turn: 3 }
+                        );
+                        assert!(state.turns()[2].from_task);
+                    }
+                    if name == "reviews-resumed" {
+                        assert!(tasks[1].state.is_active() && tasks[2].waiting);
+                    }
+                    if name == "reviews-stopped" {
+                        assert_eq!(tasks[0].recovery.unwrap().state, RecoveryState::Suppressed);
+                    }
                 }
                 "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
                     let display = controller.render_snapshot();

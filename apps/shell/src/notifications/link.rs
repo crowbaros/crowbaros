@@ -114,6 +114,10 @@ impl Link {
         let _ = self.answers.try_send((number, ToService::Closed { id, reason }));
     }
 
+    pub(crate) fn pressed(&self, number: u64, id: u32, key: String) {
+        let _ = self.answers.try_send((number, ToService::Pressed { id, key }));
+    }
+
     /// Whether a message read from service `number` is from the one
     /// connected now. One that took its place has the screen.
     pub(crate) fn is_live(&self, number: u64) -> bool {
@@ -335,6 +339,14 @@ mod tests {
             body: String::new(),
             urgency: Urgency::Normal,
             timeout_ms: None,
+            actions: Vec::new(),
+        }
+    }
+
+    fn closed(service: &mut FramedStream) -> (u32, CloseReason) {
+        match service.read_frame().unwrap() {
+            ToService::Closed { id, reason } => (id, reason),
+            other @ ToService::Pressed { .. } => panic!("unexpected {other:?}"),
         }
     }
 
@@ -412,7 +424,7 @@ mod tests {
         }
         let mut dropped = Vec::new();
         for _ in 0..4 {
-            let ToService::Closed { id, reason } = service.read_frame().unwrap();
+            let (id, reason) = closed(&mut service);
             assert_eq!(reason, CloseReason::Undefined);
             dropped.push(id);
         }
@@ -457,7 +469,7 @@ mod tests {
         assert!(matches!(next(&mut rx), Event::Notification(..)));
         link.taken();
         peer.write_frame(&show(2)).unwrap();
-        let ToService::Closed { id, reason } = peer.read_frame().unwrap();
+        let (id, reason) = closed(&mut peer);
         assert_eq!((id, reason), (2, CloseReason::Undefined));
         assert!(rx.try_recv().is_err());
         let _ = fs::remove_file(&path);
@@ -510,7 +522,7 @@ mod tests {
         assert!(matches!(next(&mut rx), Event::NotificationsEnded));
         let mut again = connect(&path);
         again.write_frame(&show(7)).unwrap();
-        let ToService::Closed { id, .. } = again.read_frame().unwrap();
+        let (id, _) = closed(&mut again);
         assert_eq!(id, 7);
         let _ = fs::remove_file(&path);
     }

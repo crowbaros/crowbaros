@@ -4,6 +4,7 @@ mod generated_images;
 mod launches;
 mod projects;
 mod promotion;
+mod repeat;
 mod resume;
 mod sides;
 mod thread_reads;
@@ -2942,7 +2943,17 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     let store = store_in_temp("task-recovery");
     let path = store.path().to_owned();
     for id in [
-        "parent", "done", "failed", "stopped", "running", "worker", "question", "removed", "again",
+        "parent",
+        "done",
+        "failed",
+        "stopped",
+        "running",
+        "worker",
+        "question",
+        "removed",
+        "again",
+        "lost-helper",
+        "lost-turn",
     ] {
         begin_thread(&store, id, "Review");
         if id != "running" {
@@ -2958,21 +2969,28 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     }
     store.create_turn("done", "Follow up", None, None, 16).unwrap();
     store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
+    for id in ["again", "lost-turn", "done"] {
+        store.create_turn(id, "", None, Some(TurnOrigin::Harness), 16).unwrap();
+    }
     store
-        .create_turn("again", "", None, Some(TurnOrigin::Harness), 16)
+        .finish_turn("lost-turn", 2, &TurnState::Interrupted, None, 18)
         .unwrap();
     store.conn.execute_batch(
         "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
-           VALUES ('helper','worker',1,'session','Check','working',12,1);
+           VALUES ('helper','worker',1,'session','Check','working',12,1),
+                  ('lost','lost-helper',1,'lost-session','Check','interrupted',12,2);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
            VALUES ('ask','question',1,'command','Check','[]','waiting',1),
-                  ('later','done',2,'command','Check','[]','waiting',2);
+                  ('continued','again',2,'question','Which part?','[]','waiting',2),
+                  ('later','done',2,'command','Check','[]','waiting',2),
+                  ('unrelated','done',3,'question','Which part?','[]','waiting',3);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
            ('first','parent',1,'a','hash','collecting',NULL,10),
            ('second','parent',1,'b','hash','manual',NULL,10),
            ('third','parent',1,'c','hash','suppressed',NULL,10),
            ('fourth','parent',1,'d','hash','ready',NULL,10),
-           ('fifth','parent',1,'e','hash','delivered',1,10);
+           ('fifth','parent',1,'e','hash','delivered',1,10),
+           ('sixth','parent',1,'f','hash','collecting',NULL,10);
          INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
            ('done','first',0,'one','example','/tmp','read-only','working',10,NULL,'done',1),
            ('failed','first',1,'one','example','/tmp','read-only','starting',10,NULL,'failed',1),
@@ -2982,10 +3000,20 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('question','second',2,'one','example','/tmp','read-only','working',10,NULL,'question',1),
            ('removed','third',0,'one','example','/tmp','read-only','working',10,NULL,'removed',1),
            ('again','third',1,'one','example','/tmp','read-only','working',10,NULL,'again',1),
+           ('lost-helper','sixth',0,'one','example','/tmp','read-only','working',10,NULL,'lost-helper',1),
+           ('lost-turn','sixth',1,'one','example','/tmp','read-only','working',10,NULL,'lost-turn',1),
            ('saved','fourth',0,'one','example','/tmp','read-only','done',10,18,NULL,NULL),
            ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
+    for task in store.task_history("parent", None).unwrap().tasks {
+        assert_eq!(
+            task.waiting,
+            matches!(task.id.as_str(), "question" | "again"),
+            "{}",
+            task.id
+        );
+    }
     store.conn.execute_batch(
         "CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;"
     ).unwrap();
@@ -2997,13 +3025,13 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(pending, 8);
+    assert_eq!(pending, 10);
     db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
     drop(db);
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
         let history = store.task_history("parent", None).unwrap();
-        assert_eq!(history.tasks.len(), 10);
+        assert_eq!(history.tasks.len(), 12);
         for task in history.tasks {
             let (state, ended) = match task.id.as_str() {
                 "done" | "failed" | "stopped" => (task.id.as_str(), 15),
@@ -3024,7 +3052,7 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             .unwrap()
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
-        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered"]);
+        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered", "held"]);
         drop(statement);
         assert_eq!(store.get_thread("parent").unwrap().unwrap().turns.len(), 1);
         store.close().unwrap();
@@ -3315,6 +3343,65 @@ fn three_assignments_with_queued_questions() -> Store {
         )
         .unwrap();
     store
+}
+
+#[test]
+fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_prompts() {
+    let store = three_assignments_with_queued_questions();
+    let path = store.path().to_owned();
+    store.close().unwrap();
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "DROP INDEX held_task_groups;
+         ALTER TABLE turns DROP COLUMN review_admission;
+         ALTER TABLE task_groups DROP COLUMN recovery_version;
+         UPDATE meta SET value='47' WHERE key='schema_version';
+         UPDATE task_groups SET delivery='suppressed',stopped=1 WHERE id='group';
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,stopped,created_at)
+           VALUES ('cancelled','parent',1,'cancel','hash','suppressed',1,11),
+                  ('lost','parent',1,'lost','hash','held',0,12);
+         UPDATE tasks SET stop_scope='task',stop_queue_through=(SELECT max(seq) FROM queued) WHERE id='first';
+         UPDATE tasks SET group_id='cancelled',position=0,stop_scope='task' WHERE id='second';
+         UPDATE tasks SET group_id='lost',position=0,state='interrupted',ended_at=14 WHERE id='third';
+         UPDATE turns SET origin='review',mode='read-only',state='interrupted',ended_at=14 WHERE thread_id='three';
+         INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+           SELECT child_thread,child_thread,child_turn,'After Stop','queued',15 FROM tasks WHERE stop_scope='task';",
+    )
+    .unwrap();
+    drop(old);
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        let version: String = store
+            .conn
+            .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, schema::SCHEMA_VERSION.to_string());
+        assert!(version.parse::<u32>().unwrap() > 47);
+        for (id, group, state) in [("one", "group", "dropped"), ("two", "cancelled", "queued")] {
+            let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
+            assert!(store.stop_group(&stop, now).unwrap().is_empty());
+            let saved = store.group_tasks("parent", group).unwrap();
+            assert!(saved[0].group_stopped);
+            assert!(!saved[0].return_pending);
+            assert_eq!(saved[0].state.as_str(), "stopped");
+            let queue = store.queued_of(id, true).unwrap();
+            assert_eq!(queue.len(), 2);
+            assert_eq!(queue[0].1.state.as_str(), state);
+            assert_eq!(queue[1].1.state.as_str(), "queued");
+        }
+        let cutoffs: (Option<i64>,Option<i64>) = store.conn.query_row(
+            "SELECT a.stop_queue_through,b.stop_queue_through FROM tasks a, tasks b WHERE a.id='first' AND b.id='second'",
+            [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(cutoffs, (Some(3), None));
+        let legacy = store.group_tasks("parent", "lost").unwrap();
+        assert_eq!(
+            legacy[0].recovery.unwrap().state,
+            crowbar_protocol::lever::RecoveryState::Uncertain
+        );
+        assert!(!legacy[0].group_stopped);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
 #[test]

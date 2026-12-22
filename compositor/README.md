@@ -793,6 +793,7 @@ Clipboard history adds shell-only messages on the existing control channel:
 | --- | --- |
 | `{"event":"screenshot"}` | The person pressed Print, Super+Ctrl+Alt+C, or Super+Shift+S on the unlocked desktop |
 | `{"event":"record_screen"}` | The person pressed Super+Print, with no other modifier, on the unlocked desktop. The shell starts, cancels, or stops a recording |
+| `{"event":"recording_menu"}` | The person pressed Super+Shift+Print, with no other modifier, on the unlocked desktop. The shell opens or closes the menu of the recording that runs |
 | `{"event":"edit_last_screenshot"}` | The person pressed Shift+Print or Super+Shift+E to edit the latest screenshot held by the unlocked shell |
 | `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, the output-local logical pointer position `[x,y]` for the first frame and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. `window_ids` names the window of each rectangle, in the same order. Pins the next `crowbaros-capture` layer and its `crowbaros-capture-notice` preview to this output. A standalone `crowbaros-capture-status` follows the current pointer independently. Refused while locked |
 | `{"op":"clipboard_start"}` | Opt this shell connection into capture. Replies `ok`. Disconnect clears history and stops capture |
@@ -838,7 +839,8 @@ which no other client is offered. It has no surfaces, input, or window actions.
   the Agent's surface included, less Fulcrum's asks and their scrim, the lock
   screen, and the layers `kept_out_of_recordings` in `src/model/layer.rs`
   names, each with its popups: `crowbaros-recording-mark`,
-  `crowbaros-recording-floating-mark`, `crowbaros-recording-countdown`,
+  `crowbaros-recording-floating-mark`, `crowbaros-recording-menu`,
+  `crowbaros-recording-countdown`,
   `crowbaros-notifications`, the screenshot picker and editor
   (`crowbaros-capture`) and result card (`crowbaros-capture-notice`), which
   show a picture of the whole display, and the shell's ask layers. Pinned
@@ -854,7 +856,9 @@ which no other client is offered. It has no surfaces, input, or window actions.
   `PAINT_CURSORS`, and in a window's only while it is in that window.
 - **A lock** sends `lock_state`, then fails each waiting frame and stops every
   session before `lock` returns, so no frame is drawn after it. A new session
-  stops at once until the unlock. Windows stay listed.
+  stops at once until the unlock. Windows stay listed. The displays stay
+  blank until the recorder has ended every session the lock stopped, or for
+  300 ms, so that it can let go of the microphone before the lock screen shows.
 - **A closed window** closes its handle and stops its sessions. A display that
   goes stops its own and its regions'.
 

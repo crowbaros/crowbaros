@@ -1638,6 +1638,7 @@ dependencies = [
  "crowbar-protocol",
  "env_logger",
  "log",
+ "proptest",
  "serde_json",
  "zbus 5.19.0",
  "zvariant",
@@ -1809,6 +1810,23 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
+ "zbus 5.19.0",
+]
+
+[[package]]
+name = "crowbar-zone-suggestions"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crowbar-actions",
+ "crowbar-fs",
+ "crowbar-protocol",
+ "proptest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "zbus 5.19.0",
 ]

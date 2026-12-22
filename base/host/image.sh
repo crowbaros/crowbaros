@@ -112,6 +112,10 @@ sh "$REPO_ROOT/base/host/install-desktop.sh" "$R" spelling
 HASH=$PERSON_PASSWORD_HASH
 if [ -z "$HASH" ]; then HASH=$(chroot "$R" /usr/local/bin/crowbar-unlock hash "$PERSON_PASSWORD"); fi
 chroot "$R" usermod -p "$HASH" "$PERSON"
+if [ -n "$PERSON_PASSWORD" ]; then
+  chroot --userspec="$PERSON_UID:$PERSON_UID" "$R" /usr/bin/env -i HOME="/home/$PERSON" \
+    /usr/local/bin/crowbar zone-suggestions set off
+fi
 # Include build key alongside user SSH keys; holders of the build key already have root SSH access.
 install -d -m 700 "$R/home/$PERSON/.ssh"
 { cat "$PUBKEY"; printf '%s' "$PERSON_SSH_KEYS"; } > "$R/home/$PERSON/.ssh/authorized_keys"

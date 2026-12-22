@@ -156,6 +156,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) instance: String,
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
+    pub(in super::super) recovery_group: Option<String>,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -207,6 +208,13 @@ impl ReviewFolders {
     }
 }
 
+pub(in super::super) struct AssignmentCheck {
+    pub(in super::super) caller: Option<Box<MainCaller>>,
+    pub(in super::super) request: Box<ReviewGroup>,
+    pub(in super::super) folders: ReviewFolders,
+    pub(in super::super) targets: Option<(ReviewFolder, BTreeSet<String>)>,
+}
+
 pub(in super::super) enum ProjectCheck {
     Destination {
         client: SendClient,
@@ -227,7 +235,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Automatic {
         start: AutomaticStart,
-        reserved: Vec<Folder>,
+        reserved: Option<Vec<Folder>>,
     },
     Capture {
         id: u64,
@@ -273,11 +281,12 @@ pub(in super::super) enum ProjectCheck {
         request: Box<crowbar_protocol::lever::AskSide>,
         folders: ReviewFolders,
     },
-    Assign {
-        caller: Option<Box<MainCaller>>,
-        request: Box<ReviewGroup>,
+    Recover {
+        request: Box<crowbar_protocol::lever::RecoverTasks>,
+        parent: Box<crate::store::ThreadMeta>,
         folders: ReviewFolders,
     },
+    Assign(AssignmentCheck),
     Steer {
         client: SendClient,
         turn: u64,
@@ -359,7 +368,8 @@ impl ProjectCheck {
             | Self::Image(check)
             | Self::ImagePrompt { folders: check, .. } => check.thread(),
             Self::Review { thread, .. } => thread.as_deref(),
-            Self::Assign { request, .. } => Some(&request.thread),
+            Self::Recover { request, .. } => Some(&request.thread),
+            Self::Assign(check) => Some(&check.request.thread),
             Self::Prompt { child, .. } => Some(child),
             Self::Steer { request, .. } => request.thread.as_deref(),
             _ => None,
@@ -383,7 +393,8 @@ impl ProjectCheck {
             Self::Launch { folders, .. }
             | Self::LaunchPrompt { folders, .. }
             | Self::Side { folders, .. }
-            | Self::Assign { folders, .. }
+            | Self::Recover { folders, .. }
+            | Self::Assign(AssignmentCheck { folders, .. })
             | Self::Prompt { folders, .. }
             | Self::Steer { folders, .. }
             | Self::SendDelegate { folders, .. }
@@ -599,8 +610,21 @@ fn resolve(
 
 pub(in super::super) type CheckedCopy = (Box<ProjectCopy>, bool);
 
+enum VerifiedBinding {
+    Account(Option<crate::harness::AccountIdentity>),
+    Store(String),
+}
+
+struct CheckedInstance {
+    instance: String,
+    revision: u64,
+    probes: (u64, u64),
+    binding: VerifiedBinding,
+}
+
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    instances: Vec<CheckedInstance>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
@@ -616,6 +640,54 @@ pub(in super::super) struct ProjectResult {
 }
 
 impl ProjectResult {
+    fn binding(&self, service: &Service, instance: &str) -> Option<&VerifiedBinding> {
+        self.instances
+            .iter()
+            .find(|checked| {
+                checked.instance == instance
+                    && checked.revision == service.project_revision()
+                    && checked.probes == service.instance_probe_generation()
+            })
+            .map(|checked| &checked.binding)
+    }
+
+    pub(in super::super) fn bindings_current(&self, service: &Service, instances: &BTreeSet<String>) -> bool {
+        instances.iter().all(|id| self.binding(service, id).is_some())
+    }
+
+    pub(in super::super) fn account_for(
+        &self,
+        service: &Service,
+        instance: &str,
+    ) -> Option<&crate::harness::AccountIdentity> {
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(identity) => identity.as_ref(),
+            VerifiedBinding::Store(_) => None,
+        }
+    }
+
+    pub(in super::super) fn verified_key(&self, service: &Service, instance: &str) -> Option<&str> {
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(identity) => Some(&identity.as_ref()?.continuation_key),
+            VerifiedBinding::Store(key) => Some(key),
+        }
+    }
+
+    pub(in super::super) fn first_assignment_key(&self, service: &Service, instance: &str) -> Option<String> {
+        match self.binding(service, instance)? {
+            VerifiedBinding::Account(None) => Some(
+                service
+                    .instances
+                    .probe_of(instance)?
+                    .account
+                    .as_ref()?
+                    .continuation_key
+                    .clone(),
+            ),
+            _ => self.verified_key(service, instance).map(str::to_owned),
+        }
+    }
+
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
         self.destination.as_ref()?.as_deref().ok()
     }
@@ -791,8 +863,8 @@ impl Service {
         self.instances.projects.iter().any(|job| {
             matches!(
                 &job.request,
-                Some((_, ProjectCheck::Assign { request, .. }))
-                    if request.thread == thread && request.turn == turn && request.key != key
+                Some((_, ProjectCheck::Assign(check)))
+                    if check.request.thread == thread && check.request.turn == turn && check.request.key != key
             )
         })
     }
@@ -930,7 +1002,37 @@ impl Service {
         settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
+    pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {
+        let mut replies = Vec::new();
+        for pending in &mut self.instances.projects {
+            if let Some((_, ProjectCheck::Automatic { start, .. })) = &pending.request
+                && let Some(id) = &start.recovery_group
+                && thread.is_none_or(|thread| thread == start.thread)
+                && group.is_none_or(|group| group == id)
+            {
+                pending.request = None;
+                continue;
+            }
+            if let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
+                && thread.is_none_or(|id| id == request.thread)
+                && group.is_none_or(|id| id == request.group)
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "The assignments were stopped before recovery.")
+                        .for_request(request.group.clone()),
+                    subscribe: None,
+                });
+                pending.request = None;
+            }
+        }
+        self.reply_later_all(replies);
+    }
+
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        if turn.is_none() {
+            self.cancel_recoveries(thread, None);
+        }
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
             if turn.is_none()
@@ -993,9 +1095,9 @@ impl Service {
                 pending.request = None;
                 continue;
             }
-            if let Some((Some(peer), ProjectCheck::Assign { request, .. })) = &pending.request
-                && thread.is_none_or(|id| id == request.thread)
-                && turn.is_none_or(|n| n == request.turn)
+            if let Some((Some(peer), ProjectCheck::Assign(check))) = &pending.request
+                && thread.is_none_or(|id| id == check.request.thread)
+                && turn.is_none_or(|n| n == check.request.turn)
             {
                 replies.push(PeerReply {
                     peer_id: *peer,
@@ -1012,6 +1114,90 @@ impl Service {
         for job in &mut self.instances.projects {
             job.forget(peer);
         }
+    }
+
+    fn assignment_binding_check(
+        &self,
+        check: &ProjectCheck,
+        timeout: &mut Duration,
+    ) -> Option<impl FnOnce() -> Vec<CheckedInstance> + Send + 'static> {
+        let mut ids = BTreeSet::new();
+        match check {
+            ProjectCheck::Assign(assignment) => ids.clone_from(&assignment.targets.as_ref()?.1),
+            ProjectCheck::Recover { request, parent, .. } => {
+                ids.insert(parent.session_instance.clone()?);
+                ids.extend(self.recorded().recovery_instances(request).ok()?);
+            }
+            ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => {
+                let child = check.destination_thread()?;
+                let instance = self.review_slot(child)?.0;
+                if let Some(parent) = self.recovery_parent_instance(child, *turn) {
+                    ids.insert(parent.into());
+                } else if self.review_verification(instance) != Some(crate::factory::ReviewVerification::Store) {
+                    return None;
+                }
+                ids.insert(instance.into());
+            }
+            ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => {
+                ids.insert(start.instance.clone());
+            }
+            _ => return None,
+        }
+        let mut accounts = Vec::new();
+        let mut stores = Vec::new();
+        for id in ids {
+            let Some(instance) = self.instance_config(&id).filter(|inst| inst.enabled) else {
+                continue;
+            };
+            match crate::factory::review_verification(instance.kind) {
+                Some(crate::factory::ReviewVerification::Account) => {
+                    let runner = self.instances.probe_runner.as_ref()?;
+                    *timeout += crate::probe::ACCOUNT_CHECK_BUDGET;
+                    accounts.push((id, runner.account_check(instance.clone())));
+                }
+                Some(crate::factory::ReviewVerification::Store) => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    let config = self.instances.discovery_instance_for_test(instance).into_owned();
+                    #[cfg(not(any(test, feature = "test-support")))]
+                    let config = instance.clone();
+                    stores.push(config);
+                }
+                None => {}
+            }
+        }
+        if accounts.is_empty() && stores.is_empty() {
+            return None;
+        }
+        let keyring = self.instances.keyring();
+        let current = self.instances.settings.check_on_worker();
+        let revision = self.project_revision();
+        let probes = self.instance_probe_generation();
+        Some(move || {
+            let accounts = accounts
+                .into_iter()
+                .map(|(id, check)| (id, VerifiedBinding::Account(check())));
+            let stores = stores.into_iter().filter_map(|config| {
+                let key = crate::factory::review_store(&config, |variables| {
+                    let values = if variables.is_empty() {
+                        Vec::new()
+                    } else {
+                        keyring.read_env(&config.id, variables).ok()?
+                    };
+                    Some(crate::settings::to_harness_config_with_secrets(&config, &values))
+                })?;
+                Some((config.id, VerifiedBinding::Store(key)))
+            });
+            let answers = accounts
+                .chain(stores)
+                .map(|(instance, binding)| CheckedInstance {
+                    instance,
+                    revision,
+                    probes,
+                    binding,
+                })
+                .collect();
+            if current() { answers } else { Vec::new() }
+        })
     }
 
     pub(in super::super) fn start_project_check(
@@ -1088,7 +1274,7 @@ impl Service {
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
         let destination = match &mut check {
-            ProjectCheck::Automatic { start, reserved } => Some((start.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
             ProjectCheck::Destination { cwd, reserved, .. }
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
@@ -1129,10 +1315,14 @@ impl Service {
                 folders: ReviewFolders { cwd, .. },
                 ..
             }
-            | ProjectCheck::Assign {
+            | ProjectCheck::Recover {
                 folders: ReviewFolders { cwd, .. },
                 ..
             }
+            | ProjectCheck::Assign(AssignmentCheck {
+                folders: ReviewFolders { cwd, .. },
+                ..
+            })
             | ProjectCheck::Prompt {
                 folders: ReviewFolders { cwd, .. },
                 ..
@@ -1222,17 +1412,21 @@ impl Service {
             ProjectCheck::Launch { .. }
                 | ProjectCheck::LaunchPrompt { .. }
                 | ProjectCheck::Side { .. }
-                | ProjectCheck::Assign { .. }
+                | ProjectCheck::Recover { .. }
+                | ProjectCheck::Assign(_)
                 | ProjectCheck::Prompt { .. }
                 | ProjectCheck::Steer { .. }
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
+        let mut timeout = Duration::from_secs(5);
+        let binding_check = self.assignment_binding_check(&check, &mut timeout);
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
+                let instances = binding_check.map_or_else(Vec::new, |check| check());
                 let folders_result = job.map(|job| job.run(&home));
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
@@ -1281,6 +1475,7 @@ impl Service {
                     .unwrap_or_default();
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
+                    instances,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,
@@ -1304,7 +1499,7 @@ impl Service {
             moving,
             evidence,
             request: Some((peer, check)),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: Instant::now() + timeout,
             wake,
             result,
         });

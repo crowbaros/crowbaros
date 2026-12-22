@@ -317,6 +317,8 @@ Buttons are compact and direct: 40px high, with 16px horizontal padding, the con
 
 The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
 
+A notification card's buttons, two at most, sit in one row under its text. They are 26px high with 12px semibold labels, 6px corners and a one-pixel line, on the surface color. None is primary, so a card that comes up on its own never pulls harder than the work under it. The card takes no keyboard. When a button on one of CrowbarOS's own cards changes the machine, the same change must be reachable by keyboard elsewhere, as **Switch** is in Date & Time. A button that changes nothing needs no other route: **Keep** has the same immediate result as leaving the card alone, and only spares the person the next offer.
+
 ### Window titlebar and controls
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
@@ -381,11 +383,13 @@ On hover, show **Edit**, **Copy**, **Save**, **Ask** and Close beside the pictur
 
 ### Recording controls
 
-Record uses the screenshot controls with Region, Window and Display and one switch, **Show pointer**. Its filled button reads **Record**.
+Record uses the screenshot controls with Region, Window and Display and three switches: **Show pointer** and **Desktop sound**, which start on, and **Microphone**, which starts off. Its filled button reads **Record**.
 
 Count down from 3 in a small card beside the region or window, or in the middle of a whole display. Name Enter and Escape on it. With reduced motion, change the number without movement. Take the card away before the first frame.
 
 Mark a recording with a filled pill in the danger color, a dot, the time and **Stop**. Keep a space for it to the right of the clock so nothing in the bar is covered. Over a fullscreen window show the same pill alone at the top center. While it starts or saves, use an outlined pill and say **Starting…** or **Saving…**, so the state never rests on color. Super+Print and **Stop Recording** in the launcher are its keyboard paths, since the bar takes no keyboard focus. Keep the mark apart from the Agent's.
+
+Put a microphone in place of the dot while the microphone hears. When paused, use the outlined pill with a pause sign and hold the time still. The mark keeps its width through each. The time opens a menu under the mark, and so does Super+Shift+Print, with **Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. Turning the microphone on or off leaves the menu open. Discard is in the danger color and asks nothing, since the file goes to the Trash.
 
 ### Theme choices
 

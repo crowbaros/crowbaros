@@ -161,7 +161,7 @@ impl Picker {
         };
         let pointer_y = pointer.y;
         let taller = f32::from(p.grow(line)) - line;
-        let tools = taller_tools(p);
+        let tools = taller_tools(p) + self.switch_row(size, p);
         let label_y = if aim.dragging() && matches!(selected, Some(Selection::Region { .. })) {
             if b + 44. + taller <= height && (pointer_y >= t.midpoint(b) || t < 44. + taller) {
                 b + 8.

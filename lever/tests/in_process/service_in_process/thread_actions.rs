@@ -2077,6 +2077,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             InstanceState::NotSignedIn
         };
         crowbar_lever::probe::ProbeResult {
+            account: None,
             installed: true,
             state,
             version: None,
@@ -2105,6 +2106,7 @@ impl crowbar_lever::probe::InstanceProber for GatedProber {
             }
         };
         crowbar_lever::probe::ProbeResult {
+            account: None,
             installed: state != InstanceState::NotInstalled,
             state,
             version: (state != InstanceState::NotInstalled).then(|| "2.4.1".into()),

@@ -39,6 +39,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
         | ClientRequest::PromoteSide { .. }
+        | ClientRequest::RecoverTasks(_)
         | ClientRequest::Promote { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
@@ -208,6 +209,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::SideParent { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::RecoverTasks(crowbar_protocol::lever::RecoverTasks {
+            thread: thread(),
+            group: "group".into(),
+            revision: 1,
+            action: crowbar_protocol::lever::RecoveryAction::ResumeRemaining {},
+        }),
         ClientRequest::Promote {
             thread: thread(),
             task: "assigned".into(),

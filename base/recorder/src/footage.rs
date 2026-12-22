@@ -2,13 +2,14 @@
 //! A recording's file once its encoder is done: what of it plays, and giving
 //! it a name.
 
-use crate::ffmpeg;
-use crate::pace::By;
+use crate::ffmpeg::{self, Finish, Rewrite};
 use crowbar_fs::capture::{Draft, Unpublished};
+use crowbar_fs::trash::move_to_trash_in;
 use crowbar_protocol::recorder::{Ending, Saved};
 use rustix::fs::fstatvfs;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 
 const HEAD: u64 = 8;
 const LONG_HEAD: u64 = 16;
@@ -93,24 +94,52 @@ fn trim(draft: &Draft) -> io::Result<bool> {
     Ok(playable > 0)
 }
 
-fn rewritten(draft: &Draft, by: By<'_>, disk: Disk) -> io::Result<Draft> {
+fn rewritten(draft: &Draft, how: Rewrite<'_>, disk: Disk) -> io::Result<Draft> {
     let len = draft.file().metadata()?.len();
     if disk.free(draft.file())? < len.saturating_add(disk.stop) {
         return Err(io::Error::other("there is no room for a second copy"));
     }
     let copy = draft.copy()?;
-    ffmpeg::rewrite(draft.reader()?, copy.file(), by)?;
+    ffmpeg::rewrite(draft.reader()?, copy.file(), how)?;
     if copy.file().metadata()?.len() == 0 {
         return Err(io::Error::other("FFmpeg wrote nothing"));
     }
     Ok(copy)
 }
 
-/// Give a recording its name. With `rewrite_by` it is first copied into a file
-/// that seeks everywhere, if the disk has room for both, and it is saved as it
-/// is when that fails. `None` means nothing in it plays, and it is removed.
-/// After an error the draft is still on the disk, for a later run to save.
-pub(crate) fn save(draft: Draft, ending: Ending, rewrite_by: Option<By<'_>>, disk: Disk) -> io::Result<Option<Saved>> {
+/// Move a recording to the person's Trash, or remove one that has nothing to
+/// play. Returns whether it is in the Trash. After an error it is still on the
+/// disk.
+pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<bool> {
+    match trim(&draft) {
+        Ok(true) => {}
+        Ok(false) => return Ok(false),
+        Err(error) => {
+            draft.leave();
+            return Err(error);
+        }
+    }
+    let dir = draft.dir().to_owned();
+    let name = draft.publish().map_err(|Unpublished { draft, error }| {
+        draft.leave();
+        error
+    })?;
+    move_to_trash_in(&dir.join(&name), &home.join(".local/share/Trash"))
+        .map_err(|error| io::Error::other(format!("{error} It is saved as {name}")))?;
+    Ok(true)
+}
+
+/// Give a recording its name. With `rewrite` it is first copied into a file
+/// that seeks everywhere and is evenly loud, if the disk has room for both.
+/// When that fails its sound is copied too, and when that fails it is saved as
+/// it is. `None` means nothing in it plays, and it is removed. After an error
+/// the draft is still on the disk, for a later run to save.
+pub(crate) fn save(
+    draft: Draft,
+    ending: Ending,
+    rewrite: Option<Rewrite<'_>>,
+    disk: Disk,
+) -> io::Result<Option<Saved>> {
     match trim(&draft) {
         Ok(true) => {}
         Ok(false) => return Ok(None),
@@ -120,8 +149,19 @@ pub(crate) fn save(draft: Draft, ending: Ending, rewrite_by: Option<By<'_>>, dis
         }
     }
     let dir = draft.dir().to_owned();
-    let copied = rewrite_by.and_then(|by| {
-        rewritten(&draft, by, disk)
+    let copied = rewrite.and_then(|how| {
+        rewritten(&draft, how, disk)
+            .or_else(|error| {
+                if how.finish != Finish::Even || std::time::Instant::now() >= (how.by)() {
+                    return Err(error);
+                }
+                eprintln!("Leaving the sound as loud as it was: {error}");
+                let how = Rewrite {
+                    finish: Finish::Keep,
+                    ..how
+                };
+                rewritten(&draft, how, disk)
+            })
             .and_then(|copy| Ok(copy.publish()?))
             .inspect_err(|error| eprintln!("Saving the recording as it was written: {error}"))
             .ok()
@@ -142,6 +182,7 @@ pub(crate) fn save(draft: Draft, ending: Ending, rewrite_by: Option<By<'_>>, dis
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pace::By;
     use crate::tests::tools::installed;
     use crowbar_fs::capture::{Claim, Kind};
     use proptest::{collection::vec, prelude::*, sample::Index};
@@ -233,7 +274,12 @@ mod tests {
         )];
         let by: By<'_> = &|| Instant::now() + Duration::from_secs(20);
         if installed(&["ffmpeg"]) {
-            cases.push((Some(by), fragmented()));
+            let how = Rewrite {
+                finish: Finish::Keep,
+                length: None,
+                by,
+            };
+            cases.push((Some(how), fragmented()));
         }
         for (rewrite_by, bytes) in cases {
             let home = tempfile::tempdir().unwrap();
@@ -261,6 +307,44 @@ mod tests {
             assert_eq!(saved.path, free.to_str().unwrap());
             assert_eq!(std::fs::read(free).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1000);
+        }
+    }
+
+    #[test]
+    fn a_discard_that_fails_keeps_the_recording() {
+        const STAMP: &str = "20261221-120000";
+        let plays = [
+            block(b"moov", 4, false),
+            block(b"moof", 4, false),
+            block(b"mdat", 9, false),
+        ]
+        .concat();
+        for blocked in ["the name", "the Trash"] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = Kind::Recording.dir(home.path());
+            let mut draft = Kind::Recording.draft(home.path(), STAMP).unwrap();
+            draft.write_all(&plays).unwrap();
+            let taken = if blocked == "the name" {
+                std::fs::write(dir.join(format!("recording-{STAMP}.mp4")), b"taken").unwrap();
+                for n in 1..1000 {
+                    std::fs::write(dir.join(format!("recording-{STAMP}-{n}.mp4")), b"taken").unwrap();
+                }
+                1000
+            } else {
+                std::fs::create_dir_all(home.path().join(".local/share")).unwrap();
+                std::fs::write(home.path().join(".local/share/Trash"), b"in the way").unwrap();
+                0
+            };
+            discard(draft, home.path()).unwrap_err();
+            let left: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(left.len(), taken + 1, "{blocked}");
+            assert!(
+                left.iter().any(|file| std::fs::read(file).unwrap() == plays),
+                "{blocked}"
+            );
         }
     }
 }
