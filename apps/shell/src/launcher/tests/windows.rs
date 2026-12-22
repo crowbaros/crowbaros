@@ -96,7 +96,7 @@ fn the_agents_google_chrome_has_a_name_and_does_not_answer_for_the_persons(cx: &
     let (model, handle, mut win) = opened(cx);
     install(&model, cx);
     model.update(cx, |m, _| {
-        m.apps = vec![app_entry("google-chrome.desktop", "Google Chrome")]
+        m.apps = vec![app_entry("google-chrome.desktop", "Google Chrome")];
     });
     let mut snapshot = desktop();
     snapshot.clients[0].class = crate::catalog::AGENT_CHROME.into();
