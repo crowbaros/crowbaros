@@ -176,7 +176,14 @@ fn check_markdown_passage(cx: &mut TestAppContext, before: &str, literal: &str) 
     );
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
-    assert!(has(win, Role::Label, "Match in the saved reply"));
+    let scale = win.update(|w, _| f64::from(w.scale_factor()));
+    let label = crowbar_ui::capture_window_tree(win)
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Label && node.label() == Some("Match in the saved reply"))
+        .and_then(|(_, node)| node.bounds())
+        .expect("the saved passage label is on screen");
     view.read_with(win, |v, _| {
         let area = v.scroll.active.bounds();
         let frame = v.quotes.last_frame.borrow();
@@ -193,9 +200,12 @@ fn check_markdown_passage(cx: &mut TestAppContext, before: &str, literal: &str) 
             "{rows:?} in {area:?} with passage {:?}",
             segment.bounds
         );
-        if start == 0 {
-            assert!(segment.bounds.top() >= area.top() && segment.bounds.bottom() <= area.bottom());
-        }
+        let top = px((label.y0 / scale) as f32);
+        assert!(
+            top >= area.top() && top < segment.bounds.top() && segment.bounds.bottom() <= area.bottom(),
+            "label at {top:?} with passage {:?} in {area:?}",
+            segment.bounds
+        );
     });
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();

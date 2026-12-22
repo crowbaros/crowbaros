@@ -303,7 +303,16 @@ impl Reading {
                 && p == point
             {
                 let viewport = self.bounds();
-                return Some(line.top() - viewport.top() - (viewport.size.height * 0.2).min(px(96.)));
+                let margin = px(8.);
+                let mut top = line.top() - (viewport.size.height * 0.2).min(px(96.));
+                if let Some((_, row)) = self.messages.borrow().iter().find(|(p, row)| {
+                    *p == point && row.contains(&line.origin) && row.size.height + margin * 2. <= viewport.size.height
+                }) {
+                    top = top
+                        .min(row.top() - margin)
+                        .max(row.bottom() + margin - viewport.size.height);
+                }
+                return Some(top - viewport.top());
             }
             self.messages
                 .borrow()

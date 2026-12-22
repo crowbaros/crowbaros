@@ -2176,24 +2176,27 @@ impl AgentSurface {
                 ForkMessage::Steer(_) => "Match in the saved follow-up",
             };
             turn_col = turn_col.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .rounded(px(style::RADIUS_M))
-                    .bg(rgb(style::block_fill(p)))
-                    .p(px(10.))
-                    .child(
-                        div()
-                            .id(("passage", turn.turn))
-                            .role(Role::Label)
-                            .aria_label(label)
-                            .text_size(p.interface.px(style::SMALL))
-                            .text_color(rgb(p.muted))
-                            .child(label),
-                    )
-                    .child(text),
+                reading.message(
+                    point,
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .rounded(px(style::RADIUS_M))
+                        .bg(rgb(style::block_fill(p)))
+                        .p(px(10.))
+                        .child(
+                            div()
+                                .id(("passage", turn.turn))
+                                .role(Role::Label)
+                                .aria_label(label)
+                                .text_size(p.interface.px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .child(label),
+                        )
+                        .child(text),
+                ),
             );
         }
         if turn.next_answer_offset().is_some()
