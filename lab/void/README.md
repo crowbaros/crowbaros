@@ -980,7 +980,7 @@ on the Agent's surface, and turns either off with no ask.
 It reads the trees of real windows through Lever's bridge (#530): with
 Base's launcher up, it checks that the person's accessibility bus runs beside
 the session bus, in the apps' environment that tells Qt and Chromium to offer
-a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, the person's Chromium,
+a tree; starts `tree_apps.py`'s GTK 4 and Qt 6 apps, Calculator, the person's Chromium,
 and a probe window whose app is not on the bus, each as the launcher starts
 an app; and starts `crowbar-tree-driver`, which only an image built with the
 lab account holds, as Lever's connection. It
@@ -991,7 +991,12 @@ the person's Chromium gives its window and no controls; that the probe's
 window is refused as having no tree, with the reason; that a click through
 QEMU at the place a tree gives presses the control; that the bridge gives the
 change it makes; and that a read is refused once its share ends and while the
-desktop is locked. Then a thread's Chromium (#545): that a start
+desktop is locked. For Calculator, the thread must be refused before
+and after the window share. During the share, a click at the reported
+center of **7** followed by typing **2** must give **7** and then **72**
+in both the expression and result. The check also reads the selected
+mode and verifies that **Copy result** becomes available.
+Then a thread's Chromium (#545): that a start
 with the person's profile, on a thread's socket, is handed to the person's
 running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the
