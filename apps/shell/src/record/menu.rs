@@ -25,6 +25,17 @@ enum Item {
     Discard,
 }
 
+impl Item {
+    const EVERY: [Self; 6] = [
+        Self::Stop,
+        Self::Pause,
+        Self::Microphone,
+        Self::Camera,
+        Self::MoveCamera,
+        Self::Discard,
+    ];
+}
+
 /// How far an arrow moves the camera, and with Shift.
 const STEP: f32 = 10.;
 const STRIDE: f32 = 60.;
@@ -101,7 +112,8 @@ pub(super) fn toggle(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
-/// Closes the menu once there is no recording it can do anything to.
+/// Closes the menu once there is no recording it can do anything to. A row that goes, or the keys
+/// that move the camera, leave the keyboard to the camera's row.
 pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
     let Some(menu) = m.popover::<Menu>() else {
@@ -110,13 +122,15 @@ pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
     if m.recording.flow.run().is_none() || m.recording.flow.is_locked() {
         return close_active_popover(model, cx);
     }
-    let gone = m.recording.camera.placing && m.recording.flow.camera() != Some(Watching::On);
-    if gone {
+    let placed = m.recording.camera.placing && m.recording.flow.camera() != Some(Watching::On);
+    if placed {
         model.update(cx, |m, _| m.recording.camera.placing = false);
     }
     let _ = menu.update(cx, |menu, w, cx| {
-        if gone {
-            let items = items(menu.model.read(cx));
+        let items = items(menu.model.read(cx));
+        let has_keys = |item: &Item| menu.items.get(item).is_some_and(|handle| handle.is_focused(w));
+        let gone = Item::EVERY.iter().any(|item| has_keys(item) && !items.contains(item));
+        if placed || gone {
             let to = items.into_iter().find(|item| *item == Item::Camera);
             w.focus(&menu.items.handle(to.unwrap_or(Item::Stop), cx), cx);
         }

@@ -9,7 +9,7 @@ mod spot;
 mod tests;
 
 use crowbar_protocol::recorder::{Camera, Saved, Stage, Target};
-use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
+use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Point, Size, Task};
 
 pub(crate) use flow::{Asked, Chosen, Effect, Flow, Input, Layer, Mark, Run, Watching};
 pub(crate) use link::{Client, Event, start_from_env};
@@ -77,6 +77,28 @@ pub(crate) struct Shown {
     pub(crate) display: Option<DisplayId>,
 }
 
+/// Where a window is on the desktop, and the displays it may lie across.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Whereabouts {
+    pub(crate) window: Bounds<Pixels>,
+    /// The display with its corner.
+    pub(crate) on: String,
+    pub(crate) displays: Vec<(String, Bounds<Pixels>)>,
+}
+
+impl Whereabouts {
+    /// The display with this place in the window, or else the one with the window's corner.
+    pub(crate) fn display(&self, at: Point<Pixels>) -> Option<&(String, Bounds<Pixels>)> {
+        let place = self.window.origin + at;
+        let holds = self.displays.iter().find(|(_, bounds)| bounds.contains(&place));
+        holds.or_else(|| self.named(&self.on))
+    }
+
+    pub(crate) fn named(&self, name: &str) -> Option<&(String, Bounds<Pixels>)> {
+        self.displays.iter().find(|(output, _)| output == name)
+    }
+}
+
 /// The person's camera, as the shell shows it to them.
 #[derive(Default)]
 pub(crate) struct CameraShown {
@@ -92,8 +114,12 @@ pub(crate) struct CameraShown {
     pub(crate) window: Option<(AnyWindowHandle, Option<DisplayId>)>,
     /// The camera to turn on, and its turn, once it is known where the recorded window is.
     pub(crate) waits: Option<(u64, String, Stage)>,
-    /// Where the recorded window is on its display.
-    pub(crate) window_at: Option<Bounds<Pixels>>,
+    /// Where the recorded window is.
+    pub(crate) window_at: Option<Whereabouts>,
+    /// The display the bubble stays on while the pointer has hold of it.
+    pub(crate) held_on: Option<String>,
+    /// The opening that waits for the sign to be drawn.
+    pub(crate) unsigned: Option<u64>,
     /// Whether the person moves the bubble by keyboard.
     pub(crate) placing: bool,
     /// Asks which cameras there are.

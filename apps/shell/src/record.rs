@@ -300,20 +300,21 @@ fn locate(model: &Entity<Model>, output: Option<String>, cx: &mut App) {
 fn named(outputs: &[OutputInfo], name: &str, cx: &App) -> Option<DisplayId> {
     let output = outputs.iter().find(|output| output.name == name)?;
     let displays = cx.displays();
-    let display = displays.iter().find(|display| is_at(output, display.as_ref()))?;
+    let place = (output.x as f32, output.y as f32);
+    let display = displays.iter().find(|display| is_at(place, display.as_ref()))?;
     Some(display.id())
 }
 
-/// Whether Fulcrum's `output` is GPUI's `display`. Both give its place on the desktop, and GPUI
+/// Whether Fulcrum's output at this place is GPUI's `display`. Both give its place on the desktop, and GPUI
 /// divides it by the display's whole scale.
-fn is_at(output: &OutputInfo, display: &dyn PlatformDisplay) -> bool {
+fn is_at((x, y): (f32, f32), display: &dyn PlatformDisplay) -> bool {
     let bounds = display.bounds();
     let scale = display
         .physical_size()
         .filter(|_| bounds.size.width > px(0.))
         .map_or(1., |size| size.width.0 as f32 / f32::from(bounds.size.width));
     let at = bounds.origin.map(|along| f32::from(along) * scale);
-    let away = at - point(output.x as f32, output.y as f32);
+    let away = at - point(x, y);
     away.x.abs() < 1. && away.y.abs() < 1.
 }
 
@@ -334,8 +335,9 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     camera::sync(model, cx);
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
+    let over = !marked && !recording.flow.waits_for(Layer::Countdown);
     if !marked && recording.marks.is_empty() && !recording.by_bar {
-        if !recording.flow.waits_for(Layer::Countdown) && recording.place.is_some() {
+        if over && recording.place.is_some() {
             forget(model, cx);
         }
         return;
@@ -343,7 +345,7 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     let display = recording.place.as_ref().and_then(|place| place.display);
     let by_bar = marked && bar_display(cx).is_some_and(|bar| display.is_none_or(|display| display == bar));
     model.update(cx, |m, _| m.recording.by_bar = by_bar);
-    if !marked {
+    if over {
         forget(model, cx);
     }
     mark::sync(model, cx);

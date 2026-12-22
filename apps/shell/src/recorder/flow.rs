@@ -377,7 +377,11 @@ impl Flow {
             }),
             Input::Microphone(on) => self.change(|run| Some(Request::Microphone { id: Some(run.id), on })),
             Input::Camera(camera) => match (camera, self.run()) {
-                (None, _) => self.unwatch(),
+                (None, _) => {
+                    let mut effects = self.unwatch();
+                    effects.extend(self.wait_no_more());
+                    effects
+                }
                 (Some(camera), Some(run)) => self.watch(camera, Stage::During { id: run.id }),
                 (Some(_), None) => Vec::new(),
             },
@@ -391,11 +395,12 @@ impl Flow {
             }
             Input::Chose(chosen) if self.phase == Phase::Picking => {
                 self.phase = Phase::Counting { over: false };
-                let mut effects = vec![Effect::Close, Effect::CountDown];
+                let mut effects = vec![Effect::Close];
                 if let Some(camera) = chosen.camera.clone() {
                     let (target, pointer) = (chosen.target.clone(), chosen.pointer);
                     effects.extend(self.watch(camera, Stage::Before { target, pointer }));
                 }
+                effects.push(Effect::CountDown);
                 self.chosen = Some(chosen);
                 effects
             }
@@ -484,13 +489,13 @@ impl Flow {
             self.closing.retain(|closing| *closing != turn);
         }
         let Some(held) = self.camera.as_mut().filter(|held| held.turn == turn) else {
-            if sight == Sight::Opening && !self.closing.contains(&turn) {
+            if matches!(sight, Sight::Opening(_)) && !self.closing.contains(&turn) {
                 self.closing.push(turn);
             }
             return Vec::new();
         };
         held.fares = match sight {
-            Sight::Opening => Watching::Opening,
+            Sight::Opening(_) => Watching::Opening,
             Sight::Frame if held.fares != Watching::Lost => Watching::On,
             Sight::Resting if held.fares != Watching::Lost => Watching::Resting,
             Sight::Frame | Sight::Resting | Sight::Lost | Sight::Closed(_) => Watching::Lost,
@@ -498,17 +503,24 @@ impl Flow {
         let mut effects = Vec::new();
         if let Sight::Closed(why) = sight {
             let why = why.filter(|(refusal, _)| *refusal != Refusal::NotRecording);
-            if why.is_none() || self.run().is_none() {
+            let gone = why.as_ref().is_none_or(|(refusal, _)| *refusal == Refusal::NoTarget);
+            if gone || self.run().is_none() {
                 effects = self.unwatch();
             }
             if let Some((_, message)) = why {
                 effects.extend(self.say(&message));
             }
         }
-        if self.waits_for_the_camera() && self.camera() != Some(Watching::Opening) {
-            effects.extend(self.begin());
-        }
+        effects.extend(self.wait_no_more());
         effects
+    }
+
+    /// Begins a recording that waited for a camera which opens no more.
+    fn wait_no_more(&mut self) -> Vec<Effect> {
+        if self.waits_for_the_camera() && self.camera() != Some(Watching::Opening) {
+            return self.begin();
+        }
+        Vec::new()
     }
 
     fn stop(&mut self) -> Vec<Effect> {
@@ -704,7 +716,7 @@ mod tests {
                 Input::Chose(Chosen { camera, ..chosen(Target::Window { id: format!("0x{at}") }, pointer) })
             }),
             3 => prop::sample::select(vec![
-                Sight::Opening,
+                Sight::Opening(1),
                 Sight::Frame,
                 Sight::Resting,
                 Sight::Lost,
@@ -814,7 +826,14 @@ mod tests {
             for effect in effects {
                 match effect {
                     Effect::Pick => assert_eq!(self.open.replace(Layer::Preparation), None),
-                    Effect::CountDown => assert_eq!(self.open.replace(Layer::Countdown), None),
+                    Effect::CountDown => {
+                        assert_eq!(self.open.replace(Layer::Countdown), None);
+                        assert_eq!(
+                            effects.last(),
+                            Some(effect),
+                            "a camera is turned on after a countdown that may fail"
+                        );
+                    }
                     Effect::Close => assert!(self.open.take().is_some()),
                     Effect::Watch(turn, camera, stage) => {
                         let wanted = match (input, stage) {
@@ -885,7 +904,10 @@ mod tests {
                     } => {
                         assert_eq!(before, Some(Layer::Countdown));
                         assert!(
-                            matches!(input, Input::CountedDown | Input::Begin | Input::Seen(..)),
+                            matches!(
+                                input,
+                                Input::CountedDown | Input::Begin | Input::Seen(..) | Input::Camera(None)
+                            ),
                             "{input:?}"
                         );
                         let asked = Chosen {
@@ -1161,7 +1183,7 @@ mod tests {
             prop_assert_eq!((starts(&over), flow.waits_for_the_camera()), (before.is_some(), before.is_none()));
             prop_assert!(starts(&over) != flow.waits_for(Layer::Countdown));
             if before.is_none() {
-                prop_assert_eq!(flow.step(Input::Seen(1, Sight::Opening), now), vec![]);
+                prop_assert_eq!(flow.step(Input::Seen(1, Sight::Opening(1)), now), vec![]);
                 let last = if skips { Input::Begin } else { Input::Seen(1, after) };
                 prop_assert!(starts(&flow.step(last, now)));
             }
@@ -1169,10 +1191,13 @@ mod tests {
         }
 
         #[test]
-        fn a_camera_that_is_refused_in_a_recording_stays_lost_and_says_why(during in any::<bool>()) {
+        fn a_camera_that_is_refused_in_a_recording_stays_lost_unless_it_is_gone(
+            during in any::<bool>(), gone in any::<bool>(),
+        ) {
             let now = Instant::now();
             let mut flow = Flow::default();
-            let why = || Sight::Closed(Some((Refusal::NoTarget, "Why not.".to_owned())));
+            let refusal = if gone { Refusal::NoTarget } else { Refusal::Unavailable };
+            let why = || Sight::Closed(Some((refusal, "Why not.".to_owned())));
             if during {
                 flow.step(recording(0), now);
                 flow.step(Input::Camera(Some("a".into())), now);
@@ -1184,7 +1209,7 @@ mod tests {
             }
             let told = flow.step(Input::Seen(1, why()), now);
             prop_assert!(told.contains(&Effect::Say("Why not.".to_owned())));
-            prop_assert_eq!(flow.camera(), during.then_some(Watching::Lost));
+            prop_assert_eq!(flow.camera(), (during && !gone).then_some(Watching::Lost));
             prop_assert!(!flow.watches());
         }
 

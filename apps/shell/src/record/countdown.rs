@@ -17,10 +17,13 @@ use crate::{
 const SECONDS: u8 = 3;
 /// How long the recording waits for the camera once the count is over.
 const CAMERA: Duration = Duration::from_secs(5);
+const SOON: &str = "Recording soon";
 const WAITING: &str = "Waiting for the camera";
 const WIDTH: f32 = 336.;
 const NARROW: f32 = 156.;
 const HEIGHT: f32 = 56.;
+/// The line a narrow card has for a recording with a camera.
+const LINE: f32 = 20.;
 const GAP: f32 = 12.;
 
 /// Counts down to a recording, and says so in a card beside what will be recorded.
@@ -28,6 +31,8 @@ pub(crate) struct Countdown {
     model: Entity<Model>,
     left: u8,
     narrow: bool,
+    /// Whether the recording was to have a camera as the count began.
+    camera: bool,
     focus: FocusHandle,
     _counting: Task<()>,
 }
@@ -36,9 +41,13 @@ fn is_narrow(display: Size<Pixels>, p: Palette) -> bool {
     display.width < p.grow(WIDTH) + px(2. * GAP)
 }
 
-fn card_size(display: Size<Pixels>, p: Palette) -> Size<Pixels> {
-    let width = if is_narrow(display, p) { NARROW } else { WIDTH };
-    size(p.grow(width), p.grow(HEIGHT))
+fn card_size(display: Size<Pixels>, camera: bool, p: Palette) -> Size<Pixels> {
+    let (width, line) = if is_narrow(display, p) {
+        (NARROW, if camera { LINE } else { 0. })
+    } else {
+        (WIDTH, 0.)
+    };
+    size(p.grow(width), p.grow(HEIGHT + line))
         .min(&display)
         .max(&size(px(1.), px(1.)))
 }
@@ -73,7 +82,8 @@ pub(super) fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
         recorded: None,
     });
     let p = display_palette(m.palette(), area.display.width.into());
-    let card = card_size(area.display, p);
+    let camera = m.recording.flow.camera().is_some();
+    let card = card_size(area.display, camera, p);
     let at = place(area, card, px(bar_strip(p.text_size(), area.display.width.into())));
     let owner = model.clone();
     let mut options = with_margin(
@@ -99,6 +109,7 @@ pub(super) fn open(model: &Entity<Model>, cx: &mut App) -> Result<()> {
                 model: owner,
                 left: SECONDS,
                 narrow: is_narrow(area.display, p),
+                camera,
                 focus,
                 _counting: cx.spawn(count),
             }
@@ -257,12 +268,31 @@ impl Render for Countdown {
                         .justify_start()
                         .children(row("Esc", "Cancel")),
                 );
-            return card
+            let count = div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
                 .pl(px(10.))
                 .pr(px(4.))
                 .gap(px(10.))
                 .child(number.h_full().items_center().cursor_pointer().on_click(start()))
                 .child(keys);
+            let line = self.camera.then(|| {
+                div()
+                    .w_full()
+                    .h(p.grow(LINE))
+                    .pt(px(3.))
+                    .flex()
+                    .justify_center()
+                    .overflow_hidden()
+                    .child(said(if waits { WAITING } else { SOON }))
+                    .text_size(p.interface.px(11.))
+                    .line_height(p.interface.line(15.))
+                    .text_color(rgb(p.muted))
+            });
+            return card.flex_col().children(line).child(count);
         }
         let words = div()
             .flex_1()
@@ -275,7 +305,7 @@ impl Render for Countdown {
                     .truncate()
                     .line_height(p.interface.line(17.))
                     .font_weight(p.interface.emphasis())
-                    .child(if waits { WAITING } else { "Recording soon" }),
+                    .child(said(if waits { WAITING } else { SOON })),
             )
             .child(
                 div()

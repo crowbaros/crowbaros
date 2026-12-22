@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crate::{
-    compositor::WindowBounds,
+    compositor::{DisplayBounds, WindowBounds},
     recorder::{Frame, Sight, Watching},
 };
 use crowbar_protocol::recorder::{Bubble, Shown, Stage};
@@ -241,7 +241,7 @@ fn the_camera_goes_on_from_the_count_into_the_recording_until_that_is_over(cx: &
         assert!(holds(&model, cx));
         settle(&mut mark, 800.);
         assert!(mark.debug_bounds("Camera sign").is_none());
-        says(&model, Sight::Opening, cx);
+        says(&model, Sight::Opening(4), cx);
         settle(&mut mark, 800.);
         assert!(mark.debug_bounds("Camera sign").is_some(), "it opens with no sign");
         assert!(view(&model, cx).is_none());
@@ -307,7 +307,11 @@ fn the_menu_turns_the_camera_on_and_off_and_tries_a_lost_one_again(cx: &mut Test
     assert_eq!(asked(&sent), ("b".into(), during.clone()), "another camera is taken");
     let why = (Refusal::NoTarget, "That camera is not there.".to_owned());
     says(&model, Sight::Closed(Some(why)), cx);
-    assert_eq!(row(&mut win, "Camera lost. Try again"), Some(Toggled::False));
+    assert_eq!(
+        row(&mut win, "Camera"),
+        Some(Toggled::False),
+        "it is for the person to choose again"
+    );
     let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
     let said = assert_window_tree(&mut window(notice, size(px(384.), px(72.)), cx));
     assert!(said.find(Role::Status, "That camera is not there.").is_some());
@@ -329,7 +333,7 @@ fn the_menu_turns_the_camera_on_and_off_and_tries_a_lost_one_again(cx: &mut Test
 
 #[gpui::test]
 fn a_camera_that_goes_while_it_is_moved_gives_the_keys_back_to_the_menu(cx: &mut TestAppContext) {
-    for sight in [Sight::Lost, Sight::Resting, Sight::Opening] {
+    for sight in [Sight::Lost, Sight::Resting, Sight::Opening(1)] {
         let (model, _sent) = runs(cx);
         cx.update(|cx| crate::record::toggle_menu(&model, cx));
         cx.run_until_parked();
@@ -396,6 +400,186 @@ fn a_menu_that_looks_for_cameras_leaves_the_one_that_opens_alone(cx: &mut TestAp
     assert!(matches!(sent.try_recv(), Ok(Request::Camera { .. })));
 }
 
+/// The displays that [`second_display`] makes, as Fulcrum tells of them.
+fn two_displays(cx: &mut TestAppContext) -> Vec<DisplayBounds> {
+    let first = cx.update(|cx| cx.primary_display().unwrap().bounds());
+    let first = [first.origin.x, first.origin.y, first.size.width, first.size.height];
+    let of = |output: &str, bounds| DisplayBounds {
+        output: output.into(),
+        bounds,
+    };
+    vec![
+        of(OUTPUT, first.map(|length| f32::from(length) as i32)),
+        of(OTHER, [2560, 0, 1280, 800]),
+    ]
+}
+
+#[gpui::test]
+fn the_camera_is_on_the_display_that_has_it_while_its_window_lies_across_two(cx: &mut TestAppContext) {
+    let (model, _sent) = counts_with(ONE, "b w enter", cx);
+    gives_a_frame(&model, cx);
+    let [first, other] = second_display(&model, 1, cx);
+    let mut displays = two_displays(cx);
+    displays[0].bounds = [1760, 0, 800, 600];
+    let place = Bounds::new(point(px(1760.), px(0.)), size(px(800.), px(600.)));
+    cx.simulate_display_geometry_change(first, place, None);
+    let across = WindowBounds {
+        id: "0x1".into(),
+        output: OUTPUT.into(),
+        bounds: Some([600, 100, 600, 400]),
+        displays,
+    };
+    cx.update(|cx| crate::record::window_moved(&model, across, cx));
+    cx.run_until_parked();
+    let shown = |cx: &mut TestAppContext| {
+        let mut win = view(&model, cx).unwrap();
+        (
+            win.update(|w, cx| w.display(cx).unwrap().id()),
+            on_display(&mut win).origin,
+        )
+    };
+    let bubble = placed(&model, cx).bubble;
+    assert!(bubble.x > 200, "it starts on the far side: {bubble:?}");
+    let far = point(px((bubble.x - 200) as f32), px((100 + bubble.y) as f32));
+    assert_eq!(shown(cx), (other, far));
+    cx.update(|cx| crate::record::camera::arrange(&model, |spot, area| spot.move_to(point(px(0.), px(0.)), area), cx));
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (first, point(px(600.), px(100.))));
+
+    let mut win = view(&model, cx).unwrap();
+    win.simulate_mouse_down(point(px(50.), px(50.)), MouseButton::Left, Modifiers::default());
+    win.simulate_mouse_move(point(px(400.), px(50.)), Some(MouseButton::Left), Modifiers::default());
+    win.run_until_parked();
+    assert_eq!(shown(cx).0, first, "a drag loses its bubble at the edge");
+    win.simulate_mouse_up(point(px(400.), px(50.)), MouseButton::Left, Modifiers::default());
+    win.run_until_parked();
+    assert_eq!(shown(cx), (other, point(px(150.), px(100.))));
+}
+
+#[gpui::test]
+fn a_camera_that_cannot_be_shown_is_let_go_of_with_its_sign_up_until_it_is_closed(cx: &mut TestAppContext) {
+    for during in [false, true] {
+        let (model, sent) = if during {
+            runs(cx)
+        } else {
+            counts_with(ONE, "b ctrl-a", cx)
+        };
+        if during {
+            says(&model, Sight::Resting, cx);
+            says(&model, Sight::Opening(1), cx);
+        }
+        let turn = turn(&model, cx);
+        model.update(cx, |m, _| m.recording.area = None);
+        gives_a_frame(&model, cx);
+        assert!(view(&model, cx).is_none());
+        assert!(!holds(&model, cx), "it films a person who does not see themselves");
+        assert_eq!(camera(&model, cx), None);
+        assert!(signed(&model, cx), "during {during}: it is open with no sign");
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+        let said = assert_window_tree(&mut window(notice, size(px(384.), px(72.)), cx));
+        assert!(
+            said.find(Role::Status, "The camera could not be shown. Try again.")
+                .is_some()
+        );
+        says_of(&model, turn, Sight::Closed(None), cx);
+        assert!(!signed(&model, cx) || during && camera(&model, cx).is_some());
+        assert_eq!(waits_for(&model, Layer::Countdown, cx), !during);
+        drop(sent);
+    }
+}
+
+#[gpui::test]
+fn a_frame_shows_nobody_once_their_camera_is_lost(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    says(&model, Sight::Lost, cx);
+    gives_a_frame(&model, cx);
+    assert_eq!(camera(&model, cx), Some(Watching::Lost));
+    assert!(view(&model, cx).is_none());
+}
+
+#[gpui::test]
+fn the_recorder_is_told_once_the_sign_is_drawn(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    let signed_for =
+        |cx: &TestAppContext| model.read_with(cx, |m, _| m.recording.camera.mirror.as_ref().unwrap().last_signed());
+    says(&model, Sight::Resting, cx);
+    let (_, mut mark) = marked(&model, cx).unwrap();
+    settle(&mut mark, 800.);
+    let turn = turn(&model, cx);
+    cx.update(|cx| {
+        crate::record::heard(&model, Event::Camera(turn, Sight::Opening(7)), cx);
+        let mirror = model.read(cx).recording.camera.mirror.as_ref();
+        assert_eq!(
+            mirror.unwrap().last_signed(),
+            None,
+            "it is told before the sign is drawn"
+        );
+    });
+    cx.run_until_parked();
+    settle(&mut mark, 800.);
+    assert!(mark.debug_bounds("Camera sign").is_some());
+    assert_eq!(signed_for(cx), Some(7));
+}
+
+#[gpui::test]
+fn a_camera_lost_in_the_countdown_leaves_what_is_recorded_known(cx: &mut TestAppContext) {
+    let (model, _sent) = counts_with(ONE, "b w enter", cx);
+    assert!(marked(&model, cx).is_some());
+    says(&model, Sight::Lost, cx);
+    assert!(marked(&model, cx).is_none() && waits_for(&model, Layer::Countdown, cx));
+    model.read_with(cx, |m, _| {
+        assert_eq!(m.recording.target, Some(Recorded::Window { id: "0x1".into() }));
+        assert!(m.recording.place.is_some() && m.recording.area.is_some());
+    });
+}
+
+#[gpui::test]
+fn a_camera_whose_display_could_not_be_read_can_be_tried_again(cx: &mut TestAppContext) {
+    let (model, sent) = seen(ONE, cx);
+    hear(&model, recording(0), cx);
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let menu = model
+        .read_with(cx, |m, _| m.popover::<crate::record::menu::Menu>())
+        .unwrap();
+    let mut win = window(*menu, size(px(800.), px(600.)), cx);
+    win.simulate_keystrokes("down down down enter");
+    win.run_until_parked();
+    assert_eq!(camera(&model, cx), Some(Watching::Lost), "the display could be read");
+    assert!(sent.try_recv().is_err());
+    model.update(cx, |m, _| {
+        m.recording.area = Some(Area {
+            display: size(px(800.), px(600.)),
+            recorded: None,
+        });
+    });
+    win.simulate_keystrokes("enter");
+    win.run_until_parked();
+    assert!(matches!(sent.try_recv(), Ok(Request::Camera { camera, .. }) if camera == "a"));
+}
+
+#[gpui::test]
+fn the_keyboard_stays_in_the_menu_when_the_row_it_is_on_goes(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    cx.update(|cx| crate::record::toggle_menu(&model, cx));
+    cx.run_until_parked();
+    let menu = model
+        .read_with(cx, |m, _| m.popover::<crate::record::menu::Menu>())
+        .unwrap();
+    let mut win = window(*menu, size(px(800.), px(600.)), cx);
+    win.simulate_keystrokes("down down down down");
+    win.run_until_parked();
+    assert_eq!(focused(&mut win), Some((Role::MenuItem, "Move camera".to_owned())));
+    says(&model, Sight::Resting, cx);
+    assert_eq!(focused(&mut win), Some((Role::MenuItemCheckBox, "Camera".to_owned())));
+    win.simulate_keystrokes("up");
+    win.run_until_parked();
+    assert_eq!(
+        focused(&mut win),
+        Some((Role::MenuItemCheckBox, "Microphone".to_owned()))
+    );
+}
+
 #[gpui::test]
 fn the_camera_goes_with_a_window_to_another_display(cx: &mut TestAppContext) {
     let (model, _sent) = counts_with(ONE, "b w enter", cx);
@@ -408,6 +592,7 @@ fn the_camera_goes_with_a_window_to_another_display(cx: &mut TestAppContext) {
         id: "0x1".into(),
         output: OTHER.into(),
         bounds: Some([60, 70, 320, 240]),
+        displays: two_displays(cx),
     };
     cx.update(|cx| crate::record::window_moved(&model, moved, cx));
     let on = shown_on(cx);
@@ -550,6 +735,7 @@ fn the_camera_stays_in_a_window_that_moves_and_resizes_and_in_a_region(cx: &mut 
                 id: id.into(),
                 output,
                 bounds,
+                displays: Vec::new(),
             };
             cx.update(|cx| crate::record::window_moved(&model, window, cx));
         }
@@ -605,7 +791,7 @@ fn the_camera_stays_in_a_window_that_moves_and_resizes_and_in_a_region(cx: &mut 
 fn what_an_earlier_camera_says_is_not_heard(cx: &mut TestAppContext) {
     let (model, _sent) = runs(cx);
     let turn = turn(&model, cx);
-    for sight in [Sight::Lost, Sight::Closed(None), Sight::Resting, Sight::Opening] {
+    for sight in [Sight::Lost, Sight::Closed(None), Sight::Resting] {
         cx.update(|cx| crate::record::heard(&model, Event::Camera(turn - 1, sight), cx));
         cx.run_until_parked();
         assert_eq!(camera(&model, cx), Some(Watching::On));

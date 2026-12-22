@@ -15,6 +15,8 @@ pub(crate) use client::CompositorClient;
 use client::{adapter_for, wait_for_a_display_on};
 #[cfg(test)]
 pub(crate) use fulcrum::Compositor;
+#[cfg(test)]
+pub(crate) use protocol::DisplayBounds;
 #[cfg(any(test, feature = "gallery"))]
 pub(crate) use protocol::Workspace;
 #[cfg(test)]

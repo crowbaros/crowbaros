@@ -141,7 +141,7 @@ impl Desk {
                 };
                 match on.at {
                     At::Closed => {
-                        say(&on.stream, &Seen::Opening);
+                        say(&on.stream, &Seen::Opening { opening: 1 });
                         (on.at, on.frames) = (At::Said, 0);
                         on.unheard += 1;
                         self.passes_on();
@@ -178,7 +178,7 @@ impl Desk {
                     return;
                 };
                 let of = self.connections.iter_mut().find(|on| on.turn == turn);
-                if let Some(on) = of.filter(|_| sight == Sight::Opening) {
+                if let Some(on) = of.filter(|_| matches!(sight, Sight::Opening(_))) {
                     on.unheard -= 1;
                 }
                 self.tell(Input::Seen(turn, sight));

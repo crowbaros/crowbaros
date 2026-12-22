@@ -305,6 +305,10 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
                     id: PERSONS_WINDOW.into(),
                     output: DISPLAY.into(),
                     bounds: Some([48, 48, 400, 300]),
+                    displays: vec![DisplayBounds {
+                        output: DISPLAY.into(),
+                        bounds: [0, 0, 1280, 800],
+                    }],
                 }
         }
         ("outputs", Event::Displays(displays)) => displays == &[DISPLAY, "HDMI-A-1"],

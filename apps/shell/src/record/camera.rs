@@ -4,14 +4,15 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use crowbar_protocol::recorder::{MAX_FRAME_SIDE, Request, Shown, Stage, Target};
+use crowbar_protocol::recorder::{MAX_FRAME_SIDE, Refusal, Request, Shown, Stage, Target};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{locate, tell};
+use super::{is_at, locate, tell};
 use crate::{
     compositor::WindowBounds,
     model::Model,
-    recorder::{Area, Input, Mirror, Sight, Spot, Watching},
+    recorder::{Area, Input, Mirror, Sight, Spot, Watching, Whereabouts},
+    screenshot,
     ui::{RECORDING_CAMERA_LAYER, display_palette, layer, with_margin},
 };
 
@@ -46,7 +47,17 @@ pub(crate) struct CameraView {
     pixels: u32,
 }
 
-/// The part of the display that is recorded, or nothing while that is not known.
+/// The display of a recorded window that has the bubble, where Fulcrum told of it. A window may lie
+/// across several.
+fn shown_on(m: &Model) -> Option<&(String, Bounds<Pixels>)> {
+    let camera = &m.recording.camera;
+    let there = camera.window_at.as_ref()?;
+    let held = camera.held_on.as_ref().and_then(|name| there.named(name));
+    let size = there.window.size;
+    held.or_else(|| there.display(spot(m, size).bounds(size).center()))
+}
+
+/// The part of the bubble's display that is recorded, or nothing while that is not known.
 fn recorded(m: &Model) -> Option<Bounds<Pixels>> {
     let recording = &m.recording;
     let picked = recording.area.and_then(|area| area.recorded);
@@ -58,7 +69,13 @@ fn recorded(m: &Model) -> Option<Bounds<Pixels>> {
             let [x, y, width, height] = [x, y, width, height].map(|length| px(length as f32));
             Some(Bounds::new(point(x, y), size(width, height)))
         }
-        Target::Window { .. } => recording.camera.window_at.or(picked),
+        Target::Window { .. } => {
+            let Some(there) = &recording.camera.window_at else {
+                return picked;
+            };
+            let corner = shown_on(m).map_or_default(|(_, bounds)| bounds.origin);
+            Some(Bounds::new(there.window.origin - corner, there.window.size))
+        }
     }
 }
 
@@ -69,12 +86,21 @@ fn spot(m: &Model, area: Size<Pixels>) -> Spot {
 /// The display the bubble goes on, by its ID where that is needed. Nothing while it is not known
 /// which of several it is.
 fn display(m: &Model, cx: &App) -> Option<Option<DisplayId>> {
+    let displays = cx.displays();
+    if displays.len() > 1
+        && let Some((_, bounds)) = shown_on(m)
+    {
+        let corner = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        let found = displays.iter().find(|display| is_at(corner, display.as_ref()));
+        return found.map(|display| Some(display.id()));
+    }
     let known = m.recording.place.as_ref().and_then(|place| place.display);
-    (known.is_some() || cx.displays().len() < 2).then_some(known)
+    (known.is_some() || displays.len() < 2).then_some(known)
 }
 
 /// Holds a camera, and shows the person themselves once it gives a frame.
 pub(super) fn watch(model: &Entity<Model>, turn: u64, camera: String, stage: Stage, cx: &mut App) {
+    model.update(cx, |m, _| m.recording.camera.chosen = Some(camera.clone()));
     let m = model.read(cx);
     if let Some(Target::Window { id }) = &m.recording.target {
         m.compositor.follow_window(Some(id.clone()));
@@ -87,16 +113,11 @@ pub(super) fn watch(model: &Entity<Model>, turn: u64, camera: String, stage: Sta
         bubble: spot.bubble(area.size),
         pixels: MAX_FRAME_SIDE,
     };
-    let request = Request::Camera {
-        camera: camera.clone(),
-        stage,
-        shown,
-    };
+    let request = Request::Camera { camera, stage, shown };
     let mirror = model.update(cx, |m, _| {
         let held = &mut m.recording.camera;
         (held.mirror, held.waits) = (None, None);
         held.spot = Some(spot);
-        held.chosen = Some(camera);
         held.mirror = m.recording.client.hold(turn, request);
         held.mirror.is_some()
     });
@@ -106,8 +127,17 @@ pub(super) fn watch(model: &Entity<Model>, turn: u64, camera: String, stage: Sta
     }
 }
 
+/// Turns the camera off that nobody can see themselves in, and says so. Its sign stays until the
+/// recorder has closed it.
+fn give_up(model: &Entity<Model>, error: &anyhow::Error, cx: &mut App) {
+    log::error!("Showing the camera: {error}");
+    tell(model, Input::Camera(None), cx);
+    screenshot::status(model, UNPLACED, cx);
+}
+
+/// Says that a camera could not be asked for.
 fn refuse(model: &Entity<Model>, turn: u64, cx: &mut App) {
-    let why = (crowbar_protocol::recorder::Refusal::Unavailable, UNPLACED.to_owned());
+    let why = (Refusal::Unavailable, UNPLACED.to_owned());
     tell(model, Input::Seen(turn, Sight::Closed(Some(why))), cx);
 }
 
@@ -153,6 +183,7 @@ pub(super) fn unwatch(model: &Entity<Model>, turn: u64, cx: &mut App) {
         let camera = &mut m.recording.camera;
         camera.waits = None;
         camera.learning = None;
+        camera.unsigned = None;
         if matches!(m.recording.target, Some(Target::Window { .. })) {
             m.compositor.follow_window(None);
         }
@@ -173,7 +204,11 @@ pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
 }
 
 fn hide(model: &Entity<Model>, cx: &mut App) {
-    if let Some((window, _)) = model.update(cx, |m, _| m.recording.camera.window.take()) {
+    let window = model.update(cx, |m, _| {
+        m.recording.camera.held_on = None;
+        m.recording.camera.window.take()
+    });
+    if let Some((window, _)) = window {
         let _ = window.update(cx, |_, w, _| w.remove_window());
     }
 }
@@ -181,7 +216,21 @@ fn hide(model: &Entity<Model>, cx: &mut App) {
 /// Takes in what the camera does that was asked for with `turn`.
 pub(super) fn heard(model: &Entity<Model>, turn: u64, sight: Sight, cx: &mut App) {
     if sight != Sight::Frame {
-        return tell(model, Input::Seen(turn, sight), cx);
+        let gone = matches!(&sight, Sight::Closed(Some((Refusal::NoTarget, _))));
+        model.update(cx, |m, _| {
+            let camera = &mut m.recording.camera;
+            if camera.mirror.as_ref().is_some_and(|mirror| mirror.turn == turn) {
+                camera.unsigned = match sight {
+                    Sight::Opening(opening) => Some(opening),
+                    _ => None,
+                };
+            }
+        });
+        tell(model, Input::Seen(turn, sight), cx);
+        if gone && super::menu_is_open(model.read(cx)) {
+            super::look_for_cameras(model, cx);
+        }
+        return;
     }
     let held = model.read(cx).recording.camera.mirror.as_ref();
     let Some(frame) = held.filter(|mirror| mirror.turn == turn).and_then(Mirror::take_frame) else {
@@ -190,12 +239,14 @@ pub(super) fn heard(model: &Entity<Model>, turn: u64, sight: Sight, cx: &mut App
     if model.read(cx).recording.flow.camera() != Some(Watching::On) {
         tell(model, Input::Seen(turn, Sight::Frame), cx);
     }
+    if model.read(cx).recording.flow.camera() != Some(Watching::On) {
+        return;
+    }
     let picture = crowbar_ui::render_image_from_bgra(frame.side, frame.side, frame.pixels);
     if model.read(cx).recording.camera.window.is_none()
         && let Err(error) = open(model, cx)
     {
-        log::error!("Showing the camera: {error}");
-        return refuse(model, turn, cx);
+        return give_up(model, &error, cx);
     }
     let window = model.read(cx).recording.camera.window;
     let view = window.and_then(|(window, _)| window.downcast::<CameraView>());
@@ -209,21 +260,44 @@ pub(super) fn heard(model: &Entity<Model>, turn: u64, sight: Sight, cx: &mut App
     }
 }
 
+/// The sign of the camera is drawn, which an opening waits for.
+pub(super) fn signed(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, _| {
+        let camera = &mut m.recording.camera;
+        if let (Some(mirror), Some(opening)) = (&camera.mirror, camera.unsigned.take()) {
+            mirror.signed(opening);
+        }
+    });
+}
+
 /// Fulcrum says where the window is that is recorded.
 pub(super) fn window_moved(model: &Entity<Model>, window: WindowBounds, cx: &mut App) {
     let m = model.read(cx);
     let ours = matches!(&m.recording.target, Some(Target::Window { id }) if *id == window.id);
-    let Some([x, y, width, height]) = window.bounds.filter(|_| ours) else {
+    let Some(bounds) = window.bounds.filter(|_| ours) else {
         return;
     };
-    let [x, y, width, height] = [x, y, width, height].map(|length| px(length as f32));
+    let logical = |bounds: [i32; 4]| {
+        let [x, y, width, height] = bounds.map(|length| px(length as f32));
+        Bounds::new(point(x, y), size(width, height))
+    };
+    let mut there = Whereabouts {
+        window: logical(bounds),
+        on: window.output.clone(),
+        displays: window
+            .displays
+            .into_iter()
+            .map(|display| (display.output, logical(display.bounds)))
+            .collect(),
+    };
+    there.window.origin += there.named(&there.on).map_or_default(|(_, bounds)| bounds.origin);
     let elsewhere = m
         .recording
         .place
         .as_ref()
         .is_some_and(|place| place.output != window.output);
     model.update(cx, |m, _| {
-        m.recording.camera.window_at = Some(Bounds::new(point(x, y), size(width, height)));
+        m.recording.camera.window_at = Some(there);
     });
     if elsewhere {
         locate(model, Some(window.output), cx);
@@ -263,7 +337,7 @@ pub(super) fn place(model: &Entity<Model>, cx: &mut App) {
     if m.recording.camera.window.map(|(_, on)| on) != on {
         hide(model, cx);
         if shows && let Err(error) = open(model, cx) {
-            log::error!("Showing the camera: {error}");
+            return give_up(model, &error, cx);
         }
     }
     let window = model.read(cx).recording.camera.window;
@@ -353,7 +427,10 @@ fn disc(side: Pixels) -> Vec<Bounds<Pixels>> {
 
 impl CameraView {
     fn press(&mut self, event: &MouseDownEvent, w: &Window, cx: &mut Context<Self>) {
-        let Some(at) = bounds(self.model.read(cx)) else { return };
+        let m = self.model.read(cx);
+        let Some(at) = bounds(m) else { return };
+        let on = shown_on(m).map(|(output, _)| output.clone());
+        self.model.update(cx, |m, _| m.recording.camera.held_on = on);
         let radius = w.viewport_size().width / 2.;
         let on_edge = distance(event.position, point(radius, radius)) > radius - px(RIM);
         self.drag = Some(Drag {
@@ -446,8 +523,16 @@ impl Render for CameraView {
                 w.on_mouse_event(move |event: &MouseUpEvent, phase, w, cx| {
                     if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
                         let _ = dropping.update(cx, |view, cx| {
+                            let dragged = view.drag.is_some();
                             view.motion(event.position, w, cx);
                             view.drag = None;
+                            if dragged {
+                                let model = view.model.clone();
+                                cx.defer(move |cx| {
+                                    model.update(cx, |m, _| m.recording.camera.held_on = None);
+                                    place(&model, cx);
+                                });
+                            }
                             cx.notify();
                         });
                     }

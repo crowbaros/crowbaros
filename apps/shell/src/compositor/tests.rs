@@ -1125,6 +1125,10 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
                 id: "0x1".into(),
                 output: "DP-1".into(),
                 bounds: Some([48, 48, 400, 300]),
+                displays: vec![DisplayBounds {
+                    output: "DP-1".into(),
+                    bounds: [0, 0, 1280, 800],
+                }],
             }),
         ),
         (

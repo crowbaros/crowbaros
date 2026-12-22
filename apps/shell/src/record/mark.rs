@@ -2,7 +2,7 @@
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{menu_is_open, tell, toggle_menu};
+use super::{camera, menu_is_open, tell, toggle_menu};
 use crate::{
     chrome::{Bar, recording_width},
     compositor::{AGENT_WORKSPACE, Snapshot},
@@ -313,6 +313,10 @@ impl MarkView {
             Mark::Saving => ("Saving…".into(), named("Saving the recording")),
         };
         let listens = m.recording.flow.listens();
+        if watches && m.recording.camera.unsigned.is_some() {
+            let model = self.model.clone();
+            cx.defer(move |cx| camera::signed(&model, cx));
+        }
         let sign = if paused || watches || listens {
             let signs = [
                 (paused, "Pause sign", Icon::Pause),

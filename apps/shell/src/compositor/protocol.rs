@@ -627,6 +627,16 @@ pub(crate) struct WindowBounds {
     pub(crate) output: String,
     /// Its left, top, width and height on that display.
     pub(crate) bounds: Option<[i32; 4]>,
+    /// Every display, wherever the window is.
+    pub(crate) displays: Vec<DisplayBounds>,
+}
+
+/// Where a display is on the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct DisplayBounds {
+    pub(crate) output: String,
+    /// Its left, top, width and height.
+    pub(crate) bounds: [i32; 4],
 }
 
 fn is_false(b: &bool) -> bool {

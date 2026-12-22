@@ -6,17 +6,22 @@ use std::{
     io::{BufReader, Read},
     net::Shutdown,
     os::unix::net::UnixStream,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use crowbar_ipc::line::{LineError, read_buffered_bounded_bytes, write_json_line};
-use crowbar_protocol::recorder::{MAX_FRAME_SIDE, MAX_LINE, Refusal, Reply, Seen, Shown};
+use crowbar_protocol::recorder::{MAX_FRAME_SIDE, MAX_LINE, Refusal, Reply, Seen, Shown, Told};
+
+/// How long a frame may wait to be shown before no more is read. The recorder closes a camera
+/// whose frames nobody reads.
+const UNSHOWN: Duration = Duration::from_secs(1);
 
 /// What the camera does, for whoever holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sight {
-    /// It is about to be opened.
-    Opening,
+    /// It is opened once [`Mirror::signed`] says that the sign is up for this opening.
+    Opening(u64),
     /// A frame is there to be taken.
     Frame,
     /// It is closed until the recording goes on.
@@ -34,11 +39,22 @@ pub(crate) struct Frame {
 }
 
 #[derive(Default)]
+struct Link {
+    shared: Mutex<Shared>,
+    /// Told when a frame is taken, and when the mirror is dropped.
+    changed: Condvar,
+}
+
+#[derive(Default)]
 struct Shared {
     /// The newest frame that nobody has taken.
     frame: Option<Frame>,
+    /// Since when one waits.
+    waits: Option<Instant>,
     stream: Option<UnixStream>,
     shown: Option<Shown>,
+    /// The opening the sign was last drawn for.
+    signed: Option<u64>,
     over: bool,
 }
 
@@ -46,11 +62,24 @@ struct Shared {
 pub(crate) struct Mirror {
     /// Which one this is, as its events say.
     pub(crate) turn: u64,
-    shared: Arc<Mutex<Shared>>,
+    link: Arc<Link>,
 }
 
-fn locked(shared: &Mutex<Shared>) -> std::sync::MutexGuard<'_, Shared> {
-    shared.lock().unwrap_or_else(PoisonError::into_inner)
+impl Link {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits while the shell leaves a frame unshown for too long.
+    fn wait_until_shown(&self) {
+        let held_up =
+            |shared: &mut Shared| !shared.over && shared.waits.is_some_and(|since| since.elapsed() >= UNSHOWN);
+        drop(
+            self.changed
+                .wait_while(self.lock(), held_up)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+    }
 }
 
 impl Mirror {
@@ -59,7 +88,7 @@ impl Mirror {
     pub(super) fn blank(turn: u64) -> Self {
         Self {
             turn,
-            shared: Arc::default(),
+            link: Arc::default(),
         }
     }
 
@@ -70,47 +99,68 @@ impl Mirror {
         ask: impl FnOnce() -> Result<UnixStream, LineError> + Send + 'static,
         tell: impl Fn(Sight) -> bool + Send + 'static,
     ) -> Self {
-        let shared = Arc::new(Mutex::new(Shared::default()));
-        let held = Arc::clone(&shared);
+        let link = Arc::<Link>::default();
+        let held = Arc::clone(&link);
         std::thread::spawn(move || {
             let refused = watch(ask(), &held, &tell);
             tell(Sight::Closed(refused));
         });
-        Self { turn, shared }
+        Self { turn, link }
     }
 
     pub(crate) fn take_frame(&self) -> Option<Frame> {
-        locked(&self.shared).frame.take()
+        let mut shared = self.link.lock();
+        shared.waits = None;
+        self.link.changed.notify_all();
+        shared.frame.take()
     }
 
     #[cfg(any(test, feature = "gallery"))]
     pub(crate) fn give_frame(&self, frame: Frame) {
-        locked(&self.shared).frame = Some(frame);
+        self.link.lock().frame = Some(frame);
     }
 
     #[cfg(test)]
     pub(crate) fn shown(&self) -> Option<Shown> {
-        locked(&self.shared).shown
+        self.link.lock().shown
     }
 
     /// Tells the recorder where the bubble is. Never waits for it.
     pub(crate) fn place(&self, shown: Shown) {
-        let mut shared = locked(&self.shared);
-        if shared.shown.replace(shown) == Some(shown) {
-            return;
+        let mut shared = self.link.lock();
+        if shared.shown.replace(shown) != Some(shown) {
+            shared.tell(Told::Shows(shown));
         }
-        if let Some(mut stream) = shared.stream.as_ref()
-            && let Err(error) = write_json_line(&mut stream, &shown)
+    }
+
+    /// Tells the recorder that the sign is drawn for an opening, which it waits for.
+    pub(crate) fn signed(&self, opening: u64) {
+        let mut shared = self.link.lock();
+        shared.signed = Some(opening);
+        shared.tell(Told::Signed { opening });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_signed(&self) -> Option<u64> {
+        self.link.lock().signed
+    }
+}
+
+impl Shared {
+    fn tell(&self, told: Told) {
+        if let Some(mut stream) = self.stream.as_ref()
+            && let Err(error) = write_json_line(&mut stream, &told)
         {
-            log::warn!("Recorder: placing the camera: {error}");
+            log::warn!("Recorder: telling of the camera: {error}");
         }
     }
 }
 
 impl Drop for Mirror {
     fn drop(&mut self) {
-        let mut shared = locked(&self.shared);
+        let mut shared = self.link.lock();
         shared.over = true;
+        self.link.changed.notify_all();
         if let Some(stream) = &shared.stream {
             let _ = stream.shutdown(Shutdown::Write);
         }
@@ -120,7 +170,7 @@ impl Drop for Mirror {
 /// Passes on what the recorder says until it hangs up, which is once the camera is let go of.
 fn watch(
     asked: Result<UnixStream, LineError>,
-    shared: &Mutex<Shared>,
+    link: &Link,
     tell: &impl Fn(Sight) -> bool,
 ) -> Option<(Refusal, String)> {
     let gone = |error: &dyn std::fmt::Display| {
@@ -147,17 +197,21 @@ fn watch(
         other => return gone(&format_args!("{other:?}")),
     }
     {
-        let mut shared = locked(shared);
+        let mut shared = link.lock();
         if shared.over {
             let _ = stream.shutdown(Shutdown::Write);
         } else if let Some(shown) = shared.shown {
-            let _ = write_json_line(&mut &stream, &shown);
+            let _ = write_json_line(&mut &stream, &Told::Shows(shown));
         }
         shared.stream = Some(stream);
     }
-    while let Ok(line) = read_buffered_bounded_bytes(&mut reader, MAX_LINE, false) {
+    loop {
+        link.wait_until_shown();
+        let Ok(line) = read_buffered_bounded_bytes(&mut reader, MAX_LINE, false) else {
+            break;
+        };
         let sight = match serde_json::from_slice(&line) {
-            Ok(Seen::Opening) => Sight::Opening,
+            Ok(Seen::Opening { opening }) => Sight::Opening(opening),
             Ok(Seen::Resting) => Sight::Resting,
             Ok(Seen::Lost) => Sight::Lost,
             Ok(Seen::Frame { side }) if (1..=MAX_FRAME_SIDE).contains(&side) => {
@@ -165,8 +219,9 @@ fn watch(
                 if reader.read_exact(&mut pixels).is_err() {
                     break;
                 }
-                let waits = locked(shared).frame.replace(Frame { side, pixels }).is_some();
-                if waits {
+                let mut shared = link.lock();
+                shared.waits.get_or_insert_with(Instant::now);
+                if shared.frame.replace(Frame { side, pixels }).is_some() {
                     continue;
                 }
                 Sight::Frame
@@ -180,7 +235,7 @@ fn watch(
             break;
         }
     }
-    let over = locked(shared).stream.take();
+    let over = link.lock().stream.take();
     if let Some(stream) = over {
         let _ = stream.shutdown(Shutdown::Both);
     }
@@ -218,6 +273,39 @@ mod tests {
         writeln!(stream, "{}", serde_json::to_string(message).unwrap()).unwrap();
     }
 
+    #[test]
+    fn a_shell_that_shows_nothing_more_reads_no_more_frames_until_it_does() {
+        const SIDE: u32 = 200;
+        let (mirror, mut stream, heard) = opened();
+        stream.set_write_timeout(Some(UNSHOWN)).unwrap();
+        say(&mut stream, &Reply::Changed);
+        let pixels = vec![7; (SIDE * SIDE * 4) as usize];
+        let give = |stream: &mut UnixStream| {
+            writeln!(
+                stream,
+                "{}",
+                serde_json::to_string(&Seen::Frame { side: SIDE }).unwrap()
+            )?;
+            stream.write_all(&pixels)
+        };
+        for _ in 0..90 {
+            give(&mut stream).unwrap();
+            assert_eq!(heard.recv_blocking(), Ok(Sight::Frame));
+            assert!(mirror.take_frame().is_some());
+        }
+        let held_up = Instant::now();
+        let stalled = (0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            give(&mut stream).is_err()
+        });
+        assert!(stalled, "it is read by a shell that shows nothing");
+        assert!((1..8).contains(&held_up.elapsed().as_secs()), "{:?}", held_up.elapsed());
+        drop(mirror);
+        while heard.recv_blocking() != Ok(Sight::Closed(None)) {
+            stream.shutdown(Shutdown::Write).unwrap();
+        }
+    }
+
     fn read<T: serde::de::DeserializeOwned>(stream: &UnixStream) -> T {
         serde_json::from_str(&read_bounded_line(stream, MAX_LINE).unwrap()).unwrap()
     }
@@ -243,7 +331,11 @@ mod tests {
         let moved = Shown { pixels: 9, ..SHOWN };
         mirror.place(moved);
         mirror.place(moved);
-        assert_eq!(read::<Shown>(&stream), moved);
+        assert_eq!(read::<Told>(&stream), Told::Shows(moved));
+        say(&mut stream, &Seen::Opening { opening: 5 });
+        assert_eq!(heard.recv_blocking(), told(Sight::Opening(5)));
+        mirror.signed(5);
+        assert_eq!(read::<Told>(&stream), Told::Signed { opening: 5 });
         drop(mirror);
         assert_eq!(
             stream.read(&mut [0; 8]).unwrap(),

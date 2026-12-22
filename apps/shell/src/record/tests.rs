@@ -264,53 +264,73 @@ fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
         (1920., 1080.),
     ] {
         for pixels in text_sizes::WALK {
-            let (model, _sent) = desk(cx);
-            text_sizes::set(&model, pixels, cx);
-            let mut target = on(&[]);
-            (target.width, target.height) = (width as i32, height as i32);
-            let mut win = choosing(&model, target, cx);
-            win.simulate_keystrokes("ctrl-a");
-            win.run_until_parked();
-            let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
-            let mut win = VisualTestContext::from_window(*view, cx);
-            let card = win.update(|w, _| w.bounds().size);
-            assert!(card.width >= px(1.) && card.height >= px(1.), "{card:?}");
-            if width < 1. {
-                continue;
-            }
-            assert!(card.width <= px(width) && card.height <= px(height), "{card:?}");
-            settle(&mut win, card.width.into());
-            let tree = assert_window_tree(&mut win);
-            text_sizes::assert_apart(&mut win, &tree, &[Role::Timer, Role::Button]);
-            for (role, name) in [
-                (Role::Timer, "Recording starts in 3"),
-                (Role::Button, "Start recording now"),
-                (Role::Button, "Cancel recording"),
-            ] {
-                let shown = bounds(&mut win, &tree, role, name);
-                assert!(shown.size.width >= px(16.), "{name}, {pixels} px at {width}: {shown:?}");
-            }
-            let start = if win.debug_bounds("Start").is_some() {
-                "Start"
-            } else {
-                "or click to start"
-            };
-            let edge = Bounds::new(point(px(0.), px(0.)), card);
-            let shown = ["Enter key", start, "Esc key", "Cancel"].map(|label| {
-                let shown = win
-                    .debug_bounds(label)
-                    .unwrap_or_else(|| panic!("no {label}, {pixels} px at {width}"));
-                assert!(
-                    shown.left() >= edge.left() + px(4.)
-                        && shown.right() <= edge.right() - px(4.)
-                        && shown.top() >= edge.top()
-                        && shown.bottom() <= edge.bottom(),
-                    "{label} is clipped, {pixels} px at {width}: {shown:?} in {card:?}"
-                );
-                shown
-            });
-            for (index, one) in shown.iter().enumerate() {
-                assert!(shown[..index].iter().all(|other| !one.intersects(other)), "{shown:?}");
+            for camera in [false, true] {
+                let (model, _sent) = desk(cx);
+                text_sizes::set(&model, pixels, cx);
+                let mut target = on(&[]);
+                (target.width, target.height) = (width as i32, height as i32);
+                if camera {
+                    model.update(cx, |m, _| {
+                        m.recording.client = Client::capture_with(&[("a", "Lab Camera")]).0;
+                        m.recording.camera.there = m.recording.client.cameras();
+                    });
+                }
+                let mut win = choosing(&model, target, cx);
+                win.simulate_keystrokes(if camera { "b ctrl-a" } else { "ctrl-a" });
+                win.run_until_parked();
+                let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
+                let mut win = VisualTestContext::from_window(*view, cx);
+                let card = win.update(|w, _| w.bounds().size);
+                assert!(card.width >= px(1.) && card.height >= px(1.), "{card:?}");
+                if width < 1. {
+                    continue;
+                }
+                assert!(card.width <= px(width) && card.height <= px(height), "{card:?}");
+                settle(&mut win, card.width.into());
+                let waiting = "Waiting for the camera";
+                if camera {
+                    for _ in 0..3 {
+                        cx.executor().advance_clock(Duration::from_secs(1));
+                        cx.run_until_parked();
+                    }
+                }
+                let tree = assert_window_tree(&mut win);
+                text_sizes::assert_apart(&mut win, &tree, &[Role::Timer, Role::Button]);
+                for (role, name) in [
+                    (Role::Timer, if camera { waiting } else { "Recording starts in 3" }),
+                    (Role::Button, "Start recording now"),
+                    (Role::Button, "Cancel recording"),
+                ] {
+                    let shown = bounds(&mut win, &tree, role, name);
+                    assert!(shown.size.width >= px(16.), "{name}, {pixels} px at {width}: {shown:?}");
+                }
+                let start = if win.debug_bounds("Start").is_some() {
+                    "Start"
+                } else {
+                    "or click to start"
+                };
+                let edge = Bounds::new(point(px(0.), px(0.)), card);
+                let labels = ["Enter key", start, "Esc key", "Cancel"]
+                    .into_iter()
+                    .chain(camera.then_some(waiting));
+                let shown: Vec<_> = labels
+                    .map(|label| {
+                        let shown = win
+                            .debug_bounds(label)
+                            .unwrap_or_else(|| panic!("no {label}, {pixels} px at {width}"));
+                        assert!(
+                            shown.left() >= edge.left() + px(4.)
+                                && shown.right() <= edge.right() - px(4.)
+                                && shown.top() >= edge.top()
+                                && shown.bottom() <= edge.bottom(),
+                            "{label} is clipped, {pixels} px at {width}: {shown:?} in {card:?}"
+                        );
+                        shown
+                    })
+                    .collect();
+                for (index, one) in shown.iter().enumerate() {
+                    assert!(shown[..index].iter().all(|other| !one.intersects(other)), "{shown:?}");
+                }
             }
         }
     }
