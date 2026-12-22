@@ -13,6 +13,7 @@ use crate::bubble::{self, Face, SIDE, Worn};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{MAX_LINE, Seen, Shown, Source, Told};
 use eye::{Eye, Takes, Way};
+use std::cell::Cell;
 use std::io::{self, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -68,14 +69,22 @@ struct Held {
     newest: Option<Arc<Face>>,
 }
 
+/// A camera that is open.
+struct Opened {
+    /// Which time a camera was opened.
+    number: u64,
+    /// The connection it was opened for.
+    turn: u64,
+    eye: Eye,
+}
+
 #[derive(Default)]
 struct Inner {
     turns: u64,
     held: Option<Held>,
     /// Whether the camera may be open now.
     may: bool,
-    /// The camera, and the connection it was opened for.
-    eye: Option<(u64, Eye)>,
+    eye: Option<Opened>,
     /// The connection of each camera that may be open, from before it is opened
     /// until it is closed.
     open: Vec<u64>,
@@ -169,7 +178,7 @@ impl Inner {
         if self.moving {
             return Err(None);
         }
-        let Some((_, eye)) = &self.eye else {
+        let Some(Opened { eye, .. }) = &self.eye else {
             return match held.announced {
                 None => Ok(Step::Announce),
                 Some((opening, _)) if held.signed == Some(opening) => Ok(Step::Open(held.chosen.clone(), held.way)),
@@ -225,7 +234,9 @@ impl Lens {
         inner.openings += 1;
         self.changed.notify_all();
         let mut inner = self.settled(inner, by);
-        let Some((turn, eye)) = inner.eye.take() else { return };
+        let Some(Opened { turn, eye, .. }) = inner.eye.take() else {
+            return;
+        };
         inner.moving = true;
         drop(inner);
         self.shut(turn, eye);
@@ -331,14 +342,13 @@ impl Lens {
         left
     }
 
-    /// Close the camera that was left. Whoever let go of it since closes it
-    /// instead, and this waits for that.
+    /// Close the camera that was left, or wait for whoever closes it. One that
+    /// was opened since stays.
     pub(crate) fn finish(self: &Arc<Self>, left: &Left) {
         let mut inner = self.settled(self.lock(), Instant::now() + REST_TIMEOUT);
-        if inner.openings != left.0 {
+        let Some(Opened { turn, eye, .. }) = inner.eye.take_if(|opened| opened.number < left.0) else {
             return;
-        }
-        let Some((turn, eye)) = inner.eye.take() else { return };
+        };
         inner.moving = true;
         drop(inner);
         self.shut(turn, eye);
@@ -419,7 +429,7 @@ impl Lens {
         let wanted = inner.openings == number;
         match eye {
             Ok(eye) if wanted => {
-                inner.eye = Some((turn, eye));
+                inner.eye = Some(Opened { number, turn, eye });
                 inner.heard_at = Some(Instant::now());
             }
             Ok(eye) => {
@@ -499,8 +509,9 @@ impl Lens {
     }
 
     /// Keep the camera open for a connection as long as both last, showing
-    /// what it gives. `lost` is told once when it gives nothing more. It is
-    /// closed once this returns.
+    /// what it gives. `lost` is told once when it gives nothing more, or when the
+    /// shell reads nothing more, which hears so once it reads again. It is closed
+    /// once this returns.
     pub(crate) fn serve(self: &Arc<Self>, turn: u64, stream: &UnixStream, lost: impl Fn(Loss)) -> io::Result<()> {
         stream.set_read_timeout(None)?;
         stream.set_write_timeout(Some(SHOW_TIMEOUT))?;
@@ -513,42 +524,58 @@ impl Lens {
             std::thread::Builder::new()
                 .name("recorder-bubble".into())
                 .spawn_scoped(scope, || self.follow(turn, stream))?;
-            let (mut sent, mut resting, mut told) = (None, false, false);
+            let (mut sent, mut resting, told) = (None, false, Cell::new(false));
+            let tell = |seen: &Seen, pixels: &[u8]| {
+                let mut words = serde_json::to_vec(seen).map_err(io::Error::other)?;
+                words.push(b'\n');
+                words.extend_from_slice(pixels);
+                let rest = write_what_is_read(stream, &words)?;
+                if rest.is_empty() {
+                    return Ok(());
+                }
+                self.let_go_for(turn, |held| (held.lost, held.newest) = (true, None));
+                if !told.replace(true) {
+                    lost(Loss::Gone);
+                }
+                self.wait_until_closed(turn);
+                stream.set_write_timeout(None)?;
+                (&*stream).write_all(rest)?;
+                write_json_line(&mut &*stream, &Seen::Lost).map_err(io::Error::other)
+            };
             loop {
                 match self.next(turn, sent, resting) {
                     Step::End => return Ok(()),
                     Step::Announce => {
                         if let Some(opening) = self.announce(turn) {
                             resting = false;
-                            say(stream, &Seen::Opening { opening })?;
+                            tell(&Seen::Opening { opening }, &[])?;
                         }
                     }
                     Step::Open(chosen, way) => {
                         self.open(turn, &chosen, way);
                         let missing = matches!(self.lock().holds(turn), Some(held) if held.lost);
-                        if missing && !std::mem::replace(&mut told, true) {
+                        if missing && !told.replace(true) {
                             lost(Loss::Gone);
-                            say(stream, &Seen::Lost)?;
+                            tell(&Seen::Lost, &[])?;
                         }
                     }
                     Step::Again => self.let_go_for(turn, |held| held.way = held.way.next().unwrap_or(held.way)),
                     Step::Lose(loss) => {
                         self.let_go_for(turn, |held| (held.lost, held.newest) = (true, None));
-                        if !std::mem::replace(&mut told, true) {
+                        if !told.replace(true) {
                             lost(loss);
                         }
                         self.wait_until_closed(turn);
-                        say(stream, &Seen::Lost)?;
+                        tell(&Seen::Lost, &[])?;
                     }
                     Step::Rest => {
                         resting = true;
-                        say(stream, &Seen::Resting)?;
+                        tell(&Seen::Resting, &[])?;
                     }
                     Step::Show(face, side) => {
                         sent = Some(face.serial);
                         let picture = bubble::scaled(&face.pixels, side, true);
-                        say(stream, &Seen::Frame { side })?;
-                        (&*stream).write_all(&picture)?;
+                        tell(&Seen::Frame { side }, &picture)?;
                     }
                 }
             }
@@ -556,8 +583,19 @@ impl Lens {
     }
 }
 
-fn say(mut stream: &UnixStream, seen: &Seen) -> io::Result<()> {
-    write_json_line(&mut stream, seen).map_err(io::Error::other)
+/// Write until the shell reads nothing more for a while. Returns what is left
+/// then, which has to come before anything else that is said.
+fn write_what_is_read<'a>(mut stream: &UnixStream, mut words: &'a [u8]) -> io::Result<&'a [u8]> {
+    while !words.is_empty() {
+        match stream.write(words) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => words = &words[written..],
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(words)
 }
 
 /// Closes the camera and then hangs up, however serving it ends.
@@ -615,5 +653,30 @@ mod tests {
         ));
         lens.close();
         assert!(lens.lock().open.is_empty());
+    }
+
+    #[test]
+    fn a_camera_that_was_left_is_closed_whoever_let_go_of_something_since() {
+        let folder = tempfile::tempdir().unwrap();
+        let places = find::with_a_camera(folder.path());
+        let chosen = places.camera(&places.cameras()[0].camera.id).unwrap();
+        let of = [4, 4];
+        let bubble = Bubble {
+            x: 0,
+            y: 0,
+            side: 1,
+            of,
+        };
+        let lens = Arc::new(Lens::default());
+        let turn = lens.hold(chosen, Shown { bubble, pixels: 1 });
+        lens.wake();
+        let opening = lens.opening(turn).unwrap();
+        let number = opening.number;
+        let eye = Eye::open(Path::new("/nonexistent/video0"), Way::Compressed, opening);
+        lens.opened(turn, number, eye);
+        let (first, second) = (lens.leave(), lens.leave());
+        lens.finish(&first);
+        assert!(lens.lock().open.is_empty(), "it is open once it was waited for");
+        lens.finish(&second);
     }
 }

@@ -86,14 +86,50 @@ impl Mirror {
         write_json_line(&mut self.stream.get_ref(), &Told::Shows(*shown)).unwrap();
     }
 
+    /// Hears the recorder until it hangs up.
     fn drain(&mut self) {
-        while self.next().is_some() {}
+        let until = Instant::now() + WAIT;
+        while self.next().is_some() {
+            assert!(Instant::now() < until, "it is never let go of");
+        }
+        assert!(Instant::now() < until, "it is never let go of");
+    }
+
+    /// Hears the recorder on a thread of its own until it hangs up. Returns what
+    /// hangs up.
+    fn hears_on(mut self) -> Heard {
+        let stream = self.stream.get_ref().try_clone().unwrap();
+        let hears = std::thread::spawn(move || self.drain());
+        Heard { stream, hears }
     }
 
     /// Turns the camera off, and waits until the recorder says that it is.
     fn off(mut self) {
         self.stream.get_ref().shutdown(Shutdown::Write).unwrap();
         self.drain();
+    }
+}
+
+/// A connection that somebody hears and answers.
+struct Heard {
+    stream: UnixStream,
+    hears: std::thread::JoinHandle<()>,
+}
+
+impl Heard {
+    /// Turns the camera off, and waits until the recorder says that it is.
+    fn off(self) {
+        let _ = self.stream.shutdown(Shutdown::Write);
+        self.hears.join().unwrap();
+    }
+}
+
+/// Says that a test is over, also when it panics.
+struct Over<'a>(&'a AtomicBool);
+
+impl Drop for Over<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -668,11 +704,13 @@ fn a_shell_that_takes_no_frames_loses_the_camera() {
     let Some(recorder) = with_a_camera(Some(STUB)) else {
         return;
     };
-    let mirror = recording(&recorder);
+    let mut mirror = recording(&recorder);
     mirror.moves(&Shown { pixels: 720, ..PLACE });
     wait_for("it stays open with nothing shown", || !is_open(&recorder));
+    recorder.until(|state| camera(state) == Source::Lost);
+    mirror.until(|seen| *seen == Seen::Lost);
+    mirror.off();
     recorder.until(|state| camera(state) == Source::Off);
-    drop(mirror);
     saved(recorder.ask(&Request::Stop { id: None }));
 }
 
@@ -855,6 +893,7 @@ fn in_every_order_the_camera_is_closed_once_what_closes_it_is_answered() {
         seed ^= seed << 5;
         seed % below
     };
+    let mut opened = 0;
     for round in 0..4 {
         assert_eq!(recorder.begin(display()), Reply::Started);
         let during = Stage::During { id: id(&recorder) };
@@ -872,7 +911,10 @@ fn in_every_order_the_camera_is_closed_once_what_closes_it_is_answered() {
                     assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
                     paused = false;
                 }
-                2 => mirror = Some(asks(&recorder, during.clone()).unwrap_or_else(|reply| panic!("{reply:?}"))),
+                2 => {
+                    let asked = asks(&recorder, during.clone()).unwrap_or_else(|reply| panic!("{reply:?}"));
+                    mirror = Some(asked.hears_on());
+                }
                 _ => {
                     if let Some(mirror) = mirror.take() {
                         mirror.off();
@@ -882,10 +924,11 @@ fn in_every_order_the_camera_is_closed_once_what_closes_it_is_answered() {
             if paused || mirror.is_none() {
                 assert!(!is_open(&recorder), "round {round}: {done:?}");
             }
-            std::thread::sleep(Duration::from_millis(u64::from(next(40))));
+            std::thread::sleep(Duration::from_millis(u64::from(next(80))));
             if paused || mirror.is_none() {
                 assert!(!is_open(&recorder), "later in round {round}: {done:?}");
             }
+            opened += usize::from(is_open(&recorder));
         }
         let end = if round % 2 == 0 {
             Request::Stop { id: None }
@@ -895,6 +938,7 @@ fn in_every_order_the_camera_is_closed_once_what_closes_it_is_answered() {
         recorder.ask(&end);
         assert!(!is_open(&recorder), "the end of round {round}: {done:?}");
     }
+    assert!(opened >= 5, "a camera was open {opened} times");
 }
 
 #[test]
@@ -1084,6 +1128,7 @@ fn keeps_the_sign_up(mut seed: u32) {
     };
     let is_down = |what: &str| wait_for(what, || !sign.lock().unwrap().is_up());
     std::thread::scope(|scope| {
+        let ends = Over(&over);
         let watch = scope.spawn(|| {
             while !over.load(Ordering::Relaxed) {
                 let mut sign = sign.lock().unwrap();
@@ -1129,7 +1174,7 @@ fn keeps_the_sign_up(mut seed: u32) {
             recorder.ask(&Request::Stop { id: None });
             is_down("the sign outlives the recording");
         }
-        over.store(true, Ordering::Relaxed);
+        drop(ends);
         assert!(watch.join().is_ok(), "after {done:?}");
     });
 }
