@@ -143,7 +143,9 @@ can pass one check without passing the other. The person can also
 
 A parent can [read more of an answer][L43], open a [topic guide][L44],
 [continue work after research][L45] and [check capacity][L46] before
-delegating. The next coordination work covers [safe retries][L15].
+delegating. The [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046)
+says what comes next. [Safe retries][L15] follow a clear
+[reason for each failed assignment](https://github.com/crowbaros/crowbaros/issues/1584).
 
 ### Carry the defaults into later work
 

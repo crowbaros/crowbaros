@@ -6,12 +6,13 @@ use crate::{
     capture::Selection,
     capture_ui::Shortcut,
     compositor::Target,
-    picker::{Confirm, Look, Mode, Setup, Switch},
+    picker::{Choice, Confirm, Look, Mode, Setup, Switch},
 };
 
 pub(super) const POINTER: &str = "record-pointer";
 pub(super) const DESKTOP_SOUND: &str = "record-desktop-sound";
 pub(super) const MICROPHONE: &str = "record-microphone";
+pub(super) const CAMERA: &str = "record-camera";
 
 pub(super) static SETUP: Setup = Setup {
     name: "Recording controls",
@@ -33,6 +34,7 @@ pub(super) static SETUP: Setup = Setup {
             },
             starts_on: true,
             takes: false,
+            choice: None,
         },
         Switch {
             id: DESKTOP_SOUND,
@@ -48,6 +50,7 @@ pub(super) static SETUP: Setup = Setup {
             },
             starts_on: true,
             takes: false,
+            choice: None,
         },
         Switch {
             id: MICROPHONE,
@@ -63,6 +66,25 @@ pub(super) static SETUP: Setup = Setup {
             },
             starts_on: false,
             takes: false,
+            choice: None,
+        },
+        Switch {
+            id: CAMERA,
+            name: "Record the camera",
+            label: "Camera",
+            short: "Cam",
+            hint: "Record the camera · B",
+            keys: "B",
+            pressed: |stroke: &Keystroke| stroke.key == "b" && !stroke.modifiers.modified(),
+            look: Look::Check { width: 90., small: 58. },
+            starts_on: false,
+            takes: false,
+            choice: Some(&Choice {
+                name: "Choose a camera",
+                hint: "Choose a camera · Shift+B",
+                keys: "Shift+B",
+                pressed: |stroke: &Keystroke| stroke.key == "b" && stroke.modifiers == gpui::Modifiers::shift(),
+            }),
         },
     ],
     one_switch: false,
@@ -114,6 +136,8 @@ const SHORT_KEYS: &[Shortcut] = &[
     ("P", "Show pointer"),
     ("S", "Desktop sound"),
     ("V", "Microphone"),
+    ("B", "Camera"),
+    ("Shift+B", "Choose a camera"),
     ("Space", "Move controls"),
     ("Space + drag", "Slide region"),
     ("Alt · Z", "Hold or toggle loupe"),
@@ -137,6 +161,8 @@ const KEYS: &[Shortcut] = &[
     ("P", "Show or hide the pointer"),
     ("S", "Record desktop sound or not"),
     ("V", "Record the microphone or not"),
+    ("B", "Record the camera or not"),
+    ("Shift+B", "Choose a camera"),
     ("Space", "Move controls to the other edge"),
     ("Space + drag", "Slide the whole region"),
     ("Hold Alt · Z", "Show or toggle the loupe"),

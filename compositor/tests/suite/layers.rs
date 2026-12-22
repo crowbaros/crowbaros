@@ -6,9 +6,12 @@ use crate::common;
 use common::{Compositor, OUTPUT_SIZE};
 use crowbar_compositor::geometry::Rect;
 use crowbar_probe::{Client, LayerRequest};
-use fulcrum_wire::protocol::{
-    wayland::wl_surface,
-    wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+use fulcrum_wire::{
+    Arg,
+    protocol::{
+        wayland::wl_surface,
+        wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1},
+    },
 };
 
 use zwlr_layer_surface_v1::{
@@ -1354,4 +1357,72 @@ fn screenshot_pins_follow_workspace_switches_and_captures_below_shell_controls_a
     );
     compositor.with(crowbar_compositor::State::unlock);
     assert_eq!(compositor.screen(0).pixel(100, 100), Some(color));
+}
+
+/// The shell drags the camera's preview by moving its layer under a pointer
+/// that is held. Were the pointer told from where the layer is now, each step
+/// would count twice until the layer has moved.
+#[test]
+fn a_held_pointer_is_told_from_where_its_layer_was_at_the_press_however_that_moves() {
+    const BTN_LEFT: u32 = 0x110;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let layer = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-recording-camera",
+                layer: OVERLAY,
+                anchor: TOP | LEFT,
+                size: (100, 100),
+                exclusive_zone: 0,
+                keyboard: 0,
+            },
+            0xff20_4060,
+        )
+        .unwrap();
+    let place = |shell: &mut Client, left: i32, top: i32| {
+        let margin = zwlr_layer_surface_v1::Request::SetMargin {
+            top,
+            right: 0,
+            bottom: 0,
+            left,
+        };
+        shell.request(layer.layer_surface, margin).unwrap();
+        shell.request(layer.surface, wl_surface::Request::Commit).unwrap();
+        shell.roundtrip().unwrap();
+    };
+    let told = |shell: &mut Client| {
+        let events = shell.take_pointer_events().unwrap();
+        let last = events
+            .iter()
+            .rev()
+            .find(|event| matches!(event.name, "motion" | "enter"))
+            .unwrap_or_else(|| panic!("{events:?}"));
+        let fixed: Vec<f64> = last
+            .args
+            .iter()
+            .filter_map(|arg| match arg {
+                Arg::Fixed(at) => Some(at.to_f64()),
+                _ => None,
+            })
+            .collect();
+        (fixed[0], fixed[1])
+    };
+    place(&mut shell, 200, 100);
+    compositor.pointer(230, 140);
+    assert_eq!(told(&mut shell), (30., 40.));
+    compositor.with(|state| state.pointer_button(BTN_LEFT, true, 0));
+    for (x, y) in [(260, 150), (400, 300), (90, 60)] {
+        compositor.pointer(x, y);
+        assert_eq!(told(&mut shell), (f64::from(x) - 200., f64::from(y) - 100.));
+        place(&mut shell, x - 30, y - 40);
+    }
+    compositor.with(|state| state.pointer_button(BTN_LEFT, false, 0));
+    compositor.pointer(91, 61);
+    assert_eq!(
+        told(&mut shell),
+        (31., 41.),
+        "a pointer that let go is told from the old place"
+    );
 }

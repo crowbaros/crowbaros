@@ -116,16 +116,16 @@ A pinned version stays put and an accepted update preserves adjustments.
 
 **Needs** inspection, profile resolution and recovery. Synchronization
 also depends on paired machines and the Agent's home in the OS vision.
-Deliver local editing, profiles and rules independently of pairing.
+Deliver local editing and profiles independently of pairing.
 
-**Outcome.** Pick a shell element to edit, save a profile, schedule it
+**Outcome.** Pick a shell element to edit, save a profile
 and optionally carry selected choices to another machine.
 
-**Accept when** a manual edit wins over a scheduled switch, conflicting
-rules have a visible winner and recovery pauses automation. A second
-machine receives only opted-in designs, favorites, profiles, adjustments,
-typography and explicitly selected artwork. Its display assignments, local
-history, hardware preferences and private photos remain its own.
+**Accept when** a saved profile can be compared, applied and undone, and
+recovery pauses wallpaper rotation. A second machine receives only
+opted-in designs, favorites, profiles, adjustments, typography and
+explicitly selected artwork. Its display assignments, local history,
+hardware preferences and private photos remain its own.
 
 ## 9. Community
 

@@ -379,6 +379,26 @@ Version 2 records saved before background recall have no `remembered`
 field. The reader treats that omission as an empty list and keeps the
 selected picture. Reading leaves the record and its history links intact.
 
+### Named appearance profiles
+
+The [profile store](src/store/revisions/profiles.rs) saves a private,
+versioned `appearance-profiles.json` next to the appearance directory.
+The writer checks each name and replaces the library atomically under
+`appearance.lock`. Profiles survive history pruning and recovery.
+The library holds catalog identities, style settings, a theme picture
+selection and adjustments for accent, typography, icons and cursor.
+It contains no picture bytes, private image paths, author palettes,
+app preferences, locks, text size, access switches or display assignments.
+
+A plan resolves the saved ID, personal or installed origin and tone.
+It copies the selected adjustments onto the current appearance and
+resolves app choices against that design. The [actions](../crowbar-actions/README.md#appearance-profiles)
+check the artwork. A pin stays in front of the chosen background.
+A picture kept from a different design has no selection in the new
+theme, so a profile saved there leaves the current picture alone.
+The writer checks the plan again and publishes one undoable revision.
+The theme bundle and the named combination stay unchanged.
+
 ### Local history
 
 [`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows

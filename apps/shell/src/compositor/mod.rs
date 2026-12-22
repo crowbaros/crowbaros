@@ -15,6 +15,8 @@ pub(crate) use client::CompositorClient;
 use client::{adapter_for, wait_for_a_display_on};
 #[cfg(test)]
 pub(crate) use fulcrum::Compositor;
+#[cfg(test)]
+pub(crate) use protocol::DisplayBounds;
 #[cfg(any(test, feature = "gallery"))]
 pub(crate) use protocol::Workspace;
 #[cfg(test)]
@@ -22,7 +24,7 @@ use protocol::shell_event;
 pub(crate) use protocol::{
     AGENT_WORKSPACE, ActiveCaptureStream, ActiveWindowUse, Adapter, Client, DisplayScale, Event, Kind, MediaKey,
     PlacementTarget, QuoteGesture, Request, RootState, ShareAllowance, ShareKind, ShareScope, ShareTake,
-    SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target, YoloDuration, update_minimized_order,
+    SharesGrantRequest, SharesSnapshot, Snapshot, Summon, Target, WindowBounds, YoloDuration, update_minimized_order,
 };
 
 #[cfg(test)]

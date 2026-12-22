@@ -9,15 +9,16 @@ use std::{
 
 use crowbar_protocol::recorder::{Ending, Request, Saved, Source, State, Target};
 use crowbar_ui::{TreeReport, assert_window_tree};
-use gpui::{Bounds, ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 use super::{Fate, GONE, RETRY, RecordingCard};
 use crate::{
-    compositor::{Client as WindowClient, CompositorClient, Snapshot, test_support::scripted},
+    compositor::{Client as WindowClient, Snapshot},
     events::Event,
     launcher_client::LauncherClient,
     model::Model,
+    record::tests::{OTHER, second_display},
     recorder::{self, Place, Started},
     result_card::IDLE,
     tests::test_model,
@@ -552,30 +553,6 @@ fn a_shell_that_has_not_heard_of_the_desktop_keeps_the_card_until_it_is_unlocked
     }
 }
 
-const OTHER: &str = "Virtual-2";
-
-/// Adds a second display and gives it to Fulcrum as [`OTHER`], for `lookups` questions.
-fn second_display(model: &Entity<Model>, lookups: usize, cx: &mut TestAppContext) -> [DisplayId; 2] {
-    let first = cx.update(|cx| cx.primary_display().unwrap());
-    let other = DisplayId::new(7);
-    let place = Bounds::new(point(px(2560.), px(0.)), size(px(1280.), px(800.)));
-    cx.simulate_display_added(other, None);
-    cx.simulate_display_geometry_change(other, place, None);
-    let output = |name: &str, bounds: Bounds<gpui::Pixels>| {
-        json!({
-            "name": name, "width": 1280, "height": 800, "refresh": 60000,
-            "x": f32::from(bounds.origin.x) as i32, "y": f32::from(bounds.origin.y) as i32, "scale": 120,
-        })
-    };
-    let reply = json!({"reply": "outputs", "outputs": [output("Virtual-1", first.bounds()), output(OTHER, place)]});
-    let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
-    let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies); lookups]);
-    model.update(cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
-    });
-    [first.id(), other]
-}
-
 fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
     let state = State::Recording {
         id: 1,
@@ -584,6 +561,7 @@ fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Off,
+        camera: Source::Off,
     };
     happens(model, Event::Recorder(recorder::Event::State(state)), cx);
 }
@@ -661,6 +639,7 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             paused,
             desktop_sound: Source::On,
             microphone: Source::Off,
+            camera: Source::Off,
         }))
     };
     for known in [Chosen, Told, Again, Running, BeforeTheWindow] {

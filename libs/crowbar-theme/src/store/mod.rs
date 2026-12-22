@@ -14,8 +14,9 @@ pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 pub use applications::{AppFiles, AppSupport, FileStatus};
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AccentChange, AppearanceField, AppearanceLock,
-    ChangeSource, CursorChange, DesignKey, FontChange, HistoryEntry, HistoryMatches, HistoryPlan, HistoryValues,
-    IconChange, Personalization, PersonalizationDraft, SavedAppearance, ThemeFavorite, WallpaperEdit,
+    AppearanceProfile, ChangeSource, CursorChange, DesignKey, FontChange, HistoryEntry, HistoryMatches, HistoryPlan,
+    HistoryValues, IconChange, Personalization, PersonalizationDraft, ProfilePlan, SavedAppearance, ThemeFavorite,
+    WallpaperEdit,
 };
 
 pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, read_recipe, shell_asset_path};
@@ -226,6 +227,15 @@ impl ThemeStore {
     /// Look up the system or embedded design revealed by removing a personal override.
     pub fn installed_theme(&self, id: &str) -> Option<Theme> {
         self.installed().remove(id)
+    }
+
+    /// Resolve only the requested personal or installed edition of a catalog ID.
+    pub fn theme_at_origin(&self, id: &str, personal: bool) -> Option<Theme> {
+        if personal {
+            self.get_theme(id).filter(|theme| !theme.builtin)
+        } else {
+            self.installed_theme(id)
+        }
     }
 
     /// List all available themes: embedded built-ins merged with `system_dir` and user

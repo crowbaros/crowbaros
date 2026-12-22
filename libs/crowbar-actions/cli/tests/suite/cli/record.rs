@@ -108,6 +108,7 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Lost,
+        camera: Source::On,
     };
     let idle = Reply::Status { status: State::Idle };
     let json = text(&exchange(
@@ -123,7 +124,7 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
     for (status, said) in [
         (
             status,
-            "Recording DP-1 for 1:23.\nSound: desktop sound, microphone (lost).",
+            "Recording DP-1 for 1:23.\nSound: desktop sound, microphone (lost).\nCamera: on.",
         ),
         (State::Idle, "Nothing is being recorded."),
     ] {
@@ -318,6 +319,7 @@ fn a_pause_and_a_resume_answer_with_what_the_recorder_is_doing() {
             paused,
             desktop_sound: Source::Off,
             microphone: Source::Off,
+            camera: Source::Off,
         };
         let output = std::thread::scope(|scope| {
             scope.spawn(|| {

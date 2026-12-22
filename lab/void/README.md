@@ -15,7 +15,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
@@ -146,7 +146,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the eleven PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -162,6 +162,9 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
 | Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
 | Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
+| Ctrl+P, type Day, Enter, Esc. Ctrl+F, Enter, Right, Ctrl+S. Save Paper the same way. Press Ctrl+P, Enter, Enter, Down, Enter. | 09 | Compare Paper with Day. Check the theme, variant and wallpaper differences. Settings and the bar stay on Warm Paper. |
+| Esc, reopen the same comparison, Ctrl+Enter | 10 | Day is applied. Settings and the bar use Light. Undo has focus. |
+| Ctrl+Z, then Esc after the capture | 11 | The desktop and wallpaper return to Warm Paper in one change. The Editor preference stays Always dark. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant
@@ -729,6 +732,19 @@ ends in `frame` comes from the video. The others show the display.
 | Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
 | Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
 | Sound, the menu, a pause and Discard | `sound-*`, `discarded` | Each beep comes with its flash, the pause is absent, a lost microphone is said, and the menu is readable |
+| Two cameras that are programs, B, Shift+B, Ctrl+A | `camera-choice`, `camera-switched-on`, `camera-count` | The picker offers both. The person sees themselves, mirrored, before the countdown is over |
+| Move camera and its keys, a drag, a drag of its edge | `camera-corner`, `camera-keys`, `camera-by-keyboard`, `camera-by-pointer`, `camera-larger` | Each `-frame` has the bubble once, at the same place and size, and not mirrored |
+| A pause, a camera that is unplugged, the switch | `camera-paused`, `camera-lost`, `camera-lost-menu`, `camera-none-once-lost` | The bubble goes with the camera and the recording goes on |
+| A region, and a window that moves and is resized, with a camera | `camera-region*`, `camera-window*` | The bubble stays inside and goes along |
+| The camera's surfaces in the dark theme | `dark-camera*` | They are as readable as in the light one. The menu's row for the camera has the keys once it is lost |
+| A camera that answers nobody for a while | `camera-slow-waits`, `camera-slow-begun`, `camera-slow-joins` | The countdown says that it waits, and the mark that the camera is on. Enter starts the recording, and the bubble joins it |
+| A shell that is stopped while the camera is on, and while a pause ends | `camera-shell-stood` | The camera's own log says that it was let go of, and that it was not opened again |
+| The bubble dragged onto the mark, and Stop | `camera-under-the-mark` | The mark is over the bubble, and Stop saves |
+| The display's scale from 100% to 150% while it is recorded | `camera-at-100`, `camera-at-150` | The bubble stays on the display, and each `-frame` has it at the same place |
+| The countdown on a display of 320 by 240 | `camera-narrow-count`, `camera-narrow-waits` | The words fit, and the second says that it waits for the camera |
+| The drawer over the bubble, and a thread's ask | `camera-drawer`, `camera-ask` | The ask is drawn on the drawer |
+| A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
+| A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
 | Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
 | Copy on the card, Ctrl+V in Files and Chromium | `card-copied`, `pasted-in-files` | The app keeps the keyboard and gets the file |
@@ -739,7 +755,9 @@ ends in `frame` comes from the video. The others show the display.
 | Record a second display 360 pixels wide | `narrow-card`, `wide-without` | The card fits the narrow display and is not on the pointer's |
 | Record a window, drag it to the second display, `crowbar record pause`, Super+Print | `moved-card`, `moved-narrow-without` | The card is on the display the recording was started from |
 
-The guest has no GPU encoder, so it records through the CPU.
+The guest has no GPU encoder, so it records through the CPU. Its cameras are
+[`usb_camera.py`](../../base/checks/usb_camera.py), which the kernel takes for a
+USB camera and which logs when it is opened and let go of.
 
 ### Review a Viewer change
 
@@ -1193,11 +1211,12 @@ and bottom in pixels, excluding the right and bottom edges. The PNGs and
 `results.json` record the checks. A cached run labels both JSON files
 `-not-evidence`.
 
-### Triage a notification stack covering the dock
+### Investigate a notification stack covering the dock
 
-For a `needs-triage` report, confirm the reporter means three persistent
-cards covering the dock. Export the issue to a private directory and
-select the reported theme and scale. The example uses Dark at 300%.
+For a notification report, confirm the reporter means three persistent cards
+covering the dock. Keep the issue in the project's `Backlog` while the
+reproduction is being established. Export the issue to a private directory
+and select the reported theme and scale. The example uses Dark at 300%.
 
 ```sh
 gh issue view "$number" --repo crowbaros/crowbaros --json number,title,body > "$private/issue.json"
@@ -1208,9 +1227,10 @@ python3 lab/void/notification_report.py "$private/issue.json" --case dark-300 --
 Use the failing run directory as `failed`. The report checks the display
 and percentage, matches the failure to the stack, and measures its
 overlap from the PNGs. A timeout, an unrelated failure or a diagnostic
-run is inconclusive. Keep the issue in triage or request missing details.
+run is inconclusive. Leave the issue in `Backlog` and request the missing
+details in an issue comment.
 
-For a bounded reproduction, confirm the triage label and
+For a bounded reproduction, confirm the project status and
 [ownership](../../docs/agents/issue-tracker.md#claiming-an-issue). Keep
 a failing headless test for the specific defect. After the fix, run the
 same case at the committed revision. Add `--after "$passing"` to the

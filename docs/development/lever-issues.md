@@ -3,8 +3,13 @@
 Each delivery below has one observable outcome. Start at the
 [Lever plan](lever-plan.md) for the eight goals, current behavior and
 65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
-holds the GitHub sub-issues. The [first 16 pieces](lever-plan.md#merged-work)
-are already on main.
+holds all open Lever work in seven stages and gives the order to work in.
+The goals below group the acceptance checks and do not set an order. L50 to
+L53 keep their checks in [#1519](https://github.com/crowbaros/crowbaros/issues/1519),
+[#1584](https://github.com/crowbaros/crowbaros/issues/1584),
+[#1585](https://github.com/crowbaros/crowbaros/issues/1585) and
+[#1586](https://github.com/crowbaros/crowbaros/issues/1586).
+The [first 16 pieces](lever-plan.md#merged-work) are already on main.
 
 Apply the [Lever defaults](lever-plan.md#defaults-for-building-lever) to
 each delivery. Use deterministic fixtures for what Lever supplies or
@@ -404,7 +409,7 @@ and [stopping an interrupted assignment](lever-assignment-recovery-warning-2026-
 
 ### L15. Retry only failures known to be safe
 
-[#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately), the failure reason from [#1584](https://github.com/crowbaros/crowbaros/issues/1584) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Bound retries for transient failures and stop on repeated failure. Surface
 usage limits, denials and unavailable choices while independent tasks
@@ -761,7 +766,7 @@ two and undo one contribution without losing an edit made in the meantime.
 
 ### L31. Warn when delegated edits overlap
 
-[#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), verified access from [#1586](https://github.com/crowbaros/crowbaros/issues/1586) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Allow explicitly authorized shared edits with a compatible harness. Compare
 declared work and observed changes, warn about collisions and offer a way to
@@ -775,7 +780,7 @@ stop. Keep independent reviews read-only.
 
 ### L32. Start a delegated task in a project copy
 
-[#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), the choice of folder or copy from [#1334](https://github.com/crowbaros/crowbaros/issues/1334), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Bind a managed project copy to a child. Verify the working folder and apply
 the original project’s restrictions. Reuse the [project copy facility](lever-project-issues.md#5-concurrent-work)
@@ -795,6 +800,8 @@ project settings.
 ### L33. Choose shared work or a copy for each assignment
 
 [#1080](https://github.com/crowbaros/crowbaros/issues/1080) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Build this with L32 in [#1079](https://github.com/crowbaros/crowbaros/issues/1079).
 
 Show where the task will work and let the person override the default within
 policy. Share research, read-only reviews and disjoint edits. Separate
@@ -828,6 +835,8 @@ Apply only authorized, reversible, conflict-free changes within the
 assignment. Save the state about to change so this integration can be
 recovered. Allow automatic integration when these checks pass. For
 alternatives, wait for the person to select changes from one or more copies.
+The same operation serves copies from threads the person started, with the
+[comparison checks in 5b](lever-project-issues.md#5-concurrent-work).
 
 - Combine two selected changes and keep a later edit in the original.
   Interrupt the integration and recover from the saved state without losing
@@ -853,6 +862,8 @@ task while keeping intervening edits by the person and other threads.
 
 [#1084](https://github.com/crowbaros/crowbaros/issues/1084) · **Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
+Build this with L36 in [#1083](https://github.com/crowbaros/crowbaros/issues/1083).
+
 Use the same selective undo for a group or thread. Show precisely what will
 change, what will remain and where the person must decide. Keep a way to
 recover the undo when practical.
@@ -870,6 +881,8 @@ recover the undo when practical.
 Show storage and retention choices in Lever Settings. Reclaim disposable
 copies only after safe integration or explicit discard. Coordinate deletion
 with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737).
+Cover copies from threads the person started, with the
+[cleanup checks in 5b](lever-project-issues.md#5-concurrent-work).
 
 - Exercise integrated, discarded, dirty and unpushed work, including a plain
   folder with unique files. Retain every unintegrated change without an
