@@ -199,7 +199,11 @@ fn archived_records_have_a_read_only_keyboard_path_separate_from_recover_project
 fn finished_is_named_searchable_and_reversible_without_sending_work(cx: &mut TestAppContext) {
     let (view, win, rx) = drawer(cx);
     win.simulate_resize(size(px(360.), px(810.)));
-    win.simulate_keystrokes("ctrl-l right down down down shift-f10");
+    win.simulate_keystrokes("ctrl-l");
+    click_drawer_control(&view, win, "project-options:one");
+    click_drawer_control(&view, win, "thread-menu:focus-project");
+    assert!(control_bounds(&view, win, "thread:t").is_some());
+    win.simulate_keystrokes("ctrl-l home right down down down shift-f10");
     assert!(
         has(win, Role::MenuItem, "Mark finished"),
         "{:?}",

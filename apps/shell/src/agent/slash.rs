@@ -90,7 +90,7 @@ impl Own {
             Own::Threads => "Go to the list of threads",
             Own::Project => "Make this thread a project",
             Own::Stop => "Stop this turn",
-            Own::Archive => "Put this thread away, and keep it",
+            Own::Archive => "Stop work and put this thread in Archived",
             Own::Delete => "Delete this thread for good",
             Own::Side | Own::Btw => "Ask a read-only question alongside this conversation",
         }

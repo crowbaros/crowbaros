@@ -800,7 +800,15 @@ pub(crate) fn thread_menu(thread: &ThreadSummary, connected: bool) -> Vec<Vec<Me
         vec![entry(MenuItem::Copy, "Copy", true), fork_entry(thread, connected)],
         vec![
             finish_entry(thread, connected),
-            entry(MenuItem::Archive, "Archive thread", connected),
+            entry(
+                MenuItem::Archive,
+                if busy || thread.queued {
+                    "Stop and archive thread"
+                } else {
+                    "Archive thread"
+                },
+                connected,
+            ),
             MenuEntry {
                 danger: true,
                 ..entry(MenuItem::Delete, "Delete", connected && !busy)
@@ -1507,6 +1515,29 @@ mod tests {
                 (MenuItem::CopyId, "Thread ID", true),
             ]
         );
+    }
+
+    #[test]
+    fn the_archive_action_says_when_it_will_stop_live_work() {
+        for flags in 0..8 {
+            let mut row = thread("Review", "/work");
+            row.working = flags & 1 != 0;
+            row.waiting = flags & 2 != 0;
+            row.queued = flags & 4 != 0;
+            let archive = thread_menu(&row, true)
+                .into_iter()
+                .flatten()
+                .find(|item| item.item == MenuItem::Archive)
+                .unwrap();
+            assert_eq!(
+                archive.label,
+                if flags == 0 {
+                    "Archive thread"
+                } else {
+                    "Stop and archive thread"
+                }
+            );
+        }
     }
 
     #[test]
