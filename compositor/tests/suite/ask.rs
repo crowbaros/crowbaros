@@ -84,8 +84,12 @@ pub(super) fn start_with_root_helper(uid: u32) -> (Compositor, PathBuf) {
     (compositor, socket)
 }
 
+/// How long a test waits for what should come. Drawing takes a while on a busy
+/// machine.
+const WAIT: Duration = Duration::from_secs(20);
+
 pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTestState {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state()) {
             return state;
@@ -96,7 +100,7 @@ pub(super) fn wait_for_ask(compositor: &Compositor) -> crowbar_compositor::AskTe
 }
 
 pub(super) fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor::AskTestState {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if let Some(state) = compositor.with(|s| s.ask_test_state())
             && state.ready
@@ -109,7 +113,7 @@ pub(super) fn wait_for_ask_ready(compositor: &Compositor) -> crowbar_compositor:
 }
 
 pub(super) fn wait_for_no_ask(compositor: &Compositor) {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline {
         if compositor.with(|s| s.ask_test_state().is_none()) {
             return;
