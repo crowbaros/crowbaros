@@ -34,8 +34,8 @@ def clock_drawn(session, name):
 def early_in_a_minute(session):
     """Wait until the bar shows this minute and has 15 seconds before the next, and say which it is."""
     def minute():
-        now, seconds = session.run("date '+%H:%M %S'").split()
-        return now if 3 <= int(seconds) < 45 else None
+        now, seconds = divmod(int(session.run('date +%s')), 60)
+        return now if 3 <= seconds < 45 else None
     return session.wait('the minute has room', minute, timeout=40)
 
 
@@ -63,7 +63,7 @@ def choose(session, name, search, wanted):
     session.wait('the bar shows the new zone with no restart',
                  lambda: before != clock_drawn(session, f'date-time-{name}-5-after'), timeout=10)
     session.log(f'the bar followed {wanted} in {time.monotonic() - chosen:.1f} s')
-    session.check('no minute passed while the bar changed', session.run("date '+%H:%M'").split(':')[1].strip() == minute.split(':')[1])
+    session.check('no minute passed while the bar changed', int(session.run('date +%s')) // 60 == minute)
     session.capture(f'date-time-{name}-6-page')
 
 

@@ -140,7 +140,8 @@ impl DateTimePage {
                 match changed {
                     Ok(()) => {
                         log::info!("STUDIO event=time-zone-changed");
-                        state.finish_mutation_ok(clock, format!("The time zone is {place}."));
+                        let status = format!("The time zone is {}.", clock.zone_label());
+                        state.finish_mutation_ok(clock, status);
                     }
                     Err(error) => {
                         log::warn!("STUDIO event=time-zone-failed {error}");
