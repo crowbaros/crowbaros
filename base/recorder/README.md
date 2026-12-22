@@ -56,7 +56,10 @@ through the GPU only the camera's own frame is copied to it.
 `Lens::rest` and `Lens::close` return once the camera is closed, whoever is
 closing it. The thread of the shell's connection opens it, since the kernel ends
 the `ffmpeg` with the thread that started it. A driver that does not give a
-camera back within three seconds is said in the log and holds up nothing more.
+camera back within three seconds is said in the log and holds up nothing more
+but the sign: `resting`, `lost` and the end of the connection wait until the
+camera is closed. `Lens` counts it as open from before `ffmpeg` is started until
+that process is gone.
 
 NVENC takes a frame from 145 by 49 to 4096 by 4096 on the driver it was tried
 with. A smaller region, or a GPU without NVENC, is read back as NV12 for

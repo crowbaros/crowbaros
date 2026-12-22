@@ -340,16 +340,30 @@ camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in th
                                   ◄── where the bubble is ────────         leaves out of the video
 ```
 
-- **One connection on the shell's socket holds the camera.** The pictures go
-  one way on it and the bubble's place the other. The camera is open only as
-  long as the connection is, so a shell that goes, or takes no picture for two
-  seconds, closes it. The recorder hangs up once the camera is let go of, so
-  the end of the connection says that it is. Nobody but the shell can ask for
-  one, and a recording that anyone else starts begins without a camera.
-- **The shell draws the preview, and the recorder draws nothing on the desktop.**
-  A surface of the recorder's own would need layers and input on Fulcrum's
-  recorder socket, which offers it nothing to act with. It would hide nothing
-  from the shell's account, which can take a picture of the display.
+- **One connection on the shell's socket holds the camera.** The pictures go one
+  way on it and the bubble's place the other. The camera is open only as long as
+  the connection is, so a shell that goes, or takes no picture for two seconds,
+  closes it. The recorder hangs up once the camera is closed, so the end of the
+  connection says that it is. Nobody but the shell can ask for one, and a
+  recording that anyone else starts begins without a camera.
+- **The sign is up from before the camera is opened until after it is closed.**
+  `Seen` in `crowbar-protocol` states what each side does for it. The recorder
+  says `opening` before every opening, after a pause too, and says `resting` or
+  `lost` or hangs up only once the kernel has closed the camera, however slow
+  its driver is. The shell keeps the sign up for a camera it lets go of until it
+  hears that.
+- **The camera the person chose is looked for at every opening.** Its ID says
+  where it is plugged in and which one it is. Its node in `/dev` may be
+  another's after a pause. One that is not there is lost, and no other is taken
+  for it.
+- **The shell draws the preview, and the recorder draws nothing on the
+  desktop.** A surface of the recorder's own would need layers and input on
+  Fulcrum's recorder socket, which offers it nothing to act with. It would hide
+  nothing from the shell's account, which can take a picture of the display.
+  Fulcrum leaves the preview out of recordings, of a display shared with a
+  thread, and of what other apps capture. `LAYERS` in
+  `compositor/src/model/layer.rs` says for each of the shell's layers whom it is
+  kept from.
 - **The pictures are copied, not shared.** Shared memory would need `unsafe`
   code in the shell to spare a copy of a few megabytes a second.
 - **A place counts from what is recorded.** The recorder takes it through the
@@ -360,11 +374,14 @@ camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in th
 - **Before a recording the camera waits with a session.** The recorder opens the
   recording's capture session as the countdown begins, and the recording takes
   it over. A lock in the countdown is therefore answered as one in a recording.
+  When the count is over and the camera gave no frame, the shell waits for up to
+  five seconds before it starts the recording.
 - **Only the recorder can open a camera.** Camera nodes belong to the group
-  `video`, which no login has. `recorder-run` gives it to the service, and no app
-  of the person's gains a camera by it. The group also opens the display cards'
-  own nodes. The programs the recorder starts inherit it, since only root can
-  take a group from a process.
+  `video`, which no login has. `recorder-run` gives it to the service, and no
+  app of the person's gains a camera by it. The group also opens the display
+  cards' own nodes. The programs the recorder starts inherit it, since only root
+  can take a group from a process. `ffmpeg` gives the frames on a socket and not
+  a pipe, which another program could open through `/proc`.
 
 The camera's picture is as late as the camera makes it, which is not evened
 out. Its frames are drawn as they come, and one that comes late or broken holds
