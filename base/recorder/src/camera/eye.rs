@@ -3,15 +3,19 @@
 
 use crate::bubble::{FACE_BYTES, Face, SIDE};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const FFMPEG: &str = "ffmpeg";
-const PIPE_BYTES: usize = 1 << 20;
+/// How much of a frame may wait to be read. The kernel gives less where it
+/// allows less.
+const WAITING_BYTES: usize = 1 << 20;
 /// Lines of what `ffmpeg` says that are passed on. A camera that gives broken
 /// frames has one said of each.
 const MOST_LINES: usize = 5;
@@ -67,7 +71,7 @@ pub(super) trait Takes: Send + Sync + 'static {
     fn over(&self);
 }
 
-fn read(mut pictures: ChildStdout, takes: &impl Takes, log: JoinHandle<()>) {
+fn read(mut pictures: UnixStream, takes: &impl Takes, log: JoinHandle<()>) {
     static FRAMES: AtomicU64 = AtomicU64::new(0);
     let mut spare: Vec<Arc<Face>> = Vec::with_capacity(SPARE);
     loop {
@@ -113,9 +117,13 @@ fn log(complaints: ChildStderr, said: &Said) {
 }
 
 impl Eye {
-    /// Open the camera at `node` and hand each frame to `takes`.
+    /// Open the camera at `node` and hand each frame to `takes`. The frames
+    /// come over a socket, which no other program can open through `/proc` as it
+    /// could a pipe.
     pub(super) fn open(node: &Path, way: Way, takes: impl Takes) -> io::Result<Self> {
         let shape = format!("crop='min(iw,ih)':'min(iw,ih)',scale={SIDE}:{SIDE}:flags=bilinear");
+        let (pictures, theirs) = UnixStream::pair()?;
+        let _ = rustix::net::sockopt::set_socket_send_buffer_size(&theirs, WAITING_BYTES);
         let mut child = Command::new("setpriv")
             .args(["--pdeathsig", "KILL", FFMPEG])
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
@@ -126,20 +134,17 @@ impl Eye {
             .args(["-an", "-vf", &shape, "-pix_fmt", "bgra"])
             .args(["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"])
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(OwnedFd::from(theirs))
             .stderr(Stdio::piped())
             .spawn()?;
         let said = Arc::new(Said::default());
-        let (pictures, complaints) = (child.stdout.take(), child.stderr.take());
+        let complaints = child.stderr.take();
         let eye = Self {
             child,
             said: Arc::clone(&said),
         };
         let started = || -> io::Result<()> {
-            let missing = || io::Error::other("it has no output");
-            let pictures = pictures.ok_or_else(missing)?;
-            let complaints = complaints.ok_or_else(missing)?;
-            let _ = rustix::pipe::fcntl_setpipe_size(&pictures, PIPE_BYTES);
+            let complaints = complaints.ok_or_else(|| io::Error::other("it says nothing"))?;
             let log = std::thread::Builder::new()
                 .name("recorder-camera-log".into())
                 .spawn(move || log(complaints, &said))?;
@@ -151,7 +156,7 @@ impl Eye {
         match started() {
             Ok(()) => Ok(eye),
             Err(error) => {
-                eye.shut();
+                eye.shut(|| {});
                 Err(error)
             }
         }
@@ -162,9 +167,9 @@ impl Eye {
         self.said.busy.load(Ordering::Relaxed)
     }
 
-    /// Close the camera. It is let go of once this returns, unless the kernel
-    /// cannot get it back.
-    pub(super) fn shut(mut self) {
+    /// Close the camera, and do `closed` once it is. It is once this returns,
+    /// unless the kernel cannot get it back.
+    pub(super) fn shut(mut self, closed: impl FnOnce() + Send + 'static) {
         let _ = self.child.kill();
         let by = Instant::now() + REAP_TIMEOUT;
         while matches!(self.child.try_wait(), Ok(None)) {
@@ -172,10 +177,14 @@ impl Eye {
                 eprintln!("The camera's driver does not let go of it.");
                 let _ = std::thread::Builder::new()
                     .name("recorder-camera-reaper".into())
-                    .spawn(move || self.child.wait());
+                    .spawn(move || {
+                        let _ = self.child.wait();
+                        closed();
+                    });
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        closed();
     }
 }

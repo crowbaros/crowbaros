@@ -207,14 +207,14 @@ fn locked() -> Outcome {
     Outcome::Refused(Refusal::Locked, "Unlock the desktop to record it.".into())
 }
 
-/// Record `target` until `stop` or something else ends it. `ready` is a
-/// session on it that is open already. The camera of `lens` is let go of once
+/// Record `target` until `stop` or something else ends it. `ready` gives a
+/// session on it that is open already, once this can hear it. The camera of `lens` is let go of once
 /// this returns.
 pub(crate) fn record(
     options: &Options,
     target: &Target,
     pointer: bool,
-    (lens, mut ready): (&Arc<Lens>, Option<Turn>),
+    (lens, ready): (&Arc<Lens>, &dyn Fn() -> Option<Turn>),
     stop: &Controls,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Outcome {
@@ -272,9 +272,7 @@ pub(crate) fn record(
         }
         let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
-        let opened = ready
-            .take()
-            .map_or_else(|| options.fulcrum.capture(target, pointer, open_by), Ok);
+        let opened = ready().map_or_else(|| options.fulcrum.capture(target, pointer, open_by), Ok);
         let mut turn = match opened {
             Ok(turn) => turn,
             Err(error) if told => {
@@ -596,8 +594,8 @@ impl Session<'_> {
         }
     }
 
-    /// Let the camera be open unless the recording is paused, and tell when it
-    /// fares otherwise.
+    /// Let the camera be open unless the recording is paused or is to be, and
+    /// tell when it fares otherwise.
     fn watch(&self, paused: bool) {
         if !paused {
             self.lens.wake();
@@ -669,7 +667,7 @@ impl Session<'_> {
                 .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
             {
                 self.hear(&now_is.0.sound, now_is.1 && !now_is.0.paused);
-                self.watch(paused);
+                self.watch(now_is.0.paused);
                 let pauses_later = now_is.0.paused && !now_is.1;
                 if done != Some(now_is.0.revision) && !pauses_later {
                     done = Some(now_is.0.revision);

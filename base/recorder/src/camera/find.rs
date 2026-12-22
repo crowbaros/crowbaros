@@ -28,6 +28,25 @@ pub(crate) struct Found {
     pub node: PathBuf,
 }
 
+/// The camera the person chose. Its node is looked up for each opening: one
+/// that was unplugged meanwhile may have left its node to another.
+#[derive(Clone, Debug)]
+pub(crate) struct Chosen {
+    places: Places,
+    id: String,
+}
+
+impl Chosen {
+    /// Its node, if the camera is there.
+    pub(super) fn node(&self) -> Option<PathBuf> {
+        self.places
+            .cameras()
+            .into_iter()
+            .find(|found| found.camera.id == self.id)
+            .map(|found| found.node)
+    }
+}
+
 fn said(file: &Path) -> Option<String> {
     Some(fs::read_to_string(file).ok()?.trim().to_owned())
 }
@@ -57,7 +76,8 @@ impl Places {
     }
 
     /// What udev says of a node with these numbers: its ID, unless it gives no
-    /// pictures.
+    /// pictures. The ID says where the camera is plugged in and which it is, as
+    /// far as udev knows either.
     fn known(&self, numbers: &str, node: &str, index: &str) -> Option<String> {
         let told = fs::read_to_string(self.udev.join("data").join(format!("c{numbers}"))).ok()?;
         let value = |name: &str| {
@@ -66,9 +86,11 @@ impl Places {
         };
         let gives = value("ID_V4L_CAPABILITIES=")?;
         gives.split(':').any(|word| word == "capture").then(|| {
-            value("ID_PATH=")
-                .filter(|path| !path.is_empty())
-                .map_or_else(|| node.to_owned(), |path| format!("{path}-{index}"))
+            let known = |name: &str| value(name).filter(|value| !value.is_empty());
+            let place = known("ID_PATH=").map_or_else(|| node.to_owned(), |path| format!("{path}-{index}"));
+            known("ID_SERIAL=")
+                .map(|serial| format!("{place}-{serial}"))
+                .unwrap_or(place)
         })
     }
 
@@ -118,9 +140,20 @@ impl Places {
     }
 
     /// The camera with this ID, if it is still there.
-    pub(crate) fn camera(&self, id: &str) -> Option<Found> {
-        self.cameras().into_iter().find(|found| found.camera.id == id)
+    pub(crate) fn camera(&self, id: &str) -> Option<Chosen> {
+        let chosen = Chosen {
+            places: self.clone(),
+            id: id.to_owned(),
+        };
+        chosen.node().is_some().then_some(chosen)
     }
+}
+
+/// Where there is one camera, all in `folder`.
+#[cfg(test)]
+pub(super) fn with_a_camera(folder: &Path) -> Places {
+    tests::add(folder, 0, "Desk Camera", 0, "E:ID_V4L_CAPABILITIES=:capture:\n");
+    tests::places(folder)
 }
 
 #[cfg(test)]
@@ -128,7 +161,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn places(folder: &Path) -> Places {
+    pub(super) fn places(folder: &Path) -> Places {
         Places {
             devices: folder.join("dev"),
             system: folder.join("sys"),
@@ -136,7 +169,7 @@ mod tests {
         }
     }
 
-    fn add(folder: &Path, number: u32, name: &str, index: u32, told: &str) {
+    pub(super) fn add(folder: &Path, number: u32, name: &str, index: u32, told: &str) {
         let about = folder.join(format!("sys/class/video4linux/video{number}"));
         fs::create_dir_all(&about).unwrap();
         fs::create_dir_all(folder.join("udev/data")).unwrap();
@@ -203,6 +236,27 @@ mod tests {
                 ("video12".into(), "Desk Camera 2".into(), dev("video12")),
             ]
         );
+    }
+
+    #[test]
+    fn a_chosen_camera_is_not_taken_for_another_that_got_its_node_or_its_port() {
+        let folder = tempfile::tempdir().unwrap();
+        let told = |port: &str, serial: &str| {
+            format!("E:ID_PATH={port}\nE:ID_SERIAL={serial}\nE:ID_V4L_CAPABILITIES=:capture:\n")
+        };
+        add(folder.path(), 0, "Desk Camera", 0, &told("usb-1", "Maker_Desk_7"));
+        let places = places(folder.path());
+        let id = places.cameras()[0].camera.id.clone();
+        let chosen = places.camera(&id).unwrap();
+        let node = |number: u32| Some(folder.path().join(format!("dev/video{number}")));
+        assert_eq!(chosen.node(), node(0));
+        for (port, serial) in [("usb-2", "Maker_Desk_7"), ("usb-1", "Maker_Desk_8"), ("usb-1", "")] {
+            add(folder.path(), 0, "Desk Camera", 0, &told(port, serial));
+            assert_eq!(chosen.node(), None, "{port} {serial}");
+        }
+        assert!(places.camera(&id).is_none());
+        add(folder.path(), 3, "Desk Camera", 0, &told("usb-1", "Maker_Desk_7"));
+        assert_eq!(chosen.node(), node(3), "it is not found again at another node");
     }
 
     #[test]

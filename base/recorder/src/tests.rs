@@ -82,7 +82,7 @@ fn recorded_by(
             &options,
             target,
             true,
-            (&Arc::default(), None),
+            (&Arc::default(), &|| None),
             &Controls::default(),
             &|progress| {
                 if matches!(progress, Progress::Started(_)) {
@@ -376,7 +376,7 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
             &options,
             &display(),
             true,
-            (&Arc::default(), None),
+            (&Arc::default(), &|| None),
             &Controls::default(),
             &|progress| {
                 assert!(matches!(progress, Progress::Done(_)), "it started");
@@ -585,16 +585,23 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
     let controls = Controls::default();
     let late = AtomicU64::new(0);
     let outcome = std::thread::scope(|scope| {
-        record(&options, &display(), true, (&Arc::default(), None), &controls, &|progress| match progress {
-            Progress::Started(_) => {
-                scope.spawn(|| a_while_later(&fulcrum));
-            }
-            Progress::Saving => {
-                controls.discard();
-                late.fetch_add(1, Ordering::Relaxed);
-            }
-            _ => {}
-        })
+        record(
+            &options,
+            &display(),
+            true,
+            (&Arc::default(), &|| None),
+            &controls,
+            &|progress| match progress {
+                Progress::Started(_) => {
+                    scope.spawn(|| a_while_later(&fulcrum));
+                }
+                Progress::Saving => {
+                    controls.discard();
+                    late.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            },
+        )
     });
     assert!(
         matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
@@ -626,7 +633,7 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
             &options,
             &display(),
             true,
-            (&Arc::default(), None),
+            (&Arc::default(), &|| None),
             &controls,
             &|progress| match progress {
                 Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
@@ -679,7 +686,7 @@ fn what_is_asked_is_done_once_that_is_told() {
             &options,
             &display(),
             true,
-            (&Arc::default(), None),
+            (&Arc::default(), &|| None),
             &controls,
             &|progress| match progress {
                 Progress::Started(_) => {
@@ -741,7 +748,7 @@ fn a_pause_that_comes_as_another_encoder_begins_is_done_only_once_nothing_more_i
             &options,
             &display(),
             true,
-            (&Arc::default(), None),
+            (&Arc::default(), &|| None),
             &controls,
             &|progress| match progress {
                 Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {

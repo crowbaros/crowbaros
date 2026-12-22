@@ -17,6 +17,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Command;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const CAMERA: &str = "usb-0:1:1.0-0";
@@ -95,19 +97,24 @@ fn write_program(program: &Path, script: &str) {
     std::fs::rename(fresh, program).unwrap();
 }
 
+/// Plugs a camera in at the USB port `place`, as `/dev/video` and `number`.
+fn plugs_in(recorder: &Recorder, number: u32, name: &str, place: &str) {
+    let folder = recorder.folder.path();
+    let about = folder.join(format!("sys/class/video4linux/video{number}"));
+    std::fs::create_dir_all(&about).unwrap();
+    std::fs::create_dir_all(folder.join("udev/data")).unwrap();
+    for (file, words) in [("name", name), ("index", "0"), ("dev", &format!("81:{number}"))] {
+        std::fs::write(about.join(file), words).unwrap();
+    }
+    let told = format!("E:ID_PATH=usb-0:{place}:1.0\nE:ID_V4L_CAPABILITIES=:capture:\n");
+    std::fs::write(folder.join(format!("udev/data/c81:{number}")), told).unwrap();
+}
+
 /// How a recorder's camera behaves, in words of the shell.
 fn sees(recorder: &Recorder, instead: &str) {
     let folder = recorder.folder.path();
-    for (number, name, place) in [(0, "Lab Camera: Lab Camera", "1"), (2, "Second Camera", "2")] {
-        let about = folder.join(format!("sys/class/video4linux/video{number}"));
-        std::fs::create_dir_all(&about).unwrap();
-        std::fs::create_dir_all(folder.join("udev/data")).unwrap();
-        for (file, words) in [("name", name), ("index", "0"), ("dev", &format!("81:{number}"))] {
-            std::fs::write(about.join(file), words).unwrap();
-        }
-        let told = format!("E:ID_PATH=usb-0:{place}:1.0\nE:ID_V4L_CAPABILITIES=:capture:\n");
-        std::fs::write(folder.join(format!("udev/data/c81:{number}")), told).unwrap();
-    }
+    plugs_in(recorder, 0, "Lab Camera: Lab Camera", "1");
+    plugs_in(recorder, 2, "Second Camera", "2");
     let program = folder.join("tools/ffmpeg");
     let encodes = std::fs::read_to_string(&program).unwrap();
     let encodes = encodes.split_once("\n#encodes\n").map_or_else(
@@ -300,10 +307,14 @@ fn a_countdown_that_is_cancelled_or_whose_shell_dies_lets_go_of_the_camera() {
     assert_eq!(recorder.status(), State::Idle);
     mirror.off();
     assert!(!is_open(&recorder));
+    let ended = || recorder.fulcrum.seen().session_ended;
+    wait_for("the session of a cancelled countdown goes on", ended);
     let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
     mirror.frame();
+    assert!(!ended());
     drop(mirror);
     wait_for("it stays open for a shell that is gone", || !is_open(&recorder));
+    wait_for("the session goes on for a shell that is gone", ended);
     assert_eq!(starts(&recorder, display()), Reply::Started);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(camera(&recorder.status()), Source::Off);
@@ -363,7 +374,16 @@ fn a_countdown_that_is_skipped_at_once_still_has_the_camera() {
     };
     for wait in [0, 1, 3, 8, 20, 60] {
         std::thread::scope(|scope| {
-            let mirror = scope.spawn(|| asks(&recorder, before(display())));
+            let mirror = scope.spawn(|| {
+                let asked = Instant::now();
+                let mirror = asks(&recorder, before(display()));
+                assert!(
+                    asked.elapsed() < Duration::from_secs(1),
+                    "{:?} after {wait} ms",
+                    asked.elapsed()
+                );
+                mirror
+            });
             std::thread::sleep(Duration::from_millis(wait));
             assert_eq!(starts(&recorder, display()), Reply::Started, "after {wait} ms");
             let mut mirror = mirror
@@ -376,7 +396,62 @@ fn a_countdown_that_is_skipped_at_once_still_has_the_camera() {
             assert!(!is_open(&recorder), "after {wait} ms");
             mirror.drain();
         });
+        wait_for("a session outlives its recording", || {
+            recorder.fulcrum.seen().session_ended
+        });
     }
+}
+
+#[test]
+fn a_camera_asked_for_once_its_recording_runs_waits_for_nothing() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    assert_eq!(starts(&recorder, display()), Reply::Started);
+    let sessions = recorder.fulcrum.seen().sessions;
+    let asked = Instant::now();
+    let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    assert!(asked.elapsed() < Duration::from_millis(500), "{:?}", asked.elapsed());
+    mirror.frame();
+    saved(recorder.ask_as_shell(&Request::Stop { id: None }));
+    mirror.drain();
+    assert_eq!(recorder.fulcrum.seen().sessions, sessions);
+}
+
+#[test]
+fn a_lock_while_the_microphone_is_looked_for_lets_go_of_the_camera_first() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    recorder.takes_to_name_the_microphone("1.5");
+    sees(&recorder, SLOW_TO_CLOSE);
+    let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    mirror.frame();
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            recorder.ask_as_shell(&Request::Start {
+                target: display(),
+                pointer: true,
+                desktop_sound: false,
+                microphone: true,
+            })
+        });
+        let asked = recorder.folder.path().join("tools/asked");
+        wait_for("nobody asks which microphone it is", || asked.exists());
+        let locked = Instant::now();
+        recorder.fulcrum.tell(Do::Lock);
+        wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
+        assert!(locked.elapsed() < Duration::from_millis(300), "{:?}", locked.elapsed());
+        assert!(!recorder.fulcrum.seen().heard_to_the_end && !is_open(&recorder));
+        mirror.drain();
+        start.join().unwrap();
+        assert_eq!(
+            camera(&recorder.status()),
+            Source::Off,
+            "it is on again behind the lock screen"
+        );
+    });
 }
 
 #[test]
@@ -606,6 +681,7 @@ fn another_way_to_encode_keeps_the_camera() {
     };
     let mut mirror = recording(&recorder);
     mirror.until(|seen| *seen == Seen::Resting);
+    assert_eq!(mirror.next().map(|(seen, _)| seen), Some(Seen::Opening));
     mirror.frame();
     std::thread::scope(|scope| {
         scope.spawn(|| mirror.drain());
@@ -798,4 +874,238 @@ fn in_every_order_the_camera_is_closed_once_what_closes_it_is_answered() {
         recorder.ask(&end);
         assert!(!is_open(&recorder), "the end of round {round}: {done:?}");
     }
+}
+
+#[test]
+fn a_resume_says_that_the_camera_opens_before_it_gives_anything() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    let mut mirror = recording(&recorder);
+    assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+    mirror.until(|seen| *seen == Seen::Resting);
+    sees(&recorder, "exec sleep 60");
+    let resumed = Instant::now();
+    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+    assert_eq!(mirror.next().map(|(seen, _)| seen), Some(Seen::Opening));
+    assert!(resumed.elapsed() < Duration::from_secs(1), "{:?}", resumed.elapsed());
+    wait_for("it never opens", || is_open(&recorder));
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
+fn a_camera_that_is_slow_to_close_rests_only_once_it_is_closed() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    sees(&recorder, SLOW_TO_CLOSE);
+    let mut mirror = recording_that_stalls(&recorder);
+    for round in 0..4 {
+        std::thread::scope(|scope| {
+            scope.spawn(|| assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed));
+            mirror.until(|seen| *seen == Seen::Resting);
+            assert!(!is_open(&recorder), "it rests and is open in round {round}");
+        });
+        assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+        mirror.frame();
+    }
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
+fn a_camera_unplugged_in_a_pause_is_lost_and_whatever_got_its_node_is_not_opened() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    let heard = recorder.folder.path().join("tools/heard-camera");
+    let tries = || std::fs::read_to_string(&heard).unwrap();
+    for gone in [false, true] {
+        let mut mirror = recording(&recorder);
+        assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+        mirror.until(|seen| *seen == Seen::Resting);
+        let before = tries().lines().count();
+        plugs_in(&recorder, 0, "Hall Camera", "3");
+        if !gone {
+            plugs_in(&recorder, 5, "Lab Camera", "1");
+        }
+        assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+        if gone {
+            mirror.until(|seen| *seen == Seen::Lost);
+            recorder.until(|state| camera(state) == Source::Lost);
+            assert_eq!(tries().lines().count(), before, "another camera was opened");
+        } else {
+            mirror.frame();
+            let last = tries().lines().last().unwrap().to_owned();
+            assert!(last.contains("/dev/video5 "), "{last}");
+        }
+        saved(recorder.ask(&Request::Stop { id: None }));
+        std::fs::remove_dir_all(recorder.folder.path().join("sys/class/video4linux/video5"))
+            .unwrap_or_else(|error| assert!(gone, "{error}"));
+        plugs_in(&recorder, 0, "Lab Camera", "1");
+    }
+}
+
+#[test]
+fn nobody_can_open_what_the_camera_gives_through_the_program_that_reads_it() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    mirror.frame();
+    let started = std::fs::read_to_string(recorder.folder.path().join("tools/camera.pids")).unwrap();
+    let process = started.lines().last().unwrap();
+    let error = std::fs::File::open(format!("/proc/{process}/fd/1")).unwrap_err();
+    assert_eq!(error.raw_os_error(), Some(nix::libc::ENXIO), "{error}");
+    mirror.off();
+}
+
+/// Whether the sign is up that a shell shows for its cameras: from when it asks
+/// for one, and from when one opens, until it rests, is lost, or its connection
+/// ends.
+#[derive(Default)]
+struct Sign(Vec<Asked>);
+
+struct Asked {
+    stream: UnixStream,
+    said: Vec<u8>,
+    up: bool,
+}
+
+impl Asked {
+    /// Take in what the recorder said. False once it hung up.
+    fn hear(&mut self, opens: &mut bool) -> bool {
+        let mut bytes = [0; 4096];
+        let runs = loop {
+            match (&self.stream).read(&mut bytes) {
+                Ok(0) => break false,
+                Ok(some) => self.said.extend_from_slice(&bytes[..some]),
+                Err(error) => break error.kind() == std::io::ErrorKind::WouldBlock,
+            }
+        };
+        while let Some(end) = self.said.iter().position(|byte| *byte == b'\n') {
+            let seen = serde_json::from_slice::<Seen>(&self.said[..end]).ok();
+            let pixels = match seen {
+                Some(Seen::Frame { side }) => (side * side * 4) as usize,
+                _ => 0,
+            };
+            if self.said.len() < end + 1 + pixels {
+                break;
+            }
+            self.said.drain(..=end + pixels);
+            match seen {
+                Some(Seen::Opening) => (self.up, *opens) = (true, true),
+                Some(Seen::Resting | Seen::Lost) => self.up = false,
+                Some(Seen::Frame { .. }) => assert!(self.up, "a frame comes with no sign"),
+                None => {}
+            }
+        }
+        runs
+    }
+}
+
+impl Sign {
+    /// Take in what was said. True if a camera was said to open meanwhile.
+    fn hear(&mut self) -> bool {
+        let mut opens = false;
+        self.0.retain_mut(|asked| asked.hear(&mut opens));
+        opens
+    }
+
+    fn is_up(&self) -> bool {
+        self.0.iter().any(|asked| asked.up)
+    }
+}
+
+/// The one rule: the sign is up from before the camera is opened until after it
+/// is closed, whatever is done in which order, and however slow the camera is.
+#[test]
+fn in_every_order_the_sign_is_up_for_all_the_time_a_slow_camera_is_open() {
+    std::thread::scope(|scope| {
+        for seed in [0x2545_f491_u32, 0x9e37_79b9, 0x1234_5678, 0x0bad_cafe] {
+            scope.spawn(move || keeps_the_sign_up(seed));
+        }
+    });
+}
+
+fn keeps_the_sign_up(mut seed: u32) {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    let mut next = |below: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % below
+    };
+    let sign = Mutex::new(Sign::default());
+    let over = AtomicBool::new(false);
+    let hold = |stage: Stage| {
+        let stream = UnixStream::connect(recorder.folder.path().join("surface")).unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let (request, mut ours) = (
+            Request::Camera {
+                camera: CAMERA.into(),
+                stage,
+                shown: Shown { pixels: 8, ..PLACE },
+            },
+            stream.try_clone().unwrap(),
+        );
+        sign.lock().unwrap().0.push(Asked {
+            stream,
+            said: Vec::new(),
+            up: true,
+        });
+        write_json_line(&mut ours, &request).unwrap();
+        ours
+    };
+    let is_down = |what: &str| wait_for(what, || !sign.lock().unwrap().is_up());
+    std::thread::scope(|scope| {
+        let watch = scope.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                let mut sign = sign.lock().unwrap();
+                sign.hear();
+                if !sign.is_up() && is_open(&recorder) {
+                    assert!(sign.hear(), "the camera is open with no sign of it");
+                }
+                drop(sign);
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        });
+        let mut done = Vec::new();
+        for _ in 0..3 {
+            let slow = ["0", "0.05", "0.2"].map(|wait| format!("sleep {wait}\n{SLOW_TO_CLOSE}"));
+            sees(&recorder, &slow[next(3) as usize]);
+            let mut held = (next(2) == 0).then(|| hold(before(display())));
+            std::thread::sleep(Duration::from_millis(u64::from(next(300))));
+            assert_eq!(starts(&recorder, display()), Reply::Started);
+            let during = Stage::During { id: id(&recorder) };
+            for _ in 0..10 {
+                let act = next(5);
+                done.push(act);
+                match act {
+                    0 => assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed),
+                    1 | 2 => assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed),
+                    3 => {
+                        if let Some(before) = held.replace(hold(during.clone())) {
+                            let _ = before.shutdown(Shutdown::Write);
+                        }
+                    }
+                    _ => {
+                        if let Some(held) = held.take() {
+                            held.shutdown(Shutdown::Write).unwrap();
+                        }
+                    }
+                }
+                if act == 0 || held.is_none() {
+                    is_down("the sign stays up for a camera that is closed");
+                }
+                std::thread::sleep(Duration::from_millis(u64::from(next(150))));
+            }
+            assert!(!watch.is_finished(), "after {done:?}");
+            recorder.ask(&Request::Stop { id: None });
+            is_down("the sign outlives the recording");
+        }
+        over.store(true, Ordering::Relaxed);
+        assert!(watch.join().is_ok(), "after {done:?}");
+    });
 }

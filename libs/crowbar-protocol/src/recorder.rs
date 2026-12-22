@@ -98,16 +98,24 @@ pub enum Stage {
 
 /// What the recorder says on the connection of a [`Request::Camera`], one
 /// line each.
+///
+/// The sign that the camera is on is up from before it is opened until after
+/// it is closed. So the recorder says [`Seen::Opening`] before every opening,
+/// and [`Seen::Resting`], [`Seen::Lost`] and the end of the connection only
+/// once the camera is closed. The shell shows the sign from when it asks for
+/// the camera, or hears that it opens, until it hears one of those.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "camera", rename_all = "snake_case")]
 pub enum Seen {
+    /// The camera is about to be opened.
+    Opening,
     /// A frame follows the line: `side` rows of `side` pixels, each blue,
     /// green, red and one byte unused. It is mirrored, as the person expects
     /// of themselves. The recording is not.
     Frame { side: u32 },
-    /// The camera is let go of until the recording goes on.
+    /// The camera is closed until the recording goes on.
     Resting,
-    /// The camera went away or never came. The connection stays, for the
+    /// The camera went away or never came, and is closed. The connection stays, for the
     /// recording to say so, and no frame follows.
     Lost,
 }
@@ -321,6 +329,7 @@ mod tests {
             there_and_back(&Seen::Frame { side: 240 }),
             r#"{"camera":"frame","side":240}"#
         );
+        assert_eq!(there_and_back(&Seen::Opening), r#"{"camera":"opening"}"#);
         assert_eq!(there_and_back(&Seen::Resting), r#"{"camera":"resting"}"#);
         assert_eq!(there_and_back(&Seen::Lost), r#"{"camera":"lost"}"#);
         let target = Target::Display { output: "DP-1".into() };

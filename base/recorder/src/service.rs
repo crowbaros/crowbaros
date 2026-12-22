@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The one recording, and everyone who asks about it.
 
-use crate::camera::{Found, Lens, Loss};
+use crate::camera::{Chosen, Lens, Loss};
 use crate::capture::{NoSession, Turn};
 use crate::clock::Clock;
 use crate::desktop::{Notice, Word};
@@ -207,6 +207,15 @@ fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Option<Repl
     Ok(None)
 }
 
+/// The refusal of a camera whose session did not begin.
+fn no_session(error: NoSession) -> Reply {
+    match error {
+        NoSession::Locked => refused(Refusal::Locked, "Unlock the desktop to record it."),
+        NoSession::NoTarget => refused(Refusal::NoTarget, "That is not there to record."),
+        NoSession::Failed(error) => refused(Refusal::Unavailable, format!("The camera could not be shown: {error}")),
+    }
+}
+
 fn no_camera_for_others() -> Reply {
     refused(Refusal::BadRequest, "Only the desktop can turn the camera on.")
 }
@@ -333,12 +342,13 @@ impl Service {
             Ok(turn) => turn,
             Err(refusal) => return write_json_line(&mut stream, &refusal).map_err(io::Error::other),
         };
-        let _ends = Unready { service: self, turn };
+        let ends = Unready { service: self, turn };
         write_json_line(&mut stream, &Reply::Changed).map_err(io::Error::other)?;
         let notify = |loss: Loss| {
             let _ = self.words.try_send(Word::Notice(Notice::of_camera(loss)));
         };
         thread::scope(|scope| {
+            let _ends = ends;
             thread::Builder::new()
                 .name("recorder-ready".into())
                 .spawn_scoped(scope, || self.watch_until_started(turn))?;
@@ -348,46 +358,56 @@ impl Service {
 
     /// Give the camera to a new connection. It may open once this returns, or
     /// once the recording is not paused.
-    fn hold_camera(&self, found: Found, stage: Stage, shown: Shown) -> Result<u64, Reply> {
+    fn hold_camera(&self, chosen: Chosen, stage: Stage, shown: Shown) -> Result<u64, Reply> {
         let (target, pointer) = match stage {
             Stage::During { id } => {
-                let inner = self.lock();
-                if inner.is(Some(id)) && matches!(inner.phase, Phase::Recording(..)) {
-                    return Ok(self.lens.hold(found, shown));
-                }
-                return Err(not_recording());
+                return self.hold_during(chosen, shown, |inner| {
+                    inner.is(Some(id)) && matches!(inner.phase, Phase::Recording(..))
+                });
             }
             Stage::Before { target, pointer } => (target, pointer),
         };
-        if self.lock().comes(&target)? {
+        let (comes, last) = {
+            let inner = self.lock();
+            (inner.comes(&target)?, inner.id)
+        };
+        let has_begun = |inner: &Inner| inner.id != last;
+        if comes {
             self.lens.close();
             Ready::end(self.ready().take());
+            let by = Instant::now() + READY_TIMEOUT;
+            let session = self
+                .options
+                .fulcrum
+                .capture_unless(&target, pointer, by, &|| has_begun(&self.lock()));
+            let inner = self.lock();
+            if !has_begun(&inner) {
+                inner.comes(&target)?;
+                let session = session.map_err(no_session)?;
+                let turn = self.lens.hold(chosen, shown);
+                *self.ready() = Some(Ready {
+                    target,
+                    pointer,
+                    turn,
+                    session,
+                });
+                self.lens.wake();
+                return Ok(turn);
+            }
         }
-        let session = self
-            .options
-            .fulcrum
-            .capture(&target, pointer, Instant::now() + READY_TIMEOUT)
-            .map_err(|error| match error {
-                NoSession::Locked => refused(Refusal::Locked, "Unlock the desktop to record it."),
-                NoSession::NoTarget => refused(Refusal::NoTarget, "That is not there to record."),
-                NoSession::Failed(error) => {
-                    refused(Refusal::Unavailable, format!("The camera could not be shown: {error}"))
-                }
-            });
-        let inner = self.lock();
-        let comes = inner.comes(&target)?;
-        if !comes {
-            return Ok(self.lens.hold(found, shown));
+        self.hold_during(chosen, shown, |inner| matches!(inner.comes(&target), Ok(false)))
+    }
+
+    /// Give the camera to a new connection for the recording that `runs`.
+    fn hold_during(&self, chosen: Chosen, shown: Shown, runs: impl Fn(&Inner) -> bool) -> Result<u64, Reply> {
+        if !runs(&self.lock()) {
+            return Err(not_recording());
         }
-        let session = session?;
-        let turn = self.lens.hold(found, shown);
-        *self.ready() = Some(Ready {
-            target,
-            pointer,
-            turn,
-            session,
-        });
-        self.lens.wake();
+        let turn = self.lens.hold(chosen, shown);
+        if !runs(&self.lock()) {
+            self.lens.release(turn);
+            return Err(not_recording());
+        }
         Ok(turn)
     }
 
@@ -425,15 +445,11 @@ impl Service {
             inner.sources = Sources::default();
             inner.camera = Source::Off;
             inner.by_shell = matches!(door, Door::Shell(_));
-            let ready = self.ready().take();
             let fits = |ready: &Ready| inner.by_shell && (&ready.target, ready.pointer) == (&target, pointer);
-            let session = if ready.as_ref().is_some_and(fits) {
-                ready.map(|ready| ready.session)
-            } else {
+            if !self.ready().as_ref().is_some_and(fits) {
                 self.lens.close();
-                Ready::end(ready);
-                None
-            };
+                Ready::end(self.ready().take());
+            }
             inner.done = 0;
             inner.controls = Arc::default();
             inner.controls.wish(|wishes| wishes.sound = sound);
@@ -443,8 +459,10 @@ impl Service {
             let service = Arc::clone(self);
             let spawned = thread::Builder::new()
                 .name("recorder-recording".into())
-                .spawn(move || service.record(target, pointer, session, &controls, &first));
+                .spawn(move || service.record(target, pointer, &controls, &first));
             if let Err(error) = spawned {
+                self.lens.close();
+                Ready::end(self.ready().take());
                 inner.enter(Phase::Idle);
                 return refused(Refusal::Unavailable, format!("Recording could not start: {error}"));
             }
@@ -455,15 +473,10 @@ impl Service {
         })
     }
 
-    /// Record, and leave no trace of it in the state, however that ends.
-    fn record(
-        &self,
-        target: Target,
-        pointer: bool,
-        session: Option<Turn>,
-        controls: &Controls,
-        first: &SyncSender<Reply>,
-    ) {
+    /// Record, and leave no trace of it in the state, however that ends. The
+    /// session a camera waits with is watched for a lock until the recording
+    /// takes it.
+    fn record(&self, target: Target, pointer: bool, controls: &Controls, first: &SyncSender<Reply>) {
         let unsettled = Unsettled(self);
         if controls.wishes().sound.microphone.is_some() {
             let name = default_microphone();
@@ -473,7 +486,8 @@ impl Service {
                 }
             });
         }
-        let seen = (&self.lens, session);
+        let ready = || self.ready().take().map(|ready| ready.session);
+        let seen = (&self.lens, &ready as &dyn Fn() -> Option<Turn>);
         let outcome = recording::record(&self.options, &target, pointer, seen, controls, &|progress| {
             self.advance(progress, &target, first);
         });

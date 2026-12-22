@@ -497,6 +497,7 @@ impl Client {
                     let mut seen = self.seen.lock().unwrap();
                     seen.pointer = options == manager::options::PAINT_CURSORS;
                     seen.sessions += 1;
+                    seen.session_ended = false;
                     drop(seen);
                     self.constraints();
                 }
