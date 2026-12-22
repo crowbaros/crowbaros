@@ -370,6 +370,7 @@ impl Service {
                     continue;
                 }
                 ProjectCheck::Review {
+                    desktop,
                     thread,
                     parent_instance,
                     parent_mode,
@@ -381,6 +382,7 @@ impl Service {
                     let check = || {
                         self.checked_review_targets(
                             super::delegation::ReviewTargetsQuery {
+                                desktop,
                                 thread: thread.as_deref(),
                                 cwd: Some(&cwd),
                                 parent_instance: parent_instance.as_deref(),

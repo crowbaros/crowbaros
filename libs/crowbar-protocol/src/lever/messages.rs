@@ -398,6 +398,7 @@ pub enum ClientRequest {
     LaunchThread(super::LaunchThread),
     Review(ReviewRequest),
     Research(ResearchRequest),
+    Desktop(ReviewRequest),
     ReviewTargets {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
@@ -673,6 +674,7 @@ pub enum Reply {
     ThreadLaunched(super::ThreadLaunch),
     ReviewAccepted(ReviewReceipt),
     ResearchAccepted(ReviewReceipt),
+    DesktopAccepted(ReviewReceipt),
     Text(TextSliceWire),
     ForkFolder {
         thread: String,

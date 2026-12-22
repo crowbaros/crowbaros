@@ -859,6 +859,10 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
+    pub(super) fn desktop_assignment(&self, child: &str) -> Result<Option<(String, u64)>, String> {
+        self.store.desktop_assignment(child)
+    }
+
     pub(super) fn read_only_thread(&self, thread: &str) -> Result<Option<(ReadOnlyLink, String)>, String> {
         if let Some((parent, instance)) = self.store.review_thread(thread)? {
             return Ok(Some((

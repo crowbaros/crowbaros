@@ -135,6 +135,10 @@ pub(crate) enum ReviewVerification {
     Store,
 }
 
+pub(crate) fn supports_desktop_assignment(kind: HarnessKind) -> bool {
+    kind == HarnessKind::Codex
+}
+
 pub(crate) fn review_verification(kind: HarnessKind) -> Option<ReviewVerification> {
     match kind {
         HarnessKind::Codex => Some(ReviewVerification::Account),

@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 49;
+pub(super) const SCHEMA_VERSION: u32 = 50;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -518,12 +518,27 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
+    let upgrade_kind =
+        prev_schema_version.is_none_or(|v| v < 50) && table_has_column(&migration, "task_groups", "kind")?;
+    if upgrade_kind {
+        migration
+            .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")
+            .map_err(|e| format!("could not prepare the assignment kinds: {e}"))?;
+    }
     ensure_column(
         &migration,
         "task_groups",
         "kind",
-        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'))",
+        "TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research','desktop'))",
     )?;
+    if upgrade_kind {
+        migration
+            .execute_batch(
+                "UPDATE task_groups SET kind=previous_kind;
+                 ALTER TABLE task_groups DROP COLUMN previous_kind;",
+            )
+            .map_err(|e| format!("could not upgrade the assignment kinds: {e}"))?;
+    }
     ensure_column(&migration, "turns", "review_source", "TEXT")?;
     ensure_column(&migration, "turns", "done_when", "TEXT")?;
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
@@ -858,7 +873,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
          CREATE TEMP VIEW undispatched_attempts AS
          SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
-         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research')
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research','desktop')
            AND c.review_admission IS NOT NULL AND c.review_source IS NULL
            AND c.answer='' AND c.continuation_ref IS NULL
            AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)

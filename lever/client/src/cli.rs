@@ -64,6 +64,9 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--key KEY] [--context TEXT] [--reuse-child ID]
                      [--done-when TEXT] [--stop-when TEXT] BRIEF
                                               give one read-only research task
+       crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
+                                              give a fresh child its own desktop workspace
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
@@ -449,11 +452,18 @@ fn parse_launch(args: &[String]) -> Result<Command, String> {
     Ok(Command::Launch(launch))
 }
 
-fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
-    let usage = if research {
-        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
-    } else {
-        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+fn parse_assignment(args: &[String], op: &str) -> Result<Command, String> {
+    let research = op == "research";
+    let usage = match op {
+        "research" => {
+            "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        }
+        "desktop" => {
+            "Use desktop THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        }
+        _ => {
+            "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF."
+        }
     };
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
@@ -488,6 +498,8 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
             context: values.remove("--context"),
             reuse_child: values.remove("--reuse-child"),
         }
+    } else if op == "desktop" {
+        Assignment::Desktop
     } else {
         Assignment::Review
     };
@@ -746,8 +758,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err(format!("Use {first} THREAD.")),
             };
         }
-        if matches!(first, "review" | "research") {
-            return parse_assignment(&args[1..], first == "research");
+        if matches!(first, "review" | "research" | "desktop") {
+            return parse_assignment(&args[1..], first);
         }
         if first == "reviewers" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
@@ -1276,8 +1288,8 @@ mod tests {
     }
 
     #[test]
-    fn reviews_and_research_accept_optional_assignment_conditions() {
-        for op in ["review", "research"] {
+    fn tasks_accept_optional_assignment_conditions() {
+        for op in ["review", "research", "desktop"] {
             let parse = |flags: &[&str]| {
                 let mut args = vec![
                     op,
@@ -1294,12 +1306,17 @@ mod tests {
                 args.push("Check the count");
                 read(&args)
             };
-            let Command::Assign(request, _) =
+            let Command::Assign(request, kind) =
                 parse(&["--stop-when", "No source", "--done-when", "Give a total"]).unwrap()
             else {
                 panic!("expected an assignment");
             };
             assert_eq!(request.brief, "Check the count");
+            assert_eq!(kind == Assignment::Desktop, op == "desktop");
+            if op == "desktop" {
+                assert!(parse(&["--reuse-child", "t-child"]).is_err());
+                assert!(parse(&["--context", "anything"]).is_err());
+            }
             assert_eq!(request.done_when.as_deref(), Some("Give a total"));
             assert_eq!(request.stop_when.as_deref(), Some("No source"));
             for flag in ["--done-when", "--stop-when"] {

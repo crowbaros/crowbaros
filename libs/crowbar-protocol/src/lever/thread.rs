@@ -209,6 +209,7 @@ pub fn task_result_heading(message: &str) -> &str {
         .filter(|line| {
             line.strip_prefix("Review results for turn ")
                 .or_else(|| line.strip_prefix("Research results for turn "))
+                .or_else(|| line.strip_prefix("Desktop results for turn "))
                 .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
         })
         .unwrap_or("Review results")

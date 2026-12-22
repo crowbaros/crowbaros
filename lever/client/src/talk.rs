@@ -730,6 +730,7 @@ fn watch(
                             | TurnOrigin::TaskResult
                             | TurnOrigin::Review
                             | TurnOrigin::Research
+                            | TurnOrigin::Desktop
                             | TurnOrigin::Launch
                     )
                 ))

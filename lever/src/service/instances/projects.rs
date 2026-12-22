@@ -311,6 +311,7 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
+        desktop: bool,
         caller: Option<Box<MainCaller>>,
         thread: Option<String>,
         parent_instance: Option<String>,

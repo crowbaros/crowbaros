@@ -132,6 +132,7 @@ impl Store {
                 let origin = match task.kind {
                     TaskKind::Review => TurnOrigin::Review,
                     TaskKind::Research => TurnOrigin::Research,
+                    TaskKind::Desktop => TurnOrigin::Desktop,
                     TaskKind::Other(_) => return Ok(None),
                 };
                 let turn = self.conn.query_row(

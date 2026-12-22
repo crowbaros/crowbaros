@@ -2059,7 +2059,9 @@ impl AgentSurface {
             if !working && has_trailing_answer && (assignment.is_some() || controller.state.task_parent().is_some()) {
                 let heading = match assignment {
                     Some(kind) if kind.is_review() => "Reviewer’s answer",
-                    Some(_) => "Research answer",
+                    Some(crowbar_protocol::lever::TaskKind::Research) => "Research answer",
+                    Some(crowbar_protocol::lever::TaskKind::Desktop) => "Desktop task answer",
+                    Some(_) => "Task answer",
                     None => "Follow-up",
                 };
                 col = col.child(

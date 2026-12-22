@@ -8,13 +8,16 @@ use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_o
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::project::{FolderFingerprint, ProjectError};
-use crate::store::{GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta};
+use crate::store::{
+    AssignmentKind, GroupStop, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn, TaskEvidence, ThreadMeta,
+};
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
     Reply, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TaskSummary, TurnDelegate, resolve_delegate_target,
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
+    pub(super) desktop: bool,
     pub(super) thread: Option<&'a str>,
     pub(super) cwd: Option<&'a str>,
     pub(super) parent_instance: Option<&'a str>,
@@ -197,6 +200,17 @@ pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
     }
 }
 
+pub(super) fn access_covers_desktop(kind: HarnessKind, mode: &str) -> bool {
+    if kind.configured_access() {
+        AccessMode::parse(mode).is_some_and(|mode| {
+            mode.writes == crowbar_protocol::lever::WriteScope::Unrestricted
+                && mode.review == crowbar_protocol::lever::Review::Never
+        })
+    } else {
+        mode == "full-access"
+    }
+}
+
 pub(super) fn move_access_refusal(parent: &ThreadMeta) -> &'static str {
     if parent.has_pending_move() {
         "Choose compatible access to finish the move or select the original harness."
@@ -252,10 +266,10 @@ pub(super) fn check_recovery_change(
 
 impl ReviewGroup {
     pub(super) fn accepted(&self, receipt: crowbar_protocol::lever::ReviewReceipt) -> Reply {
-        if self.research.is_some() {
-            Reply::ResearchAccepted(receipt)
-        } else {
-            Reply::ReviewAccepted(receipt)
+        match self.assignment {
+            AssignmentKind::Review => Reply::ReviewAccepted(receipt),
+            AssignmentKind::Research(_) => Reply::ResearchAccepted(receipt),
+            AssignmentKind::Desktop => Reply::DesktopAccepted(receipt),
         }
     }
 }
@@ -527,6 +541,24 @@ impl Service {
         Ok(parent)
     }
 
+    fn desktop_parent_fits(&self, thread: &str, parent: &ThreadMeta) -> bool {
+        self.cgroups.is_enabled()
+            && self.fulcrum.is_configured()
+            && parent
+                .session_instance
+                .as_deref()
+                .and_then(|id| self.instance_config(id))
+                .is_some_and(|inst| inst.enabled && access_covers_desktop(inst.kind, &parent.mode))
+            && self.review_access_fits(thread, parent).unwrap_or(false)
+            && self.check_recovery_owner(thread, parent).is_ok()
+    }
+
+    fn desktop_eligible(&self, thread: &str, parent: &ThreadMeta, instance: &str) -> bool {
+        self.instance_config(instance)
+            .is_some_and(|inst| inst.enabled && factory::supports_desktop_assignment(inst.kind))
+            && self.desktop_parent_fits(thread, parent)
+    }
+
     fn review_limits<'a>(
         &self,
         thread: &str,
@@ -757,6 +789,13 @@ impl Service {
         let mut targets = std::collections::BTreeSet::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
+            if matches!(request.assignment, AssignmentKind::Desktop)
+                && !self.desktop_eligible(&request.thread, parent, &choice.instance)
+            {
+                return Err(requester.unavailable(
+                    "Desktop tasks need a parent with confirmed Full access, a supported harness and a working desktop with control groups.",
+                ));
+            }
             let plan = match self
                 .review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)
                 .map_err(|status| requester.unavailable(status.label()))?
@@ -1168,6 +1207,7 @@ impl Service {
         self.check_project_folders(
             peer,
             ProjectCheck::Review {
+                desktop: query.desktop,
                 caller,
                 thread: query.thread.map(str::to_owned),
                 parent_instance: query.parent_instance.map(str::to_owned),
@@ -1412,8 +1452,15 @@ impl Service {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
+        let compatible = compatible
+            && (!query.desktop
+                || query
+                    .thread
+                    .zip(parent)
+                    .is_some_and(|(thread, parent)| self.desktop_parent_fits(thread, parent)));
         let targets = instances
             .iter()
+            .filter(|inst| !query.desktop || factory::supports_desktop_assignment(inst.kind))
             .map(|inst| self.review_target(inst, directory, compatible, limits))
             .collect();
         let reply = Reply::ReviewTargets {
@@ -1571,7 +1618,7 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::{HarnessKind, access_covers_review};
+    use super::{HarnessKind, access_covers_desktop, access_covers_review};
 
     #[test]
     fn review_evidence_and_rechecks_require_both_threads_to_remain_available() {
@@ -1676,5 +1723,27 @@ mod tests {
         assert!(!access_covers_review(HarnessKind::Acp, "unrestricted"));
         assert!(access_covers_review(HarnessKind::Acp, "full-access"));
         assert!(!access_covers_review(HarnessKind::Codex, "full-access"));
+    }
+
+    #[test]
+    fn desktop_tasks_require_full_access_in_the_parents_own_mode_vocabulary() {
+        for writes in [
+            "read-only",
+            "workspace-write",
+            "unrestricted",
+            "full-access",
+            "plan",
+            "",
+        ] {
+            for review in ["", "+never", "+untrusted", "+on-request"] {
+                for automatic in ["", "+automatic"] {
+                    let id = format!("{writes}{review}{automatic}");
+                    let configured = access_covers_desktop(HarnessKind::Codex, &id);
+                    assert_eq!(configured, writes == "unrestricted" && review.is_empty(), "{id}");
+                    assert_eq!(access_covers_desktop(HarnessKind::Acp, &id), id == "full-access");
+                    assert!(!configured || access_covers_review(HarnessKind::Codex, &id));
+                }
+            }
+        }
     }
 }
