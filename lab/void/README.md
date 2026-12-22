@@ -657,6 +657,7 @@ ends in `frame` comes from the video. The others show the display.
 | `crowbar record start` twice, Stop on the mark | `from-a-terminal` | The same mark shows. The second start is refused. |
 | Drag a region, Enter, Enter | `region-drawn` | The second Enter skips the countdown |
 | Record a covered window, then close it | `window-covered`, `window-frame` | The frame holds that window alone |
+| Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
 | Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
 | Lock while recording | `locked`, `lock-last-frame` | The last frame is the desktop |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |

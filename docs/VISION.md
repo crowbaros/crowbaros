@@ -123,7 +123,8 @@ ready, and a red mark shows the elapsed time and Stop until the recording
 ends. The video goes to `Videos/Recordings`.
 
 Fulcrum decides what a recording can show. Asks, the lock screen,
-notification cards and the recording's own controls are never in it.
+notification cards, Screenshot's controls and the recording's own are
+never in it.
 Locking the desktop ends a recording and saves it. A recording is the
 person's to start: a thread cannot make one.
 

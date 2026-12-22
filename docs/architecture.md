@@ -262,8 +262,10 @@ clears when the recorder goes away.
 Fulcrum decides what a recording holds. Its scene is what the display
 shows, less the asks and the layers that the
 [layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
-recording mark, the floating mark, the countdown and notifications. The
-bar's mark is a layer of its own over a space the bar leaves free, since
+recording mark, the floating mark, the countdown, notifications, the
+capture and its notice. Screenshot's overlay is left out because the frozen
+picture it shows can hold a notification card. A pinned screenshot stays in.
+The bar's mark is a layer of its own over a space the bar leaves free, since
 Fulcrum leaves out whole layers. A lock stops every capture before the lock
 screen draws, and the recorder saves what it has. Every recording passes
 through this scene, so nothing reads a display below Fulcrum.
@@ -656,12 +658,17 @@ that takes no other program's word for who is asking.
   globals. It is refused layer shell and session lock too, so only the shell
   draws the bar, the dock, the launcher, the wallpaper, and the lock screen.
 - **Recording is the person's.** Fulcrum's recorder socket and the
-  recorder's own refuse a process in a thread's control group, so a thread
-  has no way to record around its shares. The catalog names the three
-  `record` actions in `person_only`, and Lever makes no tool of them. The socket gives an app of the
-  person's nothing it lacks as a program of that account
-  ([what is not separated](#what-is-not-separated)). A recording spends no
-  share and draws no outline. The shell's mark shows for as long as one runs.
+  recorder's own refuse a process anywhere in Lever's control group, a
+  thread's or a group a thread made there. The catalog names the three
+  `record` actions in `person_only`, and Lever makes no tool of them. A
+  recording spends no share and draws no outline. The shell's mark shows for
+  as long as the recorder makes one.
+- **The recorder's socket is open to the person's own programs.** A program
+  of the person's account outside Lever's control group can take the
+  recorder's place there while none is connected. It could then capture a
+  covered window and read window titles, which an app cannot do on its own
+  socket, and the shell would show no mark. Programs of that account are not
+  separated from one another ([what is not separated](#what-is-not-separated)).
 - **Lever's tool socket tells one thread from another** by a secret Lever
   gives each harness in its environment, never on a command line
   ([`lever/src/mcp.rs`](../lever/src/mcp.rs)).

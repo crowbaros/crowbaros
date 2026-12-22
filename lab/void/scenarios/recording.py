@@ -161,6 +161,8 @@ def from_the_picker(session, recordings, theme):
     session.key('meta_l', 'sysrq')
     path = recordings.new_file(before, f'Super+Print stops and saves in {theme}')
     recordings.plays(path, f'the display in {theme}', SCREEN)
+    session.wait('a notification says the recording is saved',
+                 lambda: 'SHELL notification show id=' in session.shell_log() and "app=\"Screen recording\"" in session.shell_log())
     _, _, rows = recordings.frame(path, f'recording-{theme}-frame', last=True)
     session.check('the recording has the bar without the mark',
                   share(rows, mark, pixel(rows, mark[0] + 1, mark[1] + 1)) > .98)
@@ -304,6 +306,27 @@ def full_disk(session, recordings):
         session.run(f'rm -f {filler}; sync')
 
 
+def screenshot_inside(session, recordings):
+    """Screenshot freezes the display with its notification cards. A recording holds neither."""
+    cards_leave(session)
+    without = pixels(session, 'recording-before-print')
+    before = recordings.files()
+    recordings.crowbar('start')
+    notify(session, 'A private card')
+    session.wait('the card is on the display', lambda: differing(
+        without, pixels(session, 'recording-print-card'), (820, 40, 440, 200)))
+    screenshot.opened(session, 'sysrq')
+    time.sleep(1.5)
+    session.capture('recording-print-overlay')
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a recording with the screenshot overlay open')
+    _, _, rows = recordings.frame(path, 'recording-print-frame', last=True)
+    session.check('neither the screenshot overlay nor the card in it is recorded', differing(
+        without, rows, (820, 40, 440, 200)) is None and differing(without, rows, (400, 880, 480, 70)) is None)
+    session.key('esc')
+    time.sleep(.5)
+
+
 def fullscreen(session, recordings):
     before = recordings.files()
     cards_leave(session)
@@ -329,7 +352,9 @@ def played(session, path):
     window = session.wait('Viewer opens the recording', lambda: next(
         (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
     time.sleep(4)
-    session.capture('recording-in-viewer')
+    shown = pixels(session, 'recording-in-viewer')
+    middle = [pixel(shown, x, y) for x in range(200, 900, 10) for y in range(200, 640, 10)]
+    session.check('Viewer shows the picture', len(set(middle)) > 200, f'{len(set(middle))} colours')
     session.run('pkill -x crowbaros-viewe')
     session.wait('Viewer closes', lambda: all(c['address'] != window['address'] for c in session.snapshot()['clients']))
     page = ('<video id=v muted autoplay src="file://%s"></video><script>v.onerror=()=>document.title="failed";'
@@ -364,6 +389,7 @@ def endings(session, path, mark):
     with_stop(session, recordings, mark)
     region(session, recordings)
     windows(session, recordings)
+    screenshot_inside(session, recordings)
     fullscreen(session, recordings)
     cost(session, recordings)
     lock(session, recordings)

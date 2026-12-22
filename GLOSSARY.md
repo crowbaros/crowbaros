@@ -228,7 +228,7 @@ _Avoid_: Agent settings, preferences
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
 **Recording**:
-A silent video of a display, a window or a region, which the person starts with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, the countdown and the recording mark, and it ends and is saved when the desktop locks.
+A silent video of a display, a window or a region, which the person starts with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks.
 _Avoid_: Screencast, capture (which is one picture)
 
 **Recording mark**:
