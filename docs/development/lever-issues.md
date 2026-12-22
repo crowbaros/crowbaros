@@ -392,7 +392,8 @@ never confirmed from a saved answer or an interrupted parent turn.
   and [terminal choices](../../lever/README.md#recover-tasks). Return
   partial progress and identify what still needs the person's decision.
 
-See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md).
+See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md)
+and [Stop, concurrent decisions and upgrades](lever-assignment-recovery-stop-2026-12-21.md).
 
 ### L15. Retry only failures known to be safe
 
