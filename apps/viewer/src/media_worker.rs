@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crate::{child, image_document};
-use crowbar_actions::ffmpeg::{self, FFMPEG, FFPROBE, READING, StillSize};
+use crowbar_actions::ffmpeg::{
+    self, FFMPEG, FFPROBE, Limits, READING, StillSize,
+    trim::{CHECKING, Frame, Listing},
+};
 pub(crate) use crowbar_actions::ffmpeg::{Info, milliseconds};
 use std::{
     ffi::OsString,
@@ -9,13 +12,14 @@ use std::{
     os::fd::AsRawFd,
     path::Path,
     sync::atomic::AtomicBool,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Clone, Copy)]
 struct ReadLimits<'a> {
     cancelled: &'a AtomicBool,
     deadline: Option<Instant>,
+    each: Limits,
 }
 
 impl<'a> ReadLimits<'a> {
@@ -23,11 +27,12 @@ impl<'a> ReadLimits<'a> {
         Self {
             cancelled,
             deadline: None,
+            each: READING,
         }
     }
 
     fn remaining(self) -> Result<Duration, String> {
-        let max = READING.wall;
+        let max = self.each.wall;
         let remaining = self
             .deadline
             .map_or(max, |end| end.saturating_duration_since(Instant::now()).min(max));
@@ -39,9 +44,16 @@ impl<'a> ReadLimits<'a> {
 }
 
 pub(crate) struct Source {
-    file: File,
+    pub(crate) file: File,
     pub(crate) target: crowbar_fs::FileTarget,
     pub(crate) info: Info,
+    opened: (u64, Option<SystemTime>),
+}
+
+/// How long a file is and when it was last written to.
+pub(crate) fn version(file: &File) -> std::io::Result<(u64, Option<SystemTime>)> {
+    let metadata = file.metadata()?;
+    Ok((metadata.len(), metadata.modified().ok()))
 }
 
 fn run_command(
@@ -56,8 +68,8 @@ fn run_command(
         return Err("Reading stopped.".into());
     }
     let limits = child::Limits {
-        memory: READING.memory,
-        cpu_seconds: READING.cpu_seconds,
+        memory: read.each.memory,
+        cpu_seconds: read.each.cpu_seconds,
         output: limit,
         wall: read.remaining()?,
     };
@@ -85,8 +97,8 @@ impl Source {
         Self::open_within(
             path,
             ReadLimits {
-                cancelled,
                 deadline: Some(deadline),
+                ..ReadLimits::new(cancelled)
             },
         )
     }
@@ -95,10 +107,70 @@ impl Source {
         let target = crowbar_fs::FileTarget::inspect(path).map_err(|error| error.to_string())?;
         let (file, _) =
             crowbar_fs::open_regular_nonblock(path, None).map_err(|e| format!("Choose a regular media file. {e}"))?;
+        let source = Self::read_info(file, target, read)?;
+        source.target.verify().map_err(|_| "The file changed while opening.")?;
+        Ok(source)
+    }
+
+    /// A file that was just written and has no name yet, for the original at `target`.
+    pub(crate) fn unnamed(file: File, target: crowbar_fs::FileTarget, cancelled: &AtomicBool) -> Result<Self, String> {
+        Self::read_info(file, target, ReadLimits::new(cancelled))
+    }
+
+    fn read_info(file: File, target: crowbar_fs::FileTarget, read: ReadLimits<'_>) -> Result<Self, String> {
+        let opened = version(&file).map_err(|error| error.to_string())?;
         let printed = run_command(FFPROBE, &ffmpeg::info_args(), &file, ffmpeg::MAX_INFO_BYTES, read)?;
         let info = Info::parse(&printed)?;
-        target.verify().map_err(|_| "The file changed while opening.")?;
-        Ok(Self { file, target, info })
+        Ok(Self {
+            file,
+            target,
+            info,
+            opened,
+        })
+    }
+
+    /// Whether nothing was written to the open file since it was opened, wherever it is by now.
+    pub(crate) fn is_untouched(&self) -> bool {
+        version(&self.file).is_ok_and(|now| now == self.opened)
+    }
+
+    /// The frames around `at`: from the key frame `reach` before it, or earlier, to
+    /// `reach` after it. Both are microseconds from the start.
+    pub(crate) fn frames_near(&self, at: u64, reach: u64, cancelled: &AtomicBool) -> Result<Vec<Frame>, String> {
+        let (from, to) = (at.saturating_sub(reach), at.saturating_add(reach));
+        let list = |listing| {
+            let args = self.info.frames_args(from, to, listing)?;
+            let read = ReadLimits::new(cancelled);
+            run_command(FFPROBE, &args, &self.file, ffmpeg::trim::MAX_FRAMES_BYTES, read)
+        };
+        let mut listing = Listing::Packets;
+        let mut printed = list(listing)?;
+        if ffmpeg::trim::lacks_times(&printed) {
+            listing = Listing::Decoded;
+            printed = list(listing)?;
+        }
+        Ok(self.info.frames(&printed, from, to, listing))
+    }
+
+    /// Whether the frame at `at` seconds of a file that was just written decodes.
+    pub(crate) fn decodes(&self, at: f64, cancelled: &AtomicBool) -> Result<(), String> {
+        let read = ReadLimits {
+            each: CHECKING,
+            ..ReadLimits::new(cancelled)
+        };
+        self.extract(at, StillSize::Edge(64), read).map(drop)
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.opened.0
+    }
+
+    /// The SHA-256 of the parameter sets the file states for its video, if it states any.
+    pub(crate) fn parameter_sets(&self, cancelled: &AtomicBool) -> Result<Option<String>, String> {
+        let args = ffmpeg::trim::parameter_sets_args();
+        let limit = ffmpeg::trim::MAX_PARAMETER_SETS_BYTES;
+        let printed = run_command(FFPROBE, &args, &self.file, limit, ReadLimits::new(cancelled))?;
+        Ok(ffmpeg::trim::parameter_sets(&printed))
     }
 
     pub(crate) fn descriptor_path(&self) -> String {
@@ -118,8 +190,8 @@ impl Source {
         cancelled: &AtomicBool,
     ) -> Result<Vec<u8>, String> {
         let read = ReadLimits {
-            cancelled,
             deadline: Some(deadline),
+            ..ReadLimits::new(cancelled)
         };
         self.extract(at, StillSize::Edge(edge), read)
     }

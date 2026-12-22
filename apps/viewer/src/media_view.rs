@@ -7,7 +7,7 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
-use crowbar_actions::{ActionError, viewer::JumpRequest};
+use crowbar_actions::{ActionError, ffmpeg::trim::Frame as VideoFrame, viewer::JumpRequest};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -29,6 +29,14 @@ pub(crate) struct Media {
     subtitle_index: usize,
     audio_index: usize,
     title: String,
+    kept: Option<(VideoFrame, VideoFrame)>,
+    /// Whether the recording looped before only a part of it was kept.
+    looped: bool,
+    /// Whether a step back was taken since the last command that named a place.
+    stepped_back: bool,
+    /// The place that was last asked for, in milliseconds, and how often the player had
+    /// found one before, until playback goes on from it.
+    asked: Option<(u64, u64)>,
 }
 
 pub(crate) struct Frame {
@@ -102,6 +110,28 @@ impl Media {
             }
             Err(error) => request.finish(Err(ActionError::unavailable(error))),
         }
+    }
+
+    pub(crate) fn source(&self) -> &Arc<media_worker::Source> {
+        &self.latest.source
+    }
+
+    pub(crate) fn state(&self) -> mpv_ffi::State {
+        self.latest.state
+    }
+
+    pub(crate) fn image(&self) -> Option<Arc<RenderImage>> {
+        self.latest.image.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn loops(&self) -> bool {
+        self.loop_enabled
+    }
+
+    /// Small pictures along the whole of the video, once they are made.
+    pub(crate) fn strip(&self) -> &[(u64, Arc<RenderImage>)] {
+        self.strip.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn ended(&self) -> bool {
@@ -199,7 +229,70 @@ impl Media {
         None
     }
 
+    /// Plays and shows only the frames from one to another, or all again.
+    pub(crate) fn keep_to(&mut self, kept: Option<(VideoFrame, VideoFrame)>) {
+        if self.kept == kept {
+            return;
+        }
+        if self.kept.is_none() {
+            self.looped = self.loop_enabled;
+            let _ = self.control(Control::SetLoop(false));
+        }
+        self.kept = kept;
+        let _ = self.playback.send(Control::EndWith(kept.map(|(_, last)| last)));
+        if kept.is_none() {
+            let _ = self.control(Control::SetLoop(self.looped));
+        }
+    }
+
+    /// Shows one frame of what is kept, and pauses there.
+    pub(crate) fn show(&mut self, frame: VideoFrame) {
+        let _ = self.control(Control::Pause(true));
+        let _ = self.control(Control::Show(frame));
+    }
+
+    /// Goes back to the first kept frame when steps taken in haste went before it.
+    fn return_to_kept(&mut self) {
+        if let Some((first, _)) = self.kept
+            && self.stepped_back
+            && self.latest.state.paused
+            && self.position() + 1 < first.start / 1000
+        {
+            let _ = self.control(Control::Show(first));
+        }
+    }
+
+    /// The command that does what `command` asks without leaving what is kept, or
+    /// `None` when that is nothing.
+    fn within_kept(&self, command: Control) -> Option<Control> {
+        let Some((first, last)) = self.kept else {
+            return Some(command);
+        };
+        let at = self.position();
+        match command {
+            Control::Seek(ms) => Some(within(ms, first, last)),
+            Control::Relative(ms) => Some(within(at.saturating_add_signed(ms), first, last)),
+            Control::FrameStep(true) if self.ended() => None,
+            Control::FrameStep(false) if at <= first.start.div_ceil(1000) => None,
+            Control::SetLoop(true) => None,
+            other => Some(other),
+        }
+    }
+
     pub(crate) fn control(&mut self, command: Control) -> Result<(), String> {
+        let Some(command) = self.within_kept(command) else {
+            return Ok(());
+        };
+        if let (Some((first, last)), Control::Pause(false)) = (self.kept, &command)
+            && let Some(restart) = before_playing(
+                self.asked.map_or_else(|| self.position(), |(ms, _)| ms),
+                self.asked.is_none() && self.ended(),
+                first,
+                last,
+            )
+        {
+            self.playback.send(restart)?;
+        }
         self.playback.send(command.clone())?;
         if command.supersedes_jump()
             && let Some(request) = self.pending_jump.take()
@@ -210,8 +303,25 @@ impl Media {
         }
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
-            Control::Pause(false) => self.stopped = false,
-            Control::Seek(_) | Control::Relative(_) | Control::FrameStep(_) | Control::Jump { .. } => {
+            Control::Pause(false) => {
+                self.stopped = false;
+                self.asked = None;
+            }
+            Control::Seek(_)
+            | Control::Relative(_)
+            | Control::FrameStep(_)
+            | Control::Jump { .. }
+            | Control::Show(..) => {
+                self.stepped_back = match command {
+                    Control::FrameStep(forward) => self.stepped_back || !forward,
+                    _ => false,
+                };
+                self.asked = match command {
+                    Control::Seek(ms) => Some(ms),
+                    Control::Show(frame) => Some(frame.start / 1000),
+                    _ => None,
+                }
+                .map(|ms| (ms, self.latest.state.restarts));
                 self.stopped = false;
                 self.pending_resume = None;
             }
@@ -344,10 +454,33 @@ impl Media {
     }
 }
 
+/// Where playing goes first when it is at `ms`: to the first of two frames, unless it is
+/// between them and has not come to the end.
+fn before_playing(ms: u64, ended: bool, first: VideoFrame, last: VideoFrame) -> Option<Control> {
+    (ended || ms < first.start / 1000 || ms >= last.start / 1000).then_some(Control::Show(first))
+}
+
+/// A seek to `ms` that stays between two frames. A player shows the first frame from a
+/// little before the time it is given, so near an end it is given the frame there.
+fn within(ms: u64, first: VideoFrame, last: VideoFrame) -> Control {
+    const EARLY: u64 = 5_000;
+    let at = ms.saturating_mul(1000);
+    if at >= last.start {
+        Control::Show(last)
+    } else if at <= first.start.saturating_add(EARLY) {
+        Control::Show(first)
+    } else {
+        Control::Seek(ms)
+    }
+}
+
 fn listen(commands: async_channel::Receiver<DesktopCommand>, cx: &mut Context<Viewer>) {
     cx.spawn(async move |this, cx| {
         while let Ok(command) = commands.recv().await {
             let _ = this.update(cx, |view, cx| {
+                if trim::holds(view) {
+                    return;
+                }
                 if let Some(Document::Media(media)) = &mut view.document
                     && media.activity.commands.same_channel(&commands)
                     && let Some(forward) = media.handle_desktop_command(command)
@@ -464,6 +597,10 @@ pub(crate) fn open(
                 audio_index: 0,
                 title: title.to_owned(),
                 activity,
+                kept: None,
+                looped: false,
+                stepped_back: false,
+                asked: None,
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
@@ -480,6 +617,9 @@ pub(crate) fn open(
             }
             view.document = Some(Document::Media(Box::new(media)));
             view.inspector = false;
+            if view.opening_trim {
+                trim::begin(view, cx);
+            }
             Some(view.generation)
         }) else {
             return;
@@ -506,6 +646,12 @@ pub(crate) fn open(
                             let before = media.latest.state;
                             let state = latest.state;
                             media.latest = latest;
+                            media.return_to_kept();
+                            if (state.ended || !state.paused)
+                                && media.asked.is_some_and(|(_, before)| before != state.restarts)
+                            {
+                                media.asked = None;
+                            }
                             if media.pending_resume.is_some_and(|target| media.position() >= target) {
                                 media.pending_resume = None;
                             }
@@ -1212,6 +1358,39 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         false
+    }
+
+    /// Tells the view that the player is paused at `ms`, as it hears from the player.
+    pub(crate) fn hear_of(media: &mut Media, ms: u64) {
+        media.latest.state.position = Some(ms as f64 / 1000.);
+        media.latest.state.paused = true;
+        media.return_to_kept();
+    }
+
+    /// A seek to a time shows the first frame from 5 ms before it, so one to where the first
+    /// frame begins would show a frame that was cut.
+    #[test]
+    fn playing_and_seeks_to_an_end_go_to_the_frame_itself() {
+        let frame = |n: u64| VideoFrame {
+            before: n.saturating_sub(1) * 2_083,
+            start: n * 2_083,
+            end: (n + 1) * 2_083,
+            key: false,
+            enter: 0,
+        };
+        let (first, last) = (frame(48), frame(150));
+        let shows = |control: Option<Control>, wanted: VideoFrame| matches!(control, Some(Control::Show(frame)) if frame == wanted);
+        for (ms, ended) in [(0, false), (98, false), (200, true), (312, false), (400, false)] {
+            assert!(shows(before_playing(ms, ended, first, last), first), "from {ms} ms");
+        }
+        assert!(before_playing(100, false, first, last).is_none() && before_playing(200, false, first, last).is_none());
+        for ms in [0, 99, 100, 104] {
+            assert!(shows(Some(within(ms, first, last)), first), "to {ms} ms");
+        }
+        for ms in [313, 400, u64::MAX] {
+            assert!(shows(Some(within(ms, first, last)), last), "to {ms} ms");
+        }
+        assert!(matches!(within(200, first, last), Control::Seek(200)));
     }
 
     #[gpui::test]

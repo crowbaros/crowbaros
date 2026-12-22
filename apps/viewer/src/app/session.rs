@@ -123,6 +123,8 @@ impl Request {
                     Location::Start => 0,
                     Location::Page(index) if first.is_some_and(|path| is_pdf(path)) => index,
                     Location::Time(_) if first.is_some_and(|path| media::is_media(path)) => 0,
+                    Location::Trim if first.is_some_and(|path| file_kind::kind(path) == file_kind::Kind::Video) => 0,
+                    Location::Trim => return Err("Choose a video to trim.".into()),
                     Location::Page(_) => return Err("Choose a PDF for a page citation.".into()),
                     Location::Time(_) => return Err("Choose a video or audio file for a time citation.".into()),
                 };
