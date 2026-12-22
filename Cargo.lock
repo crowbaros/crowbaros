@@ -1913,6 +1913,7 @@ dependencies = [
  "crowbar-actions",
  "crowbar-ipc",
  "crowbar-ui",
+ "crowbaros-monitor",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

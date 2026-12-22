@@ -58,8 +58,8 @@ box. Use `find` to check a control that should be absent or scrolled away.
 
 Check the returned control's state and text, then use `click` to press
 its center at the window's scale. Capture again after pointer and keyboard
-input to check the effect and focus. For secrets, check the raw nodes from
-`capture_window_tree` too. The audit skips text runs, which can carry text.
+input to check the effect and focus. Use `assert_window_omits` to check for a
+sensitive string on raw nodes, including hidden controls and text runs.
 
 Interface runs these checks on GPUI test windows with synthetic data.
 The [compositor check](../../lab/void/README.md#the-compositor-check)
@@ -68,6 +68,7 @@ exercises the separate path through the accessibility bus and Lever's bridge.
 | Window | States exercised |
 | --- | --- |
 | [Calculator](../../apps/calc/src/tree_tests.rs) | Every mode and keypad, word width, expression, result, bases, history and an invalid calculation |
+| [Monitor](../../apps/monitor/src/tree_tests.rs) | Overview charts, process search, sort, selection, stale samples, Force Quit confirmation, service actions, storage and errors |
 
 ## Settings navigation
 

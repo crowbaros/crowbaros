@@ -248,6 +248,30 @@ pub fn capture_window_tree(cx: &mut gpui::VisualTestContext) -> Option<TreeUpdat
     }
 }
 
+/// Checks every raw node, including text runs and hidden nodes, for a sensitive substring.
+#[track_caller]
+pub fn assert_window_omits(cx: &mut gpui::VisualTestContext, sensitive: &str) {
+    assert!(!sensitive.is_empty());
+    let Some(tree) = capture_window_tree(cx) else {
+        panic!("missing window tree")
+    };
+    for (_, node) in tree.nodes {
+        for text in [
+            node.label(),
+            node.description(),
+            node.value(),
+            node.placeholder(),
+            node.tooltip(),
+            node.url(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(!text.contains(sensitive), "sensitive text exposed by {:?}", node.role());
+        }
+    }
+}
+
 /// Captures and audits `cx`'s test window tree.
 #[cfg(any(test, feature = "test-support"))]
 pub fn check_window_tree(cx: &mut gpui::VisualTestContext) -> Result<TreeReport, Vec<TreeIssue>> {

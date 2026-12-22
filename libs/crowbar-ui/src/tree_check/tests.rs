@@ -238,6 +238,8 @@ fn passes_for_named_controls_reports_states_protects_passwords_and_clicks_land(c
         "secret must not appear on any AccessKit node (including TextRun) after unmask"
     );
 
+    assert_window_omits(cx, "hunter2-secret");
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { assert_window_omits(cx, "upgrade") })).is_err());
     let scale = cx.update(|window, _| window.scale_factor());
     let center = save.center_logical(scale).expect("Save button has non-empty bounds");
     cx.simulate_click(center, Modifiers::none());
