@@ -78,6 +78,12 @@ def _latest_turn(messages):
     return "\n".join(system_parts), prompt_text, tool_output
 
 
+def _outputs_in_turn(messages):
+    """How many tool outputs came after the latest user message."""
+    last_user = max((n for n, m in enumerate(messages) if isinstance(m, dict) and m.get("role") == "user"), default=-1)
+    return sum(isinstance(m, dict) and m.get("role") == "tool" for m in messages[last_user + 1:])
+
+
 def _tool_outputs(messages):
     """Every tool output in the conversation so far, in order: what the
     harness told the Model of each act, a refused one included."""
@@ -203,7 +209,7 @@ def _render(template, *, model, prompt, tool_output):
     )
 
 
-def _match_rule(script, *, model, system_text, prompt, tool_output, has_tools, default_tool_id):
+def _match_rule(script, *, model, system_text, prompt, tool_output, has_tools, default_tool_id, answered=0):
     matched = None
     for rule in script.get("rules", []):
         needle = rule.get("match")
@@ -220,8 +226,10 @@ def _match_rule(script, *, model, system_text, prompt, tool_output, has_tools, d
                 "message": str(err.get("message", "Stub model error")),
                 "type": str(err.get("type", "invalid_request_error")),
             }
-        if matched.get("tool_call") and tool_output is None and has_tools:
-            call = matched["tool_call"]
+        # The calls after the first, each made once the one before it is answered.
+        calls = [matched["tool_call"], *matched.get("then", [])] if matched.get("tool_call") else []
+        if has_tools and (tool_output is None or 0 < answered < len(calls)) and calls:
+            call = calls[answered] if tool_output is not None else calls[0]
             args = call.get("arguments", {})
             # Read arguments written at runtime (e.g. dynamically assigned window IDs).
             args_file = call.get("arguments_file")
@@ -230,12 +238,12 @@ def _match_rule(script, *, model, system_text, prompt, tool_output, has_tools, d
             args_json = args if isinstance(args, str) else json.dumps(args)
             return {
                 "kind": "tool_call",
-                "id": str(call.get("id") or default_tool_id),
+                "id": str(call.get("id") or (f"{default_tool_id}_{answered}" if answered else default_tool_id)),
                 "name": str(call["name"]),
                 "arguments": args_json,
                 "reasoning": matched.get("reasoning"),
                 # Gate releasing the tool call until the test creates this sentinel file.
-                "hold_until": matched.get("hold_until"),
+                "hold_until": call.get("hold_until") or (None if answered else matched.get("hold_until")),
             }
         if tool_output is not None and "after_tool" in matched:
             return {
@@ -278,6 +286,7 @@ def decide_response(script, body):
         tool_output=tool_output,
         has_tools=has_tools,
         default_tool_id="call_stub_1",
+        answered=_outputs_in_turn(messages),
     )
 
 
