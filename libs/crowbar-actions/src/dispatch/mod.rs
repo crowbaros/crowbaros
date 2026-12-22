@@ -61,6 +61,7 @@ use crate::windows::{
     self, WindowsCloseArgs, WindowsFocusArgs, WindowsListArgs, WindowsMinimizeArgs, WindowsMoveArgs, WindowsPort,
     WindowsUnminimizeArgs, WorkspacesShowArgs,
 };
+use crate::zone_suggestions::{self, ZoneSuggestionsGetArgs, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use crowbar_ipc::root_helper::OutputStream;
 use serde_json::Value;
 use std::path::Path;
@@ -72,6 +73,7 @@ pub struct DispatchContext<'a> {
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
     pub time_format_paths: Option<&'a TimeFormatPaths>,
+    pub zone_suggestions_paths: Option<&'a ZoneSuggestionsPaths>,
     pub power_paths: Option<&'a PowerPaths>,
     pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
@@ -124,6 +126,7 @@ pub(crate) fn run_json(
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
             time_format_paths: Some(&TimeFormatPaths::in_dir(paths.config_dir().to_path_buf())),
+            zone_suggestions_paths: Some(&ZoneSuggestionsPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
             windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
@@ -206,6 +209,7 @@ pub fn run_json_streaming_in(
             | ActionId::RecordStart
             | ActionId::RecordStop
             | ActionId::RecordStatus
+            | ActionId::ZoneSuggestionsSet
     );
     let args = match args {
         Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
@@ -217,6 +221,10 @@ pub fn run_json_streaming_in(
     let appearance_paths = || {
         ctx.appearance_paths
             .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
+    };
+    let zone_suggestions_paths = || {
+        ctx.zone_suggestions_paths
+            .ok_or_else(|| ActionError::unavailable("Zone suggestion settings are unavailable."))
     };
     let spelling_paths = || {
         ctx.spelling_paths
@@ -760,6 +768,16 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for clock status: {e}")))?;
             let result = time_zone::clock_status()?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ZoneSuggestionsGet => {
+            let _: ZoneSuggestionsGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for zone-suggestions get: {e}")))?;
+            serde_json::json!(zone_suggestions::get(zone_suggestions_paths()?)?)
+        }
+        ActionId::ZoneSuggestionsSet => {
+            let parsed: ZoneSuggestionsSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for zone-suggestions set: {e}")))?;
+            serde_json::json!(zone_suggestions::set(zone_suggestions_paths()?, &parsed)?)
         }
         ActionId::DiagnosticsCore => {
             let parsed: CoreNameArgs = serde_json::from_value(args)

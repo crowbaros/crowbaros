@@ -99,6 +99,9 @@ conventions:
    - [Time format](#time-format) needs no root. `time-format get` reads
      whether times show in 12-hour or 24-hour. `time-format set` saves
      the choice.
+   - [Time zone suggestions](#time-zone-suggestions) need no root.
+     `zone-suggestions get` reads the setting and `zone-suggestions set`
+     turns it on or off.
    - Power actions:
      - `power get` (`mutates: false`, `needs_root: false`) — reads idle screen
        lock and suspend timers live from Fulcrum's settings bridge when
@@ -557,6 +560,26 @@ could read, which suits an app that shows times. The
 [UI toolkit](../crowbar-ui/README.md#time-format) redraws the app's
 windows. The [launcher](../../base/launcher/README.md#time-format)
 subscribes for the shell.
+
+## Time zone suggestions
+
+```sh
+crowbar zone-suggestions get
+crowbar zone-suggestions set off
+```
+
+For JSON input, `get` takes `{}` and `set` takes `{"enabled":false}`. Both
+return `enabled`, which starts as true. The setting is
+`$XDG_CONFIG_HOME/crowbaros/zone-suggestions.json`, private (0600), in schema
+1. A file that cannot be read is an error for `get`, and `set` replaces it.
+`crowbar_actions::zone_suggestions::{get, set}` are the functions, and
+`ZoneSuggestionsWatcher::spawn_with` delivers the setting at once and then
+each change.
+
+`zone_suggestions::look_up` asks `https://ipapi.co/timezone/` for the time zone
+of the network the machine is on and returns it only if the system has it.
+[Base's service](../../base/README.md#time-zone-suggestions) is its one
+caller. No action or tool makes the lookup.
 
 ## Input and power files and Fulcrum's settings bridge
 
