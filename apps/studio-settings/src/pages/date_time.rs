@@ -233,8 +233,9 @@ impl SettingsPage for DateTimePage {
             let (clock, zones) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.date_time;
-                if let Err(error) = &zones {
-                    log::warn!("STUDIO event=time-zones-unavailable {error}");
+                match &zones {
+                    Ok(zones) => log::info!("STUDIO event=date-time-loaded zones={}", zones.len()),
+                    Err(error) => log::warn!("STUDIO event=time-zones-unavailable {error}"),
                 }
                 page.zones = zones.map(Arc::from);
                 page.state.finish_ready(clock);

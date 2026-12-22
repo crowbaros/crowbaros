@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size
 from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
@@ -241,6 +241,15 @@ def run_launcher_entries(session, built):
     launcher_entries.launcher_entries(session)
 
 
+def run_date_time(session, built):
+    """Unlock, and change the time zone as a person and as a thread (`--only date-time`)."""
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbaros-studio-settings', 'crowbar-launcher',
+                                    'crowbar-helpers', 'crowbar'),
+                   'The shell, Studio Settings, launcher service, helpers and crowbar match the build')
+    date_time.date_time(session)
+
+
 def run_default_apps(session, built):
     """Unlock and check package transactions and media playback."""
     unlock_desktop(session)
@@ -259,7 +268,7 @@ def run_snapshots(session, built):
     snapshots.rollback(session)
 
 
-ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
+ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps': run_default_apps, 'drawer': run_drawer,
         'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
