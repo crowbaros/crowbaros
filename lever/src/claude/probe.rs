@@ -163,6 +163,7 @@ pub(crate) fn probe_claude_account(
                 .and_then(Value::as_str)
                 .and_then(sanitize_account_label);
             Some(Some(AccountProbe {
+                identity: None,
                 authenticated,
                 signed_in_as,
                 version,

@@ -194,6 +194,7 @@ pub(crate) struct RecoveryTurn {
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct ReviewReturn {
+    pub recovered: bool,
     pub parent: String,
     pub turn: u64,
     pub group: String,

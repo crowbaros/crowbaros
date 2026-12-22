@@ -112,10 +112,14 @@ fn configured_dir(config: &HarnessConfig) -> PathBuf {
         )
 }
 
-fn private_account(sensitive_env: &[String]) -> bool {
+pub(crate) fn private_account(sensitive_env: &[String]) -> bool {
     sensitive_env
         .iter()
         .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV))
+}
+
+pub(crate) fn private_session_matches(config: &HarnessConfig, saved: &str) -> bool {
+    saved == private_store_key(&configured_dir(config))
 }
 
 fn private_store_key(dir: &Path) -> String {
@@ -156,7 +160,9 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     signin_env_vars: probe::CLAUDE_CODE_SIGNIN_VARS,
     detect_local_signin: probe::detect_claude_code_signin,
     account_probe_needs_keyring: false,
-    probe_account: Some(probe::probe_claude_account),
+    probe_account: Some(|program, instance, env, timeout| {
+        probe::probe_claude_account(program, &instance.args, env, timeout)
+    }),
     small_title_model: Some(SMALL_TITLE_MODEL),
     first_title_timing: FirstTitleTiming::OnFirstMessage,
     spawn: spawn_claude,
@@ -707,9 +713,7 @@ impl Harness for ClaudeHarness {
             Some(sid) if is_valid_uuid(sid) => {
                 let saved = self.options.session_continuation_key.as_deref();
                 let matches = match self.private_store.as_deref() {
-                    Some(current) => {
-                        saved == Some(current) && current == private_store_key(&configured_dir(&self.config))
-                    }
+                    Some(current) => saved == Some(current) && private_session_matches(&self.config, current),
                     None => saved.is_none_or(|key| key == store_key(&configured_dir(&self.config))),
                 };
                 if self.options.review.is_none() && !matches {

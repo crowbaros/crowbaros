@@ -971,6 +971,7 @@ impl Service {
             || parent.harness_instance != target.instance
             || parent.needs_history
             || !self.review_access_fits(&target.parent, &parent)?
+            || target.recovered && !self.recovery_store_matches(&target.parent, &parent)
         {
             return Ok(ReviewDelivery::Hold);
         }

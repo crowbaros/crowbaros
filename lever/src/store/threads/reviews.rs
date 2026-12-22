@@ -638,10 +638,11 @@ impl Store {
                 "UPDATE task_groups SET delivery='ready'
                  WHERE id=?1 AND delivery='collecting'
                    AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)
-                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3)",
+                 RETURNING (SELECT COALESCE(session_instance,harness_instance) FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3), recovery_version>0",
                 params![task.group, parent, task.id],
                 |row| {
                     Ok(ReviewReturn {
+                        recovered: row.get(2)?,
                         parent: parent.into(),
                         turn: task.turn,
                         group: task.group.clone(),

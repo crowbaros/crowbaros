@@ -129,6 +129,32 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
+pub(crate) fn can_resume_parent(
+    instance: &HarnessInstanceConfig,
+    saved: Option<&str>,
+    configured: &str,
+    account: Option<&crate::harness::AccountIdentity>,
+    resolve: impl FnOnce() -> Option<HarnessConfig>,
+) -> bool {
+    match instance.kind {
+        HarnessKind::Codex => account.is_some_and(|identity| {
+            saved == Some(identity.continuation_key.as_str())
+                && if instance.sensitive_env.is_empty() {
+                    identity.store == configured
+                } else {
+                    resolve()
+                        .and_then(|config| codex::configured_store(&config).ok())
+                        .as_ref()
+                        == Some(&identity.store)
+                }
+        }),
+        HarnessKind::ClaudeCode if claude::private_account(&instance.sensitive_env) => {
+            saved.is_some_and(|key| resolve().is_some_and(|config| claude::private_session_matches(&config, key)))
+        }
+        _ => saved.is_none_or(|key| key == configured),
+    }
+}
+
 pub(crate) fn can_resume_review(kind: HarnessKind, configured: &str, saved: &str) -> bool {
     match kind {
         HarnessKind::Codex => codex::plausible_account_key(configured, saved),

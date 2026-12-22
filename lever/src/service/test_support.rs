@@ -44,6 +44,7 @@ impl InstanceProber for StaticReadyProber {
         } = crate::probe::probe_keyring(instance, self.keyring.as_ref(), true);
         if !instance.enabled {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Off,
                 version: None,
@@ -56,6 +57,7 @@ impl InstanceProber for StaticReadyProber {
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Locked,
                 version: Some("2.4.1".to_string()),
@@ -71,7 +73,12 @@ impl InstanceProber for StaticReadyProber {
         } else {
             InstanceState::Ready
         };
+        let store = factory::describe(instance.kind).continuation_key(instance, &PathBuf::from(wire::default_cwd()));
         ProbeResult {
+            account: Some(crate::harness::AccountIdentity {
+                continuation_key: store.clone(),
+                store,
+            }),
             installed: true,
             state,
             version: Some("2.4.1".to_string()),

@@ -28,6 +28,7 @@ const MAX_VERSION_BYTES: usize = 4096;
 /// Outcome of probing one harness instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeResult {
+    pub account: Option<crate::harness::AccountIdentity>,
     pub installed: bool,
     pub state: InstanceState,
     pub version: Option<String>,
@@ -199,6 +200,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             None
         };
         return ProbeResult {
+            account: None,
             installed: program_path.is_some(),
             state: InstanceState::Off,
             version,
@@ -212,6 +214,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     let Some(program_path) = program_path else {
         return ProbeResult {
+            account: None,
             installed: false,
             state: InstanceState::NotInstalled,
             version: None,
@@ -231,6 +234,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     if run_version && let Some(reason) = factory::unsupported_version(instance, version.as_deref()) {
         return ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::UnsupportedVersion,
             version,
@@ -244,6 +248,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     if !instance.sensitive_env.is_empty() && keyring_locked {
         return ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::Locked,
             version,
@@ -257,6 +262,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     if !spec.tracks_signin {
         return ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::Ready,
             version,
@@ -273,6 +279,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
             Err(err) => {
                 return ProbeResult {
+                    account: None,
                     installed: true,
                     state: InstanceState::Locked,
                     version,
@@ -289,11 +296,12 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     };
     if run_version
         && let Some(probe_account) = spec.probe_account
-        && let Some(probe) = probe_account(&program_path, &instance.args, &env, Duration::from_secs(8))
+        && let Some(probe) = probe_account(&program_path, instance, &env, Duration::from_secs(8))
     {
         let effective_version = version.clone().or(probe.version);
         if let Some(reason) = factory::unsupported_version(instance, effective_version.as_deref()) {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::UnsupportedVersion,
                 version: effective_version,
@@ -306,6 +314,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         }
         if probe.authenticated {
             return ProbeResult {
+                account: probe.identity,
                 installed: true,
                 state: InstanceState::SignedIn,
                 version: effective_version,
@@ -318,6 +327,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         }
         if sensitive_env_implies_signin(instance.kind, &sensitive_env_set) {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::SignedIn,
                 version: effective_version,
@@ -329,6 +339,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             };
         }
         return ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::NotSignedIn,
             version: effective_version,
@@ -342,6 +353,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
 
     match (spec.detect_local_signin)(&env, &sensitive_env_set) {
         Some(who) => ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::SignedIn,
             version,
@@ -352,6 +364,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
             keyring_probed,
         },
         None => ProbeResult {
+            account: None,
             installed: true,
             state: InstanceState::NotSignedIn,
             version,
@@ -780,6 +793,7 @@ mod tests {
             fn probe(&self, _instance: &HarnessInstanceConfig) -> ProbeResult {
                 self.0.wait();
                 ProbeResult {
+                    account: None,
                     installed: true,
                     state: InstanceState::Ready,
                     version: None,

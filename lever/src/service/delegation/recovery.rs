@@ -71,6 +71,28 @@ impl Service {
         Ok(parent)
     }
 
+    pub(super) fn recovery_store_matches(&self, thread: &str, parent: &ThreadMeta) -> bool {
+        let Some(id) = parent.session_instance.as_deref() else {
+            return false;
+        };
+        let Some(instance) = self.instance_config(id) else {
+            return false;
+        };
+        let Some(configured) = self.instances.continuation_key(id) else {
+            return false;
+        };
+        let saved = parent.session_continuation_key.as_deref().filter(|key| !key.is_empty());
+        let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
+        live.is_none_or(|key| Some(key) == saved)
+            && factory::can_resume_parent(
+                instance,
+                saved,
+                configured,
+                self.instances.probe_of(id).and_then(|probe| probe.account.as_ref()),
+                || self.resolve_harness_config(id).ok(),
+            )
+    }
+
     fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.review_parent(thread)?;
         if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
@@ -98,7 +120,10 @@ impl Service {
             }
             None => parent.working_turn.is_none() && self.recovery_session_owned(instance, thread, session),
         };
-        if parent.session_instance.as_deref() != Some(instance) || !owned {
+        if parent.session_instance.as_deref() != Some(instance)
+            || !owned
+            || !self.recovery_store_matches(thread, &parent)
+        {
             return Err(unavailable());
         }
         Ok(parent)

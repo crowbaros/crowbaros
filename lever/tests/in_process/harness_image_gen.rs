@@ -42,6 +42,7 @@ impl InstanceProber for VersionProber {
             _ => Some("2.0.0".into()),
         };
         ProbeResult {
+            account: None,
             installed: true,
             state: if instance.enabled {
                 InstanceState::Ready

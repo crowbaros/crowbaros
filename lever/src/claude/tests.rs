@@ -1916,6 +1916,13 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         let saved = first.session_continuation_key().unwrap().to_string();
         assert!(!saved.contains("private-home") && !saved.contains(expected));
         drop(first);
+        let can_recover = || {
+            crate::factory::can_resume_parent(&instance, Some(&saved), &scope, None, || {
+                let secrets = keys.read_env(&instance.id, &instance.sensitive_env).ok()?;
+                Some(to_harness_config_with_secrets(&instance, &secrets))
+            })
+        };
+        assert!(can_recover());
         let id = new_uuid_v4();
         let mut resumed = launch(Some(saved.clone()));
         resumed.ensure_session("thread", 2, root.to_str().unwrap(), Some(&id), &[]);
@@ -1923,13 +1930,16 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         Box::new(resumed).kill_tree(&[]);
 
         keys.seed(&instance.id, key, root.join("different").to_str().unwrap());
-        let mut changed = launch(Some(saved));
+        assert!(!can_recover());
+        let mut changed = launch(Some(saved.clone()));
         changed.ensure_session("thread", 3, root.to_str().unwrap(), Some(&id), &[]);
         assert!(changed.transport.is_none());
         assert!(matches!(
             changed.pending_events.back(),
             Some(HarnessEvent::SessionFailed { .. })
         ));
+        keys.seed(&instance.id, key, value);
+        assert!(can_recover());
     }
     std::fs::remove_dir_all(root).unwrap();
 }

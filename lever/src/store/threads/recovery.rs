@@ -100,6 +100,7 @@ impl Store {
                 ],
                 |row| {
                     Ok(ReviewReturn {
+                        recovered: true,
                         parent: request.thread.clone(),
                         group: request.group.clone(),
                         turn: row.get::<_, i64>(0)? as u64,

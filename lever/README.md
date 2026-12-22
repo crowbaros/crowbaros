@@ -2361,7 +2361,9 @@ individual decision after every interruption. While asking for confirmation,
 the terminal follows the parent with [resume](#resume). If the group stops
 or the choice changes, both clients dismiss the warning. Other members
 show `held`.
-A completed answer stays on its assigned turn. Open the linked child for
+A completed answer stays on its assigned turn. If a helper or a later turn
+started by the harness was interrupted, the assignment stays on hold. You
+can return an excerpt as partial progress. Open the linked child for
 the full record, including any earlier interrupted attempts.
 
 Give the parent thread, group and revision shown together. For example,
@@ -2384,7 +2386,14 @@ Finish a pending move first. Each selected task keeps its ID and gets
 a new turn in the same child with the original brief, selected context
 and conditions. Its `started` time is the start of that attempt. Lever
 records the selected turns together and checks the parent’s session
-ownership and current access again before sending each prompt.
+ownership and current access again before sending each prompt. If another
+message or report is opening the parent, the child waits for the same
+session and access. Stop still applies while it waits.
+
+Changing the parent’s account or session folder can prevent recovery.
+Restore the original settings and sign-in, then check the group again.
+Lever checks the parent’s session store before claiming the report. A
+mismatch leaves the report on hold for your decision.
 
 A harness can issue a session ID before its first message. If every
 turn in the child is known to be unsent, Lever opens a fresh verified
