@@ -58,12 +58,12 @@ impl Service {
             })
     }
 
-    pub(super) fn confirm_recovery_parent(
+    pub(super) fn recovery_parent_status(
         &self,
         thread: &str,
         expected: &ThreadMeta,
         result: &ProjectResult,
-    ) -> Result<ThreadMeta, RequestOutcome> {
+    ) -> Result<(ThreadMeta, bool), RequestOutcome> {
         let parent = self.recovery_parent(thread)?;
         if !self.recovery_store_matches(thread, &parent, result) {
             return Err(refused(
@@ -74,12 +74,12 @@ impl Service {
             || parent.harness_session_id != expected.harness_session_id
             || parent.session_continuation_key != expected.session_continuation_key
             || parent.mode != expected.mode
-            || (parent.latest_turn != expected.latest_turn || expected.working_turn.is_some())
-                && self.thread_harness(thread).is_none()
         {
             return Err(refused("The parent changed. Check the assignments again."));
         }
-        Ok(parent)
+        let ready = self.thread_harness(thread).is_some()
+            || expected.working_turn.is_none() && parent.latest_turn == expected.latest_turn;
+        Ok((parent, ready))
     }
 
     pub(in crate::service) fn recovery_store_matches(
@@ -259,7 +259,10 @@ impl Service {
         result: &ProjectResult,
         folder: &ReviewFolder,
     ) -> Result<CheckedRecovery, RequestOutcome> {
-        let parent = self.confirm_recovery_parent(&request.thread, expected, result)?;
+        let (parent, ready) = self.recovery_parent_status(&request.thread, expected, result)?;
+        if !ready {
+            return Err(refused("The parent changed. Check the assignments again."));
+        }
         let limits = self.review_limits(
             &request.thread,
             &parent,

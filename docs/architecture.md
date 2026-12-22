@@ -1847,10 +1847,11 @@ from what [Lever supports today](../lever/README.md#review).
   before claiming the report. Bind each answer to its instance and
   pending operation. Discard it on Stop, a settings change or a newer
   sign-in check. A readiness snapshot alone cannot authorize delivery.
-  If the worker is busy or a required account check cannot finish before
-  dispatch, interrupt the approved attempt and hold the group for a fresh
-  decision. Preserve uncertainty about earlier attempts. A confirmed
-  mismatch fails the attempt without sending the prompt.
+  If the worker is busy, a required account check cannot finish or the
+  working parent loses its harness before dispatch, interrupt the approved
+  attempt and hold the group for a fresh decision. Preserve uncertainty
+  about earlier attempts. A confirmed mismatch fails the attempt without
+  sending the prompt.
   For Claude Code, bind each new assignment to the effective session
   folder before opening the reviewer. Resolve links on the worker at
   admission, recovery and dispatch. Compare that key with the saved

@@ -811,7 +811,7 @@ impl Service {
         ))
     }
 
-    pub(super) fn review_prompt_allowed(
+    pub(super) fn review_prompt_ready(
         &self,
         child: &str,
         active: &super::turns::WorkingTurn,
@@ -819,7 +819,7 @@ impl Service {
         session: &ReviewSession,
         folders: &ReviewFolders,
         result: &ProjectResult,
-    ) -> Result<(), RequestOutcome> {
+    ) -> Result<bool, RequestOutcome> {
         let resolved = result.matches();
         let record = self.recorded();
         let (source, assigned_instance) = record
@@ -853,6 +853,7 @@ impl Service {
                 ));
             }
         }
+        let mut parent_ready = true;
         let limits = if source.independent {
             self.review_project_limits(&session.cwd, folders, resolved)?
         } else {
@@ -866,10 +867,9 @@ impl Service {
                     if self.review_verification(instance).is_some() {
                         self.confirm_child_binding(child, instance, owner.child_key.as_deref(), result)?;
                     }
-                    (
-                        self.confirm_recovery_parent(&source.thread, &owner.saved, result)?,
-                        ReviewUse::Assignment,
-                    )
+                    let (parent, ready) = self.recovery_parent_status(&source.thread, &owner.saved, result)?;
+                    parent_ready = ready;
+                    (parent, ReviewUse::Assignment)
                 } else {
                     (self.review_parent(&source.thread)?, ReviewUse::Continuation)
                 };
@@ -892,7 +892,7 @@ impl Service {
             .review_choice(instance, &session.model, &session.effort, directory, &limits)
             .map_err(|status| refused(status.label()))?
         {
-            ReviewChoice::Available(_) => Ok(()),
+            ReviewChoice::Available(_) => Ok(parent_ready),
             ReviewChoice::Unavailable(message) => Err(refused(message)),
         }
     }

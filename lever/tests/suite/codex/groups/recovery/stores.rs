@@ -636,6 +636,59 @@ fn a_timed_out_account_check_leaves_an_unsent_recovery_for_a_new_decision() {
 }
 
 #[test]
+fn losing_the_working_parent_before_dispatch_keeps_the_approved_prompt_unsent() {
+    for changed in [false, true] {
+        let dir = TempDir::new();
+        let source = parent_instance(&dir.0, &dir.0.join("source"), false);
+        let (lever, mut peer, parent, _) = interrupted(&dir.0, &source);
+        let sent = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        read_until(&mut peer, |event| {
+            event["event"] == "text" && event["text"] == "waiting"
+        });
+        let held = &tasks(&mut peer, &parent)[0];
+        let one = decision(&parent, held, json!({"kind":"resume","task":held["id"]}));
+        std::fs::remove_file(dir.0.join("checking-review")).unwrap();
+        std::fs::write(dir.0.join("hold-review"), "").unwrap();
+        assert_eq!(call(&mut peer, one.clone())["reply"], "ok");
+        wait_until("checking the approved session", || {
+            dir.0.join("checking-review").exists()
+        });
+        let lost = call(&mut peer, json!({"op":"send","thread":parent,"text":"disconnect"}));
+        assert_eq!(lost["code"], "harness-error", "{lost}");
+        wait_until("the parent harness to exit", || {
+            resume(&mut peer, &parent)["turns"][1]["state"] == "interrupted"
+        });
+        if changed {
+            std::fs::write(dir.0.join("workspace"), "other").unwrap();
+        }
+        std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+        wait_until("the dispatch decision", || {
+            tasks(&mut peer, &parent)[0]["state"] != "working"
+        });
+        let task = &tasks(&mut peer, &parent)[0];
+        assert!(!dir.0.join("reviews").exists());
+        assert_eq!(task["state"], if changed { "failed" } else { "interrupted" }, "{task}");
+        if changed {
+            continue;
+        }
+        assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+        assert_eq!(task["child"]["turn"], 2);
+        expect_held(&lever);
+        assert_eq!(call(&mut peer, one)["code"], "refused");
+        let fresh = decision(&parent, task, json!({"kind":"resume","task":task["id"]}));
+        let reply = call(&mut peer, fresh);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        std::fs::write(dir.0.join("release-1"), "").unwrap();
+        wait_until("the new decision", || tasks(&mut peer, &parent)[0]["state"] == "done");
+        let saved = &tasks(&mut peer, &parent)[0];
+        assert_eq!(saved["child"]["turn"], 3);
+        assert_eq!(saved["excerpt"], "Finding 1");
+        assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
+    }
+}
+
+#[test]
 fn a_missing_parent_answer_holds_the_recovery_but_a_changed_reviewer_fails_it() {
     for change in [false, true] {
         let dir = TempDir::new();

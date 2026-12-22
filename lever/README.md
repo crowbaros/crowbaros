@@ -2394,8 +2394,9 @@ or the choice changes, both clients dismiss the warning. Other members
 show `held`.
 A completed answer stays on its assigned turn. If a helper or a later turn
 started by the harness was interrupted, the assignment stays on hold.
-**Answer saved** means the parent can read that answer in full when you
-return the results. **Last progress** shows work from an unfinished turn.
+A helper marked interrupted can keep it on hold even if the reviewer
+later finished. **Answer saved** means the parent can read the full answer
+when you return the results. **Last progress** shows work from an unfinished turn.
 Open the child for the full record, including earlier interrupted attempts.
 
 Give the parent thread, group and revision shown together. For example,
@@ -2420,7 +2421,10 @@ and conditions. Its `started` time is the start of that attempt. Lever
 records the selected turns together and checks the parent’s session
 ownership and current access again before sending each prompt. If another
 message or report is opening the parent, the child waits for the same
-session and access. Stop still applies while it waits.
+session and access. Stop still applies while it waits. If the parent’s
+harness exits during that work before Lever sends the child’s prompt,
+the assignment stays on hold for a new decision. A confirmed mismatch
+in the account or session still fails the attempt.
 
 If Lever cannot start or finish an account check after you choose to
 continue, it holds the assignment without sending that prompt. Check the

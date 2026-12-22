@@ -3709,7 +3709,7 @@ impl Service {
             return changed();
         };
         match self.verified_review_session(child, active, folders, result) {
-            Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
+            Ok(Some(id)) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
         }
@@ -3721,7 +3721,7 @@ impl Service {
         active: &WorkingTurn,
         folders: &ReviewFolders,
         result: &ProjectResult,
-    ) -> Result<String, RequestOutcome> {
+    ) -> Result<Option<String>, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
         let Some((instance, session, false)) = self.review_slot(child) else {
             return Err(refused("The child’s harness changed before the message was sent."));
@@ -3746,7 +3746,7 @@ impl Service {
                 "The live session does not match the requested read-only settings.",
             ));
         }
-        self.review_prompt_allowed(child, active, instance, session, folders, result)?;
+        let ready = self.review_prompt_ready(child, active, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -3758,7 +3758,7 @@ impl Service {
         {
             return Err(refused("The task’s folder changed before the message was sent."));
         }
-        Ok(sid.to_owned())
+        Ok(ready.then(|| sid.to_owned()))
     }
 
     pub(super) fn checked_review_prompt(
@@ -3783,7 +3783,8 @@ impl Service {
             return Vec::new();
         }
         let session_id = match self.verified_review_session(child, active, folders, result) {
-            Ok(sid) => sid,
+            Ok(Some(sid)) => sid,
+            Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
             Err(_) if self.recovery_verification_incomplete(child, active, result) => {
                 return self.interrupt_recovery_prompt(child, turn, log);
             }
