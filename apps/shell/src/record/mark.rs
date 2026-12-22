@@ -292,6 +292,9 @@ impl Render for MarkView {
             Form::Desktop => viewport.width,
             Form::Floating => layer_display_size(w, cx).map_or(px(CRAMPED_DISPLAY_BELOW), |size| size.width),
         };
+        if across < px(1.) {
+            return div();
+        }
         let p = display_palette(m.palette(), across.into());
         let width = recording_width(mark, false, p.text_size());
         let card = card_size(px(width), p);

@@ -2,7 +2,6 @@
 import base64
 import json
 import shlex
-import subprocess
 import time
 
 import guest
@@ -58,8 +57,8 @@ class Recordings:
     def frame(self, path, name, *, last=False):
         """A frame from the first second of a recording, or its last, as a capture named `name`."""
         seek = '-sseof -0.2' if last else '-ss 0.8'
-        encoded = self.session.run(f'ffmpeg -v error {seek} -i {shlex.quote(path)} -frames:v 1 '
-                                   '-f image2pipe -c:v png - | base64 -w0', timeout=60)
+        encoded = self.session.guest.ssh(f'ffmpeg -v error {seek} -i {shlex.quote(path)} -frames:v 1 '
+                                         '-f image2pipe -c:v png - | base64 -w0', timeout=60).stdout
         picture = self.session.work / f'{name}.png'
         picture.write_bytes(base64.b64decode(encoded))
         return guest.png_pixels(picture)
@@ -146,7 +145,7 @@ def from_the_picker(session, recordings, theme):
     time.sleep(2.5)
     shown = pixels(session, f'recording-{theme}-mark')
     mark = differing(without, shown, (660, 2, 300, 24))
-    session.check('the bar shows the mark', mark is not None and mark[2] > 60, str(mark))
+    session.check('the bar shows the mark', mark is not None and mark[2] > 60 and mark[3] > 10, str(mark))
     card = differing(without, shown, (820, 40, 440, 200))
     session.check('a notification card shows on the display', card is not None and card[2] > 200, str(card))
     session.key('meta_l', 'sysrq')
@@ -307,12 +306,20 @@ def played(session, path):
     session.run('pkill chromium || true')
 
 
+def shell_process(session):
+    return session.run('pgrep -x crowbaros-shell').strip()
+
+
 def records(session, theme):
-    return from_the_picker(session, Recordings(session), theme)
+    shell = shell_process(session)
+    found = from_the_picker(session, Recordings(session), theme)
+    session.check(f'the shell runs on through a recording in {theme}', shell_process(session) == shell)
+    return found
 
 
 def endings(session, path, mark):
     recordings = Recordings(session)
+    shell = shell_process(session)
     with_stop(session, recordings, mark)
     region(session, recordings)
     windows(session, recordings)
@@ -321,5 +328,4 @@ def endings(session, path, mark):
     killed(session, recordings, mark)
     full_disk(session, recordings)
     played(session, path)
-    refusals = session.count('refused a peer', service='compositor')
-    session.log(f'Fulcrum refused {refusals} peers in all')
+    session.check('the shell runs on through every ending', shell_process(session) == shell)

@@ -387,6 +387,7 @@ fn the_mark_goes_with_the_connection_and_comes_back_with_the_time(cx: &mut TestA
     assert!(marked(&model, cx).is_none() && !kept(&mut bar));
     hear(&model, recording(3_599_000), cx);
     let (_, mut win) = marked(&model, cx).unwrap();
+    settle(&mut win, 1280.);
     assert!(
         assert_window_tree(&mut win)
             .find(Role::Timer, "Recording, 59:59")
@@ -399,6 +400,19 @@ fn the_mark_goes_with_the_connection_and_comes_back_with_the_time(cx: &mut TestA
             .find(Role::Timer, "Recording, 1:00:00")
             .is_some()
     );
+}
+
+#[gpui::test]
+fn a_mark_with_no_width_yet_asks_for_no_size(cx: &mut TestAppContext) {
+    let (model, _sent) = desk(cx);
+    hear(&model, recording(0), cx);
+    let (_, mut win) = marked(&model, cx).unwrap();
+    let unplaced = size(px(0.), px(24.));
+    win.simulate_resize(unplaced);
+    win.run_until_parked();
+    assert_eq!(win.update(|w, _| w.bounds().size), unplaced);
+    settle(&mut win, 1280.);
+    assert!(win.debug_bounds("Recording mark").is_some());
 }
 
 #[gpui::test]
