@@ -24,9 +24,10 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 const PIPE_BYTES: usize = 1 << 20;
 /// Evens out how loud a recording is, half a second at a time, and leaves room
-/// below full scale. Near silence is left as it is. Without `altboundary` a
-/// recording shorter than the seven seconds it looks across is left alone.
-const EVEN: &str = "dynaudnorm=framelen=500:gausssize=15:peak=0.8:maxgain=8:threshold=0.003:altboundary=1";
+/// below full scale. Without `altboundary` a recording shorter than the seven
+/// seconds it looks across is left alone. A `threshold` would mute what is below
+/// it, and with it the sound for seconds around every silence and at the end.
+const EVEN: &str = "dynaudnorm=framelen=500:gausssize=15:peak=0.8:maxgain=8:altboundary=1";
 const BT709: &str = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 /// A video that plays up to where it stops, whatever stops it.
 const FRAGMENTS: [&str; 9] = [
@@ -501,6 +502,45 @@ mod tests {
         assert!(quiet < 0.1 && loud < 0.7, "{quiet} {loud}");
         let (quiet, loud) = finished(Finish::Silent);
         assert!(quiet == 0.0 && loud == 0.0, "{quiet} {loud}");
+    }
+
+    #[test]
+    fn sound_beside_a_silence_and_at_the_end_is_as_loud_as_the_rest() {
+        if !crate::tests::tools::installed(&["ffmpeg"]) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let (draft, file) = (folder.path().join("draft.mp4"), folder.path().join("file.mp4"));
+        let made = Command::new(FFMPEG)
+            .args(["-v", "error", "-f", "lavfi", "-i"])
+            .arg("testsrc2=size=64x64:rate=60:duration=12")
+            .args(["-f", "lavfi", "-i"])
+            .arg("aevalsrc=if(between(t\\,4\\,8)\\,0\\,0.2)*sin(2100*t):s=48000:d=12")
+            .args(["-c:a", "aac", "-b:a", "192k"])
+            .args(["-movflags", "+empty_moov+default_base_moof"])
+            .arg(&draft)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let to = File::create_new(&file).unwrap();
+        let far = Instant::now() + Duration::from_secs(30);
+        let how = Rewrite {
+            finish: Finish::Even,
+            length: None,
+            by: &|| far,
+        };
+        rewrite(File::open(&draft).unwrap(), &to, how).unwrap();
+        for (from, until) in [
+            ("0.5", "1.5"),
+            ("3", "3.8"),
+            ("8.2", "9"),
+            ("10", "11"),
+            ("11.2", "11.9"),
+        ] {
+            let heard = loudest(&file, from, until);
+            assert!((0.6..1.0).contains(&heard), "{heard} from {from} s");
+        }
+        assert!(loudest(&file, "5", "7") < 0.02);
     }
 
     #[test]
