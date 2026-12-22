@@ -41,6 +41,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
 | [Large originals](#review-large-originals) | `lab/void/desktop_check.py --only viewer-originals` | Native detail, memory use, switching, seeking and consent for a large selection |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
+| [Checking visible work](#check-visible-work) | `lab/void/desktop_check.py --only visual-work` | Eight `visual-work-*.png` frames, including the original, a defective edit and its correction in the thread's window |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, that a network in another zone brings one card whose **Switch** changes the zone, and chrony starts again after a resume in `results.json`. A stand-in answers the lookup, so nothing leaves the guest |
 | Text size | `lab/void/desktop_check.py --only text-size` | `text-size-*.png` at 20 and 11 px: the bar, Quick Settings, the launcher's sizes, the Agent drawer and Studio Settings; a running GTK 4 app, Chromium and a GTK 3 window at 13 and 20 px; a new terminal's font, the portal's and GSettings' factor and the display scale in `results.json` |
@@ -935,6 +936,38 @@ Open `viewer-actions-*.png` in order.
 | 05–06 | The thread offers **Inspect in Viewer**. Only a click opens the three drafts in Grid. |
 | 07–09 | With a different draft active, Quote addresses the pick to Visual review. The decision stays in the composer until Send. |
 | 10–11 | The person's workspace stays put while the thread opens the PDF. Visit the Agent workspace to see page 3. |
+
+## Check visible work
+
+Run `lab/void/desktop_check.py --only visual-work` from the repository
+root. The guest uses a scripted Codex adapter with no sign-in or inference.
+The [script](scenarios/visual_turn.py) gives the turn only `desktop_context`,
+`capture_window` and `key` through Lever's Crowbar bridge. Viewer actions
+are unavailable to this script. Fulcrum supplies the window images.
+
+Open `visual-work-*.png` in order. The request is “Make the sky gold and
+keep the hills green.” It goes straight to Lever while the person stays
+in the Writing window.
+
+| Frames | What to look for |
+| --- | --- |
+| 01, 03, 05, 07 | Writing keeps focus on the person's workspace throughout the edit. The landscape stays in the thread's own workspace. |
+| 02 | The first fresh capture shows a blue sky, a pale sun and green hills. |
+| 04 | The sky turns gold. The same edit turns the hills brown. |
+| 06 | The hills return to green. Only the sky differs from the original. |
+| 08 | Writing stays in place through an explicit opt-out, a pixel count and a request with no visual input. A click and P still reach it without moving the pointer. |
+
+The [check](scenarios/visual_work.py) compares the captured pixels before
+letting the script proceed. It allows up to three fresh captures per
+state while the window redraws. Check `desktop.log` and `results.json` for
+the window identity, focus, pointer events and the follow-up turns.
+The script chooses the replies in those turns, so they show only that
+the desktop stays undisturbed. They make no desktop calls. With capture withheld, the script
+checks the saved dimensions and reports the colors as visually unverified.
+
+This exercises [the completion rule](../../lever/README.md#checking-visible-work)
+and the tools available to one thread. A scripted comparison cannot
+tell us whether a live Model would notice or correct the defect.
 
 ## Lab tools
 
