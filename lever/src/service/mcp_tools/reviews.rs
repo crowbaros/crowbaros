@@ -192,7 +192,7 @@ impl Service {
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
-                if !super::super::requests::public_scope(self.secret_files(), thread, call.arguments) {
+                if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
                     return Err(bad_request("Keep private input and shares out of assignments."));
                 }
                 if let Some(research) = request.research.as_mut().filter(|r| r.inherit) {
@@ -200,7 +200,7 @@ impl Service {
                         .recorded()
                         .research_history(thread, turn)
                         .map_err(|_| bad_request("Could not read the parent’s earlier turns."))?;
-                    if !super::super::requests::public_scope(self.secret_files(), thread, &history) {
+                    if !super::super::requests::task_scope(self.secret_files(), thread, &history) {
                         return Err(bad_request("Choose text without private input instead."));
                     }
                     research.history = Some(crate::format::escape_prompt_json(&history.to_string()));

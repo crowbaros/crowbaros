@@ -69,7 +69,7 @@ impl Service {
         let Some(caller) = self.claim_main_call(thread, call, None) else {
             return review_reply(stale_review_caller());
         };
-        if !super::super::requests::public_scope(self.secret_files(), thread, call.arguments) {
+        if !super::super::requests::task_scope(self.secret_files(), thread, call.arguments) {
             return refused("Keep private input and shares out of task messages.");
         }
         let Some((group, action)) = parse(call) else {

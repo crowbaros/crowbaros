@@ -27,12 +27,22 @@ pub(super) fn can_record_scope(text: &str) -> bool {
 }
 
 pub(super) fn public_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+    public_fields(value, &|text| secrets.redact(thread, text) == text)
+}
+
+pub(super) fn task_scope(secrets: &super::secrets::Secrets, thread: &str, value: &Value) -> bool {
+    public_fields(value, &|text| {
+        !secrets.names_private_file(thread, text) && secrets.redact(thread, text) == text
+    })
+}
+
+fn public_fields(value: &Value, allowed: &impl Fn(&str) -> bool) -> bool {
     match value {
-        Value::String(text) => can_record_scope(text) && secrets.redact(thread, text) == text.as_str(),
-        Value::Array(items) => items.iter().all(|item| public_scope(secrets, thread, item)),
+        Value::String(text) => can_record_scope(text) && allowed(text),
+        Value::Array(items) => items.iter().all(|item| public_fields(item, allowed)),
         Value::Object(items) => items
             .iter()
-            .all(|(key, item)| secrets.redact(thread, key) == key.as_str() && public_scope(secrets, thread, item)),
+            .all(|(key, item)| allowed(key) && public_fields(item, allowed)),
         _ => true,
     }
 }

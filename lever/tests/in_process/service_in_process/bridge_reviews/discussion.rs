@@ -144,6 +144,66 @@ fn the_parent_and_person_see_the_same_group_and_messages_cannot_convey_authority
 }
 
 #[test]
+fn private_input_and_its_file_stay_out_of_briefs_context_and_messages() {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = TempDir::new();
+    let runtime = PathBuf::from("/dev/shm").join(dir.0.file_name().unwrap());
+    std::fs::DirBuilder::new().mode(0o700).create(&runtime).unwrap();
+    let runtime = TempDir(runtime);
+    let (mut svc, _, mut log, db, parent, auth, token) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    svc.set_secret_runtime_dir_for_test(runtime.0.clone());
+    let mut prompt = tool(&auth, "request_secret", json!({"label":"Example","reason":"Sign in"}));
+    prompt["session"] = json!(token);
+    let pending = svc.handle_request(2, false, true, &prompt, &mut log);
+    let id = &pending
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap()
+        .message["request"];
+    let sample = "example-private-field";
+    let answer = json!({"op":"answer-secret","thread":parent,"request":id,"values":{"secret":sample}});
+    let supplied = svc.handle_request(3, false, false, &answer, &mut log);
+    assert_eq!(supplied.reply.unwrap()["reply"], "ok");
+    let delivery = payload(svc.take_peer_replies().pop().unwrap().message);
+    let file = delivery["file"].as_str().unwrap();
+    let accepted = payload(ask(
+        &mut svc,
+        &mut log,
+        delegate(&auth, "pair", json!({"collaborate":true})),
+    ));
+    for private in [sample, file] {
+        let mut brief = delegate(&auth, "new", json!({"collaborate":true}));
+        brief["arguments"]["assignments"][0]["brief"] = json!(private);
+        for call in [
+            tool(
+                &auth,
+                "task_message",
+                json!({"group":accepted["group"],"key":"note","to":"group","text":private}),
+            ),
+            delegate(&auth, "new", json!({"collaborate":true,"context":private})),
+            brief,
+        ] {
+            let rejected = ask(&mut svc, &mut log, call);
+            assert_eq!(rejected["ok"], false);
+            let text = rejected["text"].as_str().unwrap();
+            assert!(text.contains("private input") && !text.contains(private));
+        }
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_messages", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, db, parent, auth, _) = caller(&dir, HarnessKind::OpenCode);

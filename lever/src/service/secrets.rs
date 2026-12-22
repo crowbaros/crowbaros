@@ -294,6 +294,14 @@ impl Secrets {
         }
         Cow::Owned(redact(text, self.patterns(thread), false, &[]).0)
     }
+
+    pub(super) fn names_private_file(&self, thread: &str, text: &str) -> bool {
+        self.active
+            .iter()
+            .filter(|entry| entry.origin.thread == thread)
+            .flat_map(|entry| &entry.files)
+            .any(|file| text.contains(&file.name))
+    }
 }
 
 fn private_directory(runtime: &Path, thread: &str) -> Option<(OwnedFd, PathBuf)> {
