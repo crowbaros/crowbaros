@@ -51,6 +51,23 @@ def preview_activity(session, terminal):
     session.wait('Escape returns to the terminal', undisturbed)
 
 
+def finish_under_pointer(stub, start):
+    session = stub.session
+
+    def below_bar(name):
+        return session.region('drawer-' + name, 853, 28, 427, 60)
+
+    clear = below_bar('28-closed')
+    work = start()
+    session.qmp.pointer(1050 / 1280, 12 / 960)
+    session.wait('the last request shows its summary', lambda: below_bar('28a-last-work') != clear)
+    stub.lever_surface({'op': 'stop', 'thread': work['thread'], 'turn': 1})
+    session.wait('the last request ends', lambda: session.agent_view()['state']['mark'] != 'waiting')
+    session.qmp.pointer(0.5, 0.7)
+    session.wait('the summary leaves after its work has ended', lambda: below_bar('28b-work-ended') == clear)
+    session.check('ending the last work leaves the drawer down', not session.agent_view()['drawer_up'])
+
+
 def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
     name = 'drawer-' + stage
     candidate = None
@@ -839,6 +856,7 @@ def exercise_project_requests(stub, terminal):
     session.wait('the terminal regains focus after the last request',
                  lambda: not session.agent_view()['drawer_up'] and session.snapshot()['active']['address'] == terminal)
     frame(session, '28-closed', terminal=terminal)
+    finish_under_pointer(stub, lambda: send(repo, 'last'))
 
 
 def exercise_private_requests(stub, terminal):

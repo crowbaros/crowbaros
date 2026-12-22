@@ -29,8 +29,14 @@ pub(crate) fn activity_summary(m: &Model) -> Option<String> {
         return None;
     }
     let activity = super::rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads());
-    let waiting = activity.waiting.len() + state.ask_threads().len();
-    let working = activity.working.len();
+    let asks = state.ask_threads();
+    let others = |work: &[super::rows::ActivityTarget]| {
+        work.iter()
+            .filter(|target| !asks.iter().any(|thread| thread == target.thread()))
+            .count()
+    };
+    let waiting = others(&activity.waiting) + asks.len();
+    let working = others(&activity.working);
     match (waiting, working) {
         (0, 0) => None,
         (0, _) => Some(format!("{working} working")),
@@ -56,6 +62,7 @@ pub(crate) fn activity_mark<V: 'static>(
     model: &Entity<Model>,
     strip: Size<Pixels>,
     bar: bool,
+    fit: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> (Option<Stateful<Div>>, Option<Div>) {
@@ -70,6 +77,7 @@ pub(crate) fn activity_mark<V: 'static>(
             )
     };
     let hover = can_hover.then(|| window.use_state(cx, |_, _| None::<Hover>));
+    let applied = window.use_state(cx, |_, _| None::<Size<Pixels>>);
     let (p, output, preview) = {
         let m = model.read(cx);
         let p = if bar {
@@ -96,7 +104,36 @@ pub(crate) fn activity_mark<V: 'static>(
         });
         (p, output, preview)
     };
-    let pill = activity_pill(model, &output, bar.then(|| strip.width.into()), hover, cx);
+    let pill = activity_pill(model, &output, bar.then(|| strip.width.into()), hover.clone(), cx).map(|pill| {
+        let agent = &model.read(cx).agent;
+        let (mark, revision) = (agent.state().mark(), agent.mark_revision());
+        div()
+            .id("agent-mark-hover")
+            .flex_none()
+            .when_some(hover, |target, hover| {
+                let released = hover.clone();
+                target
+                    .on_mouse_up(MouseButton::Left, move |event, w, cx| {
+                        refresh_changed(&released, mark, revision, event.position.x, w, cx);
+                    })
+                    .on_hover(move |entered, w, cx| {
+                        hover.update(cx, |shown, cx| {
+                            if !entered {
+                                *shown = None;
+                            } else if mark != agent::Mark::Done {
+                                shown.get_or_insert(Hover {
+                                    mark,
+                                    revision,
+                                    x: w.mouse_position().x,
+                                });
+                            }
+                            cx.notify();
+                            w.refresh();
+                        });
+                    })
+            })
+            .child(fit(pill))
+    });
     let line = p.grow(17.);
     let mut wanted = strip;
     if preview.is_some() {
@@ -105,17 +142,21 @@ pub(crate) fn activity_mark<V: 'static>(
     let viewport = window.viewport_size();
     if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
         cx.defer_in(window, move |_, w, _| {
-            let region = (wanted.height > strip.height).then(|| Bounds::new(Point::default(), strip));
-            w.set_input_region(region.as_ref().map(std::slice::from_ref));
             w.resize(wanted);
             if bar {
                 w.set_exclusive_zone(strip.height);
             }
         });
     }
+    let region = (wanted.height.max(viewport.height) > strip.height + px(1.)).then_some(strip);
+    if *applied.read(cx) != region {
+        applied.update(cx, |applied, _| *applied = region);
+        let bounds = region.map(|strip| Bounds::new(Point::default(), strip));
+        window.set_input_region(bounds.as_ref().map(std::slice::from_ref));
+    }
     let preview = preview.map(|(x, label, hint)| {
         let edge = px(4.);
-        let width = p.grow(220.).min(px(260.)).min(strip.width - edge * 2.);
+        let width = p.grow(220.).min(strip.width - edge * 2.);
         let left = (x - width / 2.).min(strip.width - edge - width).max(edge);
         div().absolute().top(strip.height + px(4.)).left(left).w(width).child(
             div()
@@ -138,6 +179,25 @@ pub(crate) fn activity_mark<V: 'static>(
         )
     });
     (pill, preview)
+}
+
+fn refresh_changed(
+    hover: &Entity<Option<Hover>>,
+    mark: agent::Mark,
+    revision: u64,
+    x: Pixels,
+    w: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let changed = hover.read(cx).is_some_and(|old| old.changed(mark, revision));
+    if changed {
+        hover.update(cx, |shown, cx| {
+            *shown = Some(Hover { mark, revision, x });
+            cx.notify();
+        });
+        w.refresh();
+    }
+    changed
 }
 
 fn activity_pill(
@@ -184,26 +244,7 @@ fn activity_pill(
     } else {
         Results::None
     };
-    let pill = render_mark_pill(mark, state.mark_highlighted(), p, result, revision)?.when_some(
-        hover.clone(),
-        |pill, hover| {
-            pill.on_hover(move |entered, w, cx| {
-                hover.update(cx, |shown, cx| {
-                    if !entered {
-                        *shown = None;
-                    } else if mark != agent::Mark::Done {
-                        shown.get_or_insert(Hover {
-                            mark,
-                            revision,
-                            x: w.mouse_position().x,
-                        });
-                    }
-                    cx.notify();
-                    w.refresh();
-                });
-            })
-        },
-    );
+    let pill = render_mark_pill(mark, state.mark_highlighted(), p, result, revision)?;
     let label = match mark {
         agent::Mark::Waiting if !state.ask_threads().is_empty() || m.agent.has_marked_threads() => {
             "Open waiting requests"
@@ -242,20 +283,12 @@ fn activity_pill(
                 }
             })
             .on_click(move |event, window, cx| {
-                if let Some(hover) = &hover
-                    && hover.update(cx, |shown, cx| {
-                        let changed = shown.is_some_and(|old| old.changed(mark, revision));
-                        *shown = changed.then(|| Hover {
-                            mark,
-                            revision,
-                            x: window.mouse_position().x,
-                        });
-                        cx.notify();
-                        window.refresh();
-                        changed
-                    })
-                {
-                    return;
+                if let Some(hover) = &hover {
+                    if refresh_changed(hover, mark, revision, window.mouse_position().x, window, cx) {
+                        return;
+                    }
+                    hover.update(cx, |shown, _| *shown = None);
+                    window.refresh();
                 }
                 if event.click_count() <= 1
                     && let Some(width) =

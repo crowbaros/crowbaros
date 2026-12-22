@@ -30,6 +30,15 @@ fn open_launcher(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestCo
     launcher
 }
 
+fn hint(win: &mut VisualTestContext) -> String {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    tree.nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::Status && node.description().is_some())
+        .and_then(|(_, node)| node.description().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 fn assert_draft_parked(model: &Entity<Model>, cx: &TestAppContext) {
     model.read_with(cx, |m, _| {
         assert!(m.agent_window.is_none());
@@ -124,11 +133,75 @@ fn a_withdrawal_while_previewing_cannot_redirect_a_choice_to_the_other_project(c
             launcher.simulate_keystrokes("enter");
             launcher.run_until_parked();
             assert!(launcher.update(|w, _| w.is_layer_mapped()));
-        } else {
-            assert!(point.is_some());
+        } else if let Some(point) = point {
+            assert!(has(&mut bar, Role::Status, "1 waiting · 1 working"));
+            assert_eq!(hint(&mut bar), "Click to refresh");
+            bar.simulate_click(point, Default::default());
+            bar.run_until_parked();
+            assert_draft_parked(&model, cx);
+            assert_eq!(hint(&mut bar), "Super+Space · Agent Activity");
+            bar.simulate_click(point, Default::default());
+            bar.run_until_parked();
+            assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
+            continue;
         }
         assert_draft_parked(&model, cx);
     }
+}
+
+#[gpui::test]
+fn the_summary_leaves_with_the_pointer_after_the_last_work_finishes_under_it(cx: &mut TestAppContext) {
+    for overlay in [false, true] {
+        let (model, mut win) = desktop(cx, overlay, 0);
+        let strip = win.update(|w, _| w.viewport_size());
+        let point = hover(&mut win, false);
+        assert!(has(&mut win, Role::Status, "1 working"));
+        finish_work(&model, cx, "done", false);
+        resize_layer(&mut win);
+        win.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+        resize_layer(&mut win);
+        assert!(!has(&mut win, Role::Status, "Activity changed"), "{overlay} {point:?}");
+        assert_eq!(win.update(|w, _| w.viewport_size()), strip);
+    }
+}
+
+#[gpui::test]
+fn opening_the_drawer_or_locking_takes_the_summary_away(cx: &mut TestAppContext) {
+    for lock in [false, true] {
+        let (model, mut bar) = desktop(cx, false, 2);
+        let strip = bar.update(|w, _| w.viewport_size());
+        let point = hover(&mut bar, true);
+        assert!(has(&mut bar, Role::Status, "2 waiting · 1 working"));
+        if lock {
+            let mut launcher = open_launcher(&model, cx);
+            model.update(cx, |m, _| m.snapshot.locked = true);
+            cx.update(|cx| {
+                crate::launcher::refresh_entries(&model, cx);
+                cx.refresh_windows();
+            });
+            launcher.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(&mut launcher).unwrap();
+            assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Agent Activity")));
+        } else {
+            bar.simulate_click(point, Default::default());
+            bar.run_until_parked();
+            assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
+        }
+        resize_layer(&mut bar);
+        assert!(!has(&mut bar, Role::Status, "2 waiting · 1 working"), "{lock}");
+        assert_eq!(bar.update(|w, _| w.viewport_size()), strip);
+    }
+}
+
+#[gpui::test]
+fn a_thread_waiting_on_a_protected_ask_is_counted_once(cx: &mut TestAppContext) {
+    let (model, mut bar) = desktop(cx, false, 0);
+    model.update(cx, |m, cx| {
+        m.agent.handle_intent(AgentIntent::AsksWaiting(vec!["other".into()]));
+        cx.refresh_windows();
+    });
+    hover(&mut bar, true);
+    assert!(has(&mut bar, Role::Status, "1 waiting"));
 }
 
 #[gpui::test]

@@ -686,7 +686,7 @@ fn mark_overlay_size(p: crate::theme::Palette) -> Size<Pixels> {
 impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let strip = mark_overlay_size(self.model.read(cx).palette());
-        let (pill, preview) = activity_mark(&self.model, strip, false, window, cx);
+        let (pill, preview) = activity_mark(&self.model, strip, false, |pill| pill, window, cx);
         let m = self.model.read(cx);
         let p = m.palette();
         let show_stop = m.agent.state().mark_shows_stop();

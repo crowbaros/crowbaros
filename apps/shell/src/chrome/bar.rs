@@ -487,13 +487,12 @@ impl Bar {
                 )
             })
             .when_some(pill, |d, pill| {
-                d.child(status(pill, fit.mark, fit.compact_status, p))
-                    .when(state.mark_shows_stop(), |d| {
-                        d.child(
-                            status(render_mark_stop(p, track()), fit.stop, fit.compact_status, p)
-                                .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
-                        )
-                    })
+                d.child(pill).when(state.mark_shows_stop(), |d| {
+                    d.child(
+                        status(render_mark_stop(p, track()), fit.stop, fit.compact_status, p)
+                            .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
+                    )
+                })
             })
             .when(fit.group != Group::All, |d| {
                 d.child(
@@ -531,11 +530,15 @@ impl Render for Bar {
         let width = f32::from(window.viewport_size().width);
         let p = display_palette(self.model.read(cx).palette(), width);
         let strip = size(px(width), px(bar_strip(p.text_size(), width)));
-        let (pill, preview) = activity_mark(&self.model, strip, true, window, cx);
+        let fit = {
+            let m = self.model.read(cx);
+            Workspaces::read(m).layout(m, width)
+        };
+        let fit_mark = |pill| status(pill, fit.mark, fit.compact_status, p);
+        let (pill, preview) = activity_mark(&self.model, strip, true, fit_mark, window, cx);
         let m = self.model.read(cx);
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
         let workspaces = Workspaces::read(m);
-        let fit = workspaces.layout(m, width);
         let title = if m.snapshot.connected {
             m.snapshot.active.title.clone()
         } else {

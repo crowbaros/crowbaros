@@ -661,9 +661,11 @@ class FocusedDrawer(unittest.TestCase):
             view('project-heading:repo', listed=True), view('stop-thread:first', listed=True),
             stopped, stopped, view(up=False, waiting=()),
         ]
-        with patch.object(drawer, 'frame') as capture, patch.object(drawer, 'preview_activity') as preview:
+        with patch.object(drawer, 'frame') as capture, (
+                patch.object(drawer, 'preview_activity')) as preview, patch.object(drawer, 'finish_under_pointer') as finish:
             drawer.exercise_project_requests(stub, 'terminal')
         preview.assert_called_once_with(session, 'terminal')
+        finish.assert_called_once()
         self.assertEqual(stub.lever_surface.call_args_list[-1], call({'op': 'stop', 'thread': 'gone', 'turn': 1}))
         self.assertEqual([c.args[1] for c in capture.call_args_list], [
             '19-waiting-away', '20-folded-requests', '21-choose-request', '22-selected-request', '23-one-request',
@@ -702,6 +704,20 @@ class FocusedDrawer(unittest.TestCase):
                             ([b'bare', b'rest', b'summary', b'rest', b'bare'], True)]:
             with self.subTest(regions=regions, up=up), self.assertRaises(AssertionError):
                 drive(regions, up)
+
+    def test_a_summary_must_leave_when_its_work_ends_under_the_pointer(self):
+        def drive(regions):
+            stub = Mock()
+            stub.session.region.side_effect = regions
+            stub.session.agent_view.return_value = {'drawer_up': False, 'state': {'mark': 'done'}}
+            stub.session.wait.side_effect = lambda name, probe: self.assertTrue(probe(), name)
+            drawer.finish_under_pointer(stub, lambda: {'thread': 'last'})
+            stub.lever_surface.assert_called_once_with({'op': 'stop', 'thread': 'last', 'turn': 1})
+
+        drive([b'clear', b'summary', b'clear'])
+        for regions in ([b'clear', b'clear', b'clear'], [b'clear', b'summary', b'summary']):
+            with self.subTest(regions=regions), self.assertRaises(AssertionError):
+                drive(regions)
 
     def test_the_two_scripted_chapters_use_the_same_model_call_id(self):
         script = agent_threads._default_stub_script('/tmp', '/home/person')

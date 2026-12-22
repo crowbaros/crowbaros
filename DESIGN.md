@@ -353,6 +353,10 @@ The bar, 24px tall beside the default text and taller beside larger text, stays 
 - **Crowded docks** keep Applications on the left and the minimized count, when present, on the right. Shrink the app and window slots together down to 20px. If they still do not fit, page through them with arrows or move by whole slots with the wheel. Keep the item with an open menu in view.
 - **Dock menus** keep the windows together above the app commands. Use the running dot, minimized ring and current-window dash when listing several windows from one app. Show shared details once. Keep the commands in reach while a long list scrolls by whole rows. Give keyboard focus a tinted background and keep each secondary action beside its window.
 
+### Activity summary under the Agent’s mark
+
+On hover, show how many requests wait and how many other threads work in a card below **Waiting** or **Working**. Keep the card beside the pointer, 220px wide beside the default text and wider with larger text, and inside the display. It takes no focus or clicks and leaves with the pointer. If the work changes while it shows, say so and let the first click refresh it. **Agent Activity** in the Command Launcher gives the same counts by keyboard.
+
 ### Lever and Lever Settings
 
 Group related controls with space, aligned labels and a quiet fill for the current choice. Let more space separate groups. Keep the Model picker, menus and lists free of rules between rows or columns. Reserve visible edges for a field, a floating panel, a resize handle or a focus indicator. Keep keyboard focus distinct from selection.
