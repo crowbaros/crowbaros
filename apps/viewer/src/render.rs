@@ -120,19 +120,28 @@ impl Viewer {
             )
             .when(pdf, |d| {
                 d.child(
-                    self.button("thumbs", "Pages", Thumbnails, true, w)
+                    self.button("thumbs", "Pages", Thumbnails, self.prompt.is_none(), w)
+                        .aria_toggled(self.thumbnails.into())
                         .when(self.thumbnails, |button| button.bg(rgb(self.palette.surface_elevated))),
                 )
                 .child(
-                    self.button("outline", "Outline", Outline, true, w)
+                    self.button("outline", "Outline", Outline, self.prompt.is_none(), w)
+                        .aria_toggled(self.outline_open.into())
                         .when(self.outline_open, |button| {
                             button.bg(rgb(self.palette.surface_elevated))
                         }),
                 )
                 .child(self.button("find", "Find", Find, ready && !self.fill.active, w))
                 .child(
-                    self.button("text", "Select text", Text, !self.fill.active, w)
-                        .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
+                    self.button(
+                        "text",
+                        "Select text",
+                        Text,
+                        self.prompt.is_none() && !self.fill.active,
+                        w,
+                    )
+                    .aria_toggled(self.text.into())
+                    .when(self.text, |button| button.bg(rgb(self.palette.surface_elevated))),
                 )
                 .child(self.symbol(
                     "shortcuts",
@@ -147,7 +156,8 @@ impl Viewer {
                 d.child(self.button("rotate", "Rotate", Rotate, ready, w))
                     .child(self.symbol("shortcuts", Icon::Keyboard, "Keyboard shortcuts", Shortcuts, ready, w))
                     .child(
-                        self.button("info", "Image tools", Inspector, true, w)
+                        self.button("info", "Image tools", Inspector, self.prompt.is_none(), w)
+                            .aria_toggled(self.inspector.into())
                             .when(self.inspector, |button| button.bg(rgb(self.palette.surface_elevated))),
                     )
             })
@@ -458,6 +468,8 @@ impl Render for Viewer {
                 row = row.child(
                     div()
                         .id("thumbnail-scroll")
+                        .role(Role::ListBox)
+                        .aria_label("PDF pages")
                         .w(px(view_model::PDF_THUMBNAIL_RAIL_WIDTH))
                         .h_full()
                         .flex_shrink_0()
@@ -491,6 +503,16 @@ impl Render for Viewer {
                                         let entity = entity.clone();
                                         div()
                                             .id(("thumb", i))
+                                            .role(Role::ListBoxOption)
+                                            .aria_label(format!("Page {}", i + 1))
+                                            .aria_selected(i == active)
+                                            .when(!thumbs.contains_key(&i), |d| {
+                                                d.aria_value(if failed.contains(&i) {
+                                                    "No preview"
+                                                } else {
+                                                    "Loading…"
+                                                })
+                                            })
                                             .h(px(160.))
                                             .w(px(140.))
                                             .p(px(8.))
@@ -585,6 +607,9 @@ impl Render for Viewer {
                         )
                         .child(if outline_items.is_empty() {
                             div()
+                                .id("outline-notice")
+                                .role(Role::Status)
+                                .aria_label(self.outline.notice)
                                 .p(px(12.))
                                 .text_size(p.interface.px(12.))
                                 .text_color(rgb(p.muted))
@@ -604,11 +629,13 @@ impl Render for Viewer {
                                         div()
                                             .id(("outline-item", idx))
                                             .relative()
-                                            .when_some(target_page, |d, page| {
-                                                d.role(gpui::Role::ListBoxOption)
-                                                    .aria_label(format!("{title} · Page {}", page + 1))
-                                                    .aria_selected(is_active)
-                                            })
+                                            .role(Role::ListBoxOption)
+                                            .aria_label(target_page.map_or_else(
+                                                || title.clone(),
+                                                |page| format!("{title} · Page {}", page + 1),
+                                            ))
+                                            .aria_selected(is_active)
+                                            .aria_disabled(target_page.is_none())
                                             .when(cursor == Some(idx), |d| {
                                                 d.aria_active_descendant().child(
                                                     div()
@@ -728,6 +755,13 @@ impl Render for Viewer {
                 page_column = page_column.child(
                     div()
                         .id("pdf-hscroll")
+                        .role(Role::ScrollBar)
+                        .aria_label("Horizontal page position")
+                        .aria_orientation(gpui::accesskit::Orientation::Horizontal)
+                        .aria_numeric_value(f64::from(active_placement.scroll_x))
+                        .aria_min_numeric_value(0.)
+                        .aria_max_numeric_value(f64::from(max_scroll_x))
+                        .aria_keyshortcuts("ArrowLeft ArrowRight")
                         .relative()
                         .h(px(app::PDF_SCROLLBAR_HEIGHT))
                         .w_full()
@@ -823,11 +857,21 @@ impl Render for Viewer {
                                 .child("Select with Shift + arrows · Ctrl+C copies"),
                         )
                         .child(if self.text_page != Some(self.page) {
-                            div().pt(px(12.)).child("Loading page text…").into_any_element()
-                        } else if self.page_text.trim().is_empty() {
                             div()
+                                .id("page-text-loading")
+                                .role(Role::Status)
+                                .aria_label("Loading page text…")
                                 .pt(px(12.))
-                                .child("No selectable text on this page — scanned or image-only page.")
+                                .child("Loading page text…")
+                                .into_any_element()
+                        } else if self.page_text.trim().is_empty() {
+                            let notice = "No selectable text on this page — scanned or image-only page.";
+                            div()
+                                .id("no-page-text")
+                                .role(Role::Status)
+                                .aria_label(notice)
+                                .pt(px(12.))
+                                .child(notice)
                                 .into_any_element()
                         } else {
                             div()
@@ -836,6 +880,7 @@ impl Render for Viewer {
                                 .child(
                                     // Use readonly instead of disabled so focus, selection, and copy remain enabled.
                                     Textarea::new(&self.text_field)
+                                        .aria_label("Page text")
                                         .readonly(true)
                                         .appearance(false)
                                         .h_full()
@@ -1051,7 +1096,7 @@ impl Render for Viewer {
             body = body.child(self.update_pill(w));
         }
         let weak = cx.weak_entity();
-        let mut root = div()
+        let surface = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1201,7 +1246,17 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &NextMatch, w, cx| s.move_match(false, w, cx)))
             .on_action(cx.listener(|s, _: &PreviousMatch, w, cx| s.move_match(true, w, cx)))
             .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.dismiss(w, cx)))
+            .on_action(cx.listener(|s, _: &Dismiss, w, cx| s.dismiss(w, cx)));
+        let mut root = div()
+            .id("viewer-content")
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(self.sheet, |d| {
+                d.role(Role::Group)
+                    .aria_label("Viewer")
+                    .a11y_synthetic_children(|builder| builder.parent_node().set_hidden())
+            })
             .when(chrome, |root| {
                 root.child(
                     crowbar_ui::titlebar(
@@ -1218,6 +1273,7 @@ impl Render for Viewer {
                         bar.leading(self.button("open", "Open…", Open, !self.busy && self.prompt.is_none(), w))
                             .trailing(if playing_media {
                                 self.button("media-info", "Media tools", Inspector, true, w)
+                                    .aria_toggled(self.inspector.into())
                                     .aria_keyshortcuts("Control+I")
                                     .into_any_element()
                             } else {
@@ -1256,6 +1312,9 @@ impl Render for Viewer {
                             .min_w_0()
                             .overflow_hidden()
                             .text_color(rgb(p.muted))
+                            .id("match-excerpt")
+                            .role(Role::Label)
+                            .aria_label(hit.excerpt.clone())
                             .child(hit.excerpt.clone()),
                     ),
             );
@@ -1266,19 +1325,23 @@ impl Render for Viewer {
             if matches!(prompt, Prompt::FillText(..)) && self.focus.is_focused(w) {
                 self.field.update(cx, |field, cx| field.focus(w, cx));
             }
+            let label = match prompt {
+                Prompt::Find => "Find in document",
+                Prompt::Page => "Page number",
+                Prompt::FillText(..) => "Text box",
+            };
             root = root.child(
                 div()
+                    .id("viewer-prompt")
+                    .role(Role::Dialog)
+                    .aria_label(label)
                     .key_context("ViewerPrompt")
                     .flex()
                     .items_center()
                     .gap(px(12.))
                     .p(px(12.))
-                    .child(match prompt {
-                        Prompt::Find => "Find in document",
-                        Prompt::Page => "Page number",
-                        Prompt::FillText(..) => "Text box",
-                    })
-                    .child(crowbar_ui::component_input(&self.field, w, cx))
+                    .child(label)
+                    .child(crowbar_ui::component_input(&self.field, w, cx).aria_label(label))
                     .child(self.button(
                         "confirm",
                         if matches!(prompt, Prompt::FillText(..)) {
@@ -1304,7 +1367,8 @@ impl Render for Viewer {
         };
         let hud = self.hud.text().map(str::to_owned);
         let sheet = self.sheet.then(|| self.shortcut_sheet(w, cx));
-        root.child(body)
+        let content = root
+            .child(body)
             .when(chrome && (has || !footer_status.is_empty()), |root| {
                 root.child(
                     div()
@@ -1454,10 +1518,27 @@ impl Render for Viewer {
                                         w,
                                     )
                                     .aria_keyshortcuts("Control+Shift+S")
+                                    .aria_toggled(self.fill.active.into())
                                     .when(self.fill.active, |b| b.bg(rgb(p.surface_elevated))),
                                 )
-                                .child(self.button("jump", "Go to page", GoTo, !self.busy, w).mr(px(4.)))
-                                .child(div().mr(px(12.)).child(format!("{} / {}", self.page + 1, count)))
+                                .child(
+                                    self.button(
+                                        "jump",
+                                        "Go to page",
+                                        GoTo,
+                                        !self.busy && !matches!(self.prompt, Some(Prompt::FillText(..))),
+                                        w,
+                                    )
+                                    .mr(px(4.)),
+                                )
+                                .child(
+                                    div()
+                                        .id("pdf-position")
+                                        .role(Role::Status)
+                                        .aria_label(format!("Page {} / {count}", self.page + 1))
+                                        .mr(px(12.))
+                                        .child(format!("{} / {}", self.page + 1, count)),
+                                )
                         })
                         .when(has && !playing_media, |footer| {
                             footer.child(
@@ -1473,9 +1554,8 @@ impl Render for Viewer {
                 !chrome && self.edge_controls && !self.sheet && self.prompt.is_none(),
                 |root| root.child(self.quiet_controls(w)),
             )
-            .when_some(hud, |root, text| root.child(hud_toast(text, p)))
-            .children(sheet)
-            .into_any_element()
+            .when_some(hud, |root, text| root.child(hud_toast(text, p)));
+        surface.child(content).children(sheet).into_any_element()
     }
 }
 

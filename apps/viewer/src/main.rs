@@ -26,6 +26,8 @@ mod quiet;
 mod render;
 mod render_queue;
 mod shortcuts;
+#[cfg(test)]
+mod tree_tests;
 mod view_model;
 mod vips;
 mod wallpaper;

@@ -72,6 +72,7 @@ exercises the separate path through the accessibility bus and Lever's bridge.
 | [Packages](../../apps/software/src/workflow/tree_tests.rs) | Installed filters, repository and vendor search, details, update and removal previews, transaction progress, errors and retry |
 | [Files and the file picker](../../apps/files/src/tree_tests/named.rs) | Lists, grid and columns, navigation and split panes, search, file menus, name prompts, archive progress, preview, shortcuts, permanent deletion and unavailable folders |
 | [Editor](../../apps/editor/src/tree_tests.rs) | Tabs, unsaved edits, overflow, file picker and open error, line and replacement prompts, Find controls and match count, Markdown preview and discard |
+| [Viewer](../../apps/viewer/src/tree_tests.rs) | Empty window and open error, shortcuts, PDF pages, outline, search, page text and scroll bar, Fill & Sign, image tools, markup, comparison, media previews and chapters |
 
 ## Settings navigation
 

@@ -155,7 +155,8 @@ impl Viewer {
             mark = mark
                 .role(Role::Group)
                 .aria_label(format!("{label}, page {}, item {}", page + 1, index + 1))
-                .aria_selected(selected);
+                .aria_selected(selected)
+                .aria_disabled(!active);
             if active {
                 let owner = entity.clone();
                 mark = mark
@@ -187,6 +188,14 @@ impl Viewer {
                     .child(div().absolute().inset(px(-2.)).border_1().border_color(rgb(p.focus)))
                     .child(
                         div()
+                            .id(("resize", index))
+                            .role(Role::Slider)
+                            .aria_label(format!("Resize item {} on page {}", index + 1, page + 1))
+                            .aria_numeric_value(f64::from(area.width) * 100.)
+                            .aria_value(format!("{:.1}% wide", area.width * 100.))
+                            .aria_min_numeric_value(f64::from(area.scaled(0.).width) * 100.)
+                            .aria_max_numeric_value(f64::from(area.scaled(f32::MAX).width) * 100.)
+                            .aria_keyshortcuts("Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown")
                             .absolute()
                             .right(px(-12.))
                             .bottom(px(-12.))
@@ -259,6 +268,13 @@ impl Viewer {
     pub(crate) fn fill_toolbar(&mut self, w: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let mut bar = div()
+            .id("fill-toolbar")
+            .role(Role::Toolbar)
+            .aria_label(if self.fill.managing {
+                "Signatures"
+            } else {
+                "Fill & Sign"
+            })
             .flex()
             .items_center()
             .gap(px(4.))
@@ -325,6 +341,8 @@ impl Viewer {
         } else if self.fill.remove_pending {
             bar = bar
                 .child(preview)
+                .role(Role::AlertDialog)
+                .aria_label("Remove this saved signature?")
                 .child("Remove this saved signature?")
                 .child(div().flex_1())
                 .child(self.fill_button("Confirm removal", Command::Remove, true, w, cx));
@@ -332,15 +350,29 @@ impl Viewer {
             bar = bar.child(self.fill_button("Import…", Command::Import, true, w, cx));
             if total > 0 {
                 bar = bar
-                    .child(self.fill_button("Previous", Command::Browse(true), total > 1, w, cx))
+                    .child(
+                        self.fill_button("Previous", Command::Browse(true), total > 1, w, cx)
+                            .aria_label("Previous signature"),
+                    )
                     .child(preview)
                     .child(format!("{} / {total}", self.fill.current + 1))
-                    .child(self.fill_button("Next", Command::Browse(false), total > 1, w, cx))
+                    .child(
+                        self.fill_button("Next", Command::Browse(false), total > 1, w, cx)
+                            .aria_label("Next signature"),
+                    )
                     .child(div().flex_1())
                     .child(self.fill_button("Remove", Command::Remove, true, w, cx))
                     .child(self.fill_button("Place", Command::Signature, available, w, cx));
             } else {
-                bar = bar.child("No saved signatures").child(div().flex_1());
+                bar = bar
+                    .child(
+                        div()
+                            .id("empty-library")
+                            .role(Role::Status)
+                            .aria_label("No saved signatures")
+                            .child("No saved signatures"),
+                    )
+                    .child(div().flex_1());
             }
         }
         bar.child(self.fill_button("Back", Command::Cancel, true, w, cx))
