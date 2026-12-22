@@ -118,6 +118,11 @@ enum ReviewChoice {
     MissingTools(&'static str),
 }
 
+struct ChildTools {
+    required: Option<ReviewTools>,
+    offered: ReviewTools,
+}
+
 fn require_capacity(capacity: ReviewCapacity, count: usize) -> Result<(), RequestOutcome> {
     if count > capacity.available {
         let need = if count == 1 {
@@ -685,9 +690,8 @@ impl Service {
         request: &ReviewGroup,
         child: &str,
         folder: &ReviewFolder,
-        required: Option<ReviewTools>,
         name: String,
-        tools: ReviewTools,
+        tools: ChildTools,
         checked: Option<&ProjectResult>,
     ) -> Result<ReviewPlan, RequestOutcome> {
         let record = self.recorded();
@@ -745,9 +749,9 @@ impl Service {
             .review_session(child, instance)
             .map_err(storage)?
             .ok_or_else(unavailable)?;
-        if required.is_some() && saved.tools != Some(tools)
+        if tools.required.is_some() && saved.tools != Some(tools.offered)
             || saved.tools.is_some_and(|original| {
-                factory::select_review_tools(harness.kind, tools, Some(original)) != Ok(original)
+                factory::select_review_tools(harness.kind, tools.offered, Some(original)) != Ok(original)
             })
         {
             return Err(refused(
@@ -821,9 +825,11 @@ impl Service {
                         request,
                         child,
                         folder,
-                        required,
                         name,
-                        tools,
+                        ChildTools {
+                            required,
+                            offered: tools,
+                        },
                         check.targets.as_ref().map(|_| result),
                     )?
                 }

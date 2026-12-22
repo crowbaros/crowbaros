@@ -288,7 +288,7 @@ impl Service {
                 .map_err(|status| refused(status.label()))?;
             match choice {
                 ReviewChoice::Available(name, offered) if tools.is_none_or(|saved| saved == offered) => {
-                    names.push(name)
+                    names.push(name);
                 }
                 ReviewChoice::Available(_, _) | ReviewChoice::MissingTools(_) => {
                     return Err(refused(crate::harness::review_failure::CHANGED));
