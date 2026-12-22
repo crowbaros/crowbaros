@@ -396,11 +396,7 @@ fn a_save_that_fails_at_the_end_stays_whatever_was_asked_meanwhile(cx: &mut Test
         view.trim.as_ref().is_some_and(|trim| trim.saving.is_none())
     });
     assert_eq!(win.cx.windows().len(), 1, "the window stays to say what failed");
-    assert!(
-        tree(win)
-            .find(Role::Alert, "Could not write this video as an MP4.")
-            .is_some()
-    );
+    tree(win).assert_visible(Role::Alert, "Could not write this video as an MP4.");
     assert_eq!(names(&room.videos), ["recording.mp4"]);
 }
 
@@ -948,9 +944,7 @@ fn cancel_goes_away_when_it_no_longer_cancels(cx: &mut TestAppContext) {
     for name in ["Cancel", "Keep saving", "Stop & close"] {
         assert!(report.find(Role::Button, name).is_none(), "{name}");
     }
-    let bar = report
-        .find(Role::ProgressIndicator, "Saving the trimmed video")
-        .unwrap();
+    let bar = report.assert_visible(Role::ProgressIndicator, "Saving the trimmed video");
     assert_eq!(bar.value.as_deref(), Some("Putting the new file in place…"));
     win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
     assert!(!win.simulate_close());
@@ -1015,11 +1009,7 @@ fn saving_puts_the_trimmed_video_beside_the_original_and_returns_to_it(cx: &mut 
     win.run_until_parked();
     assert_eq!(focused(win), "Cancel");
     let report = tree(win);
-    assert!(
-        report
-            .find(Role::ProgressIndicator, "Saving the trimmed video")
-            .is_some()
-    );
+    report.assert_visible(Role::ProgressIndicator, "Saving the trimmed video");
     assert!(report.find(Role::Slider, "Trim start").unwrap().disabled);
     until(&view, win, "the save", |view| view.trim.is_none());
     let new = room.videos.join("recording-trimmed.mp4");
@@ -1107,8 +1097,7 @@ fn a_save_that_is_stopped_or_fails_keeps_the_trim_and_its_place(cx: &mut TestApp
                 });
                 win.executor().advance_clock(TICK);
                 let bar = tree(win)
-                    .find(Role::ProgressIndicator, "Saving the trimmed video")
-                    .unwrap()
+                    .assert_visible(Role::ProgressIndicator, "Saving the trimmed video")
                     .clone();
                 assert_eq!(bar.numeric_value, Some(30.));
                 assert!(bar.value.unwrap().starts_with("Saving… 30%"));
@@ -1187,11 +1176,7 @@ fn closing_during_a_save_asks_and_stops_it_before_the_window_goes(cx: &mut TestA
     win.simulate_keystrokes("ctrl-s");
     win.run_until_parked();
     assert!(!win.simulate_close());
-    assert!(
-        tree(win)
-            .find(Role::AlertDialog, "Stop saving this trim and close?")
-            .is_some()
-    );
+    tree(win).assert_visible(Role::AlertDialog, "Stop saving this trim and close?");
     win.simulate_keystrokes("escape");
     assert_eq!(focused(win), "Cancel");
     assert!(!win.simulate_close());
