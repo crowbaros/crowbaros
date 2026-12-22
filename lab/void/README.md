@@ -26,7 +26,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
-| [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Five `search-*.png` frames, both scopes, an older reply, Back and an unsent draft |
+| [Project search](#review-project-search) | `lab/void/desktop_check.py --only project-search` | Eight `search-*.png` frames, both scopes, an older reply, reconnect, Back and an unsent draft |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
 | [Thread links in answers](#review-a-thread-link) | `lab/void/desktop_check.py --only thread-links` | Four `drawer-links-*.png` frames, the current title, keyboard focus, both jumps and deletion |
 | [Files changed during a turn](#review-changes-during-a-turn) | `lab/void/desktop_check.py --only turn-changes` | Nine `drawer-changes-*.png` frames, conversation, files, empty turn, text diff, saved draft, restart, long lines, scrolling and keyboard focus |
@@ -388,15 +388,18 @@ and `desktop.log` for the checks on saved selection and each destination.
 Run `lab/void/desktop_check.py --only project-search` in a disposable
 guest. The [scenario](scenarios/project_search.py) puts a matching
 reply in each of two projects. One is the second reply in a thread
-with 160 turns. Read the five `search-*.png` frames in order.
+with 160 turns. Read the eight `search-*.png` frames in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |
 | Start a project draft, type a note, press Ctrl+K and type `heron` | 01 | Both excerpts, distinct project and thread names, and keyboard focus in the search field |
 | Tab | 02 | Only the result in Workshop-01 remains |
 | Enter | 03 | The second reply is in view with “heron” highlighted and other messages around it |
-| Alt+Left | 04 | The same scope, search text and selected result |
-| Tab, Escape, type ` here` | 05 | The original draft ends with the new text in the same project |
+| Restart Lever with the thread marked for import | 04 | The same saved passage and Back to results |
+| Alt+Left | 05 | The same scope, search text and selected result |
+| Tab, Enter, then remove the visited thread during a restart | 06 | Back to results above the thread list |
+| Alt+Left | 07 | The remaining excerpt and a notice about the missing result |
+| Escape, type ` here` | 08 | The original draft ends with the new text in the same project |
 
 The check compares harness starts and scripted Model requests before
 and after navigation. Inspect `desktop.log` and `results.json`.

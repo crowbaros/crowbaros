@@ -25,7 +25,7 @@ use std::{
 
 use super::types::{
     AgentCommand, AgentEvent, CatalogScope, DISCONNECTED, ErrorCode, ResumedThread, ReviewTargetsKey, StatusInfo,
-    calm_turn_error,
+    ThreadSource, calm_turn_error,
 };
 use super::wire::{
     MAX_FRAME, SURFACE_VERSION, agent_event_of_event, agent_event_of_reply, decode_server_message,
@@ -436,7 +436,7 @@ pub(super) fn start_with_stream_clone(
     } else {
         load_saved_thread(state_path.as_deref())
     };
-    let active_thread: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(initial_thread));
+    let active_thread = Arc::new(Mutex::new(initial_thread.map(ThreadSource::Conversation)));
 
     let projects = ProjectActions::new(&path);
     let launch_projects = projects.clone();
@@ -451,15 +451,15 @@ pub(super) fn start_with_stream_clone(
         let mut launch = Arc::new(LaunchControl::default());
         for cmd in cmd_rx {
             let selection = match &cmd {
-                AgentCommand::Select { thread } => Some(thread.as_deref()),
-                AgentCommand::RememberThread(thread) => Some(Some(thread.as_str())),
+                AgentCommand::Select { thread } => Some(thread.clone().map(ThreadSource::Conversation)),
+                AgentCommand::RememberThread(source) => Some(Some(source.clone())),
                 _ => None,
             };
-            if let Some(thread) = selection {
-                if let Ok(mut active) = active_for_cmds.lock() {
-                    *active = thread.map(str::to_owned);
-                }
-                save_active_thread(path_for_cmds.as_deref(), thread);
+            if let Some(source) = selection
+                && let Ok(mut active) = active_for_cmds.lock()
+            {
+                *active = source;
+                save_active_thread(path_for_cmds.as_deref(), active.as_ref().map(ThreadSource::thread));
             }
             let op = match &cmd {
                 AgentCommand::Fork(_) => "fork-thread",
@@ -892,7 +892,7 @@ pub(super) fn start_with_stream_clone(
             let existing_thread = active_thread.lock().ok().and_then(|g| g.clone());
             match connect_and_bootstrap(
                 &path,
-                existing_thread,
+                existing_thread.as_ref(),
                 allow_list_fallback,
                 skipped_resume.as_ref().map(|(t, r)| (t.as_str(), *r)),
                 init_deadline,
@@ -930,12 +930,17 @@ pub(super) fn start_with_stream_clone(
                         .as_ref()
                         .map(|r| r.thread.clone())
                         .or_else(|| preserved_thread.clone());
-                    if let Ok(mut guard) = active_thread.lock() {
-                        (*guard).clone_from(&current_tid);
-                    }
-                    save_active_thread(state_path.as_deref(), current_tid.as_deref());
-                    if let Ok(mut guard) = writer.lock() {
-                        *guard = Some(write_half);
+                    if let Ok(mut active) = active_thread.lock() {
+                        if *active != existing_thread {
+                            continue;
+                        }
+                        if active.as_ref().map(ThreadSource::thread) != current_tid.as_deref() {
+                            *active = current_tid.clone().map(ThreadSource::Conversation);
+                        }
+                        save_active_thread(state_path.as_deref(), current_tid.as_deref());
+                        if let Ok(mut guard) = writer.lock() {
+                            *guard = Some(write_half);
+                        }
                     }
                     log::info!("SHELL agent-socket connected=true");
                     if events
@@ -962,13 +967,13 @@ pub(super) fn start_with_stream_clone(
                                     AgentEvent::Sent { thread, .. } => {
                                         skipped_resume = None;
                                         if let Ok(mut guard) = active_thread.lock() {
-                                            *guard = Some(thread.clone());
+                                            *guard = Some(ThreadSource::Conversation(thread.clone()));
                                         }
                                         save_active_thread(state_path.as_deref(), Some(thread.as_str()));
                                     }
                                     AgentEvent::Lifecycle { thread, .. } => {
                                         if let Ok(mut active) = active_thread.lock()
-                                            && active.as_deref() == Some(thread)
+                                            && active.as_ref().map(ThreadSource::thread) == Some(thread)
                                         {
                                             *active = None;
                                             save_active_thread(state_path.as_deref(), None);
@@ -978,7 +983,7 @@ pub(super) fn start_with_stream_clone(
                                         let Ok(active) = active_thread.lock() else {
                                             continue;
                                         };
-                                        if active.as_deref() != Some(r.thread.as_str()) {
+                                        if active.as_ref().map(ThreadSource::thread) != Some(r.thread.as_str()) {
                                             continue;
                                         }
                                         skipped_resume = None;
@@ -989,7 +994,7 @@ pub(super) fn start_with_stream_clone(
                                     } => {
                                         if let Some(thread) = retry_resume.take()
                                             && let Ok(active) = active_thread.lock()
-                                            && active.as_deref() == Some(thread.as_str())
+                                            && matches!(&*active, Some(ThreadSource::Conversation(id)) if id == &thread)
                                             && let Ok(mut guard) = writer.lock()
                                             && let Some(stream) = guard.as_mut()
                                         {
@@ -1016,7 +1021,11 @@ pub(super) fn start_with_stream_clone(
                                     }
                                     AgentEvent::EndRefused { thread, code, .. } => {
                                         if let Ok(mut active) = active_thread.lock()
-                                            && refusal_ends_open_thread(thread, code, active.as_deref())
+                                            && refusal_ends_open_thread(
+                                                thread,
+                                                code,
+                                                active.as_ref().map(ThreadSource::thread),
+                                            )
                                         {
                                             *active = None;
                                             save_active_thread(state_path.as_deref(), None);
@@ -1126,22 +1135,34 @@ fn bootstrap_error_copy(code: &ErrorCode, message: &str) -> String {
 
 fn resume_thread_before(
     stream: &mut FramedStream,
-    thread_id: &str,
+    selection: &ThreadSource,
     deadline: Instant,
 ) -> Result<ResumeOutcome, ResumeError> {
-    if let Err(e) = stream.write_frame_before(
-        &ClientRequest::Resume {
-            thread: thread_id.to_string(),
+    let thread_id = selection.thread();
+    let request = match selection {
+        ThreadSource::Conversation(thread) => ClientRequest::Resume { thread: thread.clone() },
+        ThreadSource::History(link) => ClientRequest::OpenHistory {
+            request: 0,
+            link: link.clone(),
         },
-        deadline,
-    ) {
+    };
+    if let Err(e) = stream.write_frame_before(&request, deadline) {
         return Err(match e {
             FrameError::TimedOut => ResumeError::TimedOut,
             other => ResumeError::Fatal(frame_error_to_anyhow(other)),
         });
     }
     match read_bootstrap_reply(stream, deadline) {
-        Ok(Reply::Resumed(r)) => Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r)))),
+        Ok(Reply::HistorySource { request: 0, source, .. }) if matches!(selection, ThreadSource::History(_)) => {
+            Ok(source
+                .filter(|s| s.thread == thread_id)
+                .map_or(ResumeOutcome::NotFound, |r| {
+                    ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r)))
+                }))
+        }
+        Ok(Reply::Resumed(r)) if matches!(selection, ThreadSource::Conversation(_)) => {
+            Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r))))
+        }
         Ok(Reply::Error {
             code: ErrorCode::NoThread,
             thread: None,
@@ -1202,7 +1223,7 @@ fn not_the_reply(asked: &str, read: Result<Reply, NoReply>) -> anyhow::Error {
 
 fn connect_and_bootstrap(
     path: &Path,
-    existing_thread: Option<String>,
+    existing_thread: Option<&ThreadSource>,
     allow_list_fallback: bool,
     skip_resume: Option<(&str, SkipResumeReason)>,
     init_deadline: Duration,
@@ -1231,8 +1252,14 @@ fn connect_and_bootstrap(
             "Could not load the previous thread's history because it is too large. Start a new thread or inspect it from a terminal."
                 .into(),
         );
-    } else if let Some(tid) = existing_thread {
+    } else if let Some(selection) = existing_thread {
+        let tid = selection.thread().to_owned();
         match skip_resume {
+            Some((skipped, SkipResumeReason::TimedOut))
+                if skipped == tid && matches!(selection, ThreadSource::History(_)) =>
+            {
+                resume_error = Some("Could not reopen that search result in time.".into());
+            }
             Some((skipped, SkipResumeReason::TimedOut)) if skipped == tid => {
                 preserved_thread = Some(tid);
                 resume_error = Some(
@@ -1240,11 +1267,13 @@ fn connect_and_bootstrap(
                         .into(),
                 );
             }
-            _ => match resume_thread_before(&mut stream, &tid, deadline) {
+            _ => match resume_thread_before(&mut stream, selection, deadline) {
                 Ok(ResumeOutcome::Resumed(r)) => resumed = Some(r),
                 Ok(ResumeOutcome::NotFound) => {}
                 Ok(ResumeOutcome::RecoverableError(msg)) => {
-                    preserved_thread = Some(tid);
+                    if matches!(selection, ThreadSource::Conversation(_)) {
+                        preserved_thread = Some(tid);
+                    }
                     resume_error = Some(msg);
                 }
                 Err(ResumeError::TooLong(bytes)) => {
@@ -1281,7 +1310,11 @@ fn connect_and_bootstrap(
                                     .into(),
                             );
                         }
-                        _ => match resume_thread_before(&mut stream, &chosen.thread, deadline) {
+                        _ => match resume_thread_before(
+                            &mut stream,
+                            &ThreadSource::Conversation(chosen.thread.clone()),
+                            deadline,
+                        ) {
                             Ok(ResumeOutcome::Resumed(r)) => resumed = Some(r),
                             Ok(ResumeOutcome::NotFound) => {}
                             Ok(ResumeOutcome::RecoverableError(msg)) => resume_error = Some(msg),

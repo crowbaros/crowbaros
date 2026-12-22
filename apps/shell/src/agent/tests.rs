@@ -8006,6 +8006,96 @@ fn the_surface_remembers_the_selected_review_after_a_late_resume_parent_reply_an
 }
 
 #[test]
+fn reconnecting_to_a_search_visit_only_reads_the_saved_passage() {
+    use super::{AgentEffect, AgentIntent, connected_controller};
+    use serde_json::json;
+
+    let dir = short_temp_dir("cs-search");
+    let sock = dir.join("surface");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let link = json!({"thread":"book","project":"books","point":{"turn":2,"message":"reply"},
+                      "position":{"offset":4,"text":"heron"}});
+    let source = json!({"thread":"book","cwd":"/books","turns":[{"turn":2,"answer":"The heron."}]});
+    let expected = link.clone();
+    let saved = source.clone();
+    let server = std::thread::spawn(move || {
+        let mut first = accept_status_request(&listener);
+        send_bootstrap_status(&mut first);
+        assert_eq!(read_frame(&mut first).unwrap()["op"], "list");
+        first
+            .write_all(&encode_frame(&json!({"reply":"list","threads":[]})))
+            .unwrap();
+        answer_watches(&mut first);
+        while read_frame(&mut first).unwrap()["op"] != "status" {}
+        drop(first);
+        for record in [saved, serde_json::Value::Null] {
+            let mut peer = accept_status_request(&listener);
+            send_bootstrap_status(&mut peer);
+            let request = read_frame(&mut peer).unwrap();
+            assert_eq!(request["op"], "open-history");
+            assert_eq!(request["link"], expected);
+            let passage = record
+                .is_object()
+                .then(|| json!({"text":"The heron.","offset":0,"bytes":10}));
+            peer.write_all(&encode_frame(
+                &json!({"reply":"history-source","request":request["request"],
+                "source":record,"passage":passage}),
+            ))
+            .unwrap();
+            answer_watches(&mut peer);
+        }
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, None);
+    let mut connections = 0;
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
+        let AgentEvent::Connected {
+            resumed,
+            preserved_thread,
+            ..
+        } = event
+        else {
+            return false;
+        };
+        connections += 1;
+        assert!(preserved_thread.is_none());
+        if connections == 1 {
+            let mut ctrl = connected_controller();
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+            ctrl.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"book","project":"books","title":"Manuscript","cwd":"/books","turns":2}
+                ]}))
+                .unwrap(),
+            );
+            let mut opened = source.clone();
+            opened["reply"] = json!("resumed");
+            let AgentEvent::Resumed(record) = parse_agent_event(&opened).unwrap() else {
+                unreachable!()
+            };
+            for effect in ctrl.handle_intent(AgentIntent::VisitHistory {
+                link: serde_json::from_value(link.clone()).unwrap(),
+                source: Box::new(record),
+            }) {
+                if let AgentEffect::SendLeverCommand(command) = effect {
+                    sender.dispatch(command);
+                }
+            }
+            assert!(ctrl.visiting_history());
+            sender.dispatch(AgentCommand::RefreshStatus);
+        } else if connections == 2 {
+            assert_eq!(resumed.unwrap().thread, "book");
+        } else {
+            assert!(resumed.is_none());
+            return true;
+        }
+        false
+    });
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn project_watch_reconnects_and_only_an_explicit_new_folder_sends_create() {
     use serde_json::json;
 

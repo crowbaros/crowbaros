@@ -12,6 +12,22 @@ from scenarios import project_timing
 
 
 class ProjectSearch(unittest.TestCase):
+    def test_offline_changes_affect_only_the_selected_fixture_and_require_a_local_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = str(Path(tmp) / 'lever.sqlite')
+            with closing(sqlite3.connect(database)) as db:
+                db.executescript('''
+                    CREATE TABLE threads (id PRIMARY KEY,title,harness_session_id,session_instance,needs_history);
+                    INSERT INTO threads (id,title) VALUES ('timing-0000','Route notes 0000'),('timing-0001','Other');
+                ''')
+                with self.assertRaises(AssertionError):
+                    exec(search.offline_change(database, True), {})
+                exec(search.offline_change(database, False), {})
+                self.assertEqual(db.execute('SELECT id,needs_history,session_instance FROM threads ORDER BY id').fetchall(),
+                                 [('timing-0000', 1, 'opencode'), ('timing-0001', None, None)])
+                exec(search.offline_change(database, True), {})
+                self.assertEqual(db.execute('SELECT id FROM threads').fetchall(), [('timing-0001',)])
+
     def test_the_only_two_matching_messages_are_in_separate_projects_and_one_precedes_two_pages(self):
         for size, history in [('small', False), ('large', False), ('large', True)]:
             with self.subTest(size=size, history=history), tempfile.TemporaryDirectory() as tmp:

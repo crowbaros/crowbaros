@@ -503,6 +503,43 @@ fn leaving_a_match_to_visit_a_request_retires_back_to_results(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_search_visit_removed_while_offline_keeps_the_query_and_draft_on_reconnect(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("end shift-left");
+    visit_old_reply(&view, win, &commands);
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    deliver_event(&view, win, connected_before_first_model());
+    let mut rows = threads();
+    rows["threads"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| row["thread"] != "old");
+    deliver(&view, win, rows);
+    assert!(has(win, Role::Button, "Back to results"));
+    win.simulate_keystrokes("alt-left");
+    let refreshed = query(&commands);
+    assert_eq!(refreshed.text, "blue heron");
+    deliver(&view, win, results(refreshed.request, &[other()]));
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(has(win, Role::Status, "That result is no longer available."));
+    win.simulate_keystrokes("enter");
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+    });
+}
+
+#[gpui::test]
 fn removing_the_visited_match_keeps_back_to_the_other_results(cx: &mut TestAppContext) {
     for deleted in [false, true] {
         for returning in [false, true] {

@@ -2,7 +2,7 @@
 use super::{
     AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, Visit, draft_key,
 };
-use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState};
+use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState, ThreadSource};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -285,7 +285,7 @@ impl AgentController {
         if let Some(thread) = thread {
             self.acknowledge_message(&thread, false);
             if active && self.project_form_open() && !self.project.picking_destination() {
-                self.show_thread(thread, false, &mut effects);
+                self.show_thread(ThreadSource::Conversation(thread), false, &mut effects);
                 self.reconcile_ui(&mut effects);
             } else if active {
                 self.apply_action(ThreadAction::Open(thread), &mut effects);
@@ -313,7 +313,9 @@ impl AgentController {
         source: Option<Box<super::super::types::ResumedThread>>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let source = source.filter(|s| self.history_return().is_some_and(|link| link.thread == s.thread));
+        let destination = source
+            .zip(self.history_return())
+            .filter(|(s, link)| link.thread == s.thread);
         let Some(Visit::Search {
             origin: (_, place),
             activity,
@@ -321,7 +323,7 @@ impl AgentController {
         else {
             return;
         };
-        let Some(source) = source else {
+        let Some((source, link)) = destination else {
             self.apply_action(ThreadAction::List, effects);
             self.in_hand.before_list = None;
             return;
@@ -331,7 +333,7 @@ impl AgentController {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
-        self.show_thread(source.thread.clone(), true, effects);
+        self.show_thread(ThreadSource::History(link), true, effects);
         self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
         self.asks.choose(None);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
@@ -537,7 +539,17 @@ impl AgentController {
         {
             self.composer.restore_selection(&mut self.state, &draft);
         }
-        let leaving_thread = matches!(event, AgentEvent::Lifecycle { .. }) && !self.state.list_view();
+        let missing_visit = matches!(
+            event,
+            AgentEvent::Connected {
+                resumed: None,
+                preserved_thread: None,
+                ..
+            }
+        ) && self.visiting_history()
+            && self.state.thread().is_some();
+        let leaving_thread =
+            (missing_visit || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
@@ -649,6 +661,9 @@ impl AgentController {
             AgentEvent::Message { .. } | AgentEvent::Request { .. } | AgentEvent::ShareRequest { .. }
         );
         let changed = self.state.apply(event, self.drawer_up);
+        if missing_visit {
+            self.state.enter_list_view();
+        }
         if activity || listing || turn_ended || history || is_sent || turn_update {
             self.in_hand.update_activity(&self.state, &self.asks);
         }

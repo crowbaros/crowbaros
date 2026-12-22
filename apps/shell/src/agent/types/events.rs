@@ -433,6 +433,21 @@ pub(crate) enum AgentEvent {
 /// Lever sends none by this word.
 pub(crate) const DISCONNECTED: &str = "disconnected";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadSource {
+    Conversation(String),
+    History(crowbar_protocol::lever::HistoryLink),
+}
+
+impl ThreadSource {
+    pub(crate) fn thread(&self) -> &str {
+        match self {
+            Self::Conversation(id) => id,
+            Self::History(link) => &link.thread,
+        }
+    }
+}
+
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
@@ -508,7 +523,7 @@ pub(crate) enum AgentCommand {
     OpenRequest(RequestLink),
     RemoveProject(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
-    RememberThread(String),
+    RememberThread(ThreadSource),
     Select {
         thread: Option<String>,
     },

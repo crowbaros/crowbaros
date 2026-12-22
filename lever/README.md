@@ -4698,9 +4698,10 @@ results. Their visible replies remain searchable.
 
 Omit `project` for all local work. Use up to 512 UTF-8 bytes of literal
 text. Search folds Unicode case in the query and in each message.
-For example, `STRASSE` finds `Straße`. Excerpts and byte offsets use
-the original text. The newest search supersedes earlier
-searches on the same connection. Empty text cancels a scan and gets
+For example, `STRASSE` finds `Straße`. Search leaves accents as written,
+so a single `é` and an `e` followed by a combining accent stay distinct.
+Excerpts and byte offsets use the original text. The newest search
+supersedes earlier searches on the same connection. Empty text cancels a scan and gets
 an empty page. A refused query leaves the accepted search in place.
 
 Lever keeps reading the connection during a scan. Status, answers and

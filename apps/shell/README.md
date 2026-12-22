@@ -1507,8 +1507,9 @@ historical behavior evidence, not a current Fedora workflow.
   work, keyboard row and reading positions across restarts.
 - Press `Ctrl+K` or click the magnifying glass in the thread list to
   find work or a command. Type a project name, folder, thread title or
-  words from a saved message. Use Up and Down to choose a result and
-  Enter to open it, or click it.
+  words from a saved message. Names and folders match words in any
+  order. Messages match the phrase you type. Use Up and Down to choose
+  a result and Enter to open it, or click it.
 - Search covers **All projects** on this machine, including completed
   work, Side threads and older messages. A focused project starts
   with just that project. With a project selected, press Tab or click
@@ -1524,7 +1525,9 @@ historical behavior evidence, not a current Fedora workflow.
   your draft and text selection. If a result moves or disappears, choose
   another result or edit the search. When Lever reconnects, the drawer
   repeats the current search and follows a selected passage onto later
-  pages. If you go back to a saved thread while Lever is offline, the
+  pages. Reopening a result reads the saved copy. If the thread has
+  disappeared, **Back to results** stays available above the list.
+  If you go back to a saved thread while Lever is offline, the
   drawer shows the search over the thread list. Reopen the thread once
   Lever reconnects.
   After searching from a waiting request, you can still go back from

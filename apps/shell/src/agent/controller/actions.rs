@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
-use super::super::types::{AgentCommand, RequestView, request_view};
+use super::super::types::{AgentCommand, RequestView, ThreadSource, request_view};
 use super::*;
 
 impl AgentController {
@@ -1464,7 +1464,7 @@ impl AgentController {
         effects.extend([AgentEffect::Focus(FocusTarget::Composer), AgentEffect::RefreshWindows]);
     }
 
-    pub(super) fn show_thread(&mut self, thread: String, resumed: bool, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn show_thread(&mut self, source: ThreadSource, resumed: bool, effects: &mut Vec<AgentEffect>) {
         self.composer.put_away_blank(&self.state);
         self.asks.put_away(&mut self.composer.drafts);
         self.in_hand.leave_thread();
@@ -1472,13 +1472,12 @@ impl AgentController {
         self.composer.active_unsent = None;
         self.composer.sticky_quote_target = None;
         self.composer.notices = Default::default();
-        if self.state.select_thread(Some(thread.clone())) {
+        if self.state.select_thread(Some(source.thread().to_owned())) {
             self.in_hand.wait_until_opened();
             if self.state.configured() {
-                let command = if resumed {
-                    AgentCommand::RememberThread(thread)
-                } else {
-                    AgentCommand::Select { thread: Some(thread) }
+                let command = match source {
+                    ThreadSource::Conversation(thread) if !resumed => AgentCommand::Select { thread: Some(thread) },
+                    _ => AgentCommand::RememberThread(source),
                 };
                 effects.push(AgentEffect::SendLeverCommand(command));
             }
@@ -1606,7 +1605,7 @@ impl AgentController {
             _ => None,
         };
         self.project.close();
-        self.show_thread(link.thread.clone(), true, effects);
+        self.show_thread(ThreadSource::History(link.clone()), true, effects);
         self.in_hand.before_list = before_list;
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
@@ -1642,7 +1641,7 @@ impl AgentController {
     ) {
         let previous = request.as_ref().map(|_| self.visit_origin());
         self.project.close();
-        self.show_thread(thread, request.is_some(), effects);
+        self.show_thread(ThreadSource::Conversation(thread), request.is_some(), effects);
         self.in_hand.before_visit = previous.map(Visit::Activity);
         let focus = if request.is_some() {
             if self.menu().is_some() {

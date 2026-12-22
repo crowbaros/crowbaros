@@ -110,7 +110,10 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
     });
     let result = connect_and_bootstrap(
         &sock,
-        asked.thread.map(str::to_string),
+        asked
+            .thread
+            .map(|id| ThreadSource::Conversation(id.to_owned()))
+            .as_ref(),
         asked.list,
         asked.skip,
         asked.wait,
