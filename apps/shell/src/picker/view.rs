@@ -51,7 +51,7 @@ impl Picker {
     ) -> Div {
         let drawn = self.sheet.is_some();
         let covered = drawn || around.covered;
-        let choosing = matches!(self.sheet, Some(Sheet::Modes(_)));
+        let choosing = matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Choice(..)));
         div()
             .size_full()
             .relative()

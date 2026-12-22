@@ -1953,3 +1953,19 @@ fn a_window_has_an_id_only_when_fulcrum_named_every_one() {
         assert_eq!([0, 1].map(|at| target.window_id(at)), [None, None]);
     }
 }
+
+#[test]
+fn the_window_followed_is_the_one_asked_for_last() {
+    let said =
+        |id: Option<&str>| -> &'static str { serde_json::json!({"op": "follow_window", "id": id}).to_string().leak() };
+    let addresses: Vec<Option<String>> = (0..60)
+        .map(|turn| (turn % 3 > 0).then(|| format!("0x{turn:x}")))
+        .collect();
+    const DONE: &[&str] = &[r#"{"reply":"ok"}"#];
+    let (compositor, peer) = scripted(addresses.iter().map(|id| (said(id.as_deref()), DONE)).collect());
+    let client = CompositorClient::from_adapter(Arc::new(compositor));
+    for address in addresses {
+        client.follow_window(address);
+    }
+    peer.join().unwrap();
+}

@@ -5,6 +5,8 @@ mod flow;
 mod link;
 mod mirror;
 mod spot;
+#[cfg(test)]
+mod tests;
 
 use crowbar_protocol::recorder::{Camera, Saved, Stage, Target};
 use gpui::{AnyWindowHandle, Bounds, DisplayId, Pixels, Size, Task};
@@ -84,19 +86,20 @@ pub(crate) struct CameraShown {
     pub(crate) chosen: Option<String>,
     /// Holds the camera open.
     pub(crate) mirror: Option<Mirror>,
-    pub(crate) turns: u64,
     /// Where the bubble is, kept through a recording.
     pub(crate) spot: Option<Spot>,
     /// Its window, and the display that was opened on.
     pub(crate) window: Option<(AnyWindowHandle, Option<DisplayId>)>,
-    /// The camera to turn on once it is known where the recorded window is.
-    pub(crate) waits: Option<(String, Stage)>,
+    /// The camera to turn on, and its turn, once it is known where the recorded window is.
+    pub(crate) waits: Option<(u64, String, Stage)>,
     /// Where the recorded window is on its display.
     pub(crate) window_at: Option<Bounds<Pixels>>,
     /// Whether the person moves the bubble by keyboard.
     pub(crate) placing: bool,
     /// Asks which cameras there are.
     pub(crate) looking: Option<Task<()>>,
+    /// Asks how large the display is that is recorded.
+    pub(crate) learning: Option<Task<()>>,
 }
 
 /// The shell's one recording.

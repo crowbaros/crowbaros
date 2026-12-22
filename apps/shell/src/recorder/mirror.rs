@@ -15,13 +15,15 @@ use crowbar_protocol::recorder::{MAX_FRAME_SIDE, MAX_LINE, Refusal, Reply, Seen,
 /// What the camera does, for whoever holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Sight {
+    /// It is about to be opened.
+    Opening,
     /// A frame is there to be taken.
     Frame,
-    /// It is let go of until the recording goes on.
+    /// It is closed until the recording goes on.
     Resting,
-    /// It went away or never came.
+    /// It went away or never came, and is closed.
     Lost,
-    /// It is let go of for good. What refused it, or `None` where nothing did.
+    /// It is closed for good. What refused it, or `None` where nothing did.
     Closed(Option<(Refusal, String)>),
 }
 
@@ -155,6 +157,7 @@ fn watch(
     }
     while let Ok(line) = read_buffered_bounded_bytes(&mut reader, MAX_LINE, false) {
         let sight = match serde_json::from_slice(&line) {
+            Ok(Seen::Opening) => Sight::Opening,
             Ok(Seen::Resting) => Sight::Resting,
             Ok(Seen::Lost) => Sight::Lost,
             Ok(Seen::Frame { side }) if (1..=MAX_FRAME_SIDE).contains(&side) => {

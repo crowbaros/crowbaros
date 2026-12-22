@@ -108,10 +108,20 @@ pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
         return;
     };
     if m.recording.flow.run().is_none() || m.recording.flow.is_locked() {
-        close_active_popover(model, cx);
-    } else {
-        let _ = menu.update(cx, |_, _, cx| cx.notify());
+        return close_active_popover(model, cx);
     }
+    let gone = m.recording.camera.placing && m.recording.flow.camera() != Some(Watching::On);
+    if gone {
+        model.update(cx, |m, _| m.recording.camera.placing = false);
+    }
+    let _ = menu.update(cx, |menu, w, cx| {
+        if gone {
+            let items = items(menu.model.read(cx));
+            let to = items.into_iter().find(|item| *item == Item::Camera);
+            w.focus(&menu.items.handle(to.unwrap_or(Item::Stop), cx), cx);
+        }
+        cx.notify();
+    });
 }
 
 struct Words {
@@ -168,18 +178,19 @@ impl Menu {
             Item::Stop => Input::Stop,
             Item::Pause => Input::Pause(!run.paused),
             Item::Microphone => Input::Microphone(run.microphone != Source::On),
-            Item::Camera => Input::Camera(match self.model.read(cx).recording.flow.camera() {
-                None | Some(Watching::Lost) => {
-                    let camera = &self.model.read(cx).recording.camera;
-                    let last = camera.chosen.as_ref();
-                    let there = camera.there.iter().find(|there| Some(&there.id) == last);
-                    let Some(there) = there.or(camera.there.first()) else {
-                        return;
-                    };
-                    Some(there.id.clone())
-                }
-                Some(_) => None,
-            }),
+            Item::Camera => {
+                let recording = &self.model.read(cx).recording;
+                let camera = &recording.camera;
+                let last = camera.chosen.as_ref();
+                let is_there = |id: &&String| camera.there.iter().any(|there| there.id == **id);
+                let turned_on = match recording.flow.camera() {
+                    Some(Watching::Lost) => last,
+                    None => last.filter(is_there).or(camera.there.first().map(|there| &there.id)),
+                    Some(_) => return self.ask(Input::Camera(None), cx),
+                };
+                let Some(id) = turned_on else { return };
+                Input::Camera(Some(id.clone()))
+            }
             Item::MoveCamera => {
                 self.model.update(cx, |m, _| m.recording.camera.placing = true);
                 w.focus(&self.focus, cx);
@@ -191,6 +202,10 @@ impl Menu {
         if !matches!(item, Item::Microphone | Item::Camera) {
             self.close(w, cx);
         }
+        self.ask(input, cx);
+    }
+
+    fn ask(&self, input: Input, cx: &mut App) {
         let model = self.model.clone();
         cx.defer(move |cx| tell(&model, input, cx));
     }
@@ -385,7 +400,7 @@ impl Render for Menu {
         let width = p.grow(WIDTH).min(display.width - px(2. * EDGE)).max(px(1.));
         let left = (under.center().x - width / 2.).clamp(px(EDGE), (display.width - width - px(EDGE)).max(px(EDGE)));
         let top = (under.bottom() + px(EDGE)).min(display.height);
-        let placing = m.recording.camera.placing && m.recording.flow.camera() == Some(Watching::On);
+        let placing = m.recording.camera.placing;
         let rows: Vec<_> = if placing {
             vec![self.placing(p, cx)]
         } else {

@@ -15,6 +15,7 @@ use crate::{
     },
 };
 
+const CAMERA_ON: &str = ", camera on";
 const CHIP: f32 = 18.;
 const CARD: (f32, f32) = (5., 4.);
 const EDGE: f32 = 8.;
@@ -88,7 +89,7 @@ fn told(time: &str, run: Option<Run>, watches: bool) -> String {
     } else {
         ""
     };
-    let camera = if watches { ", camera on" } else { "" };
+    let camera = if watches { CAMERA_ON } else { "" };
     format!("{state}, {time}{microphone}{camera}")
 }
 
@@ -301,37 +302,33 @@ impl MarkView {
         let busy = !matches!(mark, Mark::Recording(_));
         let plain = busy || paused;
         let (fill, ink) = if plain { (p.surface, p.text) } else { (red, p.canvas) };
+        let named = |doing: &str| format!("{doing}{}", if watches { CAMERA_ON } else { "" }).into();
         let (words, name): (SharedString, SharedString) = match mark {
             Mark::Recording(seconds) => {
                 let time = clock(seconds);
                 (time.clone().into(), told(&time, run, watches).into())
             }
             Mark::Ready => ("Camera on".into(), "The camera is on for the recording".into()),
-            Mark::Starting => ("Starting…".into(), "Recording is starting".into()),
-            Mark::Saving => ("Saving…".into(), "Saving the recording".into()),
+            Mark::Starting => ("Starting…".into(), named("Recording is starting")),
+            Mark::Saving => ("Saving…".into(), named("Saving the recording")),
         };
-        let sign = if paused {
-            p.icon(Icon::Pause, ink, 10.).flex_none().into_any_element()
-        } else if watches || m.recording.flow.listens() {
-            let listens = m.recording.flow.listens();
+        let listens = m.recording.flow.listens();
+        let sign = if paused || watches || listens {
+            let signs = [
+                (paused, "Pause sign", Icon::Pause),
+                (watches, "Camera sign", Icon::Camera),
+                (listens, "Microphone sign", Icon::Microphone),
+            ];
             div()
                 .flex_none()
                 .flex()
                 .gap(px(2.))
-                .when(watches, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "Camera sign".into())
-                            .child(p.icon(Icon::Camera, ink, 10.)),
-                    )
-                })
-                .when(listens, |d| {
-                    d.child(
-                        div()
-                            .debug_selector(|| "Microphone sign".into())
-                            .child(p.icon(Icon::Microphone, ink, 10.)),
-                    )
-                })
+                .children(
+                    signs
+                        .into_iter()
+                        .filter(|(shows, ..)| *shows)
+                        .map(|(_, name, icon)| div().debug_selector(|| name.into()).child(p.icon(icon, ink, 10.))),
+                )
                 .into_any_element()
         } else {
             div()

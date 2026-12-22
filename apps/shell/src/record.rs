@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Recording the screen: the picker in Record mode, the countdown and the mark. What happens when
 //! is [`recorder::Flow`]'s to say. This module does what it asks and shows where it stands.
-mod card;
 mod camera;
+mod card;
 mod choose;
 mod countdown;
 mod mark;
@@ -163,8 +163,8 @@ fn run(model: &Entity<Model>, effect: Effect, cx: &mut App) {
                 tell(model, Input::Gone(Layer::Countdown), cx);
             }
         }
-        Effect::Watch(id, stage) => camera::watch(model, id, stage, cx),
-        Effect::Unwatch => camera::unwatch(model, cx),
+        Effect::Watch(turn, id, stage) => camera::watch(model, turn, id, stage, cx),
+        Effect::Unwatch(turn) => camera::unwatch(model, turn, cx),
         Effect::Send(request) => {
             let asked = asked(&request);
             log::info!("SHELL recording asked={asked:?}");
@@ -251,7 +251,9 @@ fn locate(model: &Entity<Model>, output: Option<String>, cx: &mut App) {
     let m = model.read(cx);
     let looked = |place: &Place| place.display.is_some() || m.recording.finding.is_some();
     if let Some(place) = &m.recording.place
-        && output.as_ref().is_none_or(|output| *output == place.output && looked(place))
+        && output
+            .as_ref()
+            .is_none_or(|output| *output == place.output && looked(place))
     {
         return;
     }

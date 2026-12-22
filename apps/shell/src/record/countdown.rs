@@ -2,6 +2,7 @@
 use std::time::Duration;
 
 use anyhow::Result;
+use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::tell;
@@ -14,6 +15,9 @@ use crate::{
 };
 
 const SECONDS: u8 = 3;
+/// How long the recording waits for the camera once the count is over.
+const CAMERA: Duration = Duration::from_secs(5);
+const WAITING: &str = "Waiting for the camera";
 const WIDTH: f32 = 336.;
 const NARROW: f32 = 156.;
 const HEIGHT: f32 = 56.;
@@ -109,17 +113,18 @@ async fn count(view: WeakEntity<Countdown>, cx: &mut AsyncApp) {
     for left in (0..SECONDS).rev() {
         cx.background_executor().timer(Duration::from_secs(1)).await;
         let counted = view.update(cx, |view, cx| {
+            view.left = left;
             if left == 0 {
                 view.leave(Input::CountedDown, cx);
-            } else {
-                view.left = left;
-                cx.notify();
             }
+            cx.notify();
         });
         if counted.is_err() {
             return;
         }
     }
+    cx.background_executor().timer(CAMERA).await;
+    let _ = view.update(cx, |view, cx| view.leave(Input::Begin, cx));
 }
 
 impl Countdown {
@@ -139,7 +144,7 @@ impl Countdown {
             return;
         }
         match event.keystroke.key.as_str() {
-            "enter" => self.leave(Input::CountedDown, cx),
+            "enter" => self.leave(Input::Begin, cx),
             "escape" => self.leave(Input::Gone(Step::Countdown), cx),
             _ => return,
         }
@@ -161,11 +166,12 @@ impl Render for Countdown {
         let width = m.recording.area.map_or(WIDTH, |area| area.display.width.into());
         let p = display_palette(m.palette(), width);
         let narrow = self.narrow;
+        let waits = m.recording.flow.waits_for_the_camera();
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let start = || {
             cx.listener(|view, event, _, cx| {
                 if fresh(event) {
-                    view.leave(Input::CountedDown, cx);
+                    view.leave(Input::Begin, cx);
                 }
             })
         };
@@ -173,7 +179,11 @@ impl Render for Countdown {
             .id("recording-countdown")
             .debug_selector(|| "Seconds left".into())
             .role(Role::Timer)
-            .aria_label(format!("Recording starts in {}", self.left))
+            .aria_label(if waits {
+                WAITING.to_owned()
+            } else {
+                format!("Recording starts in {}", self.left)
+            })
             .flex_none()
             .w(p.grow(26.))
             .flex()
@@ -183,7 +193,13 @@ impl Render for Countdown {
             .line_height(p.mono.line(32.))
             .font_weight(FontWeight::BOLD)
             .text_color(rgb(red))
-            .child(self.left.to_string());
+            .map(|d| {
+                if waits {
+                    d.child(p.icon(Icon::Camera, red, 24.))
+                } else {
+                    d.child(self.left.to_string())
+                }
+            });
         let skip = div()
             .id("recording-start-now")
             .debug_selector(|| "Start recording now".into())
@@ -259,7 +275,7 @@ impl Render for Countdown {
                     .truncate()
                     .line_height(p.interface.line(17.))
                     .font_weight(p.interface.emphasis())
-                    .child("Recording soon"),
+                    .child(if waits { WAITING } else { "Recording soon" }),
             )
             .child(
                 div()

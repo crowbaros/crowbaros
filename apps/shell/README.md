@@ -2642,12 +2642,15 @@ the arrows move it, with Shift further, `+` and `-` resize it, and Enter or
 Escape is done. It stays inside the region or window you record, and goes along
 with a window that moves.
 
-A camera takes the place of the mark's dot while the camera is on, and the mark
-says **Camera on** in the countdown. A pause, the lock, the switch in the menu
-and the end of the recording each turn the camera off. A camera that is
-unplugged takes the bubble along, and **Camera lost. Try again** in the menu
-looks for it again. The shell holds the camera through a connection to the
-recorder, so the recorder closes it if the shell goes.
+A camera takes the place of the mark's dot from before the camera is opened
+until the recorder says that it is closed, and the mark says **Camera on** in
+the countdown. If the count ends before the camera is ready, the card says
+**Waiting for the camera** for up to five seconds. `Enter` starts at once. A
+pause, the lock, the switch in the menu and the end of the recording each turn
+the camera off. A camera that is unplugged takes the bubble along, and **Camera
+lost. Try again** in the menu looks for the same one again. The shell holds the
+camera through a connection to the recorder, so the recorder closes it if the
+shell goes.
 
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
@@ -2694,8 +2697,9 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `microphone`, `paused`, `menu`, `saving`,
-`floating`, `picker-cameras`, `camera`, `camera-menu` and `camera-keys`.
+`countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
+`saving`, `floating`, `picker-cameras`, `camera`, `camera-menu` and
+`camera-keys`.
 
 ## Clipboard history and characters
 

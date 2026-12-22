@@ -24,11 +24,12 @@ use crate::{
 };
 
 /// The recording gallery's scenes, by name.
-pub(crate) const RECORD_SCENES: [&str; 15] = [
+pub(crate) const RECORD_SCENES: [&str; 16] = [
     "picker",
     "picker-window",
     "picker-modes",
     "countdown",
+    "countdown-camera",
     "starting",
     "recording",
     "microphone",
@@ -183,8 +184,10 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
                 "picker-modes" => &["m"],
                 "picker-cameras" => &["b", "shift-b"],
                 "countdown" => &["w", "enter"],
+                "countdown-camera" => &["b", "w", "enter"],
                 _ => &[],
             };
+            let waits = scene == "countdown-camera";
             let (model, picker) = (model.clone(), AnyWindowHandle::from(picker));
             cx.spawn(async move |cx| {
                 for key in keys {
@@ -195,6 +198,10 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
                 cx.update(|cx| {
                     if let Some(countdown) = model.read(cx).popover::<record::Countdown>() {
                         let _ = countdown.update(cx, |view, _, _| view.hold());
+                        if waits {
+                            record::tell(&model, Input::CountedDown, cx);
+                            let _ = countdown.update(cx, |_, _, cx| cx.notify());
+                        }
                     }
                 });
             })
@@ -332,10 +339,11 @@ mod tests {
                 );
                 assert_eq!(
                     flow.waits_for(recorder::Layer::Countdown),
-                    name == "countdown",
+                    name.starts_with("countdown"),
                     "{name}"
                 );
                 let marked = !(name.starts_with("picker") || name == "countdown");
+                assert_eq!(flow.waits_for_the_camera(), name == "countdown-camera", "{name}");
                 assert_eq!(flow.mark().is_some(), marked, "{name}");
                 let floats = m
                     .recording
