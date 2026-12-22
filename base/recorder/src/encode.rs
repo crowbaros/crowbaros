@@ -5,7 +5,7 @@
 //! The capture never waits for the encoder. One picture waits at most, and a
 //! newer one takes its place, so a slow encoder loses pictures and not time.
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Timing};
 use crate::ffmpeg::Encoder;
 use crate::gpu::{Format, Plane};
 use crate::pace::{By, RATE, Tally, due_at};
@@ -168,16 +168,6 @@ enum Work {
     Frames(Option<usize>, Duration),
     /// What is left owed is cut.
     Finish(Option<Duration>),
-}
-
-/// How far a recording is, for its sound to keep step.
-pub(crate) struct Timing {
-    pub clock: Clock,
-    /// Frames left out of the picture so far.
-    pub cut: u64,
-    pub end: Option<Instant>,
-    /// The encoder's side gave up.
-    pub failed: bool,
 }
 
 /// What passes between the capture's thread and the encoder's.

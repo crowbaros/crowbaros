@@ -3,7 +3,7 @@
 
 use super::feed::{Feed, LEAD};
 use super::{Frame, RATE, Sound};
-use crate::encode::{Handover, Timing};
+use crate::clock::Timing;
 use crate::pace::RATE as PICTURE_RATE;
 use std::time::{Duration, Instant};
 
@@ -38,12 +38,9 @@ fn length_of(frames: u64) -> Duration {
     Duration::from_secs(frames) / PICTURE_RATE
 }
 
-/// Write the sound of a recording whose picture `handover` passes on, from its
-/// first frame until it ends, and let go of the sources.
-pub(crate) fn play(handover: &Handover, sound: &Sound, feed: &Feed) {
-    let Some(started) = handover.wait_for_start() else {
-        return;
-    };
+/// Write the sound of a recording that `started`, by the time `timing` tells,
+/// until it ends, and let go of the sources.
+pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound, feed: &Feed) {
     let Some(mut writer) = feed.take() else {
         return;
     };
@@ -56,7 +53,7 @@ pub(crate) fn play(handover: &Handover, sound: &Sound, feed: &Feed) {
             cut,
             end,
             failed,
-        } = handover.timing();
+        } = timing();
         let heard = Instant::now().checked_sub(LAG).unwrap_or(started);
         let to = end.map_or(heard, |end| heard.min(end));
         while upto < to {

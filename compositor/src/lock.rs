@@ -53,21 +53,7 @@ pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 pub const LOCK_SCREEN_HELD_WITHIN: Duration = Duration::from_millis(300);
 
 impl State {
-    /// Keeps the displays blank while the recorder holds a session.
-    pub(crate) fn hold_lock_screen(&mut self) {
-        if self.locked() && !self.lock.screen_held() && self.captures.recorder_holds_session() {
-            let timer = self.set_timer(Instant::now() + LOCK_SCREEN_HELD_WITHIN, TimerKey::LockScreenHeld);
-            self.lock.hold_screen(timer);
-        }
-    }
-
-    /// Shows the lock screen once the recorder holds no session.
-    pub(crate) fn recorder_let_go(&mut self) {
-        if self.lock.screen_held() && !self.captures.recorder_holds_session() {
-            self.show_lock_screen();
-        }
-    }
-
+    /// Shows the lock screen from now on, if it was held.
     pub(crate) fn show_lock_screen(&mut self) {
         if let Some(timer) = self.lock.show_screen() {
             self.cancel_timer(timer);
@@ -162,6 +148,10 @@ impl State {
         self.end_idle_art();
         self.lock.engage();
         self.recorder_lock_changed();
+        if self.recorder_holds_session() {
+            let timer = self.set_timer(Instant::now() + LOCK_SCREEN_HELD_WITHIN, TimerKey::LockScreenHeld);
+            self.lock.hold_screen(timer);
+        }
         self.ask_on_lock();
         self.clear_clipboard_history();
         self.screenshot_output = None;

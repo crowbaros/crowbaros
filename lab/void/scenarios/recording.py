@@ -67,9 +67,9 @@ class Recordings:
 
     def plays(self, path, name, size):
         found = self.probe(path)
-        self.session.check(f'{name}: H.264 at 60 fps, {size[0]} by {size[1]}, with no sound',
+        self.session.check(f'{name}: H.264 at 60 fps, {size[0]} by {size[1]}, and a sound track',
                            (found['codec_name'], found['r_frame_rate'], found['width'], found['height'], found['nb_streams'])
-                           == ('h264', '60/1', *size, 1), json.dumps(found))
+                           == ('h264', '60/1', *size, 2), json.dumps(found))
         frames, seconds = int(found['nb_read_frames']), float(found['duration'])
         self.session.check(f'{name}: every second has its frames', abs(frames - 60 * seconds) <= 2, f'{frames} in {seconds} s')
         return seconds
@@ -252,12 +252,176 @@ def cost(session, recordings, seconds=10):
     session.run('pkill -f "crowbar-probe animate"')
 
 
+CLIP = '/tmp/recording-clip.mkv'
+SPEAKERS, MICROPHONE = 'recording-speakers', 'recording-microphone'
+# Prints how many seconds after each flash of a recording its beep begins, how loud the microphone's
+# tone is in each second, and the highest sample.
+IN_STEP = """
+import array, json, math, subprocess, sys
+path, box = sys.argv[1], sys.argv[2]
+def raw(*words):
+    return subprocess.run(['ffmpeg', '-v', 'error', '-i', path, *words, '-'], capture_output=True, check=True).stdout
+light = raw('-map', '0:v', '-vf', f'crop={box},scale=1:1:flags=area,format=gray', '-f', 'rawvideo')
+flashes = [n / 60 for n in range(1, len(light)) if light[n - 1] < 90 <= light[n]]
+sound = array.array('f', raw('-map', '0:a', '-ac', '2', '-ar', '48000', '-f', 'f32le'))[0::2]
+def tone(start, length, hertz):
+    part = sound[start:start + length]
+    turn = 2 * math.pi * hertz / 48000
+    along = sum(x * math.cos(turn * n) for n, x in enumerate(part))
+    across = sum(x * math.sin(turn * n) for n, x in enumerate(part))
+    return 2 * math.hypot(along, across) / max(1, len(part))
+offsets = []
+for flash in flashes:
+    middle = int(flash * 48000)
+    loud = [(at, tone(at, 240, 1000)) for at in range(max(0, middle - 9600), middle + 9600, 96)]
+    most = max((level for _, level in loud), default=0)
+    begins = next((at for at, level in loud if most > .05 and level > most / 2), None)
+    if begins is not None:
+        offsets.append((round(flash, 3), round((begins + 120) / 48000 - flash, 4)))
+heard = [round(tone(second * 48000 + 12000, 24000, 2500), 3) for second in range(len(sound) // 48000)]
+print(json.dumps({'offsets': offsets, 'flashes': len(flashes), 'microphone': heard, 'picture': len(light) / 60,
+                  'sound': len(sound) / 48000, 'highest': round(max(map(abs, sound), default=0), 3)}))
+"""
+
+
+def person_runs(session, command, log='/dev/null'):
+    """Start something of the person's that stays, with their PipeWire."""
+    person, home = session.person()
+    session.run(f'nohup chpst -u {person}:{person}:audio env HOME={home} XDG_RUNTIME_DIR=/run/user/1003 '
+                f'{command} > {log} 2>&1 < /dev/null &')
+
+
+def a_node(session, name, kind):
+    person_runs(session, 'pw-cli -m create-node adapter ' + shlex.quote(
+        f'{{ factory.name=support.null-audio-sink node.name={name} node.description={name} media.class={kind} '
+        'object.linger=false audio.position=[FL FR] priority.session=3000 priority.driver=3000 }'))
+    person, _ = session.person()
+    session.wait(f'the guest has {name}', lambda: name in session.run(
+        f'chpst -u {person} env XDG_RUNTIME_DIR=/run/user/1003 pw-cli ls Node'))
+
+
+def clip(session, seconds):
+    """Speakers, a microphone with a tone in it, and a video that flashes and beeps each second."""
+    a_node(session, SPEAKERS, 'Audio/Sink')
+    a_node(session, MICROPHONE, 'Audio/Source/Virtual')
+    session.run("ffmpeg -v error -y -f lavfi -i \"color=c=black:s=640x480:r=60,"
+                "drawbox=c=white:t=fill:enable='lt(mod(t,1),0.1)'\" -f lavfi -i "
+                "\"aevalsrc='if(lt(mod(t,1),0.1),0.5*sin(2*PI*1000*t),0)':s=48000\" "
+                f"-t {seconds} -c:v libx264 -preset ultrafast -c:a pcm_s16le {CLIP}; chmod 644 {CLIP}", timeout=600)
+    session.run("ffmpeg -v error -y -f lavfi -i 'sine=2500:r=48000,volume=2' -t 60 -ac 2 /tmp/recording-tone.wav; "
+                'chmod 644 /tmp/recording-tone.wav')
+    person_runs(session, f'pw-play --target {MICROPHONE} /tmp/recording-tone.wav')
+    session.as_app(f'mpv --no-config --keep-open=yes --title=recording-clip --geometry=640x480 --no-osc {CLIP}',
+                   '/tmp/recording-mpv.log')
+    window = session.wait('the clip plays', lambda: next(
+        (c for c in session.snapshot()['clients'] if c['title'] == 'recording-clip'), None))
+    time.sleep(2)
+    return window
+
+
+def in_step(session, path, window):
+    x, y, width, height = (int(window[side]) for side in ('x', 'y', 'w', 'h'))
+    box = f'{width // 2}:{height // 2}:{x + width // 4}:{y + height // 4}'
+    session.run(f'cat > /tmp/in_step.py <<\'END\'\n{IN_STEP}\nEND')
+    found = json.loads(session.run(f'python3 /tmp/in_step.py {shlex.quote(path)} {box}', timeout=900))
+    session.log(json.dumps(found))
+    return found
+
+
+def listening(session, source):
+    return session.guest.ssh(f'pgrep -f crowbar-recorder-{source}', check=False).returncode == 0
+
+
+def menu(session, *keys):
+    logged(session, 'SHELL recording menu=true', lambda: session.key('meta_l', 'shift', 'sysrq'))
+    time.sleep(.3)
+    for key in keys:
+        session.key(key)
+
+
+def sound(session, recordings):
+    """Desktop sound and the microphone, a pause from the menu, a lost microphone, and Discard."""
+    cards_leave(session)
+    window = clip(session, 60)
+    before = recordings.files()
+    picker(session)
+    session.key('v')
+    session.capture('recording-sound-picker')
+    session.key('ctrl', 'a')
+    session.wait('the countdown shows', lambda: 'countdown=true' in session.shell_log().splitlines()[-1]
+                 or recordings.is_in('recording'))
+    session.key('ret')
+    state = session.wait('both sources are recorded', lambda: next(
+        (found for found in [recordings.status()] if found.get('microphone') == 'on' == found.get('desktop_sound')), None))
+    session.check('a recording starts out unpaused', state['paused'] is False, json.dumps(state))
+    time.sleep(4)
+    session.capture('recording-sound-microphone-on')
+    menu(session)
+    session.capture('recording-sound-menu')
+    logged(session, 'SHELL recording menu=false', lambda: [session.key('down'), session.key('ret')])
+    paused = session.wait('the menu pauses by keyboard', lambda: next(
+        (found for found in [recordings.status()] if found['paused']), None))
+    session.check('no source is held while paused',
+                  not listening(session, 'microphone') and not listening(session, 'desktop'))
+    time.sleep(3)
+    session.capture('recording-sound-paused')
+    session.check('the time stands still while paused', recordings.status()['elapsed_ms'] == paused['elapsed_ms'])
+    menu(session)
+    session.capture('recording-sound-paused-menu')
+    session.key('down')
+    session.key('ret')
+    session.wait('the menu resumes', lambda: not recordings.status()['paused'])
+    time.sleep(4)
+    session.run(f'pkill -f node.name={MICROPHONE}')
+    session.wait('the recording says its microphone is lost', lambda: recordings.status()['microphone'] == 'lost')
+    session.wait('and goes on', lambda: recordings.is_in('recording'))
+    session.wait('a notification says which source was lost',
+                 lambda: 'app="Screen recording"' in session.shell_log().split('menu=false')[-1])
+    menu(session)
+    session.capture('recording-sound-microphone-lost')
+    session.key('esc')
+    time.sleep(3)
+    length = recordings.status()['elapsed_ms'] / 1000
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a recording with sound is saved', timeout=60)
+    recordings.plays(path, 'a recording with sound', SCREEN)
+    found = in_step(session, path, window)
+    late = sorted(offset for _, offset in found['offsets'])
+    session.check('each flash has its beep', len(late) >= found['flashes'] - 1 >= 8, f"{len(late)} of {found['flashes']}")
+    session.check('sound is within 50 ms of the picture, before and after the pause',
+                  late and -.05 < late[0] and late[-1] < .05, f'{late[0]} to {late[-1]} s')
+    session.check('the pause is in neither', abs(found['picture'] - length) < 1 and abs(found['sound'] - found['picture']) < .1,
+                  f"{found['picture']} and {found['sound']} of {length}")
+    session.check('the microphone is in the first half and not in the end',
+                  max(found['microphone'][1:3]) > .05 and found['microphone'][-1] < .02, str(found['microphone']))
+    session.check('nothing clips', found['highest'] < 1, str(found['highest']))
+    discard(session, recordings)
+    session.run('pkill -x mpv; pkill -f node.name=recording- || true')
+
+
+def discard(session, recordings):
+    before = recordings.files()
+    trash = f'{recordings.home}/.local/share/Trash/files'
+    trashed = set(session.run(f'ls -A {trash} 2>/dev/null || true').split())
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    menu(session)
+    logged(session, 'SHELL recording menu=false', lambda: [session.key('up'), session.key('ret')])
+    recordings.wait_for('idle', 'Discard ends the recording')
+    session.capture('recording-discarded')
+    now = set(session.run(f'ls -A {trash}').split())
+    session.check('a discarded recording is in the Trash and not in its folder',
+                  recordings.files() == before and len(now - trashed) == 1, str(sorted(now - trashed)))
+
+
 def lock(session, recordings):
     before = recordings.files()
-    recordings.crowbar('start')
+    recordings.crowbar('start --microphone')
     time.sleep(1.5)
     session.lock()
     session.wait('the lock screen hides the desktop', session.lock_screen_shown)
+    session.check('nothing listens behind the lock screen',
+                  not listening(session, 'microphone') and not listening(session, 'desktop'))
     path = recordings.new_file(before, 'locking saves the recording')
     refused = recordings.crowbar('start', check=False)
     session.check('no recording starts while locked', refused.returncode != 0 and recordings.is_in('idle'))
@@ -392,6 +556,7 @@ def endings(session, path, mark):
     screenshot_inside(session, recordings)
     fullscreen(session, recordings)
     cost(session, recordings)
+    sound(session, recordings)
     lock(session, recordings)
     killed(session, recordings, mark)
     full_disk(session, recordings)

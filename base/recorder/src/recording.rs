@@ -397,7 +397,11 @@ impl Session<'_> {
                 });
             let player = std::thread::Builder::new()
                 .name("recorder-sound".into())
-                .spawn_scoped(scope, || sound::play(&handover, sound, &feed));
+                .spawn_scoped(scope, || {
+                    if let Some(started) = handover.wait_for_start() {
+                        sound::play(started, || handover.timing(), sound, &feed);
+                    }
+                });
             let writer = match writer.and_then(|writer| player.map(|_| writer)) {
                 Ok(writer) => writer,
                 Err(error) => {

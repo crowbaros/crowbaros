@@ -2503,7 +2503,8 @@ Press **Super+Print**, or choose **Record Screen** in the launcher. The
 [screenshot picker](#screenshots) opens in Record mode with **Region**,
 **Window** and **Display**. Drag a region, or press `W` or `D`, then press
 Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
-(`P`) starts on. The other keys aim as they do for a screenshot, and `?`
+(`P`) and **Desktop sound** (`S`) start on. **Microphone** (`V`) starts off
+every time. The other keys aim as they do for a screenshot, and `?`
 lists them.
 
 A 3-second countdown follows in a small card (layer
@@ -2522,7 +2523,18 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**. **Stop** takes a click in at least 24
+command reads **Stop Recording**.
+
+A microphone takes the place of the mark's dot while the microphone hears.
+The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
+**Super+Shift+Print** opens or closes the same menu with the keyboard in it:
+**Stop and save**, **Pause** or **Resume**, **Microphone** and **Discard**. The
+arrows, Tab, Home and End move through it, and Enter or Space chooses. While
+paused, the mark is outlined with a pause sign and its time stands still. A
+lost microphone says so in its row, and choosing it tries again. **Discard**
+moves the file to the Trash and says so in the notice above the dock.
+
+**Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
 whole height of the strip the bar reserves, however low the bar. The
 mark says **Starting…** and **Saving…** in words, on a plain ground with
@@ -2546,7 +2558,8 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `saving` and `floating`.
+`starting`, `recording`, `microphone`, `paused`, `menu`, `saving` and
+`floating`.
 
 ## Clipboard history and characters
 

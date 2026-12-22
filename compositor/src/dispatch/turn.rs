@@ -131,6 +131,9 @@ impl State {
     }
 
     fn reconcile_turn(&mut self) {
+        if self.lock_screen_held() && !self.recorder_holds_session() {
+            self.show_lock_screen();
+        }
         self.reconcile_idle_art();
         if let Some(path) = self.manual_screensaver()
             && let Some(visit) = self.invite_idle_player(&path, true)

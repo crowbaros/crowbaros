@@ -37,6 +37,10 @@ pub(crate) fn toggle_menu(model: &Entity<Model>, cx: &mut App) {
     menu::toggle(model, cx);
 }
 
+fn menu_is_open(m: &Model) -> bool {
+    m.popover::<menu::Menu>().is_some()
+}
+
 pub(crate) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
     tell(model, Input::Lock(locked), cx);
 }

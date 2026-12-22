@@ -63,6 +63,11 @@ impl State {
         }
     }
 
+    /// Whether the recorder still holds a session, stopped or not.
+    pub(crate) fn recorder_holds_session(&self) -> bool {
+        self.captures.recorder_holds_session()
+    }
+
     fn capture_state_fingerprint(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.locked().hash(&mut h);
@@ -336,7 +341,6 @@ impl State {
         {
             self.queue_redraw_all();
         }
-        self.recorder_let_go();
     }
 
     pub(crate) fn forget_capture_frame(&mut self, frame_id: CaptureFrameId) {

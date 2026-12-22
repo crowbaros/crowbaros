@@ -53,6 +53,16 @@ impl Clock {
     }
 }
 
+/// How far a recording is, for its sound to keep step.
+pub(crate) struct Timing {
+    pub clock: Clock,
+    /// Frames left out of the picture so far.
+    pub cut: u64,
+    pub end: Option<Instant>,
+    /// The encoder's side gave up.
+    pub failed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

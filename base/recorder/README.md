@@ -1,7 +1,7 @@
 # The recorder
 
-`crowbar-recorder` records one display, window or region at a time, without
-sound, as the person. [Base's guide](../README.md#screen-recording) covers
+`crowbar-recorder` records one display, window or region at a time, with
+desktop sound and the microphone, as the person. [Base's guide](../README.md#screen-recording) covers
 the service, the files and how a recording ends. The
 [architecture guide](../../docs/architecture.md#screen-recording) covers who
 draws the picture and what is left out of it. The messages are
@@ -13,6 +13,8 @@ draws the picture and what is left out of it. The messages are
 | --- | --- |
 | `service.rs` | Holds the one recording, answers both sockets and tells subscribers what changes |
 | `capture.rs` | Fulcrum's Wayland client: finds the target, asks for pictures, hears the lock |
+| `clock.rs` | The recording's time, less its pauses, which the picture, the sound and the mark go by |
+| `sound/` | Listens through `pw-record`, keeps each source in step with the clock, and mixes them into FFmpeg's second input |
 | `recording.rs` | One recording, from its first picture to its file, and every way it ends |
 | `encode.rs`, `pace.rs` | Hand pictures to a writer thread that owes 60 frames for each second. A still picture is repeated. A picture the encoder has no time for is dropped, and frames owed for more than two seconds are cut. |
 | `graphics.rs`, `gpu/` | The routes through the GPU. All of the crate's `unsafe` code is in `gpu/`, which loads each library when it is first used. |
@@ -32,6 +34,13 @@ nothing in the file plays, a route or an encoder that fails gives way to the
 next of the plan, with a capture session of its own, whether or not the start
 was answered.
 
+A sound card's clock drifts from the machine's. `sound/track.rs` learns when
+each sample was heard from when the samples arrive, and reads them by the
+recording's clock. When the picture has frames cut, as many samples are left
+out. The sound must stay less than eight frames behind the picture: Base's
+FFmpeg 6.1 holds that many while it waits for sound, and stops taking pictures
+after that. `sound/mix.rs` keeps it at 60 ms.
+
 NVENC takes a frame from 145 by 49 to 4096 by 4096 on the driver it was tried
 with. A smaller region, or a GPU without NVENC, is read back as NV12 for
 `ffmpeg`, which tries VAAPI and then x264.
@@ -41,7 +50,8 @@ with. A smaller region, or a GPU without NVENC, is read back as NV12 for
 The tests in `tests/service.rs` run the program against a stand-in for Fulcrum
 ([`tests/fulcrum/`](tests/fulcrum/mod.rs)). Those that need `ffmpeg` or
 `ffprobe` skip themselves where they are not installed, and fail instead when
-`CI` is set. Those that need a GPU always skip without one.
+`CI` is set. Those that need a GPU always skip without one. In `tests/sound/`, a stand-in for
+`pw-record` plays a tone for each source.
 
 ## Measuring
 

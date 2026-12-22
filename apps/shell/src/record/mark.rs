@@ -2,7 +2,7 @@
 use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::{menu, tell};
+use super::{menu_is_open, tell, toggle_menu};
 use crate::{
     chrome::{Bar, recording_width},
     compositor::{AGENT_WORKSPACE, Snapshot},
@@ -289,7 +289,7 @@ impl MarkView {
     ) -> Stateful<Div> {
         let m = self.model.read(cx);
         let run = m.recording.flow.run();
-        let open = m.popover::<menu::Menu>().is_some();
+        let open = menu_is_open(m);
         let paused = run.is_some_and(|run| run.paused);
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let busy = !matches!(mark, Mark::Recording(_));
@@ -347,7 +347,7 @@ impl MarkView {
                     .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
                         if event.click_count() <= 1 {
                             let model = view.model.clone();
-                            cx.defer(move |cx| menu::toggle(&model, cx));
+                            cx.defer(move |cx| toggle_menu(&model, cx));
                         }
                     }))
             })

@@ -187,7 +187,10 @@ links none of what is here (`xtask` checks it,
 
 - **`recorder`** carries what the shell and `crowbar record` ask of the
   [recorder](../../base/recorder/README.md): `start` with a display, a region
-  or a window, `stop`, `status` and `subscribe`. Each message is one JSON
+  or a window, and whether desktop sound and the microphone are recorded,
+  `stop`, `discard`, `pause`, `resume`, `microphone`, `status` and `subscribe`.
+  A request for a recording that runs may give its `id`, so that it never
+  reaches the one after. Each message is one JSON
   line of at most 16 KiB. The shell connects at `/run/crowbar-recorder/surface`
   and the person's account at `/run/user/<uid>/crowbar-recorder/socket`,
   where a thread is refused. `started` comes once the first frame is in and

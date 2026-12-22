@@ -121,10 +121,17 @@ Print opens for a screenshot. **Record Screen** in the launcher and
 ready, and a red mark shows the elapsed time and Stop until the recording
 ends. The video goes to `Videos/Recordings`.
 
+A recording has what the desktop plays unless the person turns that off. The
+microphone starts off every time, and the mark shows whenever it hears. The
+mark's menu pauses, turns the microphone on or off, and discards. A pause
+leaves no trace in the video and lets go of the microphone. Recording changes
+no device and no other program's sound.
+
 Fulcrum decides what a recording can show. Asks, the lock screen,
 notification cards, Screenshot's controls and the recording's own are
 never in it.
-Locking the desktop ends a recording and saves it. A recording is the
+Locking the desktop ends a recording and saves it, and the microphone is let go
+of before the lock screen appears. A recording is the
 person's to start: the Agent has no tool for one, and the recorder refuses
 a thread.
 
