@@ -741,6 +741,45 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
 }
 
 #[gpui::test]
+fn a_second_search_cancels_a_pending_return_to_the_original_thread(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    win.simulate_keystrokes("end shift-left");
+    visit_old_reply(&view, win, &commands);
+    win.simulate_keystrokes("alt-left");
+    let (first, link) = open(&commands);
+    assert_eq!(link.thread, "parent");
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("other");
+    let nested = query(&commands);
+    deliver(&view, win, results(nested.request, &[other()]));
+    win.simulate_keystrokes("escape");
+    let reply = |request| {
+        json!({"reply":"history-source","request":request,"source":{
+            "thread":"parent","cwd":"/studio/Books","turns":turns(1,1)
+        }})
+    };
+    deliver(&view, win, reply(first));
+    assert!(has(win, Role::Button, "Back to results"));
+    old_visible(&view, win);
+    win.simulate_keystrokes("alt-left");
+    let (current, destination) = open(&commands);
+    assert_eq!(destination, link);
+    assert_ne!(first, current);
+    deliver(&view, win, reply(current));
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(selected(win).contains(EXCERPT));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+    });
+    no_harness(&commands.try_iter().collect::<Vec<_>>());
+}
+
+#[gpui::test]
 fn back_follows_the_original_thread_if_it_moves_while_its_reply_is_in_flight(cx: &mut TestAppContext) {
     let original = json!({"thread":"parent","cwd":"/studio/Books","turns":turns(1,1)});
     for stale in [Value::Null, original] {

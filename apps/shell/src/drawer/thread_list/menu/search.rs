@@ -342,6 +342,7 @@ impl AgentSurface {
             .take()
             .filter(|s| s.visit.is_some())
             .map(|mut search| {
+                search.opening = None;
                 search.needs_scan |= search.pending.take().is_some();
                 Box::new(search)
             });
