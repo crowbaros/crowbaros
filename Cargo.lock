@@ -1637,6 +1637,7 @@ dependencies = [
  "crowbar-protocol",
  "env_logger",
  "log",
+ "proptest",
  "serde_json",
  "zbus 5.19.0",
  "zvariant",

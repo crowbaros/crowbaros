@@ -15,7 +15,7 @@ mod text;
 use crowbar_protocol::notifications::{CloseReason, SOCKET_ENV, ToShell, Urgency, card_actions, timeout_for};
 use limits::Limits;
 use link::Link;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,11 +36,16 @@ const CAPABILITIES: &[&str] = &["body"];
 /// How often the log says the service held a flood back.
 const HELD_LOG_EVERY: Duration = Duration::from_secs(5);
 
-/// The service's state: the next ID it gives, who sent each open card with
-/// buttons, the flood limits, and when the log last said it held some back.
+/// How many cards with buttons the service remembers the senders of.
+const BUTTONED: usize = 64;
+
+/// The service's state: the next ID it gives, who sent each card that has had
+/// buttons, the latest of those it has forgotten the sender of, the flood
+/// limits, and when the log last said it held some back.
 struct State {
     next_id: u32,
-    buttoned: Vec<(u32, String)>,
+    buttoned: VecDeque<(u32, String)>,
+    forgotten: u32,
     limits: Limits,
     held_logged: Option<Instant>,
 }
@@ -49,7 +54,8 @@ impl State {
     fn new(now: Instant) -> Self {
         Self {
             next_id: 1,
-            buttoned: Vec::new(),
+            buttoned: VecDeque::new(),
+            forgotten: 0,
             limits: Limits::new(now),
             held_logged: None,
         }
@@ -69,15 +75,13 @@ impl State {
     }
 
     /// The ID for a notification: the one it replaces, if this service gave
-    /// it, or a new one, never 0. A card with buttons is replaced by its own
-    /// sender alone. IDs start again with the service, so another app may hold
-    /// the same one from before, and a press on its card would reach the first.
+    /// it, or a new one, never 0. A card that has had buttons is replaced by
+    /// its own sender alone, or a press on it could reach another app. No card
+    /// is replaced that is as old as one whose sender is forgotten.
     fn id_for(&mut self, replaces_id: u32, sender: &str) -> u32 {
-        let anothers = self
-            .buttoned
-            .iter()
-            .any(|(id, owner)| *id == replaces_id && owner != sender);
-        if replaces_id != 0 && replaces_id < self.next_id && !anothers {
+        let owner = self.buttoned.iter().find(|(id, _)| *id == replaces_id);
+        let may_replace = owner.map_or(replaces_id > self.forgotten, |(_, owner)| owner == sender);
+        if may_replace && replaces_id != 0 && replaces_id < self.next_id {
             return replaces_id;
         }
         let id = self.next_id;
@@ -85,12 +89,16 @@ impl State {
         id
     }
 
-    /// Notes who sent a card the shell was passed, if it has buttons, for as
-    /// long as the card is open.
-    fn passed_on(&mut self, id: u32, sender: &str, buttons: bool, is_open: impl Fn(u32) -> bool) {
-        self.buttoned.retain(|(held, _)| *held != id && is_open(*held));
-        if buttons {
-            self.buttoned.push((id, sender.to_owned()));
+    /// Remembers who sent a card with buttons.
+    fn remember(&mut self, id: u32, sender: &str) {
+        if self.buttoned.iter().any(|(held, _)| *held == id) {
+            return;
+        }
+        self.buttoned.push_back((id, sender.to_owned()));
+        if self.buttoned.len() > BUTTONED
+            && let Some((oldest, _)) = self.buttoned.pop_front()
+        {
+            self.forgotten = self.forgotten.max(oldest);
         }
     }
 }
@@ -183,11 +191,12 @@ impl Notifications {
             }
             return id;
         }
-        let card = card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions);
-        let buttons = matches!(&card, ToShell::Show { actions, .. } if !actions.is_empty());
-        if self.link.send(card) {
-            state.passed_on(id, sender, buttons, |id| self.link.is_open(id));
+        if !actions.is_empty() {
+            state.remember(id, sender);
         }
+        drop(state);
+        self.link
+            .send(card(id, &app_name, &summary, &body, urgency, expire_timeout, &actions));
         id
     }
 
@@ -292,56 +301,51 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use crowbar_protocol::notifications::CardAction;
+    use proptest::prelude::*;
 
-    #[test]
-    fn a_card_with_buttons_is_replaced_by_its_own_sender_alone_while_it_is_open() {
-        let mut state = State::new(Instant::now());
-        let pass_on = |state: &mut State, id, sender, buttons| state.passed_on(id, sender, buttons, |_| true);
-        let offer = state.id_for(0, ":1.7");
-        pass_on(&mut state, offer, ":1.7", true);
-        for _ in 0..1000 {
-            let newer = state.id_for(0, ":1.9");
-            pass_on(&mut state, newer, ":1.9", true);
+    proptest! {
+        #[test]
+        fn a_card_that_has_had_buttons_is_never_given_to_another_sender(
+            sent in proptest::collection::vec((0u32..400, 0usize..3, any::<bool>()), 1..400),
+        ) {
+            const SENDERS: [&str; 3] = [":1.5", ":1.7", ":1.9"];
+            let mut state = State::new(Instant::now());
+            let mut owners = HashMap::new();
+            for (replaces_id, sender, buttons) in sent {
+                let sender = SENDERS[sender];
+                let id = state.id_for(replaces_id, sender);
+                prop_assert_eq!(*owners.get(&id).unwrap_or(&sender), sender);
+                if buttons {
+                    state.remember(id, sender);
+                    owners.insert(id, sender);
+                }
+                prop_assert!(state.buttoned.len() <= BUTTONED);
+            }
         }
-        assert_ne!(state.id_for(offer, ":1.9"), offer);
-        assert_eq!(state.id_for(offer, ":1.7"), offer);
-        let plain = state.id_for(0, ":1.7");
-        pass_on(&mut state, plain, ":1.7", false);
-        assert_eq!(state.id_for(plain, ":1.9"), plain, "as notify-send replaces its own");
-        pass_on(&mut state, offer, ":1.7", false);
-        assert_eq!(state.id_for(offer, ":1.9"), offer, "it has no buttons now");
-        state.passed_on(plain, ":1.7", true, |_| false);
-        assert_eq!(
-            state.buttoned,
-            [(plain, ":1.7".to_owned())],
-            "the closed cards are forgotten"
-        );
     }
 
     #[test]
-    fn a_flood_held_back_leaves_an_open_card_its_owner() {
-        let (link, _shell, seen) = link::tests::connected_link(16);
-        let service = serve(link, &seen);
+    fn a_card_is_replaced_by_its_sender_and_a_plain_one_by_any() {
+        let mut state = State::new(Instant::now());
+        let offer = state.id_for(0, ":1.7");
+        state.remember(offer, ":1.7");
+        assert_ne!(state.id_for(offer, ":1.9"), offer);
+        assert_eq!(state.id_for(offer, ":1.7"), offer);
+        let plain = state.id_for(0, ":1.7");
+        assert_eq!(state.id_for(plain, ":1.9"), plain, "as notify-send replaces its own");
+    }
+
+    #[test]
+    fn a_flood_held_back_costs_no_card_its_sender() {
+        let (service, seen) = service();
         let buttons = ["switch", "Switch"];
         let offer = send_as(&service, ":1.7", "Time zone", 0, &buttons);
         for _ in 0..100 {
             send_as(&service, ":1.9", "Flood", 0, &buttons);
         }
-        assert!(seen.lock().unwrap().len() >= 90, "the flood was held back");
+        assert_eq!(seen.lock().unwrap().len(), 101);
         assert_ne!(send_as(&service, ":1.9", "Stranger", offer, &buttons), offer);
         assert_eq!(send_as(&service, ":1.7", "Time zone", offer, &buttons), offer);
-    }
-
-    #[test]
-    fn an_update_held_back_or_not_sent_leaves_its_card_its_owner() {
-        let (link, shell, seen) = link::tests::connected_link(1);
-        let service = serve(link, &seen);
-        let offer = send_as(&service, ":1.7", "Time zone", 0, &["switch", "Switch"]);
-        for _ in 0..10 {
-            assert_eq!(send_as(&service, ":1.7", "Time zone", offer, &[]), offer);
-        }
-        assert_eq!(shell.try_iter().count(), 1, "no update went");
-        assert_ne!(send_as(&service, ":1.9", "Stranger", offer, &[]), offer);
     }
 
     #[test]
@@ -356,23 +360,20 @@ mod tests {
         assert_eq!(state.id_for(0, ":1.5"), 1);
     }
 
-    fn serve(link: Link, seen: &link::tests::Seen) -> Notifications {
-        let record = seen.clone();
-        Notifications {
-            state: Mutex::new(State::new(Instant::now())),
-            link,
-            closed: Arc::new(move |id, reason| record.lock().unwrap().push((id, reason))),
-        }
-    }
+    type Seen = Arc<Mutex<Vec<(u32, CloseReason)>>>;
 
     /// The service with no shell to reach, and what it closed.
-    fn service() -> (Notifications, link::tests::Seen) {
-        let seen = link::tests::Seen::default();
+    fn service() -> (Notifications, Seen) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let record = seen.clone();
         let closed: link::OnClosed = Arc::new(move |id, reason| record.lock().unwrap().push((id, reason)));
         let path = std::env::temp_dir().join(format!("crowbar-notify-absent-{}.sock", std::process::id()));
-        let link = Link::start(path, closed, Arc::new(|_, _| {})).unwrap();
-        (serve(link, &seen), seen)
+        let service = Notifications {
+            state: Mutex::new(State::new(Instant::now())),
+            link: Link::start(path, closed.clone(), Arc::new(|_, _| {})).unwrap(),
+            closed,
+        };
+        (service, seen)
     }
 
     fn send_as(service: &Notifications, sender: &str, app: &str, replaces_id: u32, actions: &[&str]) -> u32 {
