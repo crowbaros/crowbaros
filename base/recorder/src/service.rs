@@ -390,6 +390,9 @@ impl Service {
                     Word::Carded(shells, notice)
                 });
         }
+        if inner.leaving && inner.subscribers.is_empty() {
+            self.changed.notify_all();
+        }
     }
 
     fn stop(&self, id: Option<u64>) -> Reply {
@@ -1078,6 +1081,39 @@ mod tests {
         });
     }
 
+    fn check_shutdown_wakes(service: &Service, finish: impl FnOnce()) {
+        thread::scope(|scope| {
+            let start = Instant::now();
+            let shutdown = scope.spawn(|| service.leave(CLIENT_TIMEOUT));
+            while !service.lock().leaving {
+                assert!(start.elapsed() < CLIENT_TIMEOUT);
+                thread::yield_now();
+            }
+            assert!(!shutdown.is_finished());
+            finish();
+            shutdown.join().unwrap();
+            assert!(start.elapsed() < CLIENT_TIMEOUT);
+        });
+    }
+
+    #[test]
+    fn recovering_a_file_that_overflows_the_last_queue_wakes_shutdown() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group", Disk::PERSONS);
+        let (_, _, stalled) = service.subscribe(Door::Shell(0)).unwrap();
+        for _ in 0..WAITING_EVENTS {
+            service.lock().tell_state();
+        }
+        check_shutdown_wakes(&service, || {
+            service.announce(Outcome::Saved(Saved {
+                path: "/recovered.mp4".into(),
+                bytes: 7,
+                ending: Ending::Interrupted,
+            }));
+        });
+        assert_eq!(stalled.try_iter().count(), WAITING_EVENTS);
+    }
+
     #[test]
     fn the_last_follower_wakes_shutdown_by_writing_or_leaving() {
         let folder = tempfile::tempdir().unwrap();
@@ -1090,21 +1126,12 @@ mod tests {
             assert_eq!(fast.try_recv().unwrap(), idle);
             service.written(first);
             assert_eq!(slow.try_recv().unwrap(), idle);
-            thread::scope(|scope| {
-                let start = Instant::now();
-                let shutdown = scope.spawn(|| service.leave(CLIENT_TIMEOUT));
-                while !service.lock().leaving {
-                    assert!(start.elapsed() < CLIENT_TIMEOUT);
-                    thread::yield_now();
-                }
-                assert!(!shutdown.is_finished());
+            check_shutdown_wakes(&service, || {
                 if disconnect {
                     service.unsubscribe(last, Door::Person(0));
                 } else {
                     service.written(last);
                 }
-                shutdown.join().unwrap();
-                assert!(start.elapsed() < CLIENT_TIMEOUT, "disconnect={disconnect}");
             });
         }
     }
