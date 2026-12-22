@@ -1370,8 +1370,13 @@ fn two_slow_empty_exports_without_update_stamps_settle_until_another_write() {
         fs::read_to_string(dir.0.join("exports.log")).unwrap(),
         "ses_first\nses_second\n"
     );
+    for _ in 0..32 {
+        drop(File::open(&db).unwrap());
+        drop(fs::OpenOptions::new().write(true).open(&db).unwrap());
+    }
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(count_lines(&listings), settled);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 2);
 
     fs::remove_file(&first).unwrap();
     fs::remove_file(&second).unwrap();
@@ -1819,11 +1824,13 @@ fn write_during_last_background_recheck(
     next: Option<&[u8]>,
     export_writes: bool,
 ) -> (RunningLever, UnixStream, PathBuf) {
-    let db = dir.join("opencode.db");
+    let store = dir.join("store");
+    fs::create_dir(&store).unwrap();
+    let db = store.join("opencode.db");
     let held = hold_export(dir, "slow");
     let exports = dir.join("exports.log");
     write_sessions_file(&db, &json!([unstamped("slow")]));
-    let wal = dir.join("opencode.db-wal");
+    let wal = store.join("opencode.db-wal");
     let mut stub = scripted_opencode(dir, &db, Some(&wal));
     if export_writes {
         stub = stub.env("STUB_TOUCH", wal.to_str().unwrap());
@@ -1904,15 +1911,26 @@ fn a_failed_optional_recheck_cannot_delay_the_next_store_write() {
 
 #[test]
 fn a_write_before_listing_startup_is_not_lost_with_the_listings_own_write() {
-    check_write_before_listing_startup(false);
+    check_write_before_listing_startup(StartupWrite::Separate);
 }
 
 #[test]
 fn a_database_edit_and_a_startup_write_in_one_watcher_drain_recheck_a_quiet_session() {
-    check_write_before_listing_startup(true);
+    check_write_before_listing_startup(StartupWrite::QueuedDatabase);
 }
 
-fn check_write_before_listing_startup(one_drain: bool) {
+#[test]
+fn two_wal_appends_in_one_watcher_drain_recheck_a_quiet_session() {
+    check_write_before_listing_startup(StartupWrite::QueuedWal);
+}
+
+enum StartupWrite {
+    Separate,
+    QueuedDatabase,
+    QueuedWal,
+}
+
+fn check_write_before_listing_startup(write: StartupWrite) {
     let dir = TempDir::new();
     let (lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, true);
     let mut fourth = wait_for_attempt(&held, 4);
@@ -1928,8 +1946,8 @@ fn check_write_before_listing_startup(one_drain: bool) {
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
     let mut client = handshake(&lever.person);
-    let wal = dir.0.join("opencode.db-wal");
-    let before = fs::metadata(&wal).unwrap().len();
+    let wal = dir.0.join("store/opencode.db-wal");
+    let one_drain = !matches!(write, StartupWrite::Separate);
     if one_drain {
         lever.signal(libc::SIGSTOP);
         wait_until("Lever to stop before reading the store watcher", || {
@@ -1937,7 +1955,9 @@ fn check_write_before_listing_startup(one_drain: bool) {
                 .unwrap()
                 .contains("State:\tT")
         });
-        write_sessions_file(&dir.0.join("opencode.db"), &json!([unstamped("slow")]));
+    }
+    if matches!(write, StartupWrite::QueuedDatabase) {
+        write_sessions_file(&dir.0.join("store/opencode.db"), &json!([unstamped("slow")]));
     } else {
         fs::OpenOptions::new()
             .append(true)
@@ -1945,9 +1965,12 @@ fn check_write_before_listing_startup(one_drain: bool) {
             .unwrap()
             .write_all(b"first message")
             .unwrap();
+    }
+    if !one_drain {
         assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
         assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
     }
+    let before = fs::metadata(&wal).unwrap().len();
     startup.write_all(&contents).unwrap();
     drop(startup);
     if one_drain {
@@ -1979,7 +2002,7 @@ fn check_last_foreground_recheck(export_writes: bool, response: Option<&[u8]>) {
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
     fs::remove_file(&held).unwrap();
     fs::write(&held, NONEMPTY).unwrap();
-    fs::write(dir.0.join("opencode.db-wal"), b"later write").unwrap();
+    fs::write(dir.0.join("store/opencode.db-wal"), b"later write").unwrap();
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(count_lines(&exports), 5);

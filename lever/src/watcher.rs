@@ -17,9 +17,6 @@ pub struct StoreWatcher {
     targets: Vec<Target>,
 }
 
-/// What changes a store. Closing a file written to is not watched: every
-/// write was told as it was made, and a process that only opened its store
-/// to read it, as a one-shot listing does, closes it as it ends.
 const WRITE_EVENTS: u32 = libc::IN_MODIFY | libc::IN_MOVED_TO;
 const TARGET_MASK: u32 = WRITE_EVENTS | libc::IN_CREATE | libc::IN_DELETE | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF;
 
@@ -28,10 +25,19 @@ impl StoreWatcher {
     /// `targets` is empty so Lever allocates no descriptor when nothing is
     /// watched.
     pub fn new(targets: Vec<Target>) -> io::Result<Option<Self>> {
+        Self::watch(targets, false)
+    }
+
+    pub(crate) fn watch(targets: Vec<Target>, separate_writes: bool) -> io::Result<Option<Self>> {
         if targets.is_empty() {
             return Ok(None);
         }
-        let (watcher, _) = DirWatcher::replacing(targets.clone(), TARGET_MASK)?;
+        let mask = if separate_writes {
+            TARGET_MASK | libc::IN_OPEN | libc::IN_CLOSE_WRITE
+        } else {
+            TARGET_MASK
+        };
+        let (watcher, _) = DirWatcher::replacing(targets.clone(), mask)?;
         Ok(Some(Self { watcher, targets }))
     }
 
@@ -49,13 +55,14 @@ impl StoreWatcher {
     }
 
     /// Drains all pending `inotify` events and returns `true` if any watched
-    /// store changed (or a watched directory was newly created).
+    /// store changed (or a watched directory was newly created). An open
+    /// or close alone never counts as a change.
     pub fn drain_changed(&mut self) -> bool {
-        self.watcher.drain().changed
+        self.drain_write_count().is_some()
     }
 
     pub(crate) fn drain_write_count(&mut self) -> Option<usize> {
-        let (drained, writes) = self.watcher.drain_counting(WRITE_EVENTS);
+        let (drained, writes) = self.watcher.drain_counting(TARGET_MASK, WRITE_EVENTS);
         drained.changed.then_some(writes)
     }
 }
@@ -313,6 +320,46 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         output
+    }
+
+    #[test]
+    fn separate_opens_keep_writes_distinct_without_reporting_a_read_or_close() {
+        let dir = temp_dir("open-write");
+        let store = dir.join(STORE);
+        let mut persistent = File::create(&store).unwrap();
+        let spec = Target {
+            dir: dir.clone(),
+            filenames: vec![STORE.to_string()],
+        };
+        let mut watcher = StoreWatcher::watch(vec![spec.clone(), spec], true).unwrap().unwrap();
+        let mut ordinary = watching(&dir);
+
+        persistent.write_all(b"new").unwrap();
+        let mut other = OpenOptions::new().append(true).open(&store).unwrap();
+        other.write_all(b"startup").unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(2));
+        assert!(ordinary.drain_changed());
+        drop(other);
+        drop(File::open(&store).unwrap());
+        drop(OpenOptions::new().write(true).open(&store).unwrap());
+        assert_eq!(watcher.drain_write_count(), None);
+        let mut poll = [libc::pollfd {
+            fd: ordinary.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        }];
+        assert_eq!(sys::poll(&mut poll, 0).unwrap(), 0);
+
+        let mut first = OpenOptions::new().append(true).open(&store).unwrap();
+        first.lock().unwrap();
+        first.write_all(b"x").unwrap();
+        drop(first);
+        persistent.lock().unwrap();
+        persistent.write_all(b"message").unwrap();
+        assert_eq!(watcher.drain_write_count(), Some(2));
+        drop(persistent);
+        assert!(!watcher.drain_changed());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -161,14 +161,15 @@ impl DirWatcher {
     /// Reads every event that waits, without blocking, and moves the watches
     /// to where they now belong.
     pub fn drain(&mut self) -> Drained {
-        self.drain_counting(0).0
+        self.drain_counting(u32::MAX, 0).0
     }
 
-    /// Drains as in [`Self::drain`] and counts delivered events that changed
-    /// a target and matched any bit in `mask`. Each event counts once across
-    /// all targets. A lost watch, queue overflow or watch placement does not
-    /// contribute to the count. The kernel can combine identical events.
-    pub fn drain_counting(&mut self, mask: u32) -> (Drained, usize) {
+    /// Drains as in [`Self::drain`], reporting entry changes for events
+    /// matching `changes`. Counts each such event matching `counted` once,
+    /// even when several targets match. Watch loss, promotion and queue
+    /// overflow remain visible regardless of either mask and never add to
+    /// the count. The kernel can combine identical events.
+    pub fn drain_counting(&mut self, changes: u32, counted: u32) -> (Drained, usize) {
         let mut changed = false;
         let mut place = false;
         let mut count = 0usize;
@@ -190,14 +191,15 @@ impl DirWatcher {
                 for &index in indices {
                     let followed = &mut self.followed[index];
                     let reaction = event.reaction(followed.at_target, &followed.target.filenames);
-                    changed |= reaction.changed;
-                    matched |= reaction.changed && !reaction.rearm;
+                    let affected = reaction.changed && (reaction.rearm || event.mask & changes != 0);
+                    changed |= affected;
+                    matched |= affected && !reaction.rearm;
                     place |= reaction.rearm;
                     if event.watch_lost() {
                         followed.watched_path = None;
                     }
                 }
-                if matched && event.mask & mask != 0 {
+                if matched && event.mask & counted != 0 {
                     count = count.saturating_add(1);
                 }
                 if event.mask & libc::IN_IGNORED != 0 {

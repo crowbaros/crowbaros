@@ -1737,12 +1737,17 @@ ACP today:
     and writing to it counts once. Further writes during an unchanged
     follow-up cannot renew that check or restart the full export deadline.
 
-    Linux can combine a first message and a startup write to the same
-    file into one notification before Lever reads it.
-    After the three follow-ups and the delayed pass, that single signal
-    can still look like the harness's own write. In that case, or if
-    the final check fails or times out, an unstamped session's first
-    message may wait for the next store write.
+    Linux can combine consecutive writes to the same file into one
+    notification. The service also asks Linux to report when a file
+    opens and when a writable file descriptor closes. Those events can
+    separate a first message from a startup write to the same log.
+    They never trigger a scan on their own or identify the writer.
+    Writes through descriptors already open can still arrive as one
+    notification if no other event separates them. After the three
+    follow-ups and the delayed pass, that single signal can look like
+    the harness's own write. In that case, or if the final check fails
+    or times out, an unstamped session's first message may wait for
+    the next store write.
 
     For a session OpenCode lists without an update time, Lever uses
     the discovery time when it creates the thread. A later listing can

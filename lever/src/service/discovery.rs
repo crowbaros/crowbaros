@@ -89,9 +89,11 @@ impl InstanceDiscovery {
         debounce: Duration,
     ) -> Self {
         let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
-        let watcher = runner
-            .as_ref()
-            .and_then(|d| StoreWatcher::new(d.watch_specs()).ok().flatten());
+        let watcher = runner.as_ref().and_then(|runner| {
+            StoreWatcher::watch(runner.watch_specs(), runner.needs_classification())
+                .ok()
+                .flatten()
+        });
         let mut schedule = DiscoverySchedule::new(debounce, discovery::DISCOVERY_MAX_WAIT);
         let store_seen = if runner.as_ref().is_some_and(DiscoveryRunner::has_store_data) {
             schedule.request(Instant::now());
@@ -508,7 +510,7 @@ impl Service {
                 if disc.watcher.as_ref().is_none_or(|w| w.targets() == targets.as_slice()) {
                     break;
                 }
-                let Ok(Some(moved)) = StoreWatcher::new(targets) else {
+                let Ok(Some(moved)) = StoreWatcher::watch(targets, runner.needs_classification()) else {
                     break;
                 };
                 disc.watcher = Some(moved);
