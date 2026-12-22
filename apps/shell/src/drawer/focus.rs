@@ -60,6 +60,56 @@ pub(super) fn activate_once(
         }))
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct StopTarget {
+    thread: Option<String>,
+    turn: Option<u64>,
+    attached: bool,
+    element: String,
+    control: String,
+}
+
+#[derive(Default)]
+pub(super) struct StopFocus(RefCell<HashMap<StopTarget, FocusHandle>>);
+
+impl StopFocus {
+    pub(super) fn retain_visible(&mut self, w: &Window) {
+        self.0.get_mut().retain(|_, handle| handle.is_rendered(w));
+    }
+
+    pub(super) fn button(
+        &self,
+        state: &crate::agent::AgentState,
+        element: &str,
+        control: &str,
+        cx: &App,
+    ) -> FocusHandle {
+        let target = StopTarget {
+            thread: state.thread().map(str::to_owned),
+            turn: state.current_turn(),
+            attached: state.attached_work(),
+            element: element.into(),
+            control: control.into(),
+        };
+        self.0
+            .borrow_mut()
+            .entry(target)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
+    pub(super) fn focused(&self, w: &Window) -> Option<StopTarget> {
+        self.0
+            .borrow()
+            .iter()
+            .find_map(|(target, handle)| handle.is_focused(w).then(|| target.clone()))
+    }
+
+    pub(super) fn resolve(&self, target: &StopTarget) -> Option<FocusHandle> {
+        self.0.borrow().get(target).cloned()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum DecisionButton {
     Choice(usize),
@@ -78,6 +128,7 @@ pub(super) struct DecisionFocus {
     pub(super) secret: Option<super::secret::SecretForm>,
     pub(super) heading: FocusHandle,
     pub(super) review: FocusHandle,
+    pub(super) details: FocusHandle,
     buttons: RefCell<HashMap<DecisionButton, FocusHandle>>,
     displayed: Option<Rc<Cell<bool>>>,
 }
@@ -90,6 +141,7 @@ impl DecisionFocus {
             secret: None,
             heading: cx.focus_handle().tab_stop(true),
             review: cx.focus_handle().tab_stop(true),
+            details: cx.focus_handle().tab_stop(true),
             buttons: RefCell::default(),
             displayed: None,
         }

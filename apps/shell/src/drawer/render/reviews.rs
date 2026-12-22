@@ -634,6 +634,7 @@ impl AgentSurface {
             && let Some(thread) = parent.thread()
         {
             heading = heading.child(self.stop_button(
+                parent,
                 Some("Stop group"),
                 "Stop unfinished work in this group and cancel its automatic return. Independent threads keep working.",
                 AgentIntent::StopGroup { parent: thread.into(), group: first.group.clone() },

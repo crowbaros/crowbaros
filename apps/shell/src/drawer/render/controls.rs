@@ -50,12 +50,19 @@ pub(super) fn overflow(scroll: ScrollHandle, background: u32, p: Palette, fade_b
     .inset_0()
 }
 
-pub(super) fn scroll_panel(body: Stateful<Div>, scroll: ScrollHandle, line: Pixels, p: Palette) -> Div {
+pub(super) fn scroll_panel(
+    body: Stateful<Div>,
+    scroll: ScrollHandle,
+    line: Pixels,
+    p: Palette,
+    focus: Option<&FocusHandle>,
+) -> Div {
     let keys = scroll.clone();
     let content = body.track_scroll(&scroll).min_h_0().rounded(px(style::RADIUS_S)).when(
         scroll.max_offset().y > px(1.),
         |body| {
             body.tab_index(0)
+                .when_some(focus, InteractiveElement::track_focus)
                 .focus(move |s| {
                     s.shadow(vec![
                         BoxShadow::new(px(0.), px(0.), rgb(p.focus).into())
@@ -1085,7 +1092,7 @@ impl AgentSurface {
                 .py(px(LOG_INSET))
                 .rounded(px(style::RADIUS_S))
                 .bg(rgb(style::block_fill(p)))
-                .child(scroll_panel(log, handle.clone(), p.mono.line(LOG_LINE), p)),
+                .child(scroll_panel(log, handle.clone(), p.mono.line(LOG_LINE), p, None)),
         );
         if !pinned {
             let control = format!("tail-live:{key}");

@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
-use crate::drawer::focus::DecisionButton;
+use crate::drawer::focus::{DecisionButton, StopTarget};
 use crowbar_protocol::lever::{
     HistoryCursor, HistoryLink, HistoryPage, HistoryPassage, HistoryPosition, HistoryQuery, ProjectSummary,
 };
@@ -93,22 +93,31 @@ impl Visit {
     }
 }
 
-enum SearchFocus {
+#[derive(Clone)]
+pub(in crate::drawer::thread_list) enum SearchFocus {
     Control(FocusHandle),
+    Stop(StopTarget),
     Heading(Arc<agent::PendingAskSnapshot>),
     Review(Arc<agent::PendingAskSnapshot>),
+    Details(Arc<agent::PendingAskSnapshot>),
     Private(Arc<agent::PendingAskSnapshot>, usize),
     Button(Arc<agent::PendingAskSnapshot>, DecisionButton),
 }
 
 impl SearchFocus {
     fn capture(view: &AgentSurface, w: &Window, cx: &App) -> Self {
+        if let Some(target) = view.scroll.stops.focused(w) {
+            return Self::Stop(target);
+        }
         if let Some(focus) = view.decision_focus() {
             if focus.heading.is_focused(w) {
                 return Self::Heading(focus.shown.clone());
             }
             if focus.review.is_focused(w) {
                 return Self::Review(focus.shown.clone());
+            }
+            if focus.details.is_focused(w) {
+                return Self::Details(focus.shown.clone());
             }
             if let Some(key) = focus.focused_button(w) {
                 return Self::Button(focus.shown.clone(), key);
@@ -128,11 +137,13 @@ impl SearchFocus {
         let current = |saved: &agent::PendingAskSnapshot| waiting.filter(|focus| focus.shown.same_request(saved));
         let (ask, target) = match self {
             Self::Control(handle) => return Some(handle.clone()),
+            Self::Stop(target) => return view.scroll.stops.resolve(target),
             Self::Private(ask, index) => {
                 return Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx));
             }
             Self::Heading(ask) => (ask, current(ask).map(|focus| focus.heading.clone())),
             Self::Review(ask) => (ask, current(ask).map(|focus| focus.review.clone())),
+            Self::Details(ask) => (ask, current(ask).map(|focus| focus.details.clone())),
             Self::Button(ask, key) => (ask, current(ask).map(|focus| focus.button(*key, cx))),
         };
         target.filter(|handle| handle.is_rendered(w)).or_else(|| {
@@ -431,15 +442,41 @@ impl AgentSurface {
                 self.restore_row(row, w, cx);
             } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
                 self.navigation_mut().focus_first = true;
-            } else if let Some(handle) = search.previous.resolve(self, w, cx).filter(|h| h.is_rendered(w)) {
-                w.focus(&handle, cx);
-            } else if matches!(search.previous, SearchFocus::Private(..)) {
-                self.interrupt_private_input(w, cx);
+            } else if let SearchFocus::Control(handle) = &search.previous
+                && handle.is_rendered(w)
+            {
+                w.focus(handle, cx);
             } else {
-                self.focus_composer(w, cx);
+                let thread = self.model.read(cx).agent.state().thread().map(str::to_owned);
+                self.navigation_mut().return_focus = Some((thread, search.previous.clone()));
+                self.focus_after_interruption(w, cx);
             }
         }
         self.close_thread_menu(cx);
+    }
+
+    pub(in crate::drawer) fn restore_search_focus_after_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((thread, previous)) = self.navigation_mut().return_focus.take() else {
+            return;
+        };
+        cx.defer_in(window, move |view, w, cx| {
+            let agent = &view.model.read(cx).agent;
+            if !view.focus.is_focused(w)
+                || view.thread_menu_open()
+                || !agent.drawer_up()
+                || agent.state().thread() != thread.as_deref()
+            {
+                return;
+            }
+            if let Some(handle) = previous.resolve(view, w, cx).filter(|h| h.is_rendered(w)) {
+                w.focus(&handle, cx);
+            } else if matches!(
+                previous,
+                SearchFocus::Heading(_) | SearchFocus::Review(_) | SearchFocus::Button(..)
+            ) {
+                view.focus_composer(w, cx);
+            }
+        });
     }
 
     fn start_search(&mut self, reset: bool, cx: &mut Context<Self>) {

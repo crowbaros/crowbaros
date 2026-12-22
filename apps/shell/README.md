@@ -1552,7 +1552,11 @@ shows the shell on Fulcrum on real hardware.
   Lever reconnects.
   If you search while answering a request, Back keeps your answer and
   selection while the same request still waits. You can then go back
-  from that request to your original draft. If the folder for a new thread
+  from that request to your original draft. If a folded question has
+  changed or ended, Escape returns to the message box. If you started
+  on **Stop**, Escape returns to it only for the same work. If that work
+  ended or changed, press Tab to choose where to continue.
+  If the folder for a new thread
   changes, Back keeps your unsent command and asks you to choose a
   destination before sending. Opening a result from a second search
   replaces the first set of results, including any unsaved slash command

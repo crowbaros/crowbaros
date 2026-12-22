@@ -1123,6 +1123,7 @@ fn request_choices(commands: &Receiver<AgentCommand>) -> Vec<AgentCommand> {
                     | AgentCommand::AnswerQuestion { .. }
                     | AgentCommand::AnswerShare { .. }
                     | AgentCommand::AnswerSecret { .. }
+                    | AgentCommand::Stop { .. }
                     | AgentCommand::Send { .. }
             )
         })
@@ -1137,6 +1138,137 @@ fn permission_on_parent() -> Value {
 fn question_on_parent() -> Value {
     json!({"request":"same","kind":"question","title":"Which part?","state":"waiting",
            "answers":[{"answer":"no","name":"Skip"}],"questions":[{"id":"part","prompt":"Which part?"}]})
+}
+
+#[gpui::test]
+fn search_restores_stop_only_for_the_same_live_work(cx: &mut TestAppContext) {
+    for (control, change) in [
+        ("Stop", "same"),
+        ("Stop", "done"),
+        ("Stop", "another turn"),
+        ("Stop waiting command", "same"),
+        ("Stop waiting command", "another command"),
+    ] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let mut rows = threads();
+        rows["threads"][0]["working"] = json!(true);
+        deliver(&view, win, rows.clone());
+        let mut parent = json!({"reply":"resumed","thread":"parent","working":true,"cwd":"/studio/Books",
+            "turns":[{"turn":1,"state":"working","message":"Watch the build","mode":"ask-first"}]});
+        if control == "Stop waiting command" {
+            parent["turns"][0]["acts"] = json!([{"act":"a","kind":"command","title":"Running tail -f build.log",
+                "detail":"First line\nSecond line","state":"working","at":0}]);
+        }
+        deliver(&view, win, parent.clone());
+        parent.as_object_mut().unwrap().remove("reply");
+        crate::drawer::render::tests::focus_button(win, control);
+        visit_old_reply(&view, win, &commands);
+        match change {
+            "done" => {
+                deliver(&view, win, threads());
+                parent["working"] = json!(false);
+                parent["turns"] = json!(turns(1, 1));
+            }
+            "another turn" => {
+                rows["threads"][0]["turns"] = json!(2);
+                deliver(&view, win, rows);
+                parent["turns"][0]["turn"] = json!(2);
+            }
+            "another command" => parent["turns"][0]["acts"][0]["act"] = json!("b"),
+            _ => {}
+        }
+        return_to_waiting_parent(&view, win, &commands, parent);
+        assert!(request_choices(&commands).is_empty());
+        if change == "same" {
+            assert_eq!(focused(win), control);
+        } else {
+            win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w), "{change}"));
+        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        if change == "same" {
+            assert!(matches!(sent.as_slice(), [AgentCommand::Stop {thread, turn: Some(1)}] if thread == "parent"));
+        } else {
+            assert!(sent.is_empty(), "{change}: {sent:?}");
+        }
+        view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+    }
+}
+
+#[gpui::test]
+fn dismissing_search_before_the_return_frame_preserves_the_chosen_control(cx: &mut TestAppContext) {
+    for control in ["Reject", "Decline to answer", "Review request", "Stop"] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let question = control == "Decline to answer";
+        let request = if question {
+            win.simulate_keystrokes("ctrl-a backspace");
+            win.run_until_parked();
+            question_on_parent()
+        } else {
+            permission_on_parent()
+        };
+        let parent = set_waiting_on_parent(&view, win, request);
+        if question {
+            win.simulate_input("Tomorrow");
+            win.run_until_parked();
+        }
+        crate::drawer::render::tests::focus_button(win, control);
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        let event = parse_agent_event(&json!({"reply":"history-source","request":request,"source":parent})).unwrap();
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
+                v.apply_effects(effects, Some(w), cx);
+                assert!(v.navigation().search_open());
+                v.dismiss_search(w, cx);
+                assert!(!v.navigation().search_open());
+            });
+        });
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(focused(win), control);
+        assert!(request_choices(&commands).is_empty());
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        match control {
+            "Stop" => {
+                assert!(matches!(sent.as_slice(), [AgentCommand::Stop {thread, turn: Some(1)}] if thread == "parent"));
+            }
+            "Review request" => assert!(sent.is_empty()),
+            _ => assert!(
+                matches!(sent.as_slice(), [AgentCommand::Answer {thread, request, answer}]
+                if thread == "parent" && request == "same" && answer == "no")
+            ),
+        }
+    }
+}
+
+#[gpui::test]
+fn search_returns_to_scrollable_request_details(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    let mut request = permission_on_parent();
+    request["detail"] = json!("Read this command before deciding.\n".repeat(90));
+    let parent = set_waiting_on_parent(&view, win, request);
+    crate::drawer::render::tests::asks::focus_request_details(win);
+    visit_old_reply(&view, win, &commands);
+    return_to_waiting_parent(&view, win, &commands, parent);
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    assert_eq!(focused(win), "Request details");
+    win.simulate_keystrokes("pagedown space enter");
+    win.run_until_parked();
+    assert!(request_choices(&commands).is_empty());
+    view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
 }
 
 #[gpui::test]

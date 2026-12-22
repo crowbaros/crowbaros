@@ -1667,6 +1667,11 @@ impl AgentSurface {
             action,
             enabled,
         } = spec;
+        let focus = enabled.then(|| {
+            self.scroll
+                .stops
+                .button(self.model.read(cx).agent.state(), &el_id, &control_id, cx)
+        });
         div()
             .id(SharedString::from(el_id))
             .role(Role::Button)
@@ -1685,8 +1690,8 @@ impl AgentSurface {
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(p.muted))
             .when(!enabled, |b| b.opacity(0.45))
-            .when(enabled, |b| {
-                b.tab_index(0)
+            .when_some(focus, |b, focus| {
+                b.track_focus(&focus)
                     .cursor_pointer()
                     .focus(style::button_focus(p))
                     .hover(move |s| {
@@ -2142,6 +2147,7 @@ impl AgentSurface {
             crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(
+            state,
             Some(if narrow { "Stop" } else { label }),
             label,
             AgentIntent::StopTurn,
@@ -2152,26 +2158,28 @@ impl AgentSurface {
 
     pub(super) fn stop_button(
         &self,
+        state: &agent::AgentState,
         label: Option<&'static str>,
         tip: &'static str,
         intent: AgentIntent,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (id, element, in_thread) = match &intent {
+        let (id, element, in_thread): (String, String, bool) = match &intent {
             AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
             AgentIntent::StopGroup { group, .. } => {
                 (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
             }
             _ => ("stop".into(), "stop-agent-turn".into(), false),
         };
+        let focus = self.scroll.stops.button(state, &element, &id, cx);
         div()
             .id(SharedString::from(element))
             .relative()
             .flex_none()
             .role(Role::Button)
             .aria_label(tip)
-            .tab_index(0)
+            .track_focus(&focus)
             .focus(style::button_focus(p))
             .h(if label.is_none() {
                 px(style::CONTROL)
@@ -2479,6 +2487,7 @@ impl AgentSurface {
                 .then_some("Stop all")
                 .or_else(|| (column < 580.).then_some("Stop"));
             self.stop_button(
+                state,
                 label.filter(|_| layout == ComposerLayout::Full),
                 tip,
                 AgentIntent::StopTurn,

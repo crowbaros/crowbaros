@@ -283,7 +283,7 @@ impl AgentSurface {
         }
         panel
             .min_h_0()
-            .child(request_details(body, scroll, false, p))
+            .child(self.request_details(body, scroll, false, p))
             .child(actions)
     }
 }

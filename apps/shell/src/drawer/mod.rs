@@ -850,9 +850,9 @@ impl AgentSurface {
         self.scroll.decision.as_mut()?.secret.as_mut()
     }
 
-    fn interrupt_private_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn focus_after_interruption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.scroll.interrupted_private_input = true;
+        self.scroll.guard_request_keys = true;
     }
 
     fn clear_private_inputs(&mut self, cx: &mut App) {

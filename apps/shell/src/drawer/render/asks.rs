@@ -160,18 +160,6 @@ fn repeated_command(controller: &AgentRenderSnapshot, request: &agent::Request) 
         })
 }
 
-fn request_details(body: Stateful<Div>, scroll: ScrollHandle, fill: bool, p: Palette) -> Div {
-    controls::scroll_panel(
-        body.role(Role::Group)
-            .aria_label("Request details")
-            .when(fill, Styled::flex_1),
-        scroll,
-        p.interface.line(20.),
-        p,
-    )
-    .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
-}
-
 fn request_card_heading(
     req: &agent::Request,
     subagent_title: Option<&str>,
@@ -1024,6 +1012,19 @@ impl AgentSurface {
         )
     }
 
+    fn request_details(&self, body: Stateful<Div>, scroll: ScrollHandle, fill: bool, p: Palette) -> Div {
+        controls::scroll_panel(
+            body.role(Role::Group)
+                .aria_label("Request details")
+                .when(fill, Styled::flex_1),
+            scroll,
+            p.interface.line(20.),
+            p,
+            self.decision_focus().map(|focus| &focus.details),
+        )
+        .when(fill, |panel| panel.flex_1().min_h(p.interface.line(18.)))
+    }
+
     pub(super) fn pending_ask_panel(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1297,7 +1298,7 @@ impl AgentSurface {
                         );
                     }
                 }
-                panel = panel.child(request_details(body, scroll, minimal, p));
+                panel = panel.child(self.request_details(body, scroll, minimal, p));
 
                 if !request.answers.is_empty() {
                     let mut choices_col = choices();
@@ -1420,7 +1421,7 @@ impl AgentSurface {
                             .child(err.to_string()),
                     );
                 }
-                panel = panel.child(request_details(body, scroll, minimal, p));
+                panel = panel.child(self.request_details(body, scroll, minimal, p));
 
                 let mut choices_col = choices();
                 for (i, (answer_key, label)) in share_request_choices(request).iter().enumerate() {
@@ -1842,7 +1843,7 @@ impl AgentSurface {
             body = body.child(opts_col);
         }
 
-        panel = panel.child(request_details(body, scroll, tiny, p));
+        panel = panel.child(self.request_details(body, scroll, tiny, p));
         panel
     }
 
