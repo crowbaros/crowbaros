@@ -1,6 +1,7 @@
 """Record the desktop from Super+Print and `crowbar record`, and read the files back."""
 import base64
 import json
+import re
 import shlex
 import time
 
@@ -118,10 +119,18 @@ def picker(session):
 def notify(session, summary):
     person, home = session.person()
     session.run(f'chpst -u {person}:{person} env HOME={home} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1003/bus '
-                f'notify-send -t 20000 {shlex.quote(summary)} "It stays out of a recording."')
+                f'notify-send -t 5000 {shlex.quote(summary)} "It stays out of a recording."')
+
+
+def cards_leave(session):
+    def ids(word):
+        return set(re.findall(rf'SHELL notification {word} id=(\d+)', session.shell_log()))
+    session.wait('the notification cards leave', lambda: not ids('show') - ids('hide'), 60)
+    time.sleep(.6)
 
 
 def from_the_picker(session, recordings, theme):
+    cards_leave(session)
     before = recordings.files()
     session.qmp.pointer(640 / 1280, 700 / 960)
     picker(session)
@@ -144,7 +153,7 @@ def from_the_picker(session, recordings, theme):
     notify(session, 'A card')
     time.sleep(2.5)
     shown = pixels(session, f'recording-{theme}-mark')
-    mark = differing(without, shown, (660, 2, 300, 24))
+    mark = differing(without, shown, (700, 2, 260, 24))
     session.check('the bar shows the mark', mark is not None and mark[2] > 60 and mark[3] > 10, str(mark))
     card = differing(without, shown, (820, 40, 440, 200))
     session.check('a notification card shows on the display', card is not None and card[2] > 200, str(card))
@@ -228,15 +237,16 @@ def lock(session, recordings):
     _, _, last = recordings.frame(path, 'recording-lock-last-frame', last=True)
     desktop = pixels(session, 'recording-after-unlock')
     session.check('its last frame is the desktop and not the lock screen',
-                  differing(desktop, last, (200, 500, 600, 200)) is None)
+                  differing(desktop, last, (100, 640, 500, 200)) is None)
 
 
 def killed(session, recordings, mark):
+    cards_leave(session)
     before = recordings.files()
     without = pixels(session, 'recording-before-kill')
     recordings.crowbar('start')
     time.sleep(4)
-    session.run('pkill -KILL -x crowbar-recorder')
+    session.run('pkill -KILL -x crowbar-recorde')
     path = recordings.new_file(before, 'the next recorder keeps what a killed one left', timeout=30)
     seconds = recordings.plays(path, 'an interrupted recording', SCREEN)
     session.check('it holds the footage up to the end', seconds > 2.5, f'{seconds} s')
@@ -266,6 +276,7 @@ def full_disk(session, recordings):
 
 def fullscreen(session, recordings):
     before = recordings.files()
+    cards_leave(session)
     session.probe_window('crowbar-probe drop', ABOVE, '/tmp/full.log')
     session.key('meta_l', 'f')
     time.sleep(1)
@@ -289,7 +300,7 @@ def played(session, path):
         (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
     time.sleep(4)
     session.capture('recording-in-viewer')
-    session.run('pkill -x crowbaros-viewe || pkill -f crowbaros-viewer')
+    session.run('pkill -x crowbaros-viewe')
     session.wait('Viewer closes', lambda: all(c['address'] != window['address'] for c in session.snapshot()['clients']))
     page = ('<video id=v muted autoplay src="file://%s"></video><script>v.onerror=()=>document.title="failed";'
             'v.ontimeupdate=()=>{if(v.currentTime>.5)document.title="plays "+v.videoWidth+"x"+v.videoHeight+" "'
