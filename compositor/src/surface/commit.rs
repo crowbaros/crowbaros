@@ -241,8 +241,10 @@ impl State {
     /// an acquire point not yet signalled (see `explicit_sync.rs`), or else
     /// applied.
     fn commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
+        let tree = self.commit_app_tree(id)?;
         let surface = self.surface_mut(id);
         let mut pending = std::mem::take(&mut surface.pending);
+        pending.tree = tree;
         if surface.role == Role::Layer && matches!(pending.attached(), Some(Some(_))) {
             pending.layer_resize = self
                 .layer_of(id)
@@ -540,6 +542,9 @@ impl State {
         }
         if let Some(serial) = state.layer_resize {
             self.apply_layer_resize(id, serial);
+        }
+        if let Some(tree) = state.tree {
+            self.apply_app_tree(id, tree);
         }
         let visual_commit = attached || before != after || subsurface_layout_changed || has_damage;
         if after.0.is_some() && visual_commit {

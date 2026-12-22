@@ -45,7 +45,7 @@ pub(crate) fn connect_thread_ops(socket_path: &Path, deadline: Instant) -> Resul
         }
     }
     let ops_id = raw
-        .bind_global(crowbar_agent_ops_v1::NAME, 1, deadline)
+        .bind_global(crowbar_agent_ops_v1::NAME, crowbar_agent_ops_v1::VERSION, deadline)
         .map_err(|e| FulcrumError::Unavailable(e.to_string()))?;
     Ok((raw, ops_id))
 }

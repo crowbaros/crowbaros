@@ -10,6 +10,7 @@ use fulcrum_wire::{
             crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
             crowbar_thread_socket_v1,
         },
+        crowbar_app_tree_v1::crowbar_app_tree_v1,
         crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
         crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
@@ -301,6 +302,7 @@ impl State {
                 ObjectKind::AgentClipboardRead => {
                     crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
                 }
+                ObjectKind::AppTree => crowbar_app_tree_v1::Request::decode(opcode, &mut args).map(Request::AppTree),
                 ObjectKind::AgentTreeBridge => {
                     crowbar_agent_tree_bridge_v1::Request::decode(opcode, &mut args).map(Request::AgentTreeBridge)
                 }
@@ -473,6 +475,7 @@ impl State {
             Request::AgentOps(request) => self.agent_ops_request(client_id, id, request)?,
             Request::AgentOp(request) => self.agent_op_request(client_id, id, request),
             Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request),
+            Request::AppTree(request) => self.app_tree_request(client_id, id, request)?,
             Request::AgentTreeBridge(request) => self.tree_bridge_request(client_id, id, version, request)?,
             Request::AgentTreeUpdate(request) => self.tree_update_request(client_id, id, request),
             Request::AgentTree(crowbar_agent_tree_v1::Request::Destroy) => self.agent_tree_request(client_id, id),
@@ -641,6 +644,7 @@ enum Request {
     AgentOp(crowbar_agent_op_v1::Request),
     AgentClipboardRead(crowbar_agent_clipboard_read_v1::Request),
     AgentTreeBridge(crowbar_agent_tree_bridge_v1::Request),
+    AppTree(crowbar_app_tree_v1::Request),
     AgentTreeUpdate(crowbar_agent_tree_update_v1::Request),
     AgentTree(crowbar_agent_tree_v1::Request),
     Windows(crowbar_windows_v1::Request),

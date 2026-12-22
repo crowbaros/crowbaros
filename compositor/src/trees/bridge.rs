@@ -1,21 +1,19 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     hash::{Hash, Hasher},
+    rc::Rc,
 };
 
-use fulcrum_wire::protocol::crowbar_agent_v1::{
-    crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
-};
+use fulcrum_wire::protocol::crowbar_agent_v1::{crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1};
 
-use super::{MAX_MESSAGE_BYTES, STAGED_OPS, cap, clone_node_event, valid_role};
+use super::{MAX_MESSAGE_BYTES, STAGED_OPS, cap};
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    limits::{CLIENT_TREE_UPDATES, TREE_BYTES, TREE_NAME_BYTES, TREE_NODES, TREE_VALUE_BYTES},
+    limits::CLIENT_TREE_UPDATES,
     model::{
         ids::{ClientId, parse_window_id},
-        trees::{Node, Staged, TreeState},
+        trees::{Node, Staged, Tree, TreeState},
     },
 };
 
@@ -90,9 +88,7 @@ impl State {
                     self.event_loop.cancel_timer(timer);
                 }
                 let message = cap(&message, MAX_MESSAGE_BYTES);
-                tree.nodes.clear();
-                tree.bytes = 0;
-                tree.focus = 0;
+                tree.contents = Rc::default();
                 tree.state = TreeState::Unavailable(message.clone());
                 self.refuse_readers_of(surface, "unavailable", &message);
             }
@@ -158,31 +154,24 @@ impl State {
                 }
                 if staged.nodes.len() + staged.removes.len() >= STAGED_OPS {
                     staged.fault = Some((reason::TOO_LARGE, "too many nodes in one change".into()));
-                } else if id == 0 || parent == id {
-                    staged.fault = Some((reason::INVALID_REQUEST, format!("node {id} has a bad ID or parent")));
-                } else if !valid_role(&role) {
-                    staged.fault = Some((reason::INVALID_REQUEST, format!("node {id} has a bad role")));
-                } else if name.len() > TREE_NAME_BYTES || value.len() > TREE_VALUE_BYTES {
-                    staged.fault = Some((reason::TOO_LARGE, format!("node {id}'s name or value is too long")));
-                } else if width < 0 || height < 0 {
-                    staged.fault = Some((reason::INVALID_REQUEST, format!("node {id} has a negative size")));
                 } else {
-                    staged.nodes.push((
-                        id,
-                        Node {
-                            parent,
-                            index,
-                            role,
-                            name,
-                            value,
-                            states,
-                            actions,
-                            x,
-                            y,
-                            width,
-                            height,
-                        },
-                    ));
+                    let node = Node {
+                        parent,
+                        index,
+                        role,
+                        name,
+                        value,
+                        states,
+                        actions,
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    match node.validate(id) {
+                        Ok(()) => staged.nodes.push((id, node)),
+                        Err(fault) => staged.fault = Some(fault),
+                    }
                 }
             }
             Request::Remove { id } => {
@@ -247,118 +236,28 @@ impl State {
         if !self.some_thread_can_see(surface) {
             return Err((reason::NOT_WATCHED, "no share lets a thread see that window now".into()));
         }
-        let mut nodes = if staged.replace {
-            HashMap::new()
+        let previous = self.trees.current(surface).cloned();
+        let mut next = if staged.replace {
+            Tree::default()
         } else {
-            tree.nodes.clone()
+            (*tree.contents).clone()
         };
         for id in &staged.removes {
-            nodes.remove(id);
+            next.nodes.remove(id);
         }
-        let mut touched = Vec::with_capacity(staged.nodes.len());
-        for (id, node) in staged.nodes {
-            touched.push(id);
-            nodes.insert(id, node);
-        }
-        let roots: Vec<u32> = nodes.iter().filter(|(_, n)| n.parent == 0).map(|(&id, _)| id).collect();
-        if roots.len() != 1 {
-            return Err((
-                reason::INVALID_REQUEST,
-                format!("a tree has one root, and this one has {}", roots.len()),
-            ));
-        }
-        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (&id, node) in &nodes {
-            if node.parent != 0 {
-                children.entry(node.parent).or_default().push(id);
-            }
-        }
-        let mut reached = HashSet::with_capacity(nodes.len());
-        let mut queue = VecDeque::from([roots[0]]);
-        while let Some(id) = queue.pop_front() {
-            if reached.insert(id)
-                && let Some(kids) = children.get(&id)
-            {
-                queue.extend(kids.iter().copied());
-            }
-        }
-        nodes.retain(|id, _| reached.contains(id));
-        if nodes.len() > TREE_NODES {
-            return Err((reason::TOO_LARGE, format!("a tree holds at most {TREE_NODES} nodes")));
-        }
-        let bytes: usize = nodes.values().map(Node::bytes).sum();
-        if bytes > TREE_BYTES {
-            return Err((reason::TOO_LARGE, format!("a tree holds at most {TREE_BYTES} bytes")));
-        }
-        let focus = if nodes.contains_key(&focus) { focus } else { 0 };
-
+        next.nodes.extend(staged.nodes);
+        next.focus = focus;
+        next.finish()?;
+        let count = next.nodes.len() as u32;
         let Some(tree) = self.trees.tree_mut(surface) else {
             return Err((reason::NOT_WATCHED, "Fulcrum is not watching that window".into()));
         };
-        let removed: Vec<u32> = tree
-            .nodes
-            .keys()
-            .filter(|id| !nodes.contains_key(id))
-            .copied()
-            .collect();
-        let mut changed: Vec<u32> = touched
-            .into_iter()
-            .filter(|id| nodes.contains_key(id) && tree.nodes.get(id) != nodes.get(id))
-            .collect();
-        changed.sort_unstable();
-        changed.dedup();
-        let focus_changed = tree.focus != focus;
-        let was_ready = matches!(tree.state, TreeState::Ready);
         if let TreeState::Waiting(timer) = tree.state {
             self.event_loop.cancel_timer(timer);
         }
-        tree.nodes = nodes;
-        tree.bytes = bytes;
-        tree.focus = focus;
+        tree.contents = Rc::new(next);
         tree.state = TreeState::Ready;
-        let count = tree.nodes.len() as u32;
-
-        // Parents before children, so a reader can build the tree as it goes.
-        let order: BTreeMap<u32, usize> = tree.in_order().into_iter().enumerate().map(|(i, id)| (id, i)).collect();
-        changed.sort_by_key(|id| order.get(id).copied().unwrap_or(usize::MAX));
-        let events: Vec<_> = changed
-            .iter()
-            .filter_map(|id| tree.nodes.get(id).map(|n| n.event(*id)))
-            .collect();
-        let change_bytes: usize = changed
-            .iter()
-            .filter_map(|id| tree.nodes.get(id))
-            .map(Node::bytes)
-            .sum();
-
-        let keys = self.trees.readers_of_window(surface);
-        for (key, started, thread) in keys {
-            if !started || !was_ready {
-                self.send_whole_tree(key, surface);
-                continue;
-            }
-            // Check per-reader shares because another thread's share may still cover the window after this reader's ended.
-            if let Err((code, message)) = self.tree_change_gate(&thread, surface) {
-                self.refuse_reader(key, code, message);
-                continue;
-            }
-            if events.is_empty() && removed.is_empty() && !focus_changed {
-                continue;
-            }
-            if !self.reader_has_room(key.0, change_bytes + 16 * removed.len()) {
-                self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
-                continue;
-            }
-            if let Some(client) = self.client_mut(key.0) {
-                for id in &removed {
-                    client.send(key.1, crowbar_agent_tree_v1::Event::Removed { id: *id });
-                }
-                for event in &events {
-                    client.send(key.1, clone_node_event(event));
-                }
-                client.send(key.1, crowbar_agent_tree_v1::Event::Done { focus });
-            }
-        }
+        self.send_tree_change(surface, previous.as_deref());
         Ok(count)
     }
 

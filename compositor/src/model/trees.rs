@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use crate::{
     event_loop::TimerId,
@@ -42,12 +42,26 @@ pub(crate) enum TreeState {
     Unavailable(String),
 }
 
-/// A watched window's tree.
-#[derive(Debug)]
-pub(crate) struct WindowTree {
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tree {
     pub(crate) nodes: HashMap<u32, Node>,
     pub(crate) focus: u32,
     pub(crate) bytes: usize,
+    pub(crate) commands: String,
+}
+
+#[derive(Debug, Default)]
+struct AppTree {
+    client: ClientId,
+    latest: Rc<Tree>,
+    current: Option<Rc<Tree>>,
+    pending: Option<u32>,
+}
+
+/// A watched window's tree.
+#[derive(Debug)]
+pub(crate) struct WindowTree {
+    pub(crate) contents: Rc<Tree>,
     pub(crate) state: TreeState,
     pub(crate) told: Watch,
     /// Set while no thread reads the window: it is dropped when it runs out.
@@ -82,6 +96,7 @@ pub(crate) struct Staged {
 #[derive(Default)]
 pub(crate) struct Trees {
     windows: HashMap<SurfaceId, WindowTree>,
+    apps: HashMap<SurfaceId, AppTree>,
     readers: HashMap<(ClientId, u32), Reader>,
     staged: HashMap<(ClientId, u32), Staged>,
     bridge: Option<(ClientId, u32)>,
@@ -92,6 +107,45 @@ pub(crate) struct Trees {
 }
 
 impl Trees {
+    pub(crate) fn stage_app_tree(&mut self, client: ClientId, surface: SurfaceId, object: u32) -> Option<&mut Tree> {
+        if !self.apps.contains_key(&surface)
+            && self.apps.values().filter(|t| t.client == client).count() >= super::limits::CLIENT_APP_TREES
+        {
+            return None;
+        }
+        let app = self.apps.entry(surface).or_insert_with(|| AppTree {
+            client,
+            ..AppTree::default()
+        });
+        app.pending = Some(object);
+        Some(Rc::make_mut(&mut app.latest))
+    }
+
+    pub(crate) fn pending_app_tree(&mut self, surface: SurfaceId) -> Option<(u32, &mut Rc<Tree>)> {
+        let app = self.apps.get_mut(&surface)?;
+        Some((app.pending.take()?, &mut app.latest))
+    }
+
+    pub(crate) fn apply_app_tree(&mut self, surface: SurfaceId, tree: Rc<Tree>) {
+        if let Some(app) = self.apps.get_mut(&surface) {
+            app.current = Some(tree);
+        }
+    }
+
+    pub(crate) fn forget_app_tree(&mut self, surface: SurfaceId) {
+        self.apps.remove(&surface);
+    }
+
+    pub(crate) fn current(&self, surface: SurfaceId) -> Option<&Rc<Tree>> {
+        self.apps
+            .get(&surface)
+            .and_then(|app| app.current.as_ref())
+            .or_else(|| {
+                let watched = self.tree(surface)?;
+                matches!(watched.state, TreeState::Ready).then_some(&watched.contents)
+            })
+    }
+
     /// Takes other waits than [`TREE_WAIT`] and [`TREE_IDLE`], as a test does.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_timeouts(&mut self, wait: Duration, idle: Duration) {
@@ -138,11 +192,6 @@ impl Trees {
 
     pub(crate) fn tree_mut(&mut self, surface: SurfaceId) -> Option<&mut WindowTree> {
         self.windows.get_mut(&surface)
-    }
-
-    /// The tree of a window known to be watched.
-    pub(crate) fn watched_tree(&self, surface: SurfaceId) -> &WindowTree {
-        &self.windows[&surface]
     }
 
     pub(crate) fn has_readers(&self) -> bool {

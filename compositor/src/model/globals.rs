@@ -32,6 +32,7 @@ pub(crate) enum GlobalKind {
     AgentContext,
     AgentOps,
     AgentTreeBridge,
+    AppTree,
     Windows,
     ForeignToplevelList,
     VirtualKeyboardManager,
