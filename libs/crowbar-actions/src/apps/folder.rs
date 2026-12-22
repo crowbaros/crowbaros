@@ -1,9 +1,10 @@
+use super::desktop_entry::parse_installed_entry;
 use super::launch::{launch_for_thread, notify_start, request_launch, start_for};
 use super::{
     Caller, DesktopEntry, Launch, MAX_DESKTOP_ENTRY_BYTES, MAX_START_ARG_BYTES, PERSONAL_APPLICATIONS,
     PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, StartFor, current_locale, default_browser, default_launcher_socket_path,
     default_terminal, discover_system_in, main_group_pairs, merge_entries, read_personal_entries_in,
-    read_personal_entry_text, system_application_dirs, try_exec_runs,
+    system_application_dirs, try_exec_runs,
 };
 use crate::error::ActionError;
 use crate::windows::SocketWindows;
@@ -32,11 +33,23 @@ pub struct OpenFolderResult {
     pub started_for: StartFor,
 }
 
+#[derive(Clone, Debug)]
 pub struct FolderApps {
     pub home: PathBuf,
     pub uid: u32,
     pub system_applications: Vec<PathBuf>,
     pub system_mimeapps: PathBuf,
+}
+
+pub(crate) struct Catalog {
+    pub(crate) entries: Vec<DesktopEntry>,
+    system_terminal: Option<DesktopEntry>,
+}
+
+impl Catalog {
+    pub(crate) fn terminal(&self, personal: Option<&str>, system: Option<&str>) -> Option<&DesktopEntry> {
+        default_terminal(personal, system, &self.entries).or(self.system_terminal.as_ref())
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,34 +60,61 @@ pub struct FolderCommand {
 }
 
 impl FolderApps {
+    pub fn for_user() -> Result<Self, ActionError> {
+        Ok(Self {
+            home: super::types::personal_home_dir().ok_or_else(|| ActionError::unavailable("No home folder."))?,
+            uid: crowbar_ipc::peer::current_euid(),
+            system_applications: system_application_dirs(),
+            system_mimeapps: SYSTEM_MIMEAPPS.into(),
+        })
+    }
+
+    pub fn personal_mimeapps(&self) -> PathBuf {
+        self.home.join(PERSONAL_MIMEAPPS)
+    }
+
+    pub(crate) fn personal_defaults(&self) -> Result<String, crowbar_fs::ReadError> {
+        super::catalog::read_personal_text(&self.home, Path::new(PERSONAL_MIMEAPPS), self.uid)
+    }
+
     pub fn terminal(&self, path: &OsStr, locale: &str) -> Result<PathBuf, String> {
-        let [installed, system] = self.entries(path, locale);
+        let catalog = self.catalog(path, locale);
         let [preferences, defaults] = self.mimeapps();
-        default_terminal(preferences.as_deref(), defaults.as_deref(), &installed)
-            .or_else(|| default_terminal(None, None, &system))
+        catalog
+            .terminal(preferences.as_deref(), defaults.as_deref())
             .map(|entry| entry.path.clone())
             .ok_or_else(|| "No terminal is installed".into())
     }
 
     /// The person's default web browser.
     pub fn browser(&self, path: &OsStr, locale: &str) -> Result<DesktopEntry, String> {
-        let [installed, _] = self.entries(path, locale);
+        let catalog = self.catalog(path, locale);
         let [preferences, defaults] = self.mimeapps();
-        default_browser(preferences.as_deref(), defaults.as_deref(), &installed)
+        default_browser(preferences.as_deref(), defaults.as_deref(), &catalog.entries)
             .cloned()
             .ok_or_else(|| "No web browser is installed".into())
     }
 
-    fn entries(&self, path: &OsStr, locale: &str) -> [Vec<DesktopEntry>; 2] {
+    pub(crate) fn catalog(&self, path: &OsStr, locale: &str) -> Catalog {
         let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
         let personal = read_personal_entries_in(&self.home, Path::new(PERSONAL_APPLICATIONS), self.uid, locale, runs);
         let system = discover_system_in(&self.system_applications, locale, runs);
-        [merge_entries(&personal, system.clone(), locale), system]
+        Catalog {
+            system_terminal: default_terminal(None, None, &system).cloned(),
+            entries: merge_entries(&personal, system, locale),
+        }
+    }
+
+    /// An installed app by its ID, whether or not the launcher lists it.
+    pub(crate) fn installed(&self, id: &str, path: &OsStr, locale: &str) -> Option<DesktopEntry> {
+        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
+        super::catalog::entry_texts(&self.home, &self.system_applications, self.uid, id)
+            .find_map(|(file, text)| parse_installed_entry(id.into(), file, &text, locale, runs))
     }
 
     fn mimeapps(&self) -> [Option<String>; 2] {
         [
-            read_personal_entry_text(&self.home, Path::new(PERSONAL_MIMEAPPS), self.uid),
+            self.personal_defaults().ok(),
             std::fs::read_to_string(&self.system_mimeapps).ok(),
         ]
     }
@@ -166,12 +206,7 @@ pub fn open_folder(args: &OpenFolderArgs) -> Result<OpenFolderResult, ActionErro
     let windows = SocketWindows::from_env();
     let launcher_socket = default_launcher_socket_path();
     if let (Caller::Thread { id, socket }, StartFor::Agent) = (&caller, started_for) {
-        let programs = FolderApps {
-            home: super::types::personal_home_dir().ok_or_else(|| ActionError::unavailable("No home folder."))?,
-            uid: crowbar_ipc::peer::current_euid(),
-            system_applications: system_application_dirs(),
-            system_mimeapps: SYSTEM_MIMEAPPS.into(),
-        };
+        let programs = FolderApps::for_user()?;
         let command = programs
             .prepare(&folder, &env::var_os("PATH").unwrap_or_default(), &current_locale())
             .map_err(ActionError::unavailable)?;

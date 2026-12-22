@@ -142,14 +142,16 @@ Agent's, is not the person's own choice in the shell.
 
 `{"op":"open_terminal"}`, on the shell's socket alone, starts the person's
 default terminal for Super+Enter. The launcher reads the default apps for
-`x-scheme-handler/terminal` from the person's `~/.config/mimeapps.list`, which
-Studio Settings writes, and then from `/etc/xdg/mimeapps.list`, and starts the
-first that is among the launcher entries the shell's catalog would list.
-When none is, it starts `foot.desktop`: the system's when the person has
-hidden foot from the launcher. Only `~/.config/mimeapps.list` is read, never a
-file `XDG_CONFIG_HOME` names, and with the same checks as the person's own
-launcher entries: a regular file they own, with no link along its path. A file
-there that fails them is logged and left unread.
+`x-scheme-handler/terminal` from the person's `~/.config/mimeapps.list` and
+then from `/etc/xdg/mimeapps.list`. Studio Settings and `crowbar` share the
+[actions for default apps](../../libs/crowbar-actions/README.md#default-apps)
+that save the person's choice. The launcher starts the first listed app
+that appears in the shell's catalog. If none appears, it starts
+`foot.desktop`, using the system copy if the person has hidden foot.
+The launcher always looks under the person's home for their list, even
+when `XDG_CONFIG_HOME` names another folder. As with personal launcher
+entries, the file must be a regular file they own with no links along its
+path. A file that fails these checks is left unread.
 
 `{"op":"open_browser"}` opens a new window of the person's default browser for
 Super+Shift+Enter. It reads the default for `x-scheme-handler/https` in the

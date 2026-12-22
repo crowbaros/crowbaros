@@ -403,13 +403,30 @@ pub fn parse_desktop_entry_with(
 ) -> Option<DesktopEntry> {
     let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("Type") != "Application" || get("Hidden") == "true" || get("NoDisplay") == "true" {
+    if get("Hidden") == "true" || get("NoDisplay") == "true" {
         return None;
     }
     if !get("OnlyShowIn").is_empty() && !get("OnlyShowIn").split(';').any(|x| x == DESKTOP_NAME) {
         return None;
     }
     if get("NotShowIn").split(';').any(|x| x == DESKTOP_NAME) {
+        return None;
+    }
+    parse_installed_entry(id, path, text, locale, runs_try_exec)
+}
+
+/// Reads an installed app's entry, including one marked to stay off the
+/// launcher's list. GIO still opens such an app as a default.
+pub(crate) fn parse_installed_entry(
+    id: String,
+    path: PathBuf,
+    text: &str,
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Option<DesktopEntry> {
+    let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
+    let get = |key: &str| fields.get(key).copied().unwrap_or("");
+    if get("Type") != "Application" {
         return None;
     }
     if !get("TryExec").is_empty() && !runs_try_exec(get("TryExec")) {
@@ -423,13 +440,15 @@ pub fn parse_desktop_entry_with(
     if name.is_empty() {
         return None;
     }
-    let mut seen_mimes = HashSet::new();
-    let mime_types = get("MimeType")
-        .split(';')
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && seen_mimes.insert(*m))
-        .map(str::to_string)
-        .collect();
+    let list = |key| {
+        let mut seen = HashSet::new();
+        get(key)
+            .split(';')
+            .map(str::trim)
+            .filter(|item| !item.is_empty() && seen.insert(*item))
+            .map(str::to_string)
+            .collect()
+    };
     Some(DesktopEntry {
         id,
         path,
@@ -438,7 +457,8 @@ pub fn parse_desktop_entry_with(
         wm_class: unescape(get("StartupWMClass")),
         keywords: localized(&fields, "Keywords", locale),
         icon_name: get("Icon").to_string(),
-        mime_types,
+        mime_types: list("MimeType"),
+        categories: list("Categories"),
         actions: desktop_actions(text, get("Actions"), locale),
     })
 }
@@ -645,8 +665,12 @@ mod tests {
     #[test]
     fn an_entry_is_parsed_from_the_last_of_each_repeated_key() {
         let text = "[Desktop Entry]\nType=Link\nType=Application\nName=One\nName=Two\nExec=a\nIcon=x\nIcon=y\n\
-                    [Other]\nName=Three\nIcon=z\n";
+                    Categories=WebBrowser;\nCategories=System; TerminalEmulator;System;;\n\
+                    MimeType=text/html;\nMimeType=text/plain; text/markdown;text/plain;;\n\
+                    [Other]\nName=Three\nIcon=z\nCategories=Utility;\nMimeType=image/png;\n";
         let entry = parse_desktop_entry_with("a.desktop".into(), "/a.desktop".into(), text, "en_US", |_| true).unwrap();
         assert_eq!((entry.name.as_str(), entry.icon_name.as_str()), ("Two", "y"));
+        assert_eq!(entry.categories, ["System", "TerminalEmulator"]);
+        assert_eq!(entry.mime_types, ["text/plain", "text/markdown"]);
     }
 }

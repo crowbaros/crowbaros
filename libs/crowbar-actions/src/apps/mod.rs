@@ -48,6 +48,7 @@ pub use desktop_entry::{
     matches_app_id, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat,
     validate_args_for_desktop_file,
 };
+pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(test)]
 pub(crate) use launch::start_with;
@@ -56,6 +57,7 @@ pub use launch::{
     launch_desktop_at, start, start_as, wait_for_launch,
 };
 pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
+pub(crate) use terminal::set_defaults;
 pub use terminal::{
     FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_browser,
     default_terminal,

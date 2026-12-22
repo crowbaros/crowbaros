@@ -21,7 +21,8 @@ use crate::appearance::{
     ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
     WallpaperSetArgs,
 };
-use crate::apps::{self, AppsListArgs, AppsStartArgs, OpenFolderArgs};
+use crate::apps::{self, AppsListArgs, AppsStartArgs, FolderApps, OpenFolderArgs};
+use crate::default_apps::{self, DefaultAppsGetArgs, DefaultAppsSetArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
 use crate::displays::{self, DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
@@ -73,6 +74,7 @@ use std::path::Path;
 pub struct DispatchContext<'a> {
     pub cancelled: &'a dyn Fn() -> bool,
     pub appearance_paths: Option<&'a AppearancePaths>,
+    pub default_apps_paths: Option<&'a FolderApps>,
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
     pub time_format_paths: Option<&'a TimeFormatPaths>,
@@ -113,6 +115,12 @@ pub(crate) fn run_json(
     paths: &AppearancePaths,
 ) -> Result<(ActionId, Value), ActionError> {
     let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
+    let default_apps_paths = FolderApps {
+        system_mimeapps: paths.system_themes_dir().join("mimeapps.list"),
+        system_applications: vec![paths.system_themes_dir().join("applications")],
+        uid: crowbar_ipc::peer::current_euid(),
+        home: paths.config_dir().to_owned(),
+    };
     let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
     let idle_art_paths = IdleArtPaths::in_dir(paths.xdg_config_dir().join("murmuration"));
     let windows_paths = WindowsPaths::in_dir(paths.config_dir().to_path_buf());
@@ -126,6 +134,7 @@ pub(crate) fn run_json(
         &DispatchContext {
             cancelled: &|| false,
             appearance_paths: Some(paths),
+            default_apps_paths: Some(&default_apps_paths),
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
             time_format_paths: Some(&TimeFormatPaths::in_dir(paths.config_dir().to_path_buf())),
@@ -167,6 +176,8 @@ pub fn run_json_streaming_in(
             | ActionId::ViewerCompare
             | ActionId::ViewerJump
             | ActionId::GitClone
+            | ActionId::DefaultAppsGet
+            | ActionId::DefaultAppsSet
             | ActionId::SpellingGet
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
@@ -231,6 +242,10 @@ pub fn run_json_streaming_in(
     let appearance_paths = || {
         ctx.appearance_paths
             .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
+    };
+    let default_apps_paths = || {
+        ctx.default_apps_paths
+            .ok_or_else(|| ActionError::unavailable("Default app settings are unavailable."))
     };
     let zone_suggestions_paths = || {
         ctx.zone_suggestions_paths
@@ -543,6 +558,16 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme validate: {e}")))?;
             let result = theme::validate(&parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::DefaultAppsGet => {
+            let _: DefaultAppsGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for default-apps get: {e}")))?;
+            serde_json::json!(default_apps::get(default_apps_paths()?)?)
+        }
+        ActionId::DefaultAppsSet => {
+            let parsed: DefaultAppsSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for default-apps set: {e}")))?;
+            serde_json::json!(default_apps::set(default_apps_paths()?, &parsed)?)
         }
         ActionId::AppsList => {
             let _: AppsListArgs = serde_json::from_value(args)
