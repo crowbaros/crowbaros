@@ -1080,12 +1080,12 @@ def camera_beside_a_threads_ask(session, recordings):
     session.check('the drawer is where the bubble was', not Bubble(drawer).box and seen.box[0] > 854)
     session.run(f'nohup python3 -c {shlex.quote(THREADS_ASK)} > /tmp/threads-ask.log 2>&1 < /dev/null &')
 
-    def ask_shows():
-        changed = differing(drawer, pixels(session, 'recording-camera-ask'), (860, 40, 410, 900))
+    def ask_shows(name='recording-camera-ask'):
+        changed = differing(drawer, pixels(session, name), (860, 40, 410, 900))
         return changed is not None and changed[2] > 250 and changed[3] > 120
 
     session.wait('the ask shows on the drawer', ask_shows, 6)
-    session.wait('the ask goes with who asked', lambda: not ask_shows(), 15)
+    session.wait('the ask goes with who asked', lambda: not ask_shows('recording-camera-ask-gone'), 15)
     session.key(*AGENT_SUMMON)
     session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
     session.key('meta_l', 'sysrq')
