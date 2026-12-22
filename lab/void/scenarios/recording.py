@@ -1445,6 +1445,7 @@ def trimmed(session, recordings, theme):
     session.capture(f'recording-{theme}-trim-replaced')
     holds_the_rest(session, '/tmp/original.mp4', path, 60, 1, 'Replace')
     viewer_closes(session)
+    hidden_opening(session, theme)
     stopped_trim(session, recordings, theme)
 
 
@@ -1470,6 +1471,47 @@ def small(session, name):
     session.capture(name)
     sized = desktop_windows._frame(desktop_windows._focused(session, VIEWER))[2:]
     session.check('the window is at its smallest', sized[0] <= 730 and sized[1] <= 540, str(sized))
+
+
+def numbered(session, path, *words):
+    """The number that each frame of a video shows in black and white bars."""
+    bars = session.run(f'ffmpeg -v error {" ".join(words)} -i {shlex.quote(path)} -vf scale=6:1:flags=area,format=gray '
+                       '-fps_mode passthrough -f rawvideo - | od -An -v -tu1 -w6')
+    return [sum((int(bar) > 127) << bit for bit, bar in enumerate(line.split())) for line in bars.splitlines()]
+
+
+def number_shown(session, name):
+    left, top, room, height = TRIM_PICTURE
+    width = height * SCREEN[0] // SCREEN[1]
+    left += (room - width) // 2
+    shown = pixels(session, name)
+    return sum((pixel(shown, left + width * (2 * bit + 1) // 12, top + height // 2)[1] > 127) << bit for bit in range(6))
+
+
+def hidden_opening(session, theme):
+    """A video whose opening is hidden, as phones write them, shows the frame at the handle and is cut there."""
+    person, home = session.person()
+    folder = f'{home}/Phone'
+    path, log = f'{folder}/phone.mp4', '/tmp/recording-phone.log'
+    session.run(f'install -d -o {person} -g {person} {folder}; ffmpeg -v error -y -f lavfi -i '
+                f'"color=black:s={SCREEN[0]}x{SCREEN[1]}:r=300,geq=lum=\'if(mod(floor(N/pow(2,floor(X*6/W))),2),235,16)\''
+                ':cb=128:cr=128,trim=end_frame=60" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 30 /tmp/phone.mp4; '
+                f'ffmpeg -v error -y -ss 0.0335 -i /tmp/phone.mp4 -c copy {path}; chown {person}:{person} {path}', timeout=120)
+    frames = numbered(session, path)
+    session.check('the video hides its opening', frames == list(range(11, 60)), str(frames))
+    trimming(session, lambda: session.as_app(f'crowbaros-viewer --trim {path}', log))
+    first = number_shown(session, f'recording-{theme}-trim-hidden')
+    session.check('Trim opens on the first frame that is not hidden', first == frames[0], f'{first}, not {frames[0]}')
+    presses(session, ('right',), ('right',), ('right',))
+    moved = number_shown(session, f'recording-{theme}-trim-hidden-start')
+    session.check('Trim shows the frame at the handle', moved == frames[3], f'{moved}, not {frames[3]}')
+    session.key('ctrl', 's')
+    saved = path.replace('.mp4', '-trimmed.mp4')
+    session.wait('Save makes a new file from it', lambda: session.guest.ssh(f'test -e {saved}', check=False).returncode == 0, 60)
+    kept = numbered(session, saved, '-ignore_editlist', '1')
+    session.check('nothing hidden or cut is in the new file', kept == frames[3:], str(kept))
+    time.sleep(1)
+    viewer_closes(session)
 
 
 def stopped_trim(session, recordings, theme):
