@@ -20,6 +20,57 @@ fn controls(p: Palette, small: bool) -> Div {
         .text_size(p.interface.px(if small { 12. } else { 13. }))
 }
 
+/// How the controls are laid out on a display.
+struct Fit {
+    width: Pixels,
+    small: bool,
+    /// The switches show no words.
+    compact: bool,
+    /// The switches have a row of their own.
+    split: bool,
+}
+
+/// What a row takes beside its switches: the mode, Shortcuts, Cancel and the card's edge.
+const BESIDE: f32 = 206.;
+const BESIDE_SMALL: f32 = 128.;
+const WHOLE: f32 = 436.;
+const SMALL: f32 = 284.;
+
+fn fit(switches: &[Switch], size: Pt, p: Palette) -> Fit {
+    let taken = |small_ones: bool| -> f32 {
+        let widths = switches.iter().filter_map(|switch| match switch.look {
+            Look::Check { width, small } => Some(if small_ones { small + 2. } else { width + 5. }),
+            Look::Button => None,
+        });
+        widths.sum()
+    };
+    let crowded = switches.len() > 2;
+    let needs = |beside: f32, small: bool, least: f32| {
+        if crowded {
+            (beside + taken(small)).max(least)
+        } else {
+            least
+        }
+    };
+    let (whole, less) = (needs(BESIDE, false, WHOLE), needs(BESIDE_SMALL, true, SMALL));
+    let below = if whole > WHOLE { whole + 10. } else { 380. };
+    let small = size.x < f32::from(p.grow(below)) || size.y < f32::from(p.grow(260.));
+    let split = crowded && small && size.x < f32::from(p.grow(less + 10.));
+    let width = if split {
+        SMALL
+    } else if small {
+        less
+    } else {
+        whole
+    };
+    Fit {
+        width: px((size.x - 10.).clamp(1., p.grow(width).into())),
+        small,
+        compact: size.x < f32::from(p.grow(258.)) && !split,
+        split,
+    }
+}
+
 fn pressed<H: Host>(
     cx: &Context<H>,
     run: impl Fn(&mut Picker) -> Option<Event> + 'static,
@@ -32,11 +83,24 @@ fn pressed<H: Host>(
 }
 
 impl Picker {
+    /// How much taller the controls are where the switches have a row of their own.
+    pub(super) fn switch_row(&self, size: Pt, p: Palette) -> f32 {
+        if fit(self.setup.switches, size, p).split {
+            f32::from(p.grow(24.)) + 2.
+        } else {
+            0.
+        }
+    }
+
     pub(super) fn tools<H: Host>(&self, size: Pt, pixels: Option<PixelRect>, p: Palette, cx: &mut Context<H>) -> Div {
-        let small = size.x < f32::from(p.grow(380.)) || size.y < f32::from(p.grow(260.));
+        let Fit {
+            width,
+            small,
+            compact,
+            split,
+        } = fit(self.setup.switches, size, p);
         let side = px(if small { 24. } else { 28. });
         let height = p.grow(if small { 24. } else { 28. });
-        let compact = size.x < f32::from(p.grow(258.));
         let mode = button("capture-mode", self.setup.mode_name, p, false)
             .aria_description(self.mode().name())
             .aria_keyshortcuts("M")
@@ -58,6 +122,7 @@ impl Picker {
                 Look::Check { width, small: narrow } => {
                     checkbox(switch, on, if small { narrow } else { width }, small, p)
                         .when(compact, |el| el.w(side).px_0())
+                        .when(split, |el| el.w_auto().min_w_0())
                         .when(!compact, |el| el.child(if small { switch.short } else { switch.label }))
                 }
                 Look::Button => button(switch.id, switch.name, p, on)
@@ -82,6 +147,17 @@ impl Picker {
             .when(small, |el| el.w(side).px_0().child(p.icon(Icon::Close, p.text, 14.)))
             .when(!small, |el| el.child("Cancel"))
             .on_click(pressed(cx, |_| Some(Event::Cancelled)));
+        let mut switches = Some(switches.collect::<Vec<_>>());
+        let own_row = split.then(|| {
+            div()
+                .flex()
+                .w_full()
+                .items_center()
+                .justify_around()
+                .cursor_default()
+                .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                .children(switches.take().into_iter().flatten())
+        });
         let main = div()
             .flex()
             .w_full()
@@ -91,7 +167,7 @@ impl Picker {
             .cursor_default()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(mode)
-            .children(switches)
+            .children(switches.into_iter().flatten())
             .child(hint(help.w(side).h(height).px_0(), "Shortcuts".into(), p))
             .child(cancel);
         let inset = px(4.);
@@ -104,9 +180,8 @@ impl Picker {
                     .id("capture-controls")
                     .role(Role::Group)
                     .aria_label(self.setup.name)
-                    .w(px(
-                        (size.x - 10.).clamp(1., p.grow(if small { 284. } else { 436. }).into())
-                    ))
+                    .debug_selector(|| "Capture controls".into())
+                    .w(width)
                     .flex_col()
                     .on_mouse_move(|_, _, cx| cx.stop_propagation())
                     .on_any_mouse_down(cx.listener(|host: &mut H, event: &MouseDownEvent, w, cx| {
@@ -116,6 +191,7 @@ impl Picker {
                         }
                     }))
                     .child(main)
+                    .children(own_row)
                     .child(self.guide(pixels, small, p, cx)),
             )
     }

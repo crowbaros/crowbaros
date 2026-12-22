@@ -8,8 +8,11 @@ use crate::pace::RATE as PICTURE_RATE;
 use std::time::{Duration, Instant};
 
 /// How far the sound is written behind the clock, for the sources to deliver
-/// it. FFmpeg holds the picture back meanwhile, and has room for eight frames.
+/// it, and how far it may be for one that is late. FFmpeg holds the picture
+/// back meanwhile. Version 6 holds eight frames and then takes no more, so past
+/// 130 ms pictures are lost, and that is better than a gap in the sound.
 const LAG: Duration = Duration::from_millis(60);
+const MOST_LAG: Duration = Duration::from_millis(250);
 const BLOCK: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(5);
 /// Samples FFmpeg's AAC encoder puts before the first. A file that is written
@@ -26,6 +29,14 @@ fn soft(sample: f32) -> f32 {
     }
     let room = 1.0 - KNEE;
     (KNEE + room * ((loud - KNEE) / room).tanh()).copysign(sample)
+}
+
+/// Until when to write the sound at `now`, for sources that have given it until
+/// `reaches`.
+fn heard_by(now: Instant, reaches: Option<Instant>) -> Option<Instant> {
+    let usual = now.checked_sub(LAG)?;
+    let latest = now.checked_sub(MOST_LAG)?;
+    Some(reaches.map_or(usual, |reaches| reaches.min(usual).max(latest)))
 }
 
 /// How many samples a recording of this length has.
@@ -54,7 +65,8 @@ pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound,
             end,
             failed,
         } = timing();
-        let heard = Instant::now().checked_sub(LAG).unwrap_or(started);
+        let now = Instant::now();
+        let heard = heard_by(now, sound.reaches(now)).unwrap_or(started);
         let to = end.map_or(heard, |end| heard.min(end));
         while upto < to {
             upto = (upto + BLOCK).min(to);
@@ -87,6 +99,15 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        #[test]
+        fn a_late_source_is_waited_for_and_not_for_long(behind in prop::option::of(0..2000_u64)) {
+            let now = Instant::now() + Duration::from_secs(10);
+            let reaches = behind.map(|millis| now.checked_sub(Duration::from_millis(millis)).unwrap());
+            let lag = now - heard_by(now, reaches).unwrap();
+            let wanted = Duration::from_millis(behind.unwrap_or_default()).clamp(LAG, MOST_LAG);
+            prop_assert_eq!(lag, wanted);
+        }
+
         #[test]
         fn a_mix_never_passes_full_scale_and_keeps_its_order(a in -8.0..8.0_f32, b in -8.0..8.0_f32) {
             prop_assert!(soft(a).abs() <= 1.0);

@@ -7,7 +7,7 @@
 //! samples arrive, and stretches them by less than can be heard to keep step.
 
 use std::collections::VecDeque;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) const RATE: u32 = 48_000;
 const HERTZ: f64 = RATE as f64;
@@ -111,6 +111,12 @@ impl Track {
         self.drop_first(surplus);
     }
 
+    /// Until when what was heard is known.
+    pub(crate) fn reaches(&self) -> Option<Instant> {
+        self.line
+            .map(|line| self.origin + Duration::from_secs_f64(line.end.max(0.0)))
+    }
+
     fn drop_first(&mut self, count: usize) {
         self.frames.drain(..count);
         self.first += count as u64;
@@ -178,7 +184,6 @@ impl Track {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use std::time::Duration;
 
     const BLOCK: usize = 480;
     const LAG: f64 = 0.06;

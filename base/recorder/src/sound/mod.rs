@@ -160,6 +160,15 @@ impl Sound {
         }
     }
 
+    /// Until when every source that gives sound has given it.
+    fn reaches(&self, now: Instant) -> Option<Instant> {
+        let ears = self.lock();
+        [&ears.desktop, &ears.microphone]
+            .into_iter()
+            .filter_map(|ear| ear.listener.as_ref()?.reaches(now))
+            .min()
+    }
+
     /// Add to `out` what the sources heard in the time that ends at `upto`.
     fn mix_into(&self, out: &mut [Frame], upto: Instant) {
         let ears = self.lock();

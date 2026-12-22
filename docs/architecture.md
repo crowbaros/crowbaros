@@ -302,7 +302,7 @@ end each end those programs, and nothing else holds a microphone.
 
 One clock counts the recording for the picture, the sound and the mark. A
 pause stops it, so paused time is in none of them. The sound is written 60 ms
-behind it, for the sources to deliver. Each source is read by when its samples
+behind it, for the sources to deliver, and up to 250 ms behind when one is late. Each source is read by when its samples
 arrive and stretched by at most 0.4% to keep step, because a sound card's
 clock drifts from the machine's.
 

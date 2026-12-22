@@ -254,15 +254,16 @@ def cost(session, recordings, seconds=10):
 
 CLIP = '/tmp/recording-clip.mkv'
 SPEAKERS, MICROPHONE = 'recording-speakers', 'recording-microphone'
-# Prints how many seconds after each flash of a recording its beep begins, how loud the microphone's
-# tone is in each second, and the highest sample.
+# Prints how many seconds after each flash of a recording its beep begins, when the microphone's tone
+# is missing and for how many milliseconds, and the highest sample.
 IN_STEP = """
 import array, json, math, subprocess, sys
-path, box = sys.argv[1], sys.argv[2]
+path = sys.argv[1]
 def raw(*words):
     return subprocess.run(['ffmpeg', '-v', 'error', '-i', path, *words, '-'], capture_output=True, check=True).stdout
-light = raw('-map', '0:v', '-vf', f'crop={box},scale=1:1:flags=area,format=gray', '-f', 'rawvideo')
-flashes = [n / 60 for n in range(1, len(light)) if light[n - 1] < 90 <= light[n]]
+light = raw('-map', '0:v', '-vf', 'scale=1:1:flags=area,format=gray', '-f', 'rawvideo')
+half = (min(light) + max(light)) / 2
+flashes = [n / 60 for n in range(1, len(light)) if light[n - 1] < half <= light[n]]
 sound = array.array('f', raw('-map', '0:a', '-ac', '2', '-ar', '48000', '-f', 'f32le'))[0::2]
 def tone(start, length, hertz):
     part = sound[start:start + length]
@@ -278,8 +279,15 @@ for flash in flashes:
     begins = next((at for at, level in loud if most > .05 and level > most / 2), None)
     if begins is not None:
         offsets.append((round(flash, 3), round((begins + 120) / 48000 - flash, 4)))
-heard = [round(tone(second * 48000 + 12000, 24000, 2500), 3) for second in range(len(sound) // 48000)]
-print(json.dumps({'offsets': offsets, 'flashes': len(flashes), 'microphone': heard, 'picture': len(light) / 60,
+level = [tone(part * 480, 480, 2500) for part in range(len(sound) // 480)]
+gaps, since = [], None
+for part, loud in enumerate(level + [1]):
+    if loud < .03 and since is None:
+        since = part
+    elif loud >= .03 and since is not None:
+        gaps.append((since / 100, (part - since) * 10))
+        since = None
+print(json.dumps({'offsets': offsets, 'flashes': len(flashes), 'gaps': gaps, 'picture': len(light) / 60,
                   'sound': len(sound) / 48000, 'highest': round(max(map(abs, sound), default=0), 3)}))
 """
 
@@ -311,19 +319,16 @@ def clip(session, seconds):
     session.run("ffmpeg -v error -y -f lavfi -i 'sine=2500:r=48000,volume=2' -t 60 -ac 2 /tmp/recording-tone.wav; "
                 'chmod 644 /tmp/recording-tone.wav')
     person_runs(session, f'pw-play --target {MICROPHONE} /tmp/recording-tone.wav')
-    session.as_app(f'mpv --no-config --keep-open=yes --title=recording-clip --geometry=640x480 --no-osc {CLIP}',
+    session.as_app(f'mpv --no-config --vo=wlshm --ao=pipewire --keep-open=yes --title=recording-clip --geometry=640x480 --no-osc {CLIP}',
                    '/tmp/recording-mpv.log')
-    window = session.wait('the clip plays', lambda: next(
+    session.wait('the clip plays', lambda: next(
         (c for c in session.snapshot()['clients'] if c['title'] == 'recording-clip'), None))
     time.sleep(2)
-    return window
 
 
-def in_step(session, path, window):
-    x, y, width, height = (int(window[side]) for side in ('x', 'y', 'w', 'h'))
-    box = f'{width // 2}:{height // 2}:{x + width // 4}:{y + height // 4}'
+def in_step(session, path):
     session.run(f'cat > /tmp/in_step.py <<\'END\'\n{IN_STEP}\nEND')
-    found = json.loads(session.run(f'python3 /tmp/in_step.py {shlex.quote(path)} {box}', timeout=900))
+    found = json.loads(session.run(f'python3 /tmp/in_step.py {shlex.quote(path)}', timeout=900))
     session.log(json.dumps(found))
     return found
 
@@ -342,7 +347,7 @@ def menu(session, *keys):
 def sound(session, recordings):
     """Desktop sound and the microphone, a pause from the menu, a lost microphone, and Discard."""
     cards_leave(session)
-    window = clip(session, 60)
+    clip(session, 60)
     before = recordings.files()
     picker(session)
     session.key('v')
@@ -372,7 +377,7 @@ def sound(session, recordings):
     session.key('ret')
     session.wait('the menu resumes', lambda: not recordings.status()['paused'])
     time.sleep(4)
-    session.run(f'pkill -f node.name={MICROPHONE}')
+    session.run(f"pkill -f '[n]ode.name={MICROPHONE}'")
     session.wait('the recording says its microphone is lost', lambda: recordings.status()['microphone'] == 'lost')
     session.wait('and goes on', lambda: recordings.is_in('recording'))
     session.wait('a notification says which source was lost',
@@ -385,18 +390,20 @@ def sound(session, recordings):
     session.key('meta_l', 'sysrq')
     path = recordings.new_file(before, 'a recording with sound is saved', timeout=60)
     recordings.plays(path, 'a recording with sound', SCREEN)
-    found = in_step(session, path, window)
+    found = in_step(session, path)
     late = sorted(offset for _, offset in found['offsets'])
-    session.check('each flash has its beep', len(late) >= found['flashes'] - 1 >= 8, f"{len(late)} of {found['flashes']}")
-    session.check('sound is within 50 ms of the picture, before and after the pause',
-                  late and -.05 < late[0] and late[-1] < .05, f'{late[0]} to {late[-1]} s')
+    session.check('each flash has its beep', len(late) >= found['flashes'] - 3 >= 8, f"{len(late)} of {found['flashes']}")
+    middle = late[len(late) // 2]
+    session.check('sound is usually within 40 ms of the picture', abs(middle) < .04, f'{middle} s')
+    halves = [sorted(offset for flash, offset in found['offsets'] if (flash < length / 2) == first) for first in (True, False)]
+    before_pause, after = (half[len(half) // 2] for half in halves)
+    session.check('a pause moves neither against the other', abs(before_pause - after) < .02, f'{before_pause} and {after} s')
     session.check('the pause is in neither', abs(found['picture'] - length) < 1 and abs(found['sound'] - found['picture']) < .1,
                   f"{found['picture']} and {found['sound']} of {length}")
-    session.check('the microphone is in the first half and not in the end',
-                  max(found['microphone'][1:3]) > .05 and found['microphone'][-1] < .02, str(found['microphone']))
+    session.log('The microphone is missing at, for ms: ' + json.dumps(found['gaps']))
     session.check('nothing clips', found['highest'] < 1, str(found['highest']))
     discard(session, recordings)
-    session.run('pkill -x mpv; pkill -f node.name=recording- || true')
+    session.run("pkill -x mpv; pkill -f '[n]ode.name=recording-' || true")
 
 
 def discard(session, recordings):

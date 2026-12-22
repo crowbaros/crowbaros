@@ -15,6 +15,9 @@ const FRAME_BYTES: usize = size_of::<Frame>();
 /// Samples PipeWire hands over at a time, which is what it does by itself.
 const CHUNK: &str = "1024";
 
+/// A source that gave nothing for this long is not waited for.
+const WAITED_FOR: Duration = Duration::from_secs(1);
+
 /// Where sound is heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
@@ -134,6 +137,15 @@ impl Listener {
     /// How long it is since anything came.
     pub(super) fn quiet_for(&self, now: Instant) -> Duration {
         now.saturating_duration_since(lock(&self.heard).last.unwrap_or(self.since))
+    }
+
+    /// Until when what was heard has come, unless nothing came for a while.
+    pub(super) fn reaches(&self, now: Instant) -> Option<Instant> {
+        let heard = lock(&self.heard);
+        heard
+            .last
+            .filter(|last| now.saturating_duration_since(*last) < WAITED_FOR)?;
+        heard.track.reaches()
     }
 
     pub(super) fn mix_into(&self, out: &mut [Frame], upto: Instant) {

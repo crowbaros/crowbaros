@@ -991,6 +991,59 @@ fn the_picker_starts_with_desktop_sound_and_no_microphone_and_keys_turn_each(cx:
 }
 
 #[gpui::test]
+fn every_control_of_the_picker_is_in_its_card_and_clear_of_the_others(cx: &mut TestAppContext) {
+    for (pixels, width) in text_sizes::WALK
+        .into_iter()
+        .flat_map(|pixels| [213., 257., 320., 345., 380., 446., 560., 620., 800., 1280.].map(|width| (pixels, width)))
+    {
+        let at = format!("{pixels} px at {width}");
+        let (model, _sent) = desk(cx);
+        text_sizes::set(&model, pixels, cx);
+        let mut target = on(&[]);
+        target.width = width as i32;
+        let mut win = choosing(&model, target, cx);
+        win.simulate_resize(size(px(width), px(600.)));
+        win.simulate_keystrokes("d");
+        win.run_until_parked();
+        let card = win.debug_bounds("Capture controls").unwrap();
+        assert!(card.left() >= px(0.) && card.right() <= px(width), "{at}: {card:?}");
+        let shown = [
+            "Record mode",
+            "Show pointer",
+            "Record desktop sound",
+            "Record the microphone",
+            "Shortcuts",
+            "Cancel",
+            "Record",
+        ]
+        .map(|name| {
+            (
+                name,
+                win.debug_bounds(name).unwrap_or_else(|| panic!("{at}: no {name}")),
+            )
+        });
+        for (index, (name, one)) in shown.iter().enumerate() {
+            let slack = px(0.6);
+            assert!(
+                one.left() >= card.left() - slack
+                    && one.right() <= card.right() + slack
+                    && one.top() >= card.top() - slack
+                    && one.bottom() <= card.bottom() + slack,
+                "{at}: {name} is outside its card: {one:?} in {card:?}"
+            );
+            assert!(one.size.width >= px(16.), "{at}: {name} is {one:?}");
+            for (other, two) in &shown[..index] {
+                let shared = one.intersect(two).size;
+                assert!(
+                    shared.width <= slack || shared.height <= slack,
+                    "{at}: {name} covers {other}"
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn the_menu_does_each_thing_by_keyboard_and_by_pointer(cx: &mut TestAppContext) {
     let id = Some(1);
     for (state, name, steps, request, stays) in [

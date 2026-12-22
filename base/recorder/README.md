@@ -37,9 +37,11 @@ was answered.
 A sound card's clock drifts from the machine's. `sound/track.rs` learns when
 each sample was heard from when the samples arrive, and reads them by the
 recording's clock. When the picture has frames cut, as many samples are left
-out. The sound must stay less than eight frames behind the picture: Base's
-FFmpeg 6.1 holds that many while it waits for sound, and stops taking pictures
-after that. `sound/mix.rs` keeps it at 60 ms.
+out. The sound is written 60 ms behind the picture, or up to 250 ms when a
+source is late, since a gap is heard sooner than a repeated picture is seen.
+FFmpeg holds the picture while it waits for sound. Base's FFmpeg 6.1 holds
+eight frames and then takes no more, so pictures are lost while a source is
+more than 130 ms late, and not otherwise. FFmpeg 9.1 has no such limit.
 
 NVENC takes a frame from 145 by 49 to 4096 by 4096 on the driver it was tried
 with. A smaller region, or a GPU without NVENC, is read back as NV12 for
