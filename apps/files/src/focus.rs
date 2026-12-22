@@ -29,11 +29,11 @@ impl ControlFocus {
         }
     }
 
-    pub(crate) fn contains_focus(&self, w: &Window) -> bool {
+    pub(super) fn contains_focus(&self, w: &Window) -> bool {
         self.order.iter().any(|(handle, _)| handle.is_focused(w))
     }
 
-    pub(crate) fn focus_first(&self, w: &mut Window, cx: &mut App) {
+    pub(super) fn focus_first(&self, w: &mut Window, cx: &mut App) {
         if let Some((first, row)) = self.order.first() {
             if row.is_some() {
                 self.scroll.scroll_to_item(0);
@@ -57,7 +57,7 @@ impl ControlFocus {
             .focus(|style| style.border_2().border_dashed().border_color(rgb(p.focus)))
     }
 
-    pub(crate) fn navigate(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut App) {
+    pub(super) fn navigate(&self, event: &KeyDownEvent, w: &mut Window, cx: &mut App) {
         let Some(index) = self.order.iter().position(|(handle, _)| handle.is_focused(w)) else {
             return;
         };

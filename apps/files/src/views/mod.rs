@@ -2,7 +2,6 @@
 //! Pure GPUI view modules reading cached state snapshots from [`crate::controller::FilesController`].
 //! No module under `views/` performs filesystem I/O or spawns external processes.
 
-pub(crate) mod focus;
 pub(crate) mod header;
 mod icons;
 pub(crate) mod inspector;

@@ -2,10 +2,11 @@
 //! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
-use super::{focus::ControlFocus, icons::icon_button};
+use super::icons::icon_button;
 use crate::{
     FilesApp,
     controller::FilesController,
+    focus::ControlFocus,
     fs_model::{
         Entry, SortField,
         archive::{Action, Format},

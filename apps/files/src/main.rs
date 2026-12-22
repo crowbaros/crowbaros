@@ -2,6 +2,7 @@
 mod app;
 mod cache;
 mod controller;
+mod focus;
 mod fs_model;
 mod launcher;
 mod layout;
