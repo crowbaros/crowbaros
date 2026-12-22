@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, draft_key};
-use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, RequestState};
+use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState};
 
 impl AgentController {
     pub(crate) fn suggestion(&self) -> Option<&str> {
@@ -753,6 +753,7 @@ impl AgentController {
         }
 
         if is_disconnected {
+            effects.push(AgentEffect::History(HistoryDelivery::Disconnected));
             self.composer.checking_receipt = false;
             if self.composer.pending_key().is_none() || self.composer.waiting_for_save.take().is_some() {
                 self.composer.submitted = None;

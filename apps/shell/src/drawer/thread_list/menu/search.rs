@@ -78,6 +78,15 @@ struct Visit {
     hit: Option<SearchHit>,
 }
 
+impl Visit {
+    fn is_current(&self, state: &agent::AgentState) -> bool {
+        match state.thread() {
+            Some(thread) => thread == self.thread,
+            None => state.list_view(),
+        }
+    }
+}
+
 pub(in crate::drawer::thread_list) struct Search {
     field: Entity<TextInput>,
     _changes: Subscription,
@@ -109,6 +118,16 @@ fn project_folder<'a>(project: &'a ProjectSummary, text: &str) -> Option<&'a str
 }
 
 impl Search {
+    fn disconnect(&mut self) {
+        self.needs_scan = true;
+        self.pending = None;
+        self.opening = None;
+        self.page = HistoryPage::default();
+        if let Some(search) = &mut self.suspended {
+            search.disconnect();
+        }
+    }
+
     fn open_source(&mut self, link: HistoryLink) -> AgentCommand {
         let request = next_request();
         self.opening = Some((request, link.clone()));
@@ -547,10 +566,7 @@ impl Navigation {
             search.busy = false;
         }
         if !state.connected() {
-            search.needs_scan = true;
-            search.pending = None;
-            search.opening = None;
-            search.page = HistoryPage::default();
+            search.disconnect();
         } else {
             search
                 .page
@@ -621,6 +637,10 @@ impl Navigation {
         agent: &agent::AgentController,
         input: &crate::composer::Composer,
     ) -> Option<AgentIntent> {
+        if matches!(delivery, HistoryDelivery::Disconnected) {
+            self.search.as_mut()?.disconnect();
+            return None;
+        }
         self.check_search(agent);
         let open = self.search_open();
         let state = agent.state();
@@ -658,7 +678,7 @@ impl Navigation {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
-                    if state.thread() != Some(&visit.thread) || !agent.visiting_activity() {
+                    if !visit.is_current(state) || !agent.visiting_activity() {
                         return None;
                     }
                     return Some(AgentIntent::ReturnHistory(source.filter(|source| {
@@ -710,7 +730,7 @@ impl Navigation {
         self.search
             .as_ref()
             .and_then(|s| s.visit.as_ref())
-            .is_some_and(|v| state.thread() == Some(&v.thread))
+            .is_some_and(|visit| visit.is_current(state))
     }
 
     pub(in crate::drawer) fn request_return(&mut self, agent: &agent::AgentController) -> Option<AgentEffect> {

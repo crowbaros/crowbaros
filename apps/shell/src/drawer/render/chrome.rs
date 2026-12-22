@@ -549,16 +549,21 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .child(if controller.back_from_list {
-                self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
-                    .into_any_element()
-            } else {
-                img(mark)
-                    .flex_none()
-                    .size(px(16.))
-                    .object_fit(ObjectFit::Contain)
-                    .into_any_element()
-            })
+            .child(
+                if state.list_view() && controller.back_from_visit && self.navigation().visiting_search(state) {
+                    self.thread_back_button(ThreadAction::BackFromVisit, false, p, cx)
+                        .into_any_element()
+                } else if controller.back_from_list {
+                    self.thread_back_button(ThreadAction::BackFromList, false, p, cx)
+                        .into_any_element()
+                } else {
+                    img(mark)
+                        .flex_none()
+                        .size(px(16.))
+                        .object_fit(ObjectFit::Contain)
+                        .into_any_element()
+                },
+            )
             .child(
                 div()
                     .flex_none()

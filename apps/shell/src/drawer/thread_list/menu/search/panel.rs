@@ -176,10 +176,10 @@ impl Search {
         })
     }
 
-    fn status(&self, empty: bool, cx: &App) -> Option<&'static str> {
+    fn status(&self, empty: bool, connected: bool, cx: &App) -> Option<&'static str> {
         if self.missing_project() {
             Some("This project is no longer available. Press Tab to search all projects.")
-        } else if self.unavailable || self.needs_scan {
+        } else if self.unavailable || !connected {
             Some("Saved messages are unavailable on this machine.")
         } else if self.busy {
             Some("The drawer is busy. Try again in a moment.")
@@ -187,7 +187,7 @@ impl Search {
             Some("That result is no longer available.")
         } else if self.opening.is_some() {
             Some("Opening thread…")
-        } else if self.pending.is_some() {
+        } else if self.needs_scan || self.pending.is_some() {
             Some("Searching saved messages…")
         } else if empty && !self.field.read(cx).text().trim().is_empty() {
             Some("No matches on this machine")
@@ -272,6 +272,7 @@ impl AgentSurface {
         let top = (viewport.height * 0.10).min(px(80.));
         let agent = &self.model.read(cx).agent;
         let targets = self.navigation().search_targets(agent);
+        let status = search.status(targets.is_empty(), agent.state().connected(), cx);
         let hints = if targets.iter().any(|target| matches!(target, Target::Work(_))) {
             rows::thread_hints(agent)
         } else {
@@ -304,7 +305,6 @@ impl AgentSurface {
             }
         }
         let scope = search.scope_button(self, &self.model.read(cx).agent, p, cx);
-        let status = search.status(targets.is_empty(), cx);
         let panel = self
             .menu_panel("work-search", "Search this machine", width.into(), p)
             .role(Role::Dialog)

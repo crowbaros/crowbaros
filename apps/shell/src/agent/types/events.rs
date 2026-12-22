@@ -71,6 +71,7 @@ pub(crate) struct ReviewTargetsKey {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HistoryDelivery {
+    Disconnected,
     Results {
         request: u64,
         page: Option<crowbar_protocol::lever::HistoryPage>,

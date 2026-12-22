@@ -41,6 +41,32 @@ fn activity_moves_the_selected_title_across_pages_without_removing_it(cx: &mut T
 
 #[gpui::test]
 fn reconnect_repeats_the_scoped_query_and_cursor_without_a_keystroke(cx: &mut TestAppContext) {
+    check_reconnect(cx, false);
+}
+
+fn reconnect_before_render(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let mut connected = connected_before_first_model();
+            if let AgentEvent::Connected { preserved_thread, .. } = &mut connected {
+                *preserved_thread = v.model.read(cx).agent.state().thread().map(str::to_owned);
+            }
+            for event in [AgentEvent::Disconnected, connected] {
+                let effects = v.model.update(cx, |m, _| m.agent.handle_event(event));
+                v.apply_effects(effects, Some(w), cx);
+            }
+            cx.notify();
+        });
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn reconnect_before_the_next_frame_discards_the_pending_scan(cx: &mut TestAppContext) {
+    check_reconnect(cx, true);
+}
+
+fn check_reconnect(cx: &mut TestAppContext, same_frame: bool) {
     let model = model(cx);
     let (view, win, commands) = setup(cx, model, 360.);
     win.simulate_keystrokes("ctrl-k tab");
@@ -52,13 +78,17 @@ fn reconnect_repeats_the_scoped_query_and_cursor_without_a_keystroke(cx: &mut Te
     win.simulate_keystrokes("down enter");
     let pending = query(&commands);
     assert!(pending.cursor.is_some());
-    deliver_event(&view, win, AgentEvent::Disconnected);
-    assert!(has(
-        win,
-        Role::Status,
-        "Saved messages are unavailable on this machine."
-    ));
-    deliver_event(&view, win, connected_before_first_model());
+    if same_frame {
+        reconnect_before_render(&view, win);
+    } else {
+        deliver_event(&view, win, AgentEvent::Disconnected);
+        assert!(has(
+            win,
+            Role::Status,
+            "Saved messages are unavailable on this machine."
+        ));
+        deliver_event(&view, win, connected_before_first_model());
+    }
     deliver(&view, win, threads());
     let repeated = query(&commands);
     assert_ne!(repeated.request, pending.request);
@@ -124,15 +154,22 @@ fn a_busy_drawer_keeps_the_result_until_it_can_be_opened(cx: &mut TestAppContext
 
 #[gpui::test]
 fn dismissing_another_palette_inside_a_visit_keeps_back_to_the_original_results(cx: &mut TestAppContext) {
-    check_nested_search(cx, false);
+    check_nested_search(cx, false, false);
 }
 
 #[gpui::test]
 fn back_restarts_a_message_scan_superseded_by_a_nested_search(cx: &mut TestAppContext) {
-    check_nested_search(cx, true);
+    check_nested_search(cx, true, false);
 }
 
-fn check_nested_search(cx: &mut TestAppContext, pending: bool) {
+#[gpui::test]
+fn reconnect_refreshes_the_second_search_and_the_suspended_results_on_back(cx: &mut TestAppContext) {
+    for pending in [false, true] {
+        check_nested_search(cx, pending, true);
+    }
+}
+
+fn check_nested_search(cx: &mut TestAppContext, pending: bool, reconnect: bool) {
     let model = model(cx);
     let (view, win, commands) = setup(cx, model, 360.);
     win.simulate_keystrokes("end shift-left ctrl-k tab");
@@ -156,13 +193,20 @@ fn check_nested_search(cx: &mut TestAppContext, pending: bool) {
     win.simulate_keystrokes("ctrl-k");
     win.simulate_input("other");
     let nested = query(&commands);
+    if reconnect {
+        reconnect_before_render(&view, win);
+        deliver(&view, win, threads());
+        let retry = query(&commands);
+        assert_eq!(retry.text, nested.text);
+        assert_ne!(retry.request, nested.request);
+    }
     win.simulate_keystrokes("escape");
     win.run_until_parked();
     assert!(has(win, Role::Button, "Back to results"));
     deliver(&view, win, results(nested.request, &[other()]));
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
-    if pending {
+    if pending || reconnect {
         let resumed = query(&commands);
         assert_ne!(resumed.request, first.request);
         assert_eq!(resumed.text, first.text);
@@ -170,8 +214,12 @@ fn check_nested_search(cx: &mut TestAppContext, pending: bool) {
         assert_eq!(resumed.cursor, first.cursor);
         deliver(&view, win, results(first.request, &[]));
         assert!(has(win, Role::Status, "Searching saved messages…"));
-        let manuscript = hit("old", "one", 2, "Read the manuscript.");
-        deliver(&view, win, results(resumed.request, &[manuscript]));
+        let hit = if pending {
+            hit("old", "one", 2, "Read the manuscript.")
+        } else {
+            old()
+        };
+        deliver(&view, win, results(resumed.request, &[hit]));
         assert!(!has(win, Role::Status, "Searching saved messages…"));
         assert!(control_bounds(&view, win, OLD_ROW).is_some());
     }
@@ -257,6 +305,78 @@ fn from_thread(cx: &mut TestAppContext, thread: &str) -> Entity<crate::model::Mo
         m.agent.handle_intent(AgentIntent::DraftChanged(DRAFT.into()));
     });
     model
+}
+
+#[gpui::test]
+fn removing_the_visited_match_keeps_back_to_the_other_results(cx: &mut TestAppContext) {
+    for deleted in [false, true] {
+        for returning in [false, true] {
+            let model = from_thread(cx, "parent");
+            let (view, win, commands) = setup(cx, model, 360.);
+            win.simulate_keystrokes("end shift-left ctrl-k");
+            win.simulate_input("blue heron");
+            deliver(&view, win, results(query(&commands).request, &[old(), other()]));
+            win.simulate_keystrokes("enter");
+            let (request, _) = open(&commands);
+            deliver(
+                &view,
+                win,
+                json!({"reply":"history-source","request":request,
+                    "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
+            );
+            assert!(has(win, Role::Button, "Back to results"));
+            if returning {
+                win.simulate_keystrokes("alt-left");
+            }
+            deliver_event(
+                &view,
+                win,
+                AgentEvent::Lifecycle {
+                    thread: "old".into(),
+                    deleted,
+                    announced: true,
+                    warning: None,
+                },
+            );
+            if !returning {
+                assert!(has(win, Role::Button, "Back to results"));
+                if deleted {
+                    win.simulate_keystrokes("alt-left");
+                } else {
+                    click_drawer_control(&view, win, "search-back");
+                }
+            }
+            let (request, link) = open(&commands);
+            assert_eq!(link.thread, "parent");
+            deliver(
+                &view,
+                win,
+                json!({"reply":"history-source","request":request,
+                    "source":{"thread":"parent","cwd":"/studio/Books","turns":turns(1,1)}}),
+            );
+            assert_eq!(focused(win), "Find work or a command");
+            assert!(has(win, Role::Status, "That result is no longer available."));
+            assert!(control_bounds(&view, win, OLD_ROW).is_none());
+            win.simulate_keystrokes("enter");
+            assert!(
+                !commands
+                    .try_iter()
+                    .any(|c| matches!(c, AgentCommand::OpenHistory { .. }))
+            );
+            win.simulate_keystrokes("down");
+            win.run_until_parked();
+            assert!(selected(win).contains("Another blue heron."));
+            win.simulate_keystrokes("escape");
+            win.run_until_parked();
+            win.update(|w, cx| {
+                let v = view.read(cx);
+                assert_eq!(v.model.read(cx).agent.state().thread(), Some("parent"));
+                assert!(v.input.focus_handle(cx).is_focused(w));
+                assert_eq!(v.input.read(cx).text(), DRAFT);
+                assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+            });
+        }
+    }
 }
 
 #[gpui::test]
