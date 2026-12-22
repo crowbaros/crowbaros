@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Entry metadata, classification, display formatting, and sorting.
 
-use chrono::{DateTime, Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local};
+use crowbar_actions::time_format::{self, TimeFormat};
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
@@ -222,21 +223,17 @@ pub(crate) fn format_short_date(time: Option<SystemTime>) -> String {
     format!("{}/{}/{:02}", dt.month(), dt.day(), dt.year().rem_euclid(100))
 }
 
-pub(crate) fn format_inspector_date(time: Option<SystemTime>) -> String {
+pub(crate) fn format_inspector_date(time: Option<SystemTime>, format: TimeFormat) -> String {
     let Some(time) = time else {
         return "—".into();
     };
     let dt: DateTime<Local> = time.into();
-    let (is_pm, hour12) = dt.hour12();
-    let suffix = if is_pm { "PM" } else { "AM" };
     format!(
-        "{}/{}/{:02} {}:{:02}{}",
+        "{}/{}/{:02} {}",
         dt.month(),
         dt.day(),
         dt.year().rem_euclid(100),
-        hour12,
-        dt.minute(),
-        suffix
+        time_format::clock(format, &dt)
     )
 }
 
@@ -291,6 +288,16 @@ pub(crate) fn sort_entries(entries: &mut [Entry], field: SortField, order: SortO
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modified_time_follows_the_date_in_the_persons_format() {
+        use chrono::TimeZone;
+        let at = Local.with_ymd_and_hms(2026, 12, 5, 15, 5, 9).unwrap();
+        let shown = |format| format_inspector_date(Some(at.into()), format);
+        assert_eq!(shown(TimeFormat::TwelveHour), "12/5/26 3:05 PM");
+        assert_eq!(shown(TimeFormat::TwentyFourHour), "12/5/26 15:05");
+        assert_eq!(format_inspector_date(None, TimeFormat::TwelveHour), "—");
+    }
 
     #[test]
     fn formats_sizes_and_counts() {

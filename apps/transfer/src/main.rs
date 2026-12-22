@@ -9,7 +9,7 @@ mod view;
 #[cfg(test)]
 mod tests;
 
-use crowbar_actions::transfer::TransferSetArgs;
+use crowbar_actions::{transfer::TransferSetArgs, watch::TimeFormatWatcher};
 use crowbar_protocol::transfer::{self, Request};
 use crowbar_ui::{
     FocusPool, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, bind_text_input_keys,
@@ -372,6 +372,9 @@ fn main() {
     }
     gpui_platform::application().run(crowbar_ui::with_user_theme(move |cx| {
         bootstrap_app(cx);
+        crowbar_ui::time_format::follow(cx, |updates| {
+            TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+        });
         bind_text_input_keys(cx);
         cx.bind_keys(key_bindings());
         let bounds = Bounds::centered(None, size(px(760.), px(680.)), cx);

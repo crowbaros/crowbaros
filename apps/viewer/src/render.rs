@@ -2,6 +2,7 @@
 mod compare;
 use super::app::{CANVAS_PADDING, Document, FOOTER_HEIGHT, INSPECTOR_WIDTH, ImageScale, Prompt, Viewer};
 use super::*;
+use crate::image_document::{TAKEN, taken};
 use crowbar_ui::{ButtonLabel, Icon};
 use std::{cell::Cell, rc::Rc};
 
@@ -1027,6 +1028,11 @@ impl Render for Viewer {
                             .child("Information"),
                     )
                     .children(image.metadata.iter().map(|(key, value)| {
+                        let value = if key == TAKEN {
+                            taken(value, crowbar_ui::time_format::current(cx))
+                        } else {
+                            value.clone()
+                        };
                         div()
                             .flex()
                             .flex_col()
@@ -1037,7 +1043,7 @@ impl Render for Viewer {
                                     .text_color(rgb(p.muted))
                                     .child(key.clone()),
                             )
-                            .child(div().font(p.mono.font()).text_size(p.mono.px(11.)).child(value.clone()))
+                            .child(div().font(p.mono.font()).text_size(p.mono.px(11.)).child(value))
                     })),
             );
         }
