@@ -123,6 +123,50 @@ fn generated_prompts_are_hidden_but_their_replies_are_searchable() {
 }
 
 #[test]
+fn search_opens_the_original_bytes_when_the_match_folds_differently_in_context() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    let answer = "İ🙂 · ΚΟΣΜΟΣ · Straße · ﬂower";
+    db.execute("UPDATE turns SET answer=?1 WHERE thread_id='t-route'", [answer])
+        .unwrap();
+    for (needle, literal) in [
+        ("ΟΣ", "ΟΣ"),
+        ("ος", "ΟΣ"),
+        ("οσ", "ΟΣ"),
+        ("ΚΟΣΜΟΣ", "ΚΟΣΜΟΣ"),
+        ("STRASSE", "Straße"),
+        ("FLOWER", "ﬂower"),
+    ] {
+        let page = search(
+            &mut svc,
+            &mut log,
+            json!({"op":"search-history","request":1,"text":needle}),
+        );
+        let hits = page["matches"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{needle}");
+        assert_eq!(hits[0]["excerpt"], answer);
+        let link = &hits[0]["link"];
+        let at = answer.find(literal).unwrap();
+        assert_eq!(link["position"], json!({"offset":at,"text":literal}));
+        let open = json!({"op":"open-history","request":2,"link":link});
+        let reply = svc.handle_request(3, false, false, &open, &mut log).reply.unwrap();
+        assert_eq!(reply["passage"]["offset"], 0);
+        assert_eq!(reply["passage"]["text"], answer);
+    }
+    db.execute("UPDATE turns SET answer='ΚΟΣΜΟ' WHERE thread_id='t-route'", [])
+        .unwrap();
+    let page = search(
+        &mut svc,
+        &mut log,
+        json!({"op":"search-history","request":3,"text":"ΟΣ"}),
+    );
+    assert_eq!(page["matches"][0]["link"]["position"], json!({"offset":2,"text":"ΟΣ"}));
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn opening_an_older_cut_reply_reads_only_a_bounded_passage_at_the_original_utf8_offset() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);

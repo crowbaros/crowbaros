@@ -5,11 +5,12 @@ use crowbar_protocol::lever::{
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::path::Path;
+use unicase::UniCase;
 
 const PAGE_SIZE: usize = 32;
 
 fn match_bytes(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
-    let index = text.to_lowercase().find(needle)?;
+    let index = UniCase::new(text).to_folded_case().find(needle)?;
     let end = index + needle.len();
     if text.is_ascii() {
         return Some(index..end);
@@ -20,7 +21,11 @@ fn match_bytes(text: &str, needle: &str) -> Option<std::ops::Range<usize>> {
         if folded <= index {
             start = at;
         }
-        folded += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        folded += if ch.is_ascii() {
+            1
+        } else {
+            UniCase::unicode(ch.encode_utf8(&mut [0; 4])).to_folded_case().len()
+        };
         if folded >= end {
             return Some(start..at + ch.len_utf8());
         }
@@ -97,7 +102,7 @@ impl Store {
         mut deliver: impl FnMut(HistoryPage) -> bool,
     ) -> rusqlite::Result<()> {
         let mut page = HistoryPage::default();
-        let needle = query.text.trim().to_lowercase();
+        let needle = UniCase::new(query.text.trim()).to_folded_case();
         if needle.is_empty() {
             deliver(page);
             return Ok(());

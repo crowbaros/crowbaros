@@ -1609,6 +1609,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "similar",
+ "unicase",
  "ureq",
  "zbus 5.19.0",
 ]
@@ -1909,6 +1910,7 @@ dependencies = [
  "sha2 0.10.9",
  "syntect",
  "tempfile",
+ "unicase",
 ]
 
 [[package]]
