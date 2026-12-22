@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Action, Operation, Panel};
+use crate::view::numbered;
 use crowbar_ui::{ButtonVariant, action_button};
 use gpui::{Context, Div, Role, SharedString, Stateful, Window, div, prelude::*, px, rgb};
+
+fn status(id: &'static str, message: &'static str) -> Stateful<Div> {
+    div().id(id).role(Role::Status).aria_label(message).child(message)
+}
 
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -45,15 +50,19 @@ impl Panel {
         let active = self.status.active && self.operation != Operation::Starting;
         let busy = self.busy();
         if self.operation == Operation::Stopping {
-            return div().child("Stopping Browser Drop…");
+            return div().child(status("browser-state", "Stopping Browser Drop…"));
         }
-        let mut head = div().flex().items_center().justify_between().gap_2().child(
-            div().font_weight(p.interface.emphasis()).child(if active {
-                "Browser Drop is active"
-            } else {
-                "Browser Drop is off"
-            }),
-        );
+        let state = if active {
+            "Browser Drop is active"
+        } else {
+            "Browser Drop is off"
+        };
+        let mut head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(status("browser-state", state).font_weight(p.interface.emphasis()));
         if self.owner.is_some() {
             head = head.child(self.drop_button(Action::Stop, "Stop sharing", ButtonVariant::Danger, true, window, cx));
         } else if !active {
@@ -121,15 +130,26 @@ impl Panel {
                 .when(!self.uploads.is_empty(), |panel| panel.child(self.browser_uploads()))
                 .child(self.staged_files(window, cx));
         } else if active {
-            panel = panel.child("Use the Transfer window that started sharing to manage this session.");
+            panel = panel.child(status(
+                "browser-owner",
+                "Use the Transfer window that started sharing to manage this session.",
+            ));
         } else {
             panel = panel
                 .child("Send files or text from a nearby browser. Choose which files the other device can download.")
                 .child(self.interface_list(window, cx));
         }
-        panel.child(div().text_color(rgb(p.muted)).text_size(p.interface.px(13.)).child(
-            "Use a trusted network. Anyone with the link can send and download shared files over unencrypted HTTP.",
-        ))
+        let warning =
+            "Use a trusted network. Anyone with the link can send and download shared files over unencrypted HTTP.";
+        panel.child(
+            div()
+                .id("browser-warning")
+                .role(Role::Note)
+                .aria_label(warning)
+                .text_color(rgb(p.muted))
+                .text_size(p.interface.px(13.))
+                .child(warning),
+        )
     }
 
     fn interface_list(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -157,7 +177,7 @@ impl Panel {
                     )),
             );
         if self.interfaces.is_empty() {
-            return list.child("Connect to a local network, then refresh.");
+            return list.child(status("no-interface", "Connect to a local network, then refresh."));
         }
         for item in self.interfaces.clone() {
             let selected = Some(item.address) == self.selected;
@@ -182,9 +202,13 @@ impl Panel {
         list
     }
 
-    fn staged_files(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn staged_files(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
+        let title = "Shared downloads";
         let mut items = div()
+            .id("shared-downloads")
+            .role(Role::Group)
+            .aria_label(title)
             .flex()
             .flex_col()
             .gap_2()
@@ -207,7 +231,7 @@ impl Panel {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().font_weight(p.interface.emphasis()).child("Shared downloads"))
+                    .child(div().font_weight(p.interface.emphasis()).child(title))
                     .child(self.drop_button(
                         Action::Add,
                         "Add files…",
@@ -218,13 +242,12 @@ impl Panel {
                     )),
             );
         if self.staged.is_empty() {
-            return items.child(
-                div()
-                    .text_color(rgb(p.muted))
-                    .child("Drop files here to share them for download."),
-            );
+            return items
+                .child(status("no-downloads", "Drop files here to share them for download.").text_color(rgb(p.muted)));
         }
-        for file in self.staged.clone() {
+        for (index, file) in self.staged.clone().into_iter().enumerate() {
+            let name = numbered(&file.name, index, self.staged.len());
+            let length = bytes(file.length);
             let remove = self
                 .drop_button(
                     Action::Remove(file.id),
@@ -234,7 +257,8 @@ impl Panel {
                     window,
                     cx,
                 )
-                .aria_label(format!("Stop sharing {}", file.name));
+                .aria_label(format!("Stop sharing {name}"))
+                .aria_description(length.clone());
             items = items.child(
                 div()
                     .flex()
@@ -245,7 +269,7 @@ impl Panel {
                         div()
                             .text_color(rgb(p.muted))
                             .text_size(p.interface.px(12.))
-                            .child(bytes(file.length)),
+                            .child(length),
                     )
                     .child(remove),
             );
@@ -255,7 +279,7 @@ impl Panel {
 
     fn browser_uploads(&self) -> Div {
         let mut rows = div().flex().flex_col().gap_2();
-        for (id, upload) in &self.uploads {
+        for (index, (id, upload)) in self.uploads.iter().enumerate() {
             let fraction = if upload.total == 0 {
                 1.0
             } else {
@@ -279,7 +303,11 @@ impl Panel {
                         div()
                             .id(SharedString::from(format!("browser-upload-{id}")))
                             .role(Role::ProgressIndicator)
-                            .aria_label(format!("Receiving {}", upload.name))
+                            .aria_label(numbered(
+                                &format!("Receiving {}", upload.name),
+                                index,
+                                self.uploads.len(),
+                            ))
                             .aria_value(detail)
                             .aria_numeric_value(upload.received as f64)
                             .aria_min_numeric_value(0.)

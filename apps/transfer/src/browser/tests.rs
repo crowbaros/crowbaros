@@ -144,6 +144,54 @@ fn staging_and_removal_preserve_distinct_ids_for_files_with_the_same_name() {
 }
 
 #[gpui::test]
+fn the_browser_drop_panel_names_its_network_choice_warning_and_stop_state(cx: &mut gpui::TestAppContext) {
+    use crowbar_ui::assert_window_tree;
+    use gpui::{Role, px, size};
+    let mut panel = Panel {
+        connected: true,
+        ..Panel::default()
+    };
+    panel.interfaces(vec![interface(1), interface(2)]);
+    panel.error = Some("Sharing failed.".into());
+    cx.update(crowbar_ui::bootstrap_app);
+    let (panel, window) = cx.add_window_view(|_, _| panel);
+    window.simulate_resize(size(px(840.), px(680.)));
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Status, "Browser Drop is off");
+    tree.assert_visible(Role::Status, "Sharing failed.");
+    tree.assert_visible(
+        Role::Note,
+        "Use a trusted network. Anyone with the link can send and download shared files over unencrypted HTTP.",
+    );
+    for name in ["Refresh", "Start sharing"] {
+        assert!(!tree.assert_visible(Role::Button, name).disabled);
+    }
+    let first = "adapter1  ·  192.0.2.1";
+    let second = "adapter2  ·  192.0.2.2";
+    assert_eq!(tree.assert_visible(Role::RadioButton, first).toggled, Some(true.into()));
+    tree.assert_visible(Role::RadioButton, second).click(window);
+    let changed = assert_window_tree(window);
+    assert_eq!(
+        changed.assert_visible(Role::RadioButton, first).toggled,
+        Some(false.into())
+    );
+    assert_eq!(
+        changed.assert_visible(Role::RadioButton, second).toggled,
+        Some(true.into())
+    );
+    assert!(changed.find(Role::Status, "Sharing failed.").is_none());
+    window.update(|_, cx| {
+        panel.update(cx, |panel, cx| {
+            panel.operation = Operation::Stopping;
+            cx.notify();
+        });
+    });
+    let stopping = assert_window_tree(window);
+    stopping.assert_visible(Role::Status, "Stopping Browser Drop…");
+    assert!(stopping.find(Role::Button, "Start sharing").is_none());
+}
+
+#[gpui::test]
 fn dropping_files_on_shared_downloads_stages_them_only_while_ready(cx: &mut gpui::TestAppContext) {
     use crowbar_ui::assert_window_tree;
     use gpui::{ExternalPaths, FileDropEvent, Role, px, size};
@@ -199,6 +247,12 @@ fn dropping_files_on_shared_downloads_stages_them_only_while_ready(cx: &mut gpui
             Request::BrowserStage { path: path.into() }
         );
     }
+    let tree = assert_window_tree(window);
+    tree.assert_visible(Role::Group, "Shared downloads");
+    for i in 1..=2 {
+        tree.assert_visible(Role::Button, &format!("Stop sharing notes.txt · {i} of 2"));
+    }
+    crowbar_ui::assert_window_omits(window, "practice");
 }
 
 #[gpui::test]
@@ -263,6 +317,32 @@ fn a_window_keeps_the_qr_private_and_closes_the_owner_when_it_exits(cx: &mut gpu
         Some(15.)
     );
     assert!(!tree.controls.iter().any(|item| item.name.contains("practice")));
+    crowbar_ui::assert_window_omits(window, "practice");
+    window.simulate_resize(size(px(880.), px(1000.)));
+    let full = assert_window_tree(window);
+    full.assert_visible(Role::Status, "Browser Drop is active");
+    full.assert_visible(Role::Image, "QR code for the private Browser Drop link");
+    full.assert_visible(Role::ProgressIndicator, "Receiving picture.jpg");
+    for name in ["Stop sharing", "Copy link", "Add files…", "Stop sharing notes.txt"] {
+        assert!(!full.assert_visible(Role::Button, name).disabled);
+    }
+    window.update(|_, cx| {
+        app.read(cx).browser.clone().update(cx, |panel, cx| {
+            panel.event(&Event::BrowserProgress {
+                id: "second".into(),
+                name: "picture.jpg".into(),
+                received: 20,
+                total: 60,
+            });
+            cx.notify();
+        });
+    });
+    let two = assert_window_tree(window);
+    for index in 1..=2 {
+        let name = format!("Receiving picture.jpg · {index} of 2");
+        two.assert_visible(Role::ProgressIndicator, &name);
+    }
+    crowbar_ui::assert_window_omits(window, "practice");
     drop(app);
     window.update(|w, _| w.remove_window());
     window.run_until_parked();
