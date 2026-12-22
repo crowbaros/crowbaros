@@ -1772,13 +1772,16 @@ ACP today:
     recheck might itself have caused a write, Lever can check again on
     the one later pass after 5 s. Further writes can share that pass
     without postponing it or letting two slow exports keep restarting
-    each other. A write during that last recheck can give quiet sessions,
-    including the one being checked, one more try within the foreground
-    budget.
+    each other. If that pass comes due while a scan is running, it waits
+    for the scan to finish. A write beyond the export's own startup write
+    during that last recheck can give quiet sessions, including the one
+    being checked, one more try within the foreground budget.
 
-    OpenCode can write once just by starting a listing. If it repeats
-    that write, a second one can mean that an empty session got its
-    first message. One unexpected write is enough when the listing
+    OpenCode can write once just by starting a listing. It can even
+    recreate the log. Lever treats this as a repeat only if the database
+    file is unchanged and the listing made the same number of writes.
+    A second write can mean that an empty session got its first message.
+    One unexpected write is enough when the listing
     watched the whole store and saw no further change. Lever checks
     again even if an older export is still running or the last export
     never wrote. After the delayed pass, Lever allows one such check

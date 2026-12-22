@@ -128,6 +128,7 @@ impl InstanceDiscovery {
     fn next_wait(&self, now: Instant, live_list_timeout: Duration) -> Option<Duration> {
         self.schedule
             .wait(now)
+            .filter(|_| !self.busy())
             .into_iter()
             .chain(
                 self.live_list_asked
@@ -366,7 +367,7 @@ impl DiscoveryCoordinator {
     pub(super) fn take_due_instances(&mut self, now: Instant) -> Vec<String> {
         let mut due = Vec::new();
         for (id, inst) in &mut self.by_instance {
-            if inst.schedule.take_due(now) {
+            if !inst.busy() && inst.schedule.take_due(now) {
                 due.push(id.clone());
             }
         }
@@ -1300,5 +1301,86 @@ impl Service {
             broadcasts: Vec::new(),
             replies,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::{Listing, RECONCILE_AFTER};
+    use crowbar_fs::dir_watcher::Target;
+
+    struct EmptyStore;
+
+    impl SessionDiscoverer for EmptyStore {
+        fn watch_specs(&self) -> Vec<Target> {
+            Vec::new()
+        }
+
+        fn has_store_data(&self) -> bool {
+            false
+        }
+
+        fn list_sessions(&self) -> Result<Listing, String> {
+            Ok(Listing::default())
+        }
+    }
+
+    #[test]
+    fn a_due_recheck_waits_for_the_pass_in_flight_without_waking_the_loop() {
+        let start = Instant::now();
+        let due = start + RECONCILE_AFTER;
+        let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
+        let mut running = InstanceDiscovery::new(None, Some(Box::new(EmptyStore)), coordinator.debounce);
+        running.schedule.reconcile_write(start, start);
+        running
+            .runner
+            .as_mut()
+            .unwrap()
+            .request_classify(Vec::new(), KnownSessions::default());
+        coordinator.by_instance.insert("running".into(), running);
+        let mut idle = InstanceDiscovery::new(None, None, coordinator.debounce);
+        idle.schedule.request(due);
+        coordinator.by_instance.insert("idle".into(), idle);
+
+        assert_eq!(coordinator.take_due_instances(due), ["idle"]);
+        assert_eq!(coordinator.next_wait(due), None);
+        let running = coordinator.by_instance.get_mut("running").unwrap();
+        let runner = running.runner.as_mut().unwrap();
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert!(matches!(runner.take_result(), Some((Ok(_), false))));
+        assert_eq!(coordinator.next_wait(due), Some(Duration::ZERO));
+        assert_eq!(coordinator.take_due_instances(due), ["running"]);
+        assert_eq!(
+            coordinator.by_instance["running"].schedule.writes.background,
+            Some(start)
+        );
+        assert!(coordinator.take_due_instances(due).is_empty());
+    }
+
+    #[test]
+    fn a_live_listing_keeps_its_timeout_when_a_recheck_comes_due() {
+        let start = Instant::now();
+        let due = start + RECONCILE_AFTER;
+        let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
+        let mut live = InstanceDiscovery::new(None, None, coordinator.debounce);
+        live.live_list_owner = Some(HarnessKey::Probe("live".into()));
+        live.live_list_asked = Some((start, StoreWrites::default()));
+        live.schedule.reconcile_write(start, start);
+        coordinator.by_instance.insert("live".into(), live);
+
+        assert!(coordinator.next_wait(due).is_some_and(|wait| !wait.is_zero()));
+        assert!(coordinator.take_due_instances(due).is_empty());
+        coordinator.live_list_timeout = Duration::ZERO;
+        assert_eq!(coordinator.next_wait(due), Some(Duration::ZERO));
+        let live = coordinator.by_instance.get_mut("live").unwrap();
+        live.live_list_owner = None;
+        live.live_list_asked = None;
+        assert_eq!(coordinator.take_due_instances(due), ["live"]);
     }
 }

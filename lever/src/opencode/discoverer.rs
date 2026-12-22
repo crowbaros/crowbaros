@@ -425,6 +425,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
+                found.quiet_since.get_or_insert(started);
                 work.record_quiet(sid, started, QuietExport::ForegroundRecheck);
             }
             return None;
@@ -607,13 +608,12 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let known_count = found.sessions.len();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.retain_listed(&unseen, known);
-        let repeated = work
-            .listing_write
-            .as_ref()
-            .is_some_and(|previous| previous.repeated(known, &self.config));
+        let current = ListingWrite::observe(known, &self.config);
+        let writes = work.listing_write.as_ref().zip(current.as_ref());
+        let repeated = writes.is_some_and(|(previous, current)| previous.repeated(current));
         let repeated_write = known.listing_writes > 0 && repeated;
         found.repeated_startup =
-            known.startup_writes == Some(1) && work.listing_write.as_ref().is_some_and(|previous| previous.startup);
+            writes.is_some_and(|(previous, current)| current.startup && previous.same_activity(current));
         if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
         {
             let writes = std::mem::take(&mut check.writes_during_listing);
@@ -771,15 +771,13 @@ impl ListingWrite {
         })
     }
 
-    fn repeated(&self, known: &KnownSessions, config: &HarnessConfig) -> bool {
-        if self.count != known.listing_writes || self.fingerprint != known.listing_fingerprint {
-            return false;
-        }
-        let Some(current) = Self::observe(known, config) else {
-            return false;
-        };
-        self.startup == current.startup
-            && self.database == current.database
+    fn same_activity(&self, current: &Self) -> bool {
+        self.startup == current.startup && self.count == current.count && self.database == current.database
+    }
+
+    fn repeated(&self, current: &Self) -> bool {
+        self.same_activity(current)
+            && self.fingerprint == current.fingerprint
             && match (self.wal, current.wal) {
                 (None, None) => true,
                 (Some((device, inode, size)), Some((dev, ino, len))) => device == dev && inode == ino && size <= len,

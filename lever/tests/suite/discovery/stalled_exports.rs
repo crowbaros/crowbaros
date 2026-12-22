@@ -1573,6 +1573,11 @@ fn a_single_write_as_a_normally_quiet_listing_starts_reveals_the_first_message()
 }
 
 #[test]
+fn a_database_replacement_after_a_previous_startup_write_reveals_the_first_message() {
+    check_first_write_at_startup(ListingStartup::ReplacesDatabase, true);
+}
+
+#[test]
 fn recreating_the_log_at_startup_is_still_one_write_for_a_quiet_session() {
     check_first_write_at_startup(ListingStartup::RecreatesLog, false);
 }
@@ -1591,6 +1596,7 @@ fn listing_startup_without_a_message_stops_while_an_older_export_stalls() {
 enum ListingStartup {
     Writes,
     WritesAfterRecheck,
+    ReplacesDatabase,
     RecreatesLog,
     Quiet,
 }
@@ -1622,6 +1628,7 @@ fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
     };
     let recheck = matches!(startup, ListingStartup::WritesAfterRecheck);
     let recreate = matches!(startup, ListingStartup::RecreatesLog);
+    let replace_database = matches!(startup, ListingStartup::ReplacesDatabase);
     let mut current = wait_for_attempt(&held, 2);
     if recheck {
         append_wal(&wal, b"write during export");
@@ -1631,6 +1638,13 @@ fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
     }
     let script = dir.0.join("script.json");
     let contents = fs::read(&script).unwrap();
+    let contents = if replace_database {
+        let mut script: Value = serde_json::from_slice(&contents).unwrap();
+        script["touch_on_start"] = Value::Null;
+        serde_json::to_vec(&script).unwrap()
+    } else {
+        contents
+    };
     replace_with_fifo(&script);
     current.write_all(EMPTY).unwrap();
     drop(current);
@@ -1646,7 +1660,9 @@ fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
     if recreate {
         fs::remove_file(&wal).unwrap();
     }
-    if message {
+    if replace_database {
+        write_sessions_file(&db, &rows);
+    } else if message {
         append_wal(&wal, b"first message");
     }
     assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
@@ -1686,6 +1702,51 @@ fn a_first_message_during_a_foreground_export_is_seen_before_a_stalled_export_en
     other.write_all(ARCHIVED).unwrap();
     drop(other);
     expect_arrival(&mut watcher, "empty", None);
+}
+
+#[test]
+fn a_new_session_during_the_last_foreground_recheck_appears_before_an_older_export_ends() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let older = hold_export(&dir.0, "old");
+    let empty = hold_export(&dir.0, "empty");
+    let sessions = json!([session("old", 1), unstamped("empty")]);
+    write_sessions_file(&db, &sessions);
+    let lever = opencode(&dir.0, &db)
+        .env("STUB_TOUCH", dir.0.join("opencode.db-wal").to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut older = wait_for_reader(&older);
+    for attempt in 2..=6 {
+        wait_for_attempt(&empty, attempt).write_all(EMPTY).unwrap();
+    }
+    let started = Instant::now();
+    let exports = dir.0.join("exports.log");
+    while count_lines(&exports) < 7 {
+        assert!(
+            started.elapsed() < Duration::from_secs(9),
+            "waiting for the delayed recheck"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    let mut delayed = wait_for_reader(&empty);
+    fs::remove_file(&empty).unwrap();
+    fs::write(&empty, EMPTY).unwrap();
+    fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
+    write_sessions_file(&db, &json!([session("old", 1), unstamped("empty"), session("new", 2)]));
+    delayed.write_all(EMPTY).unwrap();
+    drop(delayed);
+
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let id = expect_arrival(&mut watcher, "new", None);
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["threads"][0]["thread"], id);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    expect_arrival(&mut watcher, "old", None);
 }
 
 #[test]

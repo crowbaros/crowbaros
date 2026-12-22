@@ -211,7 +211,7 @@ pub struct Classified {
     pub rechecking: bool,
     /// A write that may have invalidated a completed background recheck.
     pub reconcile: Option<Instant>,
-    /// The earliest point when another write could invalidate a skipped quiet session.
+    /// The earliest point when another write could invalidate a quiet session.
     pub quiet_since: Option<Instant>,
     /// Whether this listing repeated a single startup write seen on the previous listing.
     pub repeated_startup: bool,
@@ -1322,6 +1322,20 @@ mod tests {
 
     #[test]
     fn an_extra_write_during_a_partial_listing_reaches_the_next_pass_once() {
+        check_partial_listing(|at| Classified {
+            more: true,
+            reconcile: Some(at),
+            ..Classified::default()
+        });
+        check_partial_listing(|at| Classified {
+            more: true,
+            changed_after: true,
+            quiet_since: Some(at),
+            ..Classified::default()
+        });
+    }
+
+    fn check_partial_listing(listing: impl Fn(Instant) -> Classified) {
         for first in [0usize, 1, 2, usize::MAX] {
             for second in [0usize, 1, 2] {
                 let (mut s, start) = schedule();
@@ -1341,12 +1355,7 @@ mod tests {
                 s.store_events(due, true, first);
                 let now = due + Duration::from_millis(1);
                 s.store_events(now, true, second);
-                let mut partial = Classified {
-                    more: true,
-                    reconcile: Some(previous),
-                    ..Classified::default()
-                };
-                s.observe_handoff(&mut partial);
+                s.observe_handoff(&mut listing(previous));
                 s.continue_classification(now, 1, false);
                 assert!(s.take_due(now));
                 let extra = first.saturating_add(second) >= 2;
@@ -1356,8 +1365,7 @@ mod tests {
 
                 let later = now + Duration::from_millis(1);
                 s.store_events(later, true, 2);
-                partial.reconcile = Some(now);
-                s.observe_handoff(&mut partial);
+                s.observe_handoff(&mut listing(now));
                 s.continue_classification(later, 1, false);
                 assert!(s.take_due(later));
                 assert_eq!(s.writes.foreground_only, Some(if extra { last } else { later }));
