@@ -102,6 +102,23 @@ def extract(source):
         raise ValueError("source archive differs from the pinned tree")
 
 
+def observation(result):
+    return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+
+
+def run_test(source, build, evidence, revision):
+    compiler = isolated(source, ["rustc", "-Vv"], build=build)
+    compiler.check_returncode()
+    prepared = prepare_build(source, build)
+    data = {**revision, "rustc": compiler.stdout, "prepare": PREPARE, "preparation": observation(prepared)}
+    if prepared.returncode:
+        record(evidence, data)
+        prepared.check_returncode()
+    result = isolated(source, COMMAND, build=build)
+    record(evidence, {**data, "command": COMMAND, **observation(result)})
+    return result
+
+
 def prove(evidence, files, change, *, should_pass):
     with tempfile.TemporaryDirectory(dir=LAB) as directory:
         source = Path(directory) / "source"
@@ -113,13 +130,9 @@ def prove(evidence, files, change, *, should_pass):
             raise ValueError("inconsistent archives")
         assertion = expected_assertion(source)
         formatter.write_bytes(change)
-        prepare_build(source, build)
-        result = isolated(source, COMMAND, build=build)
-        record(evidence, {
+        result = run_test(source, build, evidence, {
             "source": cases.FIXED, "parent": cases.PARENT, "formatter": cases.digest(change),
             "test_file": cases.digest((source / TEST_FILE).read_bytes()),
-            "prepare": PREPARE, "command": COMMAND, "returncode": result.returncode,
-            "stdout": result.stdout, "stderr": result.stderr,
         })
         check(result, assertion, should_pass=should_pass)
 

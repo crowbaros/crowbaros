@@ -9,7 +9,7 @@ PREPARE = ["python3", "/build/gpui/packaging/prepare-gpui.py"]
 
 
 def registry(part):
-    cargo_home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     path, = (cargo_home / "registry" / part).glob("index.crates.io-*")
     return path
 
@@ -24,23 +24,25 @@ def prepare_build(project, build):
             continue
         name = package["name"].lower()
         prefix = {1: "1", 2: "2", 3: "3/" + name[0]}.get(len(name), name[:2] + "/" + name[2:4])
-        paths.add(index / ".cache" / prefix / name)
+        entry = index / ".cache" / prefix / name
         archive = crates / f'{package["name"]}-{package["version"]}.crate'
-        if archive.is_file():
-            paths.add(archive)
+        paths.update(path for path in (entry, archive) if path.is_file())
     for path in paths:
         destination = target / path.relative_to(index.parent.parent)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, destination)
     cache = build / "cache/crowbaros/gpui"
     cache.mkdir(parents=True)
+    home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     for name in ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu"):
-        shutil.copyfile(crates / f"{name}-0.3.15.crate", cache / f"{name}-0.3.15.crate")
+        archive = home / "crowbaros/gpui" / f"{name}-0.3.15.crate"
+        shutil.copyfile(archive if archive.is_file() else crates / archive.name, cache / archive.name)
     gpui = project / "third_party/gpui"
     shutil.copytree(gpui, build / "gpui")
     result = isolated(project, PREPARE, build=build)
-    result.check_returncode()
-    (build / "gpui/gpui-source").rename(gpui / "gpui-source")
+    if result.returncode == 0:
+        (build / "gpui/gpui-source").rename(gpui / "gpui-source")
+    return result
 
 
 def isolated(project, command, *, build=None):

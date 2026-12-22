@@ -28,9 +28,15 @@ python3 -m hone.h0a.verify --inputs-only
 For the full proof, have Rust 1.100.1 installed with rustup and the
 shell's native build dependencies, including `patch`. Start with one
 local crates.io sparse index and the archives the fixed lockfile needs
-for the shell in Cargo's registry cache. Include the three upstream
-[GPUI archives](../../third_party/gpui/patches/README.md) at 0.3.15
-(`gpui-pre`, `gpui-pre-linux`, `gpui-pre-wgpu`). The proof runs offline.
+for the shell in Cargo's registry cache. Cargo resolves the available
+entries offline and stops if a required dependency is missing.
+
+The three upstream [GPUI archives](../../third_party/gpui/patches/README.md)
+are `gpui-pre`, `gpui-pre-linux` and `gpui-pre-wgpu` at 0.3.15. The
+verifier looks for each `<name>-0.3.15.crate` in
+`$XDG_CACHE_HOME/crowbaros/gpui/` (by default `~/.cache/crowbaros/gpui/`),
+then in Cargo's `registry/cache/index.crates.io-*/`. The pinned
+preparation script checks their contents inside each build.
 
 ```sh
 RUSTUP_TOOLCHAIN=1.100.1 python3 -m hone.h0a.verify
@@ -44,9 +50,10 @@ in each. Every build gets its own
 Cargo home and target directory. Cargo runs with `--locked --offline`,
 two build jobs and one test thread. The verifier requires one exact
 test, two passes and one failure at the expected assertion with both
-values matching the pinned source. A build error, a filtered test or
-another panic leaves the proof incomplete. The control checks only this
-failure. This does not qualify a reviewer or an evaluation backend.
+values matching the pinned source. The failure stops the defective run
+at the live turn. Only the passing runs reach the assertion after moving
+the thread. A build error, a filtered test or another panic leaves the
+proof incomplete. This does not qualify a reviewer or an evaluation backend.
 
 ## What the reviewer gets
 
@@ -80,8 +87,9 @@ them in CI.
 
 - `inputs.json` holds revisions, ranges, file digests, briefs and checks.
 - `mapping.json` links fresh opaque IDs to the expected outcomes.
-- `proof/` holds commands, source digests, exit statuses and original
-  output separately from the mapping.
+- `proof/` holds the compiler version, commands, source digests, exit
+  statuses and original output separately from the mapping. A GPUI
+  preparation command that fails leaves its output there.
 - `verified.json` appears only after all three results match and the
   disposable directories have been removed.
 

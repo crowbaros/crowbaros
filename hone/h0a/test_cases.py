@@ -1,6 +1,7 @@
 import errno
 import itertools
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -140,6 +141,88 @@ class RepositoryTests(unittest.TestCase):
         for mode in ("rb", "r+b"):
             with self.assertRaises(RuntimeError):
                 probe.denied(self.repo / "AGENTS.md", mode, errno.ENOENT)
+
+
+class BuildTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name)
+        self.project = self.root / "source"
+        (self.project / "third_party/gpui").mkdir(parents=True)
+        self.build = self.root / "build"
+        self.build.mkdir()
+        self.index = self.root / ".cargo/registry/index/index.crates.io-test"
+        self.crates = self.root / ".cargo/registry/cache/index.crates.io-test"
+        self.cache = self.root / ".cache/crowbaros/gpui"
+        for path in (self.index, self.crates, self.cache):
+            path.mkdir(parents=True)
+        (self.index / "config.json").write_text("{}")
+        (self.project / "Cargo.lock").write_text("package = []")
+        env = patch.dict(os.environ, HOME=str(self.root), CARGO_HOME="", XDG_CACHE_HOME="")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def stage(self):
+        def prepare(project, command, *, build):
+            self.assertEqual((project, command), (self.project, isolation.PREPARE))
+            (build / "gpui/gpui-source").mkdir()
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with patch.object(isolation, "isolated", side_effect=prepare):
+            isolation.prepare_build(self.project, self.build)
+        self.assertTrue((self.project / "third_party/gpui/gpui-source").is_dir())
+
+    def test_gpui_prefers_each_prepared_archive_and_accepts_a_cargo_copy(self):
+        names = ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu")
+        for name in names:
+            (self.crates / f"{name}-0.3.15.crate").write_text("registry")
+        (self.cache / "gpui-pre-0.3.15.crate").write_text("prepared")
+        (self.cache / "gpui-pre-linux-0.3.15.crate").write_text("linux")
+        (self.crates / "gpui-pre-linux-0.3.15.crate").unlink()
+        self.stage()
+        cache = self.build / "cache/crowbaros/gpui"
+        self.assertEqual(
+            [(cache / f"{name}-0.3.15.crate").read_text() for name in names],
+            ["prepared", "linux", "registry"],
+        )
+
+    def test_only_available_locked_entries_are_staged_for_offline_cargo(self):
+        for name in ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu"):
+            (self.crates / f"{name}-0.3.15.crate").touch()
+        (self.project / "Cargo.lock").write_text(
+            '[[package]]\nname="small"\nversion="1"\nsource="registry"\n'
+            '[[package]]\nname="unused"\nversion="2"\nsource="registry"\n'
+        )
+        entry = self.index / ".cache/sm/al/small"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("index")
+        (self.crates / "small-1.crate").write_text("source")
+        (self.crates / "other-2.crate").touch()
+        with patch.dict(os.environ, CARGO_HOME=str(self.root / ".cargo"), XDG_CACHE_HOME=str(self.build)):
+            self.stage()
+        files = {path.name for path in (self.build / "cargo").rglob("*") if path.is_file()}
+        self.assertEqual(files, {"config.json", "small", "small-1.crate"})
+
+    def test_failed_preparation_leaves_the_compiler_and_diagnostics_without_running_the_test(self):
+        evidence = self.root / "record.json"
+        for name in ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu"):
+            (self.cache / f"{name}-0.3.15.crate").touch()
+        compiler = subprocess.CompletedProcess(["rustc", "-Vv"], 0, "rustc version\n", "")
+        failure = subprocess.CompletedProcess(isolation.PREPARE, 1, "patching", "missing input")
+        with (
+            patch.object(verify, "isolated", return_value=compiler) as run,
+            patch.object(isolation, "isolated", return_value=failure) as prepare,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            verify.run_test(self.project, self.build, evidence, {})
+        run.assert_called_once_with(self.project, compiler.args, build=self.build)
+        prepare.assert_called_once_with(self.project, failure.args, build=self.build)
+        data = json.loads(evidence.read_text())
+        self.assertEqual(data["rustc"], compiler.stdout)
+        self.assertEqual(data["prepare"], failure.args)
+        self.assertEqual(data["preparation"], {"returncode": 1, "stdout": "patching", "stderr": "missing input"})
+        self.assertNotIn("command", data)
 
 
 class ObservationTests(unittest.TestCase):
