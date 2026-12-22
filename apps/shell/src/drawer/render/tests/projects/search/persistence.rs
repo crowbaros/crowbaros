@@ -956,28 +956,150 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
     }
 }
 
+fn question_during_draft(view: &Entity<AgentSurface>, win: &mut VisualTestContext) -> Value {
+    let mut rows = threads();
+    let mut parent = request_source("parent")["source"].take();
+    let mut waiting = parent["turns"][0].take();
+    waiting["turn"] = json!(3);
+    parent["turns"] = json!(turns(1, 2));
+    parent["turns"].as_array_mut().unwrap().push(waiting);
+    let row = &mut rows["threads"][0];
+    row["turns"] = json!(3);
+    row["working"] = json!(true);
+    row["waiting"] = json!(true);
+    row["pending"] = json!([
+        {"link":{"thread":"parent","turn":3,"request":"same"},"title":"Which part?"}
+    ]);
+    deliver(view, win, rows);
+    parent["reply"] = json!("resumed");
+    parent["cwd"] = json!("/studio/Books");
+    deliver(view, win, parent.clone());
+    parent.as_object_mut().unwrap().remove("reply");
+    parent
+}
+
+#[gpui::test]
+fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAppContext) {
+    for state in ["waiting", "gone", "changed"] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let mut parent = question_during_draft(&view, win);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Answer question");
+        visit_old_reply(&view, win, &commands);
+        if state == "gone" {
+            deliver(&view, win, threads());
+            parent["working"] = json!(false);
+            parent["turns"] = json!(turns(1, 3));
+        } else if state == "changed" {
+            parent["turns"][2]["requests"][0]["questions"][0]["prompt"] = json!("Which page?");
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":parent}),
+        );
+        assert_eq!(focused(win), "Find work or a command");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        if state == "waiting" {
+            assert_eq!(focused(win), "Answer question");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+        }
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert!(v.input.focus_handle(cx).is_focused(w), "{state}");
+            assert_eq!(agent.pending_question().is_some(), state == "waiting");
+            assert_eq!(v.input.read(cx).text(), if state == "waiting" { "" } else { DRAFT });
+            assert_eq!(agent.draft_for("parent"), Some(DRAFT));
+        });
+        assert!(!commands.try_iter().any(|cmd| matches!(
+            cmd,
+            AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
+        )));
+    }
+}
+
+#[gpui::test]
+fn back_restores_the_current_request_control_without_restoring_private_input(cx: &mut TestAppContext) {
+    for (control, withdrawn) in [("Review request", false), ("Code", false), ("Code", true)] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 420.);
+        let mut rows = threads();
+        let mut parent = request_source("parent")["source"].take();
+        parent["cwd"] = json!("/studio/Books");
+        parent["turns"][0]["thoughts"] = json!([{"thought":"plan","text":"Checking the connection","at":0}]);
+        parent["turns"][0]["requests"] = json!([{
+            "request":"same","kind":"request_secret","title":"Example sign-in","state":"waiting",
+            "secret":{"reason":"Connect to the service","expires_at":4102444800_i64,"ttl_seconds":86400,
+                "fields":[{"name":"login","label":"Login","secret":false},{"name":"code","label":"Code"}]}
+        }]);
+        rows["threads"][0]["working"] = json!(true);
+        rows["threads"][0]["waiting"] = json!(true);
+        rows["threads"][0]["pending"] = json!([
+            {"link":{"thread":"parent","turn":1,"request":"same"},"title":"Example sign-in"}
+        ]);
+        deliver(&view, win, rows);
+        parent["reply"] = json!("resumed");
+        deliver(&view, win, parent.clone());
+        parent.as_object_mut().unwrap().remove("reply");
+        if control == "Code" {
+            click_drawer_control(&view, win, "secret-field:same:1");
+            win.simulate_input("unfinished-fixture");
+            win.run_until_parked();
+        } else {
+            crate::drawer::render::tests::focus_button(win, control);
+        }
+        assert_eq!(focused(win), control);
+        visit_old_reply(&view, win, &commands);
+        if withdrawn {
+            deliver(&view, win, threads());
+            parent["working"] = json!(false);
+            parent["turns"] = json!(turns(1, 1));
+        }
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        let (request, _) = open(&commands);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":parent}),
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        if withdrawn {
+            win.simulate_keystrokes("1 2 3 enter");
+            win.run_until_parked();
+            win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+        } else {
+            assert_eq!(focused(win), control);
+            view.read_with(win, |v, cx| {
+                let form = v.decision_focus().unwrap().secret.as_ref().unwrap();
+                assert!(form.inputs.iter().all(|field| field.read(cx).is_empty()));
+            });
+        }
+        view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+        assert!(
+            !commands
+                .try_iter()
+                .any(|cmd| matches!(cmd, AgentCommand::AnswerSecret { .. } | AgentCommand::Send { .. }))
+        );
+    }
+}
+
 #[gpui::test]
 fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &mut TestAppContext) {
     for (same_thread, clear) in [(false, true), (false, false), (true, true), (true, false)] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 360.);
-        let mut rows = threads();
-        let mut parent = request_source("parent")["source"].take();
-        let mut waiting = parent["turns"][0].take();
-        waiting["turn"] = json!(3);
-        parent["turns"] = json!(turns(1, 2));
-        parent["turns"].as_array_mut().unwrap().push(waiting);
-        let row = &mut rows["threads"][0];
-        row["turns"] = json!(3);
-        row["working"] = json!(true);
-        row["waiting"] = json!(true);
-        row["pending"] = json!([
-            {"link":{"thread":"parent","turn":3,"request":"same"},"title":"Which part?"}
-        ]);
-        deliver(&view, win, rows);
-        parent["reply"] = json!("resumed");
-        parent["cwd"] = json!("/studio/Books");
-        deliver(&view, win, parent.clone());
+        let parent = question_during_draft(&view, win);
         let (text, selection, edited) = if clear {
             win.simulate_keystrokes("ctrl-a backspace");
             ("", (0, 0), "hs")
@@ -999,7 +1121,6 @@ fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &
             });
         };
         check(win);
-        parent.as_object_mut().unwrap().remove("reply");
         if same_thread {
             win.simulate_keystrokes("ctrl-k");
             win.simulate_input("blue heron");

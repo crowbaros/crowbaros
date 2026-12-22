@@ -4,6 +4,7 @@ use crowbar_protocol::lever::{
     HistoryCursor, HistoryLink, HistoryPage, HistoryPassage, HistoryPosition, HistoryQuery, ProjectSummary,
 };
 use crowbar_ui::{TextInput, TextInputEvent};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod panel;
@@ -91,10 +92,50 @@ impl Visit {
     }
 }
 
+enum SearchFocus {
+    Control(FocusHandle),
+    Heading(Arc<agent::PendingAskSnapshot>),
+    Review(Arc<agent::PendingAskSnapshot>),
+    Private(Arc<agent::PendingAskSnapshot>, usize),
+}
+
+impl SearchFocus {
+    fn capture(view: &AgentSurface, w: &Window, cx: &App) -> Self {
+        if let Some(focus) = view.decision_focus() {
+            if focus.heading.is_focused(w) {
+                return Self::Heading(focus.shown.clone());
+            }
+            if focus.review.is_focused(w) {
+                return Self::Review(focus.shown.clone());
+            }
+            if let Some(index) = focus.secret.as_ref().and_then(|form| form.focused(w, cx)) {
+                return Self::Private(focus.shown.clone(), index);
+            }
+        }
+        Self::Control(w.focused(cx).unwrap_or_else(|| view.focus.clone()))
+    }
+
+    fn resolve(&self, view: &AgentSurface, cx: &App) -> Option<FocusHandle> {
+        let current = |saved: &agent::PendingAskSnapshot| {
+            view.decision_focus().filter(|focus| {
+                view.reachable
+                    && focus.shown.same_request(saved)
+                    && view.model.read(cx).agent.state().request_waits(&saved.link)
+            })
+        };
+        match self {
+            Self::Control(handle) => Some(handle.clone()),
+            Self::Heading(ask) => Some(current(ask)?.heading.clone()),
+            Self::Review(ask) => Some(current(ask)?.review.clone()),
+            Self::Private(ask, index) => Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx)),
+        }
+    }
+}
+
 pub(in crate::drawer::thread_list) struct Search {
     field: Entity<TextInput>,
     _changes: Subscription,
-    previous: Option<FocusHandle>,
+    previous: SearchFocus,
     row: Option<String>,
     from_list: bool,
     project: Option<String>,
@@ -308,7 +349,7 @@ impl AgentSurface {
             .or_else(|| agent.selected_project())
             .filter(|id| agent.project().get(id).is_some())
             .map(str::to_owned);
-        let previous = w.focused(cx);
+        let previous = SearchFocus::capture(self, w, cx);
         let from_list = state.list_view();
         if from_list {
             self.remember_list(Some(w), cx);
@@ -378,8 +419,13 @@ impl AgentSurface {
                 self.restore_row(row, w, cx);
             } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
                 self.navigation_mut().focus_first = true;
+            } else if let Some(handle) = search.previous.resolve(self, cx).filter(|h| h.is_rendered(w)) {
+                w.focus(&handle, cx);
+            } else if matches!(search.previous, SearchFocus::Private(..)) {
+                w.focus(&self.focus, cx);
+                self.scroll.interrupted_private_input = true;
             } else {
-                w.focus(search.previous.as_ref().unwrap_or(&self.focus), cx);
+                self.focus_composer(w, cx);
             }
         }
         self.close_thread_menu(cx);
