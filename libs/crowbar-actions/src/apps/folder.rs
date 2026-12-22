@@ -107,10 +107,9 @@ impl FolderApps {
 
     /// An installed app by its ID, whether or not the launcher lists it.
     pub(crate) fn installed(&self, id: &str, path: &OsStr, locale: &str) -> Option<DesktopEntry> {
-        let (file, text) = super::catalog::entry_text(&self.home, &self.system_applications, self.uid, id)?;
-        parse_installed_entry(id.into(), file, &text, locale, |program| {
-            try_exec_runs(program, path, Some(&self.home))
-        })
+        let runs = |program: &str| try_exec_runs(program, path, Some(&self.home));
+        super::catalog::entry_texts(&self.home, &self.system_applications, self.uid, id)
+            .find_map(|(file, text)| parse_installed_entry(id.into(), file, &text, locale, runs))
     }
 
     fn mimeapps(&self) -> [Option<String>; 2] {

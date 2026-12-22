@@ -7,6 +7,7 @@ mod tests;
 use crate::ActionError;
 use crate::apps::{self, DesktopEntry, FolderApps};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -160,6 +161,9 @@ fn installed_name(paths: &FolderApps, catalog: &apps::Catalog, id: &str) -> Opti
     if let Some(app) = catalog.entries.iter().find(|app| app.id == id) {
         return Some(app.name.clone());
     }
+    if !valid_id(id) {
+        return None;
+    }
     let path = std::env::var_os("PATH").unwrap_or_default();
     paths.installed(id, &path, &apps::current_locale()).map(|app| app.name)
 }
@@ -185,6 +189,7 @@ fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidat
 }
 
 fn snapshot(paths: &FolderApps, catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultApps {
+    let mut names = BTreeMap::new();
     let categories = AppCategory::ALL
         .into_iter()
         .map(|category| {
@@ -201,7 +206,10 @@ fn snapshot(paths: &FolderApps, catalog: &apps::Catalog, personal: &str, default
                     .collect();
                 listed
                     .iter()
-                    .find_map(|id| installed_name(paths, catalog, id).map(|name| ((*id).to_owned(), Some(name))))
+                    .find_map(|id| {
+                        let name = names.entry(*id).or_insert_with(|| installed_name(paths, catalog, id));
+                        name.clone().map(|name| ((*id).to_owned(), Some(name)))
+                    })
                     .or_else(|| listed.first().map(|id| ((*id).to_owned(), None)))
             });
             let first = handlers.next().flatten();

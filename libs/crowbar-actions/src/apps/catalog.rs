@@ -222,28 +222,27 @@ pub fn discover_system_in(
     apps
 }
 
-/// The file that decides what an app ID starts: the person's own, then the
-/// first system directory's.
-pub(crate) fn entry_text(home: &Path, system_dirs: &[PathBuf], owner_uid: u32, id: &str) -> Option<(PathBuf, String)> {
-    if id.contains('/') {
-        return None;
-    }
-    let personal = Path::new(PERSONAL_APPLICATIONS).join(id);
-    if let Some(text) = read_personal_entry_text(home, &personal, owner_uid) {
-        return Some((home.join(personal), text));
-    }
-    system_dirs.iter().find_map(|root| {
+/// The files that can supply an app ID, in the order they are tried: the
+/// person's own, then each system directory's.
+pub(crate) fn entry_texts(
+    home: &Path,
+    system_dirs: &[PathBuf],
+    owner_uid: u32,
+    id: &str,
+) -> impl Iterator<Item = (PathBuf, String)> {
+    let personal = (!id.contains('/'))
+        .then(|| Path::new(PERSONAL_APPLICATIONS).join(id))
+        .and_then(|file| read_personal_entry_text(home, &file, owner_uid).map(|text| (home.join(file), text)));
+    personal.into_iter().chain(system_dirs.iter().flat_map(move |root| {
         let mut entries = Vec::new();
         collect_desktop_files(root, root, 0, &mut entries);
+        entries.retain(|(name, _)| name == id);
         entries.sort();
-        entries
-            .into_iter()
-            .filter(|(name, _)| name == id)
-            .find_map(|(_, file)| {
-                let text = crowbar_fs::read_regular_bounded(&file, MAX_DESKTOP_ENTRY_BYTES).ok()?;
-                Some((file, String::from_utf8(text).ok()?))
-            })
-    })
+        entries.into_iter().filter_map(|(_, file)| {
+            let text = crowbar_fs::read_regular_bounded(&file, MAX_DESKTOP_ENTRY_BYTES).ok()?;
+            Some((file, String::from_utf8(text).ok()?))
+        })
+    }))
 }
 
 /// Discovers startable desktop entries across the person's applications

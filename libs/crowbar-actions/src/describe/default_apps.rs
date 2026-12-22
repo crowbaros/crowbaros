@@ -42,7 +42,7 @@ pub(super) fn describe(id: ActionId) -> ActionDescriptor {
                 "properties": {
                     "category": category,
                     "current": {"type": ["string", "null"], "description": "Desktop ID, or null if unset or split across types. An ID absent from candidates is not installed, or is installed and not offered for this category."},
-                    "current_name": {"type": "string", "description": "Name of the current app when it is installed and not among the candidates."},
+                    "current_name": {"type": "string", "description": "Name of the current app when it is installed and not among the candidates, such as one hidden from the launcher."},
                     "varies_by_type": {"type": "boolean"},
                     "candidates": {"type": "array", "items": {
                         "type": "object", "additionalProperties": false, "required": ["id", "name"],

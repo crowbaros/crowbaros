@@ -403,7 +403,7 @@ pub fn parse_desktop_entry_with(
 ) -> Option<DesktopEntry> {
     let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("NoDisplay") == "true" {
+    if get("Hidden") == "true" || get("NoDisplay") == "true" {
         return None;
     }
     if !get("OnlyShowIn").is_empty() && !get("OnlyShowIn").split(';').any(|x| x == DESKTOP_NAME) {
@@ -415,8 +415,8 @@ pub fn parse_desktop_entry_with(
     parse_installed_entry(id, path, text, locale, runs_try_exec)
 }
 
-/// Reads an installed app's entry, including one its launcher rules keep off
-/// the list of apps.
+/// Reads an installed app's entry, including one marked to stay off the
+/// launcher's list. GIO still opens such an app as a default.
 pub(crate) fn parse_installed_entry(
     id: String,
     path: PathBuf,
@@ -426,7 +426,7 @@ pub(crate) fn parse_installed_entry(
 ) -> Option<DesktopEntry> {
     let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("Type") != "Application" || get("Hidden") == "true" {
+    if get("Type") != "Application" {
         return None;
     }
     if !get("TryExec").is_empty() && !runs_try_exec(get("TryExec")) {

@@ -297,6 +297,7 @@ fn a_default_the_launcher_hides_is_shown_and_can_be_changed() {
     desktop.personal(list("hidden.desktop"));
     for (fields, label) in [
         ("Name=Firefox\nNoDisplay=true", "Firefox"),
+        ("Name=Firefox\nHidden=true", "Firefox"),
         ("Name=Firefox\nOnlyShowIn=GNOME;", "Firefox"),
         ("Name=Firefox\nNotShowIn=CrowbarOS;", "Firefox"),
         ("Name=chromium\nNoDisplay=true", "chromium (hidden.desktop)"),
@@ -309,12 +310,7 @@ fn a_default_the_launcher_hides_is_shown_and_can_be_changed() {
         assert_eq!(row.current_label(), label, "{fields}");
         assert!(row.has_alternatives(), "{fields}");
     }
-    for fields in [
-        "Hidden=true",
-        "NoDisplay=true\nTryExec=missing/program",
-        "Type=Link",
-        "Exec=",
-    ] {
+    for fields in ["NoDisplay=true\nTryExec=missing/program", "Type=Link", "Exec="] {
         desktop.install("hidden.desktop", fields);
         let state = get(&desktop.paths).unwrap();
         assert_eq!(
@@ -323,20 +319,25 @@ fn a_default_the_launcher_hides_is_shown_and_can_be_changed() {
             "{fields}"
         );
     }
-    desktop.install("hidden.desktop", "NoDisplay=true");
+    desktop.install("hidden.desktop", "Name=Firefox");
     let personal = apps::personal_application_dir_in(&desktop.paths.home);
     fs::create_dir_all(&personal).unwrap();
-    fs::write(personal.join("hidden.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
-    assert_eq!(
-        get(&desktop.paths).unwrap().row(category).current.as_deref(),
-        Some("chromium.desktop")
-    );
-    fs::write(
-        personal.join("hidden.desktop"),
-        "[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\nNoDisplay=true\n",
-    )
-    .unwrap();
-    assert_eq!(get(&desktop.paths).unwrap().row(category).current_label(), "Mine");
+    for (entry, label) in [
+        ("Hidden=true\n", "Firefox"),
+        ("Type=Application\nName=Mine\nExec=mine\nHidden=true\n", "Mine"),
+        ("Type=Application\nName=Mine\nExec=mine\nNoDisplay=true\n", "Mine"),
+    ] {
+        fs::write(personal.join("hidden.desktop"), format!("[Desktop Entry]\n{entry}")).unwrap();
+        let state = get(&desktop.paths).unwrap();
+        let row = state.row(category);
+        assert_eq!(row.current_label(), label, "{entry}");
+        assert_eq!(row.candidates.len(), 1, "{entry}");
+        assert!(row.has_alternatives(), "{entry}");
+        assert_eq!(
+            desktop.choose(category, "hidden.desktop").unwrap_err().kind,
+            ErrorKind::Unavailable
+        );
+    }
     let saved = desktop.choose(category, "chromium.desktop").unwrap();
     assert_eq!(saved.row(category).current_label(), "Chromium");
 }
