@@ -1196,15 +1196,18 @@ class Desktop(BuildFixture):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
         entry = (guide / 'SKILL.md').read_text()
-        self.assertIn('visible work', entry.split('---', 2)[1])
+        description = entry.split('---', 2)[1]
+        for phrase in ('UI, image, document or video', 'rendered result', 'opts out'):
+            self.assertIn(phrase, description)
         self.assertIn('[System](system.md) — check visible work', entry)
         system = (guide / 'system.md').read_text()
         section = system.split('## Check visible work\n', 1)[1].split('\n## ', 1)[0]
         text = ' '.join(section.split())
         for phrase in ('UI, image, document or video', 'opts out', 'nonvisual', 'required tests',
                        'before and after', 'Agent workspace', 'focus or pointer', 'use share', 'protected asks',
-                       '`capture_window`', '`fresh: true`', 'same detail', 'Stop', 'Inspect in Viewer',
-                       'dimensions', 'text bounds', 'visually unverified', 'switch Models'):
+                       '`capture_window`', '`fresh: true`', 'same detail', 'two corrections', 'Stop', 'Inspect in Viewer',
+                       'cannot see images', 'access is denied', 'dimensions', 'text bounds', 'visually unverified',
+                       'widen access', 'switch Models'):
             self.assertIn(phrase, text)
 
     def test_installed_viewer_guide_pairs_every_tool_with_its_command_and_explains_offers(self):

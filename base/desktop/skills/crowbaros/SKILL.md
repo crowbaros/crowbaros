@@ -1,6 +1,6 @@
 ---
 name: crowbaros
-description: Use for checking visible work, CrowbarOS actions, wallpaper requests, settings, software, external credentials, GitHub sign-in, available Models, delegated work or starting and following independent threads by project.
+description: When creating or changing a UI, image, document or video, check the rendered result unless the person opts out. Use for CrowbarOS actions, wallpaper requests, settings, software, external credentials, GitHub sign-in, available Models, delegated work or starting and following independent threads by project.
 ---
 
 # CrowbarOS
