@@ -1,5 +1,5 @@
 use super::{Model, Value, json};
-use crate::harness::ReviewSession;
+use crate::harness::{ReviewSession, review_failure};
 use std::collections::BTreeSet;
 
 const DISABLED: &[&str] = &[
@@ -52,7 +52,7 @@ impl Review {
                     .iter()
                     .any(|level| level.reasoning_effort == self.session.effort)
         }) {
-            return Err("Codex did not offer the requested Model and effort.".into());
+            return Err(review_failure::MODEL.into());
         }
         Ok(())
     }
@@ -62,7 +62,7 @@ impl Review {
             || config["web_search"] != "disabled"
             || DISABLED.iter().any(|flag| config["features"][*flag] != false)
         {
-            return Err("Lever could not verify that Codex disabled extra tools for this read-only session.".into());
+            return Err(review_failure::TOOLS.into());
         }
         for setting in ["notify", "hooks", "profile"] {
             if !config[setting].is_null() {
@@ -115,7 +115,7 @@ impl Review {
     }
 
     pub(super) fn check_tools(&self, result: &Value) -> Result<(), String> {
-        let error = "Codex did not confirm that every tool server is disabled.";
+        let error = review_failure::SERVERS;
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
         if !result.get("nextCursor").is_some_and(Value::is_null)

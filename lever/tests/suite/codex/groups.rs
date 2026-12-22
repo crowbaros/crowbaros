@@ -46,6 +46,44 @@ fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
 }
 
 #[test]
+fn review_tool_requirements_refuse_only_the_incompatible_members() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut missing = give("missing", &["Withheld"]);
+    missing["arguments"]["assignments"][0]["tools"] = json!("commands-with-scratch");
+    let mut mixed = give("mixed", &["Withheld", "Review fixture"]);
+    mixed["arguments"]["assignments"][0]["tools"] = json!("files-only");
+    mixed["arguments"]["assignments"][1]["tools"] = json!("commands");
+    let mut different = mixed.clone();
+    different["arguments"]["assignments"][0]["tools"] = json!("commands");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([missing, mixed, mixed, different]));
+    let result = tool_results(&mut peer, &parent, n);
+    let replies = &result["replies"];
+    let error = replies[0]["error"].as_str().unwrap();
+    assert!(error.contains("scratch") && !error.contains("fixture"), "{error}");
+    let tasks = &replies[1]["tasks"];
+    assert!(tasks[0]["refusal"].as_str().unwrap().contains("commands"));
+    assert!(tasks[0]["child"].is_null());
+    assert!(tasks[1]["child"].is_string());
+    assert_eq!(replies[1], replies[2]);
+    assert!(replies[3]["error"].is_string());
+    let _ = report(&mut peer, &parent, n);
+    let db = store(&lever);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM threads WHERE review_tools='commands'", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap(),
+        1
+    );
+    let history = resume(&mut peer, &parent);
+    let saved = &history["turns"][n as usize - 1]["tasks"];
+    assert_eq!(saved[0]["state"], "refused");
+    assert_eq!(saved[1]["state"], "done");
+    assert_eq!(saved[1]["tools"], "commands");
+}
+
+#[test]
 fn unavailable_delegation_keeps_harness_and_parent_details_out_of_tool_results() {
     let dir = TempDir::new();
     let mut spare = codex_instance("inactive-harness", "Inactive Harness", &dir.0.join("inactive"));
@@ -127,6 +165,8 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         panic!("Missing review tool reply: {result}");
     };
     assert_eq!(denied, &json!({"error":"Give only the optional harness instance."}));
+    assert_eq!(partial["targets"][0]["capabilities"]["tools"], "commands");
+    assert_eq!(partial["targets"][0]["capabilities"]["command_network"], false);
     let all = call(&mut peer, json!({"op":"review-targets","thread":parent}));
     let one = call(
         &mut peer,
@@ -146,13 +186,13 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
     );
     assert_eq!(unavailable, &json!({"targets":[],"message": NO_HARNESS}));
     assert!(one.get("capacity").is_none());
-    for (reply, active, legacy) in [(empty, 0, &all), (partial, 1, &fixture_only), (full, 3, &all)] {
-        assert!(legacy.get("capacity").is_none());
-        let mut expected = legacy.clone();
+    for (reply, active, current) in [(empty, 0, &all), (partial, 1, &fixture_only), (full, 3, &all)] {
+        assert_eq!(current["capacity"], json!({"limit":3,"active":3,"available":0}));
+        let mut expected = current.clone();
         expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
         assert_eq!(reply, &expected);
         let decoded: crowbar_protocol::lever::Reply = serde_json::from_value(reply.clone()).unwrap();
-        assert_eq!(&serde_json::to_value(decoded).unwrap(), legacy);
+        assert_eq!(&serde_json::to_value(decoded).unwrap(), reply);
     }
     assert_eq!(question["reply"], "research-accepted");
     assert_eq!(group["tasks"].as_array().unwrap().len(), 2);

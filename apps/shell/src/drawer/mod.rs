@@ -505,6 +505,30 @@ impl AgentSurface {
         &self.scroll.list.sidebar
     }
 
+    fn review_link_focus(&self, control: &str, child: &str, state: &agent::AgentState) -> Option<&FocusHandle> {
+        self.scroll
+            .review_focus
+            .as_ref()
+            .filter(|saved| saved.control == control && saved.child == child && state.thread() == Some(&saved.parent))
+            .map(|saved| &saved.handle)
+    }
+
+    fn remember_review_focus(&mut self, control: &str, child: &str, window: &Window, cx: &App) {
+        let state = self.model.read(cx).agent.state();
+        if state.task_parent().is_none()
+            && let Some(parent) = state.thread()
+            && let Some(handle) = window.focused(cx)
+        {
+            self.scroll.review_focus = Some(focus::ReviewFocus {
+                parent: parent.to_owned(),
+                child: child.to_owned(),
+                control: control.to_owned(),
+                handle,
+                pending: true,
+            });
+        }
+    }
+
     fn decision_focus(&self) -> Option<&focus::DecisionFocus> {
         self.scroll.decision.as_ref()
     }

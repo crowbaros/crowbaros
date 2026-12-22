@@ -15,6 +15,31 @@ from scenarios import agent_threads, drawer
 
 
 class ProjectGallery(unittest.TestCase):
+    def test_review_captures_follow_focus_selection_and_typing_back_in_the_draft(self):
+        steps = []
+        keys = []
+
+        def run(tool, *args):
+            self.assertEqual(tool, 'wtype')
+            keys.extend(arg for arg in args if not arg.startswith('-') and not arg.isdigit())
+
+        def capture(number, name, **options):
+            self.assertEqual(number, len(steps))
+            steps.append((name, list(keys)))
+            keys.clear()
+
+        with patch.object(project_gallery, 'gallery_scene') as scene:
+            scene.return_value.__enter__.return_value = run, capture, 0, 0
+            project_gallery.reviews()
+        self.assertEqual(steps, [
+            ('failed', []), ('task-focus', ['shift', 'Tab', 'Tab', 'shift']),
+            ('failed-child', ['Return']), ('back', ['Escape']),
+            ('parent-draft', ['Tab', 'Tab', 'Check this first']), ('details', []),
+            ('picker', []), ('commands', ['Down']), ('files-only', ['Down']),
+            ('selected', ['Up', 'Return']), ('draft', ['before merging']), ('empty', []),
+            ('interrupted', []),
+        ])
+
     def test_generated_image_captures_move_past_the_reply_actions_to_files_and_viewer(self):
         focus = iter(['reply-menu', 'copy-reply', 'files', 'viewer'])
         current = 'inline'

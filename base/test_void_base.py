@@ -1075,6 +1075,11 @@ class Desktop(BuildFixture):
                                     capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout.strip(), expected)
 
+    def test_claude_review_sandbox_dependencies_are_bundled_in_base(self):
+        for package in ('bubblewrap', 'socat', 'ripgrep'):
+            with self.subTest(package=package):
+                self.assertIn(package, rootfs.CFG['packages'])
+
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])

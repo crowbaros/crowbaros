@@ -2433,6 +2433,7 @@ mod tests {
     fn managed(instance_id: &str, harness: StubHarness, env_stale: bool, review: bool) -> ManagedHarness {
         ManagedHarness {
             review: review.then(|| ReviewSession {
+                tools: None,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

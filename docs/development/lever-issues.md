@@ -4,10 +4,7 @@ Each delivery below has one observable outcome. Start at the
 [Lever plan](lever-plan.md) for the eight goals, current behavior and
 65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
 holds all open Lever work in seven stages and gives the order to work in.
-The goals below group the acceptance checks and do not set an order. L51 to
-L53 keep their checks in [#1584](https://github.com/crowbaros/crowbaros/issues/1584),
-[#1585](https://github.com/crowbaros/crowbaros/issues/1585) and
-[#1586](https://github.com/crowbaros/crowbaros/issues/1586).
+The goals below group the acceptance checks and do not set an order.
 The [first 16 pieces](lever-plan.md#merged-work) are already on main.
 
 Apply the [Lever defaults](lever-plan.md#defaults-for-building-lever) to
@@ -29,6 +26,21 @@ across the drawer, terminal, skills and natural language. Follow the
 was simulated and what remains unknown. Add new evidence in a new
 record and update the links and status when a delivery lands.
 
+## Experience and evidence
+
+For every change the person sees or uses, design the drawer and terminal
+path with the assignment. Show progress and decisions inline. Make the
+child, workspace, access, evidence and controls reachable on demand.
+Keep successful recovery in history. Check what happens if work fails,
+the connection drops or the person intervenes.
+
+Inspect numbered desktop captures for keyboard access, focus on return,
+readability, narrow layouts, larger type, light and dark themes. Verify
+the same outcome in the terminal. Measure launch, concurrent work,
+responsiveness, Stop and cleanup where relevant. Compare against the same
+ordinary workload. Keep deterministic tests in CI and record separate
+evidence with real harness versions before claiming support.
+
 ## OS prerequisites
 
 Use the [OS milestones](../VISION.md#what-we-build-first) for the
@@ -45,8 +57,8 @@ capability each task needs. A whole milestone need not be complete.
 
 ## Find a delivery
 
-- [1. Threads working together](#1-threads-working-together) · L01–L10, L44–L45, L49
-- [2. Seeing the work](#2-seeing-the-work) · L11–L12, L43
+- [1. Threads working together](#1-threads-working-together) · L01–L10, L44–L45, L49, L52–L53
+- [2. Seeing the work](#2-seeing-the-work) · L11–L12, L43, L51
 - [3. Coordinating work](#3-coordinating-work) · L13–L18, L47
 - [4. Teams and roles](#4-teams-and-roles) · L19–L22
 - [5. Managing activity](#5-managing-activity) · L23–L27, L42, L46
@@ -284,6 +296,33 @@ Writing work waits for [project copies](#os-prerequisites).
   target. Describe the form in the delegation guide with one case where it
   applies and one where it should stay idle. Leave Model choice to Hone.
 
+### L52. Run commands in a Claude Code review
+
+[#1585](https://github.com/crowbaros/crowbaros/issues/1585) · **Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews)
+
+[Signed-in review, isolation checks and timing](lever-claude-commands-2026-12-21.md)
+
+- Ask the installed CLI to review staged, unstaged and committed changes,
+  search the folder and test in private temporary storage. Require no
+  additional approvals. Check that every original file, hidden path and
+  Git index remains intact.
+- Deny writes, unsandboxed retries and unauthorized network access. Remove
+  isolation or change settings on resume and withhold the brief. Check
+  cleanup and Stop, plus an ordinary thread and a file-only review.
+
+### L53. Choose a target by verified access
+
+[#1586](https://github.com/crowbaros/crowbaros/issues/1586)
+
+[Reviewer choice and keyboard checks](lever-claude-commands-2026-12-21.md#failure-reports-and-reviewer-choice)
+
+- Discover Models, efforts, tools and effective limits for each harness.
+  Separate file access, private storage, project edits, networking and
+  provider connectivity. Show capacity and reported cost when known.
+- Exercise a plain assignment and one with a required capability. Reject
+  an incompatible choice before dispatch. Change availability before
+  launch or follow-up and keep explicit choices and restrictions.
+
 ## 2. Seeing the work
 
 A person can close the drawer, return to the same task and check what the
@@ -351,6 +390,20 @@ answer without opening the child’s conversation.
   ownership, folder identity and effective access on every read. Refuse
   after deletion or loss of access. Reading cannot wake work or lift Stop.
 
+### L51. Explain a failed assignment
+
+[#1584](https://github.com/crowbaros/crowbaros/issues/1584)
+
+[Failure reports and drawer checks](lever-claude-commands-2026-12-21.md#failure-reports-and-reviewer-choice)
+
+- Force a failed start, rejected access check, failed command or turn,
+  interruption and unknown failure. Keep refusal and Stop distinct.
+  Check the same safe reason and next step in the drawer, terminal,
+  automatic return and task lookup.
+- Verify the assigned turn across restart, follow-up, promotion and
+  deletion. Keep partial work in the child and exclude private output
+  from summaries. A completed sibling keeps its result.
+
 ## 3. Coordinating work
 
 A parent can give related tasks, leave them to run and intervene without
@@ -385,6 +438,8 @@ thread and global Stop.
 
 Offer recovery for one task or a whole interrupted group. Distinguish work
 never confirmed from a saved answer or an interrupted parent turn.
+Use process health, waits and observed work to distinguish a stalled child
+from a long command. Keep partial work and explain uncertainty.
 
 - Interrupt before a prompt, after a result and after claiming a return. Show
   what can safely continue and keep completed answers unchanged.
@@ -419,7 +474,8 @@ continue.
   retry.
 - Simulate a lost acknowledgement after an external effect. Require
   deliberate recovery. Report partial results, preserve refusals and never
-  change the chosen Model silently.
+  change an explicit choice. The parent may replace an automatic choice
+  within the same privacy, cost and access limits.
 
 ### L16. Start a task when its prerequisites finish
 
@@ -442,7 +498,9 @@ waiting for a chosen set of tasks or continuing as results arrive.
 Let collaborators send direct messages across harnesses and join a group
 discussion through Lever’s MCP bridge. Keep both visible to the person and
 parent. Default to independent work. Preserve the sender and request origin
-across relays.
+across relays. Let a child ask its parent for ordinary decisions without
+disturbing the person. Exercise fresh, selected and inherited context
+without sharing private reasoning, credentials or protected grants.
 
 - Exchange a message across harnesses and reopen the record as parent and
   person. For independent reviewers, block reads and messages between members
@@ -765,7 +823,7 @@ two and undo one contribution without losing an edit made in the meantime.
 
 ### L31. Warn when delegated edits overlap
 
-[#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), verified access from [#1586](https://github.com/crowbaros/crowbaros/issues/1586) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L53](#l53-choose-a-target-by-verified-access), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Allow explicitly authorized shared edits with a compatible harness. Compare
 declared work and observed changes, warn about collisions and offer a way to
@@ -840,7 +898,8 @@ The same operation serves copies from threads the person started, with the
 - Combine two selected changes and keep a later edit in the original.
   Interrupt the integration and recover from the saved state without losing
   another edit. Run the relevant checks on the result.
-- Escalate conflicts and protected actions before applying them. Show known
+- Resolve routine conflicts within authority. Escalate ambiguous ownership,
+  unresolved conflicts and protected actions before applying them. Show known
   irreversible consequences and leave unchosen alternatives untouched.
 
 ### L36. Undo just the changes attributable to one task

@@ -49,6 +49,8 @@ pub struct SideSource {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub independent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +151,8 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<super::harness::ReviewTools>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
     #[serde(default, skip_serializing_if = "is_false")]

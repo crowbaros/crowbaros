@@ -59,6 +59,7 @@ impl From<ResearchRequest> for ReviewGroup {
                 reuse_child: task.reuse_child,
             }),
             ..ReviewRequest {
+                tools: task.tools,
                 thread: task.thread,
                 turn: task.turn,
                 key: task.key,
@@ -130,6 +131,7 @@ impl From<ReviewRequest> for ReviewGroup {
             key: request.key,
             purpose: None,
             assignments: vec![ReviewAssignment {
+                tools: request.tools,
                 purpose: None,
                 instance: request.instance,
                 model: request.model,
@@ -144,6 +146,7 @@ impl From<ReviewRequest> for ReviewGroup {
 
 pub(crate) enum ReviewPlan {
     Launch {
+        tools: crowbar_protocol::lever::ReviewTools,
         child: String,
         name: String,
         continuation_key: Option<String>,
