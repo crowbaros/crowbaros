@@ -76,6 +76,7 @@ exercises the separate path through the accessibility bus and Lever's bridge.
 | [Theme Studio](../../apps/theme-studio/src/ui/tests.rs) | Library sections, empty drafts, study and accent selection, name errors, Save theme and discard, including a narrow window |
 | [Transfer](../../apps/transfer/src/tests.rs) | Send, incoming review, simultaneous transfers, receipts, failure and offline states, Settings and [Browser Drop](../../apps/transfer/src/browser/tests.rs) with a private link |
 | [Studio Settings](../../apps/studio-settings/src/tree_tests.rs) | All twelve page tabs, appearance changes and discard, device and display controls, Wi-Fi prompts with the passphrase masked and revealed, application defaults and snapshots |
+| [Lever Settings](../../apps/lever-settings/src/tree_tests.rs) | Page and harness tabs, Add harness, installation and discard prompts, masked environment values and Provider keys, locked Providers and disconnected states |
 
 ## Settings navigation
 

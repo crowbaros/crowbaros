@@ -858,6 +858,9 @@ impl LeverSettingsView {
 
     fn render_sidebar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut nav = div()
+            .id("settings-pages")
+            .role(Role::TabList)
+            .aria_label("Settings pages")
             .w((window.viewport_size().width * 0.17).clamp(palette.grow(136.), palette.grow(SIDEBAR_WIDTH)))
             .flex_none()
             .h_full()
@@ -990,7 +993,12 @@ impl LeverSettingsView {
         )
     }
 
-    fn render_bottom_bar(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn render_bottom_bar(
+        &self,
+        palette: UiPalette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
         if let Some(confirm) = self.state.confirm.as_ref() {
             let is_unsaved_close = matches!(
                 confirm,
@@ -1078,6 +1086,9 @@ impl LeverSettingsView {
             let accept_focused = accept_focus.is_focused(window);
             return Some(
                 div()
+                    .id("confirm-settings")
+                    .role(Role::AlertDialog)
+                    .aria_label(message.clone())
                     .w_full()
                     .flex_none()
                     .px(px(20.0))

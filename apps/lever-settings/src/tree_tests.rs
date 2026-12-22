@@ -18,6 +18,44 @@ fn open<'a>(scene: &str, cx: &'a mut TestAppContext) -> (Entity<LeverSettingsVie
 }
 
 #[gpui::test]
+fn page_focus_and_selection_follow_the_keyboard_and_the_named_tabs(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    tab_to(window, "Providers");
+    let general = assert_window_tree(window);
+    general.assert_visible(Role::TabList, "Settings pages");
+    for name in [
+        "Harnesses",
+        "Threads",
+        "Projects",
+        "General",
+        "Providers",
+        "Capabilities",
+    ] {
+        let page = general.assert_visible(Role::Tab, name);
+        assert_eq!(page.focused, name == "Providers");
+        assert_eq!(page.selected, Some(name == "General"));
+        assert!(!page.disabled);
+    }
+    window.simulate_keystrokes("enter");
+    let providers = assert_window_tree(window);
+    assert_eq!(providers.assert_visible(Role::Tab, "Providers").selected, Some(true));
+    providers.assert_visible(Role::Tab, "Harnesses").click(window);
+    let harnesses = assert_window_tree(window);
+    harnesses.assert_visible(Role::TabList, "Harness settings");
+    harnesses.assert_visible(Role::Button, "Add harness");
+    for selected in ["Setup", "Models", "Environment"] {
+        assert_window_tree(window)
+            .assert_visible(Role::Tab, selected)
+            .click(window);
+        let detail = assert_window_tree(window);
+        for name in ["Setup", "Models", "Environment"] {
+            assert_eq!(detail.assert_visible(Role::Tab, name).selected, Some(name == selected));
+        }
+    }
+}
+
+#[gpui::test]
 fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) {
     for (scene, headings) in [
         ("harnesses", &["Harnesses"][..]),
@@ -198,7 +236,16 @@ fn provider_changes_and_close_ask_before_dropping_a_masked_draft(cx: &mut TestAp
     let (view, window) = open("providers-configured", cx);
     tab_to(window, "Provider API key");
     window.simulate_input("sample");
+    let entered = assert_window_tree(window);
+    let key = entered.assert_visible(Role::PasswordInput, "Provider API key");
+    assert!(key.focused && key.value.is_none());
+    crowbar_ui::assert_window_omits(window, "sample");
     window.simulate_keystrokes("ctrl-q");
+    let confirmation = assert_window_tree(window);
+    confirmation.assert_visible(Role::AlertDialog, "You have unsaved Provider edits.");
+    assert!(!confirmation.assert_visible(Role::Button, "Discard & close").disabled);
+    assert!(confirmation.assert_visible(Role::Button, "Keep editing").focused);
+    crowbar_ui::assert_window_omits(window, "sample");
     assert_eq!(focus_name(window), "Keep editing");
     window.simulate_keystrokes("escape");
     assert_eq!(focus_name(window), "Provider API key");
@@ -207,9 +254,11 @@ fn provider_changes_and_close_ask_before_dropping_a_masked_draft(cx: &mut TestAp
     window.simulate_keystrokes("escape");
     view.read_with(window, |v, cx| assert!(!v.provider_secret_input.read(cx).is_empty()));
     click(window, Role::Tab, "Capabilities");
+    assert_window_tree(window).assert_visible(Role::AlertDialog, "Discard Provider edits and open Capabilities?");
     assert_eq!(focus_name(window), "Keep editing");
     window.simulate_keystrokes("tab enter");
     assert_eq!(focus_name(window), "Capabilities");
+    crowbar_ui::assert_window_omits(window, "sample");
     view.read_with(window, |v, cx| {
         assert!(v.provider_secret_input.read(cx).is_empty());
         assert!(!v.providers.draft_is_dirty());
@@ -416,6 +465,16 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
     ] {
         let (_view, window) = open(scene, cx);
         let tree = assert_window_tree(window);
+        let wizard = tree.assert_visible(Role::Group, "Add harness");
+        assert_eq!(
+            wizard.value.as_deref(),
+            Some(match scene {
+                "add-step-1" => "Choose a harness. Use a separate settings folder for each account.",
+                "add-step-2" => "Give this Claude Code instance a name you’ll recognise in the Model picker.",
+                _ => "Lever checks the program after you add Claude Work.",
+            })
+        );
+        tree.assert_visible(Role::Button, "Close Add harness");
         let scale = f64::from(window.update(|window, _| window.scale_factor()));
         assert!(!tree.find(Role::Status, step).unwrap().hidden);
         let heading = tree.find(Role::Heading, "Add harness").unwrap().bounds.unwrap();
@@ -507,6 +566,7 @@ fn cancelling_setup_with_the_keyboard_discards_the_masked_field(cx: &mut TestApp
         });
         window.run_until_parked();
         let tree = assert_window_tree(window);
+        crowbar_ui::assert_window_omits(window, "example value");
         assert!(
             tree.controls.iter().all(|c| !c.name.contains("example value")
                 && !c.value.as_deref().is_some_and(|x| x.contains("example value")))
@@ -617,6 +677,9 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("install-confirm", cx);
     let tree = assert_window_tree(window);
+    tree.assert_visible(Role::AlertDialog, "Install and switch on Claude Code?");
+    assert!(tree.assert_visible(Role::Button, "Cancel").focused);
+    assert!(!tree.assert_visible(Role::Button, "Install").disabled);
     let actions: Vec<_> = tree
         .controls
         .iter()

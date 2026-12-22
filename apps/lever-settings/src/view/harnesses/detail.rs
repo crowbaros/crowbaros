@@ -142,6 +142,9 @@ pub(super) fn render_instance_detail(
             )
         });
     let mut tabs = div()
+        .id("harness-settings")
+        .role(Role::TabList)
+        .aria_label("Harness settings")
         .flex_none()
         .mx(px(16.))
         .mt(px(8.))
