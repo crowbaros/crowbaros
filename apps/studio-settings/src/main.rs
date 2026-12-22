@@ -56,6 +56,8 @@ actions!(
         Quit,
         CancelClose,
         AppearanceHistory,
+        AppearanceProfiles,
+        ApplyProfile,
         SearchThemes,
         InspectTheme,
         EditStyle,
@@ -250,7 +252,7 @@ impl Settings {
             if self.pages.has_unsaved_edits() || self.pages.displays.has_pending_mode_confirm() {
                 return self.keep_draft(window, cx);
             }
-            self.pages.appearance.leave_history(cx);
+            self.pages.appearance.leave_library(cx);
             self.select_page(PageId::Appearance, window, cx);
             self.pages.appearance.accept_trial_invitation(invitation, cx);
             cx.notify();
@@ -394,7 +396,7 @@ impl Settings {
     fn editing_appearance(&self) -> bool {
         self.page == PageId::Appearance
             && !self.close_guard.confirming_close
-            && !self.pages.appearance.browsing_history()
+            && !self.pages.appearance.browsing_library()
     }
 
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,6 +442,12 @@ impl Settings {
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.pages.any_save_busy() {
+            return;
+        }
+        if self.page == PageId::Appearance && self.pages.appearance.browsing_profiles() {
+            if !self.close_guard.confirming_close {
+                self.pages.appearance.undo_profile(window, cx);
+            }
             return;
         }
         if self.pages.active_mut(self.page).undo(cx) {
@@ -590,6 +598,14 @@ impl Settings {
                     d.on_action(cx.listener(Self::save))
                         .on_action(cx.listener(Self::undo))
                         .on_action(cx.listener(Self::reload))
+                        .on_action(cx.listener(|this, _: &AppearanceProfiles, window, cx| {
+                            if this.page == PageId::Appearance
+                                && !this.close_guard.confirming_close
+                                && !this.pages.any_save_busy()
+                            {
+                                this.pages.appearance.toggle_profiles(window, cx);
+                            }
+                        }))
                         .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
                             if this.page == PageId::Appearance
                                 && !this.close_guard.confirming_close
@@ -754,7 +770,7 @@ impl Render for Settings {
         }
         if self.page == PageId::Appearance {
             let page = &mut self.pages.appearance;
-            if !page.browsing_history()
+            if !page.browsing_library()
                 && !page.has_unsaved_edits()
                 && !page.blocks_close()
                 && (self.save_focus.is_focused(window) || self.undo_focus.is_focused(window))
@@ -1158,6 +1174,9 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("f11", FullScreen, Some("StudioSettings")),
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-p", AppearanceProfiles, Some("StudioSettings")),
+        KeyBinding::new("ctrl-enter", ApplyProfile, Some("AppearanceProfiles")),
+        KeyBinding::new("f5", Reload, Some("AppearanceProfiles")),
         KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
         KeyBinding::new("f5", Reload, Some("AppearanceHistory")),
         KeyBinding::new("f5", Reload, Some("SystemPage")),

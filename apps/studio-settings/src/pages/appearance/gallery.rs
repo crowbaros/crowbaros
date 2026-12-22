@@ -385,6 +385,10 @@ impl AppearancePage {
     }
 
     pub(crate) fn prepare_gallery(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.browsing_profiles() {
+            self.prepare_profiles(palette, window, cx);
+            return;
+        }
         if let Some(history) = &mut self.history {
             history.prepare(&self.state, window, cx);
             return;
@@ -708,6 +712,7 @@ impl AppearancePage {
                 )
             })
             .when(themes && !small, |d| d.child(div().flex_1()))
+            .when(themes, |d| d.child(self.profiles_link(&tools)))
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper
@@ -717,7 +722,7 @@ impl AppearancePage {
                         .min_w_0(),
                 )
             })
-            .when(themes && !small, |d| {
+            .when(themes && !small && tools.width() >= p.text_size().grow(544.), |d| {
                 let label = match count {
                     1 => "1 theme".to_owned(),
                     _ => format!("{count} themes"),

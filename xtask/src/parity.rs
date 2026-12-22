@@ -284,6 +284,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearancePin",
             "AppearanceRemove",
             "AppearanceRestore",
+            "ProfileList",
+            "ProfileSave",
+            "ProfileCompare",
+            "ProfileApply",
             "ThemeUndo",
             "ThemeList",
             "ThemeApply",
@@ -297,6 +301,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::appearance::save_checked",
                     "crowbar_actions::appearance::theme_catalog",
                     "crowbar_actions::appearance::save_catalog_checked",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/profiles.rs",
+                &[
+                    "crowbar_actions::appearance::profiles::list",
+                    "crowbar_actions::appearance::profiles::save",
+                    "crowbar_actions::appearance::profiles::compare",
+                    "crowbar_actions::appearance::profiles::apply",
                 ],
             ),
             (
@@ -332,6 +345,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "APPEARANCE_LOCK",
                     "active.json",
                     "appearance.lock",
+                    "appearance-profiles.json",
+                    "save_profile(",
+                    "apply_profile(",
+                    "ThemeStore::appearance_profiles",
                 ],
             ),
             (
