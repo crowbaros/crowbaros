@@ -397,8 +397,9 @@ See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-2
 [parent startup and workspace changes](lever-assignment-recovery-parent-2026-12-21.md),
 [who receives a recovered assignment](lever-assignment-recovery-destinations-2026-12-21.md),
 [slow account checks and quiet work](lever-assignment-recovery-checks-2026-12-21.md),
-[reading saved progress](lever-assignment-recovery-answers-2026-12-22.md)
-and [a repeat that fails before sending](lever-assignment-recovery-repeat-2026-12-22.md).
+[reading saved progress](lever-assignment-recovery-answers-2026-12-22.md),
+[a repeat that fails before sending](lever-assignment-recovery-repeat-2026-12-22.md)
+and [stopping a repeat or deleting its child thread](lever-assignment-recovery-stopped-repeat-2026-12-22.md).
 
 ### L15. Retry only failures known to be safe
 
