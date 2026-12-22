@@ -386,13 +386,14 @@ fn watch(view: &Viewer, cx: &mut Context<Viewer>) {
 fn said(saved: &Saved) -> String {
     let name = saved.path.file_name().unwrap_or_default().to_string_lossy();
     match &saved.original {
-        Original::Kept => format!("Saved {name} beside the original."),
-        Original::Replaced => format!("Saved {name}. The original is in the Trash."),
-        Original::NameTaken => {
-            format!("Saved {name}. The original is in the Trash, and another file has its name.")
+        Original::Kept => format!("Saved as {name}"),
+        Original::Replaced => "Replaced. The original is in the Trash.".into(),
+        Original::NameTaken => format!("Original in the Trash, its name taken by another file. Saved as {name}"),
+        Original::Gone => format!("Saved as {name}. The original has gone."),
+        Original::NotMoved(error) => {
+            eprintln!("VIEWER trim=original-kept {error}");
+            format!("Saved as {name}. The original could not go to the Trash.")
         }
-        Original::Gone => format!("Saved {name}. The original was moved or deleted meanwhile."),
-        Original::NotMoved(error) => format!("Saved {name} and kept the original. {error}"),
     }
 }
 

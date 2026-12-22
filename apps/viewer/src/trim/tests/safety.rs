@@ -318,7 +318,7 @@ fn no_file_that_has_a_name_is_ever_replaced() {
         fs::read(place.trash.join("files/recording.mov")).unwrap(),
         place.original
     );
-    assert!(said(&saved).contains("another file has its name"));
+    assert!(said(&saved).contains("its name taken by another file"));
 }
 
 #[test]

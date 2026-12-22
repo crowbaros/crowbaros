@@ -3,6 +3,7 @@ use super::*;
 use crowbar_actions::ffmpeg::trim::Frame;
 use proptest::prelude::*;
 use range::Reading;
+use std::path::PathBuf;
 
 /// A video of frames that last as long as given, each fourth or so a key frame.
 fn video(lasts: &[(u64, bool)]) -> Vec<Frame> {
@@ -165,4 +166,25 @@ fn a_video_whose_frames_cannot_be_found_is_given_up_after_wider_looks() {
         }
     }
     assert!((2..10).contains(&looks) && !range.is_known());
+}
+
+/// The footer beside its buttons holds two lines of about 50 letters in a 1000 px window.
+#[test]
+fn what_became_of_a_save_fits_the_footer() {
+    let path = PathBuf::from("/home/alex/Videos/Recordings/recording-20261222-141215-trimmed.mp4");
+    for original in [
+        Original::Kept,
+        Original::Replaced,
+        Original::NameTaken,
+        Original::Gone,
+        Original::NotMoved("A reason of any length. ".repeat(20)),
+    ] {
+        let saved = Saved {
+            path: path.clone(),
+            original,
+            way: save::Way::Encoded,
+        };
+        let words = said(&saved);
+        assert!(words.chars().count() <= 110, "{words}");
+    }
 }

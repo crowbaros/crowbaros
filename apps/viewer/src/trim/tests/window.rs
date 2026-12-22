@@ -392,7 +392,7 @@ fn saving_puts_the_trimmed_video_beside_the_original_and_returns_to_it(cx: &mut 
     win.update(|w, cx| {
         let view = view.read(cx);
         assert_eq!(view.path.as_ref(), Some(&room.path));
-        assert_eq!(view.status, "Saved recording-trimmed.mp4 beside the original.");
+        assert_eq!(view.status, "Saved as recording-trimmed.mp4");
         assert!(view.focus.is_focused(w));
         assert!(view.can_change_file());
     });
@@ -424,7 +424,7 @@ fn replacing_opens_the_new_file_under_the_old_name(cx: &mut TestAppContext) {
     win.update(|w, cx| {
         let view = view.read(cx);
         assert_eq!(view.path.as_ref(), Some(&room.path));
-        assert_eq!(view.status, "Saved recording.mp4. The original is in the Trash.");
+        assert_eq!(view.status, "Replaced. The original is in the Trash.");
         assert!(view.focus.is_focused(w));
     });
 }
