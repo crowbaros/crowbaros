@@ -1628,6 +1628,17 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn interrupt_recovery_prompt(&mut self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.turns.take_working_turn(child);
+        let mut broadcasts = self.end_turn(child, turn, TurnState::Interrupted, None, log);
+        broadcasts.push(Broadcast {
+            thread_id: child.to_string(),
+            message: turn_ended(TurnEnd::Interrupted, child, turn),
+        });
+        self.refresh_idle_timers();
+        broadcasts
+    }
+
     /// Ends a thread's working turn as stopped, and tells who watches the
     /// thread.
     pub(super) fn end_turn_as_stopped(&mut self, thread_id: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {

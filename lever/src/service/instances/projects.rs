@@ -1119,6 +1119,7 @@ impl Service {
     fn assignment_binding_check(
         &self,
         check: &ProjectCheck,
+        timeout: &mut Duration,
     ) -> Option<impl FnOnce() -> Vec<CheckedInstance> + Send + 'static> {
         let mut ids = BTreeSet::new();
         match check {
@@ -1151,6 +1152,7 @@ impl Service {
             match crate::factory::review_verification(instance.kind) {
                 Some(crate::factory::ReviewVerification::Account) => {
                     let runner = self.instances.probe_runner.as_ref()?;
+                    *timeout += crate::probe::ACCOUNT_CHECK_BUDGET;
                     accounts.push((id, runner.account_check(instance.clone())));
                 }
                 Some(crate::factory::ReviewVerification::Store) => {
@@ -1417,7 +1419,8 @@ impl Service {
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
-        let binding_check = self.assignment_binding_check(&check);
+        let mut timeout = Duration::from_secs(5);
+        let binding_check = self.assignment_binding_check(&check, &mut timeout);
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
@@ -1496,7 +1499,7 @@ impl Service {
             moving,
             evidence,
             request: Some((peer, check)),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: Instant::now() + timeout,
             wake,
             result,
         });

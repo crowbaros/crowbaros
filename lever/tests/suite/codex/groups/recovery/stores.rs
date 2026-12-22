@@ -261,18 +261,9 @@ fn without_refresh(resume_group: bool) {
 #[test]
 fn an_unannounced_workspace_change_before_cross_instance_dispatch_blocks_the_prompt() {
     let dir = TempDir::new();
-    let home = dir.0.join("source");
-    let source = parent_instance(&dir.0, &home, false);
-    let (lever, mut peer, parent, held) = interrupted(&dir.0, &source);
-    let checking = dir.0.join("checking-review");
-    let hold = dir.0.join("hold-review");
-    std::fs::remove_file(&checking).unwrap();
-    std::fs::write(&hold, "").unwrap();
-    let resume_child = decision(&parent, &held, json!({"kind":"resume","task":held["id"]}));
-    assert_eq!(call(&mut peer, resume_child)["reply"], "ok");
-    wait_until("checking the child's session", || checking.exists());
-    std::fs::write(home.join("workspace"), "other").unwrap();
-    std::fs::remove_file(hold).unwrap();
+    let (lever, mut peer, parent, _) = checking_recovered_prompt(&dir.0);
+    std::fs::write(dir.0.join("source/workspace"), "other").unwrap();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
     wait_until("the dispatch decision", || {
         dir.0.join("reviews").exists() || tasks(&mut peer, &parent)[0]["state"] != "working"
     });
@@ -541,20 +532,227 @@ fn a_missing_child_key_blocks_only_choices_that_would_send_that_brief() {
     expect_delivery(&db, "delivered");
 }
 
+fn checking_recovered_prompt(dir: &Path) -> (RunningLever, UnixStream, String, Value) {
+    let source = parent_instance(dir, &dir.join("source"), false);
+    let (lever, mut peer, parent, held) = interrupted(dir, &source);
+    std::fs::remove_file(dir.join("checking-review")).unwrap();
+    std::fs::write(dir.join("hold-review"), "").unwrap();
+    let one = decision(&parent, &held, json!({"kind":"resume","task":held["id"]}));
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    wait_until("checking the approved session", || dir.join("checking-review").exists());
+    (lever, peer, parent, held)
+}
+
+#[test]
+fn an_approved_prompt_stays_unsent_when_all_account_check_slots_are_busy() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
+    let stale = decision(&parent, &held, json!({"kind":"return-results"}));
+    let hold = dir.0.join("source/hold-account");
+    let checking = dir.0.join("source/checking-account");
+    std::fs::write(&hold, "").unwrap();
+    let mut clients = Vec::new();
+    for _ in 0..8 {
+        let mut client = handshake(&lever.person);
+        write_frame(&mut client, &stale).unwrap();
+        wait_until("checking the parent account", || checking.exists());
+        std::fs::remove_file(&checking).unwrap();
+        clients.push(client);
+    }
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    wait_until("the dispatch decision", || {
+        tasks(&mut peer, &parent)[0]["state"] != "working" || dir.0.join("reviews").exists()
+    });
+    std::fs::remove_file(hold).unwrap();
+    for mut client in clients {
+        let reply = read_until(&mut client, |v| v.get("reply").is_some());
+        assert_eq!(reply["code"], "refused", "{reply}");
+    }
+    let current = tasks(&mut peer, &parent);
+    assert_eq!(current[0]["state"], "interrupted", "{current}");
+    assert_eq!(current[0]["recovery"]["state"], "unsent", "{current}");
+    assert_ne!(current[0]["recovery"]["revision"], held["recovery"]["revision"]);
+    assert!(!dir.0.join("reviews").exists());
+    expect_held(&lever);
+}
+
+#[test]
+fn a_slow_pair_of_account_checks_still_delivers_the_approved_prompt_once() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, _) = checking_recovered_prompt(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let stores = [&dir.0, &dir.0.join("source")];
+    for home in stores {
+        std::fs::write(home.join("hold-account"), "").unwrap();
+    }
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    for home in stores {
+        wait_until("checking the account", || home.join("checking-account").exists());
+        std::thread::sleep(std::time::Duration::from_millis(5500));
+        assert_eq!(call(&mut peer, json!({"op":"status"}))["reply"], "status");
+        let current = tasks(&mut peer, &parent);
+        assert_eq!(current[0]["state"], "working", "{current}");
+        assert!(!dir.0.join("reviews").exists());
+        std::fs::remove_file(home.join("hold-account")).unwrap();
+    }
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(report(&mut drawer, &parent, 1)[0]["answer"], "Finding 1");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn a_timed_out_account_check_leaves_an_unsent_recovery_for_a_new_decision() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    drawer
+        .set_read_timeout(Some(std::time::Duration::from_secs(15)))
+        .unwrap();
+    std::fs::write(dir.0.join("hold-account"), "").unwrap();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    wait_until("checking the reviewer", || dir.0.join("checking-account").exists());
+    let task = review_ended(&mut drawer, &json!({"task":held["id"]}));
+    assert_eq!(task["state"], "interrupted", "{task}");
+    assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+    assert_eq!(task["child"]["turn"], 2);
+    assert!(!dir.0.join("reviews").exists());
+    assert!(!dir.0.join("answered-account").exists());
+    expect_held(&lever);
+    std::fs::remove_file(dir.0.join("hold-account")).unwrap();
+    let stale = decision(&parent, &held, json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    assert_eq!(tasks(&mut peer, &parent)[0], task);
+    let approved = decision(&parent, &task, json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, approved)["reply"], "ok");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    let result = report(&mut drawer, &parent, 1);
+    assert_eq!(result[0]["child"]["turn"], 3);
+    assert_eq!(result[0]["answer"], "Finding 1");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn a_missing_parent_answer_holds_the_recovery_but_a_changed_reviewer_fails_it() {
+    for change in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
+        std::fs::write(dir.0.join("source/fail-account"), "").unwrap();
+        if change {
+            std::fs::write(dir.0.join("workspace"), "other").unwrap();
+        }
+        std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+        wait_until("the dispatch decision", || {
+            tasks(&mut peer, &parent)[0]["state"] != "working"
+        });
+        let current = tasks(&mut peer, &parent);
+        let task = &current[0];
+        assert_eq!(
+            task["state"],
+            if change { "failed" } else { "interrupted" },
+            "{current}"
+        );
+        if !change {
+            assert_eq!(task["recovery"]["state"], "unsent", "{current}");
+            assert_ne!(task["recovery"]["revision"], held["recovery"]["revision"]);
+            expect_held(&lever);
+        }
+        assert!(!dir.0.join("reviews").exists());
+    }
+}
+
+#[test]
+fn stop_group_while_checking_an_approved_prompt_discards_the_late_account_answer() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
+    std::fs::write(dir.0.join("hold-account"), "").unwrap();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    wait_until("checking the reviewer", || dir.0.join("checking-account").exists());
+    let stop = json!({"op":"stop-group","thread":parent,"group":held["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    std::fs::remove_file(dir.0.join("hold-account")).unwrap();
+    wait_until("the late account answer", || dir.0.join("answered-account").exists());
+    wait_until("the stopped assignment", || {
+        tasks(&mut peer, &parent)[0]["state"] == "stopped"
+    });
+    expect_delivery(&store(&lever), "suppressed");
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn an_unverified_repeat_still_needs_individual_confirmation_after_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "wait", "wait"));
+    let child = receipt["child"].as_str().unwrap();
+    wait_until("the original partial answer", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    let original = resume(&mut peer, child)["turns"][0].clone();
+    let held = tasks(&mut peer, &parent);
+    let action = json!({"kind":"send-again","task":receipt["task"]});
+    let repeat = decision(&parent, &held[0], action.clone());
+    std::fs::write(dir.0.join("hold-review"), "").unwrap();
+    assert_eq!(call(&mut peer, repeat.clone())["reply"], "ok");
+    wait_until("the resumed session", || dir.0.join("checking-review").exists());
+    std::fs::write(dir.0.join("fail-account"), "").unwrap();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    wait_until("the blocked repeat", || {
+        tasks(&mut peer, &parent)[0]["state"] != "working"
+    });
+    let current = tasks(&mut peer, &parent);
+    assert_eq!(current[0]["recovery"]["state"], "uncertain", "{current}");
+    expect_held(&lever);
+    std::fs::remove_file(dir.0.join("fail-account")).unwrap();
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["recovery"]["state"], "uncertain");
+    assert_eq!(resume(&mut peer, child)["turns"][0], original);
+    assert_eq!(call(&mut peer, repeat)["code"], "refused");
+    let all = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    assert_eq!(call(&mut peer, all)["code"], "refused");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    let fresh = decision(&parent, &held[0], action);
+    assert_eq!(call(&mut peer, fresh)["reply"], "ok");
+    wait_until("the newly confirmed attempt", || {
+        resume(&mut peer, child)["turns"][2]["answer"] == "waiting"
+    });
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\nwait\n");
+    let stop = json!({"op":"stop-group","thread":parent,"group":held[0]["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    expect_delivery(&store(&lever), "suppressed");
+}
+
+#[test]
+fn a_timed_out_account_check_on_first_use_still_requires_a_matching_live_session() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(15))).unwrap();
+    std::fs::write(dir.0.join("hold-account"), "").unwrap();
+    let receipt = call(&mut peer, review(&parent, "first", "Private review"));
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    assert!(dir.0.join("checking-account").exists());
+    assert!(!dir.0.join("answered-account").exists());
+    let task = review_ended(&mut drawer, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+}
+
 #[test]
 fn a_child_workspace_switch_during_session_start_blocks_the_recovered_prompt() {
     let dir = TempDir::new();
-    let source = parent_instance(&dir.0, &dir.0.join("source"), false);
-    let (lever, mut peer, parent, held) = interrupted(&dir.0, &source);
-    let checking = dir.0.join("checking-review");
-    let hold = dir.0.join("hold-review");
-    std::fs::remove_file(&checking).unwrap();
-    std::fs::write(&hold, "").unwrap();
-    let one = decision(&parent, &held, json!({"kind":"resume","task":held["id"]}));
-    assert_eq!(call(&mut peer, one)["reply"], "ok");
-    wait_until("the child session check", || checking.exists());
+    let (lever, mut peer, parent, held) = checking_recovered_prompt(&dir.0);
     std::fs::write(dir.0.join("workspace"), "other").unwrap();
-    std::fs::remove_file(hold).unwrap();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
     wait_until("the recovered prompt decision", || {
         dir.0.join("reviews").exists() || tasks(&mut peer, &parent)[0]["state"] != "working"
     });

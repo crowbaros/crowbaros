@@ -3624,6 +3624,10 @@ impl Service {
             };
             let check = self.start_project_check(None, project);
             if let Some(reply) = check.reply {
+                if self.recovery_parent_instance(&child, turn).is_some() {
+                    events.extend(self.interrupt_recovery_prompt(&child, turn, log));
+                    continue;
+                }
                 events.extend(self.fail_turn(
                     &child,
                     turn,
@@ -3780,6 +3784,9 @@ impl Service {
         }
         let session_id = match self.verified_review_session(child, active, folders, result) {
             Ok(sid) => sid,
+            Err(_) if self.recovery_verification_incomplete(child, active, result) => {
+                return self.interrupt_recovery_prompt(child, turn, log);
+            }
             Err(outcome) => {
                 let why = outcome
                     .reply

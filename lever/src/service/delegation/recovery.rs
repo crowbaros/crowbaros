@@ -152,6 +152,41 @@ impl Service {
         factory::review_verification(self.instance_config(id)?.kind)
     }
 
+    pub(in crate::service) fn recovery_verification_incomplete(
+        &self,
+        child: &str,
+        active: &WorkingTurn,
+        result: &ProjectResult,
+    ) -> bool {
+        let Some(owner) = &active.recovery else { return false };
+        let Some((instance, _, false)) = self.review_slot(child) else {
+            return false;
+        };
+        let Some(parent) = owner.saved.session_instance.as_deref() else {
+            return false;
+        };
+        let mut missing = false;
+        for (thread, id, expected) in [
+            (child, instance, owner.child_key.as_deref()),
+            (
+                owner.thread.as_str(),
+                parent,
+                owner.saved.session_continuation_key.as_deref(),
+            ),
+        ] {
+            if self.review_verification(id).is_none() {
+                continue;
+            }
+            let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
+            let checked = result.verified_key(self, id);
+            if live.into_iter().chain(checked).any(|key| Some(key) != expected) {
+                return false;
+            }
+            missing |= checked.is_none();
+        }
+        missing
+    }
+
     pub(super) fn confirm_child_binding(
         &self,
         child: &str,

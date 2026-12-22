@@ -2417,6 +2417,11 @@ ownership and current access again before sending each prompt. If another
 message or report is opening the parent, the child waits for the same
 session and access. Stop still applies while it waits.
 
+If Lever cannot start or finish an account check after you choose to
+continue, it holds the assignment without sending that prompt. Check the
+sign-in and choose again. If an earlier attempt may have reached the Model,
+you still need to confirm **Send again…** for that assignment.
+
 Changing the parent’s account or session folder can prevent recovery.
 For a Codex parent, Lever checks the signed-in user and workspace when
 you choose to recover, before sending each recovered prompt and before
@@ -2441,6 +2446,10 @@ to continue. If Lever never recorded it, return the saved results or
 start a new assignment. Claude Code does not provide a stable account
 ID for this check. If you change sign-ins within the same folder, verify
 the sign-in yourself before continuing.
+
+If a link pointed to the wrong session folder when Lever started, restore
+the link. If recovery is still blocked, reload the settings or restart Lever
+so it checks the restored folder.
 
 A harness can issue a session ID before its first message. If every
 turn in the child is known to be unsent, Lever opens a fresh verified

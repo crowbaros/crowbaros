@@ -22,6 +22,8 @@ use std::time::Duration;
 
 /// Maximum time a `--version` check may run before Lever terminates it.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(2);
+const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(8);
+pub(crate) const ACCOUNT_CHECK_BUDGET: Duration = VERSION_TIMEOUT.saturating_add(ACCOUNT_TIMEOUT);
 /// Maximum bytes read from a `--version` probe.
 const MAX_VERSION_BYTES: usize = 4096;
 
@@ -296,7 +298,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     };
     if run_version
         && let Some(probe_account) = spec.probe_account
-        && let Some(probe) = probe_account(&program_path, instance, &env, Duration::from_secs(8))
+        && let Some(probe) = probe_account(&program_path, instance, &env, ACCOUNT_TIMEOUT)
     {
         let effective_version = version.clone().or(probe.version);
         if let Some(reason) = factory::unsupported_version(instance, effective_version.as_deref()) {
