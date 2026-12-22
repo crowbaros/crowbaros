@@ -11,7 +11,7 @@ use crate::sys;
 use crate::watcher::StoreWatcher;
 use crowbar_fs::dir_watcher::Target;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
@@ -354,10 +354,8 @@ impl OpenCodeSessionDiscoverer {
                 }
                 Some(Confirmation::Unstamped(previous)) if previous.confirms(&summary, &self.config) => Ok(summary),
                 _ if summary.positive() => {
-                    if work.inconclusive.insert(held.id.clone()) {
-                        return None;
-                    }
-                    Err(ExportError::Failed)
+                    work.record_inconclusive(&unseen[i], true, Instant::now());
+                    return None;
                 }
                 _ => {
                     self.failures().remove(&held.id);
@@ -414,7 +412,9 @@ impl OpenCodeSessionDiscoverer {
             return None;
         };
         self.failures().remove(&sid);
-        work.inconclusive.remove(&sid);
+        if !summary.positive() {
+            work.inconclusive.remove(&sid);
+        }
         work.verifications.remove(&sid);
         if summary.has_parent {
             session.is_subagent = true;
@@ -450,9 +450,10 @@ impl OpenCodeSessionDiscoverer {
                 found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
                 return false;
             }
-            match work.next_export(&session.harness_session_id, known.writes) {
+            match work.next_export(&session.harness_session_id, known.writes, Instant::now()) {
                 ExportPlan::Regular => return true,
                 ExportPlan::ForegroundOnly => foreground_checks.push(session.clone()),
+                ExportPlan::RetryAt(retry) => found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry))),
                 ExportPlan::Reconcile(at) => found.reconcile = Some(at),
                 ExportPlan::Quiet => {}
             }
@@ -507,9 +508,8 @@ impl OpenCodeSessionDiscoverer {
                     return false;
                 }
                 work.verifications.remove(id);
-                let retry = self.failed(session);
-                found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
-                return true;
+                work.record_inconclusive(session, false, Instant::now());
+                return false;
             }
             work.verifications.remove(id);
         }
@@ -624,7 +624,9 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
             let verification = work.verifications.get(&session.harness_session_id);
             let quiet = work.unstamped_quiet.get(&session.harness_session_id);
-            let recheck = quiet.is_some() || verification.is_some();
+            let recheck = quiet.is_some()
+                || verification.is_some()
+                || work.inconclusive.contains_key(&session.harness_session_id);
             let report_first = found.sessions.len() > known_count
                 && (verification.is_some()
                     || matches!(quiet, Some(QuietExport::BackgroundRecheck(_)))
@@ -706,7 +708,7 @@ struct ExportWork {
     pending: Option<PendingExport>,
     interrupted: HashMap<String, (Option<String>, Instant)>,
     unstamped_quiet: HashMap<String, QuietExport>,
-    inconclusive: HashSet<String>,
+    inconclusive: HashMap<String, (ExternalSession, ConfirmationRetry)>,
     verifications: HashMap<String, ForegroundCheck>,
     stamped: HashMap<String, StampedExport>,
     listing_write: Option<ListingWrite>,
@@ -811,9 +813,17 @@ enum QuietExport {
     BackgroundRecheck(Instant),
 }
 
+enum ConfirmationRetry {
+    Immediate,
+    FirstAt(Instant),
+    LastAt(Instant),
+    UntilWrite(Instant),
+}
+
 enum ExportPlan {
     Regular,
     ForegroundOnly,
+    RetryAt(Instant),
     Reconcile(Instant),
     Quiet,
 }
@@ -842,7 +852,10 @@ impl ExportWork {
             return;
         }
         let listed: HashMap<_, _> = unseen.iter().map(|s| (&s.harness_session_id, s)).collect();
-        self.inconclusive.retain(|id| listed.contains_key(id));
+        self.inconclusive.retain(|id, (session, retry)| {
+            listed.get(id).copied() == Some(session)
+                && !matches!(retry, ConfirmationRetry::UntilWrite(at) if known.writes.idle > Some(*at))
+        });
         self.verifications
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
         self.unstamped_quiet
@@ -856,7 +869,28 @@ impl ExportWork {
             .or_insert(QuietExport::Checked(started));
     }
 
-    fn next_export(&self, id: &str, writes: StoreWrites) -> ExportPlan {
+    fn record_inconclusive(&mut self, session: &ExternalSession, delayed: bool, now: Instant) {
+        let id = &session.harness_session_id;
+        let retry = match self.inconclusive.get(id).map(|(_, retry)| retry) {
+            None if delayed => ConfirmationRetry::Immediate,
+            None | Some(ConfirmationRetry::Immediate) => ConfirmationRetry::FirstAt(now + EXPORT_RETRY),
+            Some(ConfirmationRetry::FirstAt(_)) => ConfirmationRetry::LastAt(now + EXPORT_RETRY * 2),
+            Some(ConfirmationRetry::LastAt(_)) => ConfirmationRetry::UntilWrite(now),
+            Some(ConfirmationRetry::UntilWrite(_)) => return,
+        };
+        self.inconclusive.insert(id.clone(), (session.clone(), retry));
+    }
+
+    fn next_export(&self, id: &str, writes: StoreWrites, now: Instant) -> ExportPlan {
+        if let Some((_, retry)) = self.inconclusive.get(id) {
+            match retry {
+                ConfirmationRetry::UntilWrite(_) => return ExportPlan::Quiet,
+                ConfirmationRetry::FirstAt(at) | ConfirmationRetry::LastAt(at) if now < *at => {
+                    return ExportPlan::RetryAt(*at);
+                }
+                _ => {}
+            }
+        }
         match self.unstamped_quiet.get(id) {
             None => ExportPlan::Regular,
             Some(QuietExport::Checked(at)) if writes.latest >= Some(*at) => ExportPlan::Regular,
@@ -881,6 +915,7 @@ impl ExportWork {
         let revisit = |session: &ExternalSession| {
             let id = &session.harness_session_id;
             let recheck = self.verifications.contains_key(id)
+                || self.inconclusive.contains_key(id)
                 || match self.unstamped_quiet.get(id) {
                     Some(QuietExport::Checked(at)) => now.duration_since(*at) >= EXPORT_FLOOR,
                     Some(_) => true,
@@ -1144,6 +1179,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn confirmation_retries_have_fixed_deadlines_and_then_need_new_evidence() {
+        let id = "busy";
+        let session = ExternalSession {
+            harness_session_id: id.into(),
+            continuation_key: None,
+            cwd: "/tmp".into(),
+            relocated_from: Vec::new(),
+            title: None,
+            created: None,
+            updated: None,
+            stamp: None,
+            is_subagent: false,
+        };
+        for path in 0..8 {
+            let mut work = ExportWork::default();
+            let mut known = KnownSessions::default();
+            let mut now = Instant::now();
+            if path & 1 != 0 {
+                work.record_inconclusive(&session, true, now);
+                assert!(matches!(work.next_export(id, known.writes, now), ExportPlan::Regular));
+            }
+            for (step, seconds) in [5, 10].into_iter().enumerate() {
+                work.record_inconclusive(&session, path & (1 << step) != 0, now);
+                let due = now + Duration::from_secs(seconds);
+                for at in [now, now + Duration::from_secs(1), due - Duration::from_nanos(1)] {
+                    known.writes.idle = Some(at);
+                    known.listing_fingerprint += 1;
+                    work.retain_listed(std::slice::from_ref(&session), &known);
+                    assert!(matches!(work.next_export(id, known.writes, at), ExportPlan::RetryAt(t) if t == due));
+                }
+                assert!(matches!(work.next_export(id, known.writes, due), ExportPlan::Regular));
+                now = due + Duration::from_secs(2);
+            }
+            work.record_inconclusive(&session, path & 4 != 0, now);
+            known.writes.idle = Some(now);
+            for seconds in [0, 5, 10, 20, 300, 3600] {
+                let at = now + Duration::from_secs(seconds);
+                known.writes.latest = Some(at);
+                known.listing_fingerprint += 1;
+                work.retain_listed(std::slice::from_ref(&session), &known);
+                assert!(matches!(work.next_export(id, known.writes, at), ExportPlan::Quiet));
+            }
+            known.writes.idle = known.writes.latest;
+            work.retain_listed(std::slice::from_ref(&session), &known);
+            assert!(matches!(
+                work.next_export(id, known.writes, known.writes.idle.unwrap()),
+                ExportPlan::Regular
+            ));
+        }
+    }
+
+    #[test]
     fn a_background_recheck_only_covers_writes_before_it_started() {
         let before = Instant::now();
         let started = before + Duration::from_secs(1);
@@ -1160,7 +1247,7 @@ mod tests {
                 foreground_only: Some(at),
                 ..StoreWrites::default()
             };
-            let plan = work.next_export("empty", writes);
+            let plan = work.next_export("empty", writes, after);
             if at < started {
                 assert!(matches!(plan, ExportPlan::Quiet));
             } else {

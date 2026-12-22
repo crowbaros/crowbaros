@@ -1701,9 +1701,18 @@ ACP today:
     export. A single early write on each export can be OpenCode starting up
     if the database file itself stays unchanged. Other writes cast doubt
     on the result. An unstamped foreground result affected by a write
-    gets up to two further checks. Lever waits before trying again if
-    the checks remain inconclusive. Other sessions can still appear
-    during that wait.
+    gets up to two further checks. A background export that cannot be
+    confirmed gets one more pair of checks. If the result is still
+    inconclusive, Lever tries again after 5 s and once more after a
+    further 10 s. Other sessions can still appear during those waits.
+
+    If the same session remains inconclusive, Lever stops asking until
+    its listing changes or the watcher sees a write while no discovery
+    command is running. An unchanged listing or a change to a neighbor's
+    title alone cannot restart the retries. The log can grow in the
+    same way whether OpenCode is starting up or someone has archived a
+    session. When every export keeps writing, a real first message can
+    therefore stay hidden until a later change allows a clear check.
 
     Lever records empty and archived sessions in its database until their
     stamps change. Without a stamp, Lever remembers an empty or archived

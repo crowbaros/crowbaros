@@ -88,6 +88,8 @@ impl Listing {
 pub struct StoreWrites {
     /// The most recent write, including one a command may have made itself.
     pub latest: Option<Instant>,
+    /// The last write observed outside a discovery pass or background export.
+    pub idle: Option<Instant>,
     /// The two preceding writes, most recent first.
     pub previous: [Option<Instant>; 2],
     /// The most recent write that can invalidate a foreground recheck.
@@ -482,6 +484,9 @@ impl DiscoverySchedule {
             self.missed = Some(now);
             return;
         }
+        if !self.classification_pending && writes > 0 {
+            self.writes.idle = Some(now);
+        }
         self.revisit_after_write(now, true);
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
@@ -796,6 +801,24 @@ mod tests {
     fn schedule() -> (DiscoverySchedule, Instant) {
         let ms = Duration::from_millis;
         (DiscoverySchedule::new(ms(400), ms(2000)), Instant::now())
+    }
+
+    #[test]
+    fn idle_write_excludes_discovery_commands_and_structural_changes() {
+        for busy in [false, true] {
+            for pending in [false, true] {
+                for writes in 0..=2 {
+                    let (mut schedule, before) = schedule();
+                    schedule.store_changed(before, false);
+                    schedule.classification_pending = pending;
+                    let now = before + Duration::from_secs(1);
+                    schedule.store_events(now, busy, writes);
+                    let independent = !busy && !pending && writes > 0;
+                    assert_eq!(schedule.writes.idle, Some(if independent { now } else { before }));
+                    assert_eq!(schedule.writes.latest, Some(now));
+                }
+            }
+        }
     }
 
     #[test]

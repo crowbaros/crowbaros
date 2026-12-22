@@ -964,6 +964,71 @@ fn listing_now() -> KnownSessions {
 }
 
 #[test]
+fn an_inconclusive_confirmation_waits_for_its_own_session_and_preserves_cli_backoff() {
+    for change in ["gone", "owned", "ignored", "child", "title", "stamp"] {
+        let fake = FakeOpenCode::new();
+        let discoverer = fake.discoverer(Duration::from_secs(5));
+        let mut busy = fake.session("ses_busy", "");
+        busy.stamp = None;
+        for name in ["busy", "sibling"] {
+            fake.write(&format!("export-ses_{name}.json"), r#"{"info":{},"messages":[{}]}"#);
+        }
+        let mut known = listing_now();
+        for _ in 0..3 {
+            let mut found = discoverer.classify_sessions(vec![busy.clone()], &known);
+            assert_eq!(found.sessions.len(), 1);
+            known
+                .unverified
+                .insert("ses_busy".into(), found.sessions.pop().unwrap());
+            known.listing_started = Some(Instant::now());
+        }
+        let now = Instant::now();
+        let rejected = discoverer.classify_sessions(vec![busy.clone()], &known);
+        assert!(rejected.sessions.is_empty());
+        let retry = rejected.retry_at.unwrap();
+        assert!(retry >= now + Duration::from_secs(5));
+        let mut known = listing_now();
+        for revision in 0..6 {
+            known.listing_fingerprint = revision;
+            known.writes.latest = Some(Instant::now());
+            let mut rows = vec![busy.clone()];
+            if revision % 2 != 0 {
+                rows.push(fake.session("ses_sibling", &revision.to_string()));
+            }
+            let found = discoverer.classify_sessions(rows, &known);
+            assert_eq!(found.retry_at, Some(retry));
+            assert_eq!(found.sessions.len(), usize::from(revision % 2 != 0));
+            assert!(found.sessions.iter().all(|s| s.harness_session_id == "ses_sibling"));
+        }
+        assert!(discoverer.failures().is_empty());
+        let mut rows = vec![busy.clone()];
+        match change {
+            "gone" => rows.clear(),
+            "owned" => assert!(known.owned.insert("ses_busy".into())),
+            "ignored" => assert!(known.ignored.insert("ses_busy".into())),
+            "child" => rows[0].is_subagent = true,
+            "title" => rows[0].title = Some("Edited".into()),
+            "stamp" => rows[0].stamp = Some("new".into()),
+            _ => unreachable!(),
+        }
+        let changed = discoverer.classify_sessions(rows, &known);
+        assert!(changed.retry_at.is_none());
+        if !matches!(change, "title" | "stamp") {
+            assert_eq!(fake.calls().len(), 6);
+            let reappeared = discoverer.classify_sessions(vec![busy], &listing_now());
+            assert_eq!(reappeared.sessions.len(), 1);
+        }
+        assert_eq!(fake.calls().len(), 7);
+        std::fs::remove_file(fake.dir.join("export-ses_busy.json")).unwrap();
+        let mut failed = fake.session("ses_busy", "");
+        failed.stamp = None;
+        let found = discoverer.classify_sessions(vec![failed], &listing_now());
+        assert!(found.retry_at.is_some());
+        assert_eq!(discoverer.failures()["ses_busy"].count, 1);
+    }
+}
+
+#[test]
 fn a_repeated_listing_cannot_explain_a_wal_that_disappeared_shrank_or_was_replaced() {
     for size in [None, Some(0), Some(1), Some(2), Some(3)] {
         for replace in [false, true] {
