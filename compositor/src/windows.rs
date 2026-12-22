@@ -15,7 +15,13 @@ pub use crate::model::{window_placement::LEVER_SETTINGS_APP_ID, windows::BACKGRO
 use crate::{
     State,
     geometry::Rect,
-    model::{ids::SurfaceId, modes::Mode, scene::FRAME_WIDTH, window_placement::Placement, xdg::XdgRole},
+    model::{
+        ids::SurfaceId,
+        modes::Mode,
+        scene::{FRAME_WIDTH, MAX_SHADOW},
+        window_placement::Placement,
+        xdg::XdgRole,
+    },
 };
 
 /// How far inside the usable area of an output a new window is put.
@@ -183,7 +189,8 @@ impl State {
 
     /// The outputs a window and its frame draw on. A floating window's frame
     /// can reach one its client's surface is not on; in any other mode the
-    /// frame stays on the window's own.
+    /// frame stays on the window's own. One as near as the widest shadow
+    /// counts, whatever the theme's.
     pub(crate) fn outputs_drawing(&self, surface: SurfaceId) -> Vec<u64> {
         let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
             return self.outputs_showing(surface);
@@ -191,7 +198,7 @@ impl State {
         let content = window.tile().unwrap_or_else(|| self.window_rect(window));
         let frame = if window.mode == Mode::Floating {
             let outer = crate::model::frame::outer(content, self.bar_height(surface));
-            let margin = FRAME_WIDTH + self.theme_colors.style().shadow;
+            let margin = FRAME_WIDTH + MAX_SHADOW;
             Rect::new(
                 outer.x - margin,
                 outer.y - margin,

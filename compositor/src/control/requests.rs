@@ -711,7 +711,7 @@ fn frame_theme(request: &BTreeMap<String, Value>) -> Result<crate::model::scene:
     let style = FrameStyle {
         border: pixels("border", crate::model::scene::FRAME_WIDTH)?,
         radius: pixels("radius", 14)?,
-        shadow: pixels("shadow", 12)?,
+        shadow: pixels("shadow", crate::model::scene::MAX_SHADOW)?,
     };
     let agent = request
         .contains_key("agent")
