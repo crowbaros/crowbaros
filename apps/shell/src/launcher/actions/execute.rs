@@ -209,6 +209,10 @@ impl Launcher {
             return;
         }
         match command {
+            Command::AgentActivity(revision) => {
+                let opened = crate::drawer::open_activity_from_launcher(&self.model, revision, window, cx);
+                self.finish_agent_action(opened, None, window, cx);
+            }
             Command::Scale | Command::TextSize => self.show_menu(window, cx),
             Command::Yolo(on) => {
                 if model.agent.state().yolo_mode() != on {

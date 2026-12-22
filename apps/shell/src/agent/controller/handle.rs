@@ -1458,6 +1458,7 @@ impl AgentController {
                 let changed = self.state.set_ask_threads(threads);
                 self.tell_thread_titles(None, &mut effects);
                 if changed {
+                    self.in_hand.live_revision += 1;
                     effects.push(AgentEffect::SyncMarkOverlay);
                     effects.push(AgentEffect::NotifyMarkOverlay);
                     effects.push(AgentEffect::RefreshWindows);

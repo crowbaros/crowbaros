@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::agent::types::AgentCommand;
+
+fn resize_layer(win: &mut VisualTestContext) {
+    win.run_until_parked();
+    let wanted = win.update(|w, _| w.bounds().size);
+    win.simulate_resize(wanted);
+    win.run_until_parked();
+}
+
+fn hover(win: &mut VisualTestContext, waiting: bool) -> Point<Pixels> {
+    let point = mark(win, waiting);
+    win.simulate_mouse_move(point, None, Default::default());
+    show_tip(win);
+    resize_layer(win);
+    win.simulate_mouse_move(point, None, Default::default());
+    win.run_until_parked();
+    point
+}
+
+fn open_launcher(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(|cx| crate::launcher::toggle(model.clone(), cx));
+    let handle = model.read_with(cx, |m, _| m.launcher_window.unwrap());
+    let mut launcher = VisualTestContext::from_window(handle, cx);
+    launcher.simulate_resize(size(px(800.), px(600.)));
+    launcher.run_until_parked();
+    launcher.simulate_input(">agent activity");
+    launcher.run_until_parked();
+    launcher
+}
+
+fn assert_draft_parked(model: &Entity<Model>, cx: &TestAppContext) {
+    model.read_with(cx, |m, _| {
+        assert!(m.agent_window.is_none());
+        assert!(!m.agent.opening_request());
+        assert!(m.agent.state().thread().is_none());
+        assert!(matches!(m.agent.unsent_drafts(), [draft] if draft.text == "Keep my notes"));
+        assert!(!m.agent.state().hands_stopped());
+    });
+}
+
+#[gpui::test]
+fn hovering_shows_only_counts_below_the_strip_without_moving_stop_or_opening_the_drawer(cx: &mut TestAppContext) {
+    for overlay in [false, true] {
+        for (count, label) in [
+            (0, "1 working"),
+            (1, "1 waiting · 1 working"),
+            (2, "2 waiting · 1 working"),
+        ] {
+            let (model, mut win) = desktop(cx, overlay, count);
+            let (tx, rx) = crate::agent::CommandSender::capture_commands();
+            model.update(cx, |m, _| m.agent_tx = Some(tx));
+            let strip = win.update(|w, _| w.viewport_size());
+            let before = crowbar_ui::assert_window_tree(&mut win);
+            let stop = before.find(Role::Button, "Stop").unwrap().bounds.unwrap();
+            assert!(!has(&mut win, Role::Status, label));
+            let point = hover(&mut win, count > 0);
+            let (area, scale) = win.update(|w, _| (w.viewport_size(), f64::from(w.scale_factor())));
+            let tree = crowbar_ui::assert_window_tree(&mut win);
+            let summary = tree.find(Role::Status, label).expect("live counts").bounds.unwrap();
+            assert!(summary.y0 >= f64::from(f32::from(strip.height)) * scale, "{summary:?}");
+            assert!(summary.y1 <= f64::from(f32::from(area.height)) * scale, "{summary:?}");
+            assert!(summary.x0 >= 0. && summary.x1 <= f64::from(f32::from(strip.width)) * scale);
+            assert_eq!(tree.find(Role::Button, "Stop").unwrap().bounds.unwrap(), stop);
+            assert_eq!(point, mark(&mut win, count > 0));
+            let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+            for (_, node) in tree.nodes {
+                let label = node.label().unwrap_or_default();
+                assert!(
+                    !["Books", "chapter", "Continue", "Keep my notes"]
+                        .iter()
+                        .any(|s| label.contains(s))
+                );
+            }
+            win.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
+            resize_layer(&mut win);
+            assert!(!has(&mut win, Role::Status, label));
+            assert_eq!(win.update(|w, _| w.viewport_size()), strip);
+            assert_draft_parked(&model, cx);
+            assert!(rx.try_iter().next().is_none());
+        }
+    }
+}
+
+#[gpui::test]
+fn keyboard_preview_has_the_same_counts_and_escape_preserves_the_draft(cx: &mut TestAppContext) {
+    let (model, _bar) = desktop(cx, false, 2);
+    let mut launcher = open_launcher(&model, cx);
+    for (width, height) in [(800., 600.), (320., 210.)] {
+        launcher.simulate_resize(size(px(width), px(height)));
+        launcher.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut launcher).unwrap();
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::ListBoxOption
+            && n.label() == Some("Agent Activity")
+            && n.description() == Some("2 waiting · 1 working")));
+        assert_draft_parked(&model, cx);
+    }
+    launcher.simulate_keystrokes("escape");
+    launcher.run_until_parked();
+    assert!(!launcher.update(|w, _| w.is_layer_mapped()));
+    assert_draft_parked(&model, cx);
+}
+
+#[gpui::test]
+fn a_withdrawal_while_previewing_cannot_redirect_a_choice_to_the_other_project(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let (model, mut bar) = desktop(cx, false, 2);
+        let mut launcher = keyboard.then(|| open_launcher(&model, cx));
+        let point = (!keyboard).then(|| hover(&mut bar, true));
+        desktop_update(
+            &model,
+            cx,
+            json!({"event":"activity","working":["other"],"waiting":["second"]}),
+        );
+        cx.update(|cx| crate::launcher::refresh_entries(&model, cx));
+        bar.run_until_parked();
+        assert_draft_parked(&model, cx);
+        if let Some(launcher) = &mut launcher {
+            assert!(launcher.update(|w, _| w.is_layer_mapped()));
+            launcher.simulate_keystrokes("enter");
+            launcher.run_until_parked();
+            assert!(launcher.update(|w, _| w.is_layer_mapped()));
+        } else {
+            assert!(point.is_some());
+        }
+        assert_draft_parked(&model, cx);
+    }
+}
+
+#[gpui::test]
+fn a_request_leaving_the_activity_feed_is_unavailable_even_before_the_next_listing(cx: &mut TestAppContext) {
+    for opening in [false, true] {
+        let (model, mut bar) = desktop(cx, false, 2);
+        let point = mark(&mut bar, true);
+        bar.simulate_click(point, Default::default());
+        bar.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.agent_window.unwrap());
+        let view = handle
+            .downcast::<AgentSurface>()
+            .unwrap()
+            .update(cx, |_, _, cx| cx.entity())
+            .unwrap();
+        let mut drawer = VisualTestContext::from_window(handle, cx);
+        drawer.simulate_resize(size(px(428.), px(800.)));
+        drawer.run_until_parked();
+        if opening {
+            drawer.simulate_keystrokes("home enter");
+            assert!(model.read_with(cx, |m, _| m.agent.opening_request()));
+        }
+        deliver(
+            &view,
+            &mut drawer,
+            json!({"event":"activity","working":["other"],"waiting":["second"]}),
+        );
+        drawer.simulate_keystrokes("home enter");
+        assert!(!model.read_with(cx, |m, _| m.agent.opening_request()));
+        deliver(&view, &mut drawer, request_source("child"));
+        assert!(model.read_with(cx, |m, _| m.agent.state().thread().is_none()));
+        drawer.simulate_keystrokes("escape");
+        drawer.simulate_input(" here");
+        assert_eq!(
+            model.read_with(cx, |m, _| m.agent.current_draft().to_owned()),
+            "Keep my notes here"
+        );
+    }
+}
+
+#[gpui::test]
+fn choose_and_answer_the_child_with_the_matching_id_then_resume_the_previous_draft(cx: &mut TestAppContext) {
+    for keyboard in [false, true] {
+        let (model, mut bar) = desktop(cx, !keyboard, 2);
+        let (tx, rx) = crate::agent::CommandSender::capture_commands();
+        model.update(cx, |m, _| m.agent_tx = Some(tx));
+        if keyboard {
+            let mut launcher = open_launcher(&model, cx);
+            assert_draft_parked(&model, cx);
+            launcher.simulate_keystrokes("enter");
+        } else {
+            let point = hover(&mut bar, true);
+            assert_draft_parked(&model, cx);
+            bar.simulate_click(point, Default::default());
+        }
+        bar.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.agent_window.unwrap());
+        let view = handle
+            .downcast::<AgentSurface>()
+            .unwrap()
+            .update(cx, |_, _, cx| cx.entity())
+            .unwrap();
+        let mut drawer = VisualTestContext::from_window(handle, cx);
+        drawer.simulate_resize(size(px(428.), px(800.)));
+        drawer.run_until_parked();
+        assert!(has(
+            &mut drawer,
+            Role::Button,
+            "Continue child?, work/Books · Parent of review › Review chapter · Turn 1"
+        ));
+        assert!(has(
+            &mut drawer,
+            Role::Button,
+            "Continue second?, other/Books · Second project · Turn 1"
+        ));
+        assert!(!model.read_with(cx, |m, _| m.agent.opening_request()));
+        if keyboard {
+            drawer.simulate_keystrokes("down up enter");
+        } else {
+            click_drawer_control(&view, &mut drawer, "waiting:child:1:request:same");
+        }
+        let links: Vec<_> = rx
+            .try_iter()
+            .filter_map(|cmd| match cmd {
+                AgentCommand::OpenRequest(link) => Some(link),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(links.as_slice(), [link] if link.thread == "child" && link.turn == 1 && link.request == "same" && !link.share)
+        );
+        deliver(&view, &mut drawer, request_source("second"));
+        assert!(model.read_with(cx, |m, _| m.agent.opening_request()
+            && m.agent.state().thread().is_none()));
+        deliver(&view, &mut drawer, request_source("child"));
+        assert_eq!(
+            model.read_with(cx, |m, _| m.agent.pending_question().unwrap().thread),
+            "child"
+        );
+        drawer.simulate_input("Chapter two");
+        drawer.simulate_keystrokes("enter");
+        drawer.run_until_parked();
+        let sent: Vec<_> = rx
+            .try_iter()
+            .filter(|cmd| {
+                matches!(
+                    cmd,
+                    AgentCommand::AnswerQuestion { .. } | AgentCommand::Answer { .. } | AgentCommand::Send { .. }
+                )
+            })
+            .collect();
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::AnswerQuestion {thread, request, responses}] if thread == "child" && request == "same" && responses["part"] == "Chapter two")
+        );
+        deliver(
+            &view,
+            &mut drawer,
+            json!({"event":"request","thread":"child","turn":1,"request":"same","kind":"question","state":"answered","questions":[{"id":"part","prompt":"Which part?"}],"responses":{"part":"Chapter two"}}),
+        );
+        drawer.simulate_keystrokes("alt-left");
+        drawer.simulate_input(" here");
+        model.read_with(cx, |m, _| {
+            assert!(m.agent.state().thread().is_none());
+            assert!(!m.agent.state().list_view());
+            assert!(!m.agent.visiting_activity());
+            assert_eq!(m.agent.current_draft(), "Keep my notes here");
+        });
+    }
+}

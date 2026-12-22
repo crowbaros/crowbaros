@@ -114,6 +114,10 @@ impl Kind {
         targets: impl IntoIterator<Item = &'a ActivityTarget>,
     ) -> rows::Activity {
         let ids: HashSet<_> = targets.into_iter().map(ActivityTarget::thread).collect();
+        if matches!(self, Self::Waiting | Self::Working) {
+            let threads = agent.marked_threads().filter(|t| ids.contains(t.thread.as_str()));
+            return rows::Activity::live(threads, agent.stopping_threads());
+        }
         let threads = agent
             .state()
             .threads()

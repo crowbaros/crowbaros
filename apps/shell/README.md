@@ -337,6 +337,11 @@ exercise the choices and verify which prompts reach the harness.
   skipped (`stset` finds Studio Settings) and words can be in any order.
   Highlighted letters show matches in the name. A keyword such as
   `snip` also finds Screenshot.
+- While the Agent shows **Waiting** or **Working**, type
+  `>agent activity` to see how many requests are waiting and how many
+  other threads are working. Press Escape to leave the drawer as it is,
+  or Enter to review the work. If the activity changes, use an arrow key
+  to select the updated result before pressing Enter.
 - Start with `>` for commands or `@` for Agent threads, projects and
   their named actions. Typing `@` alone keeps the waiting requests
   first, followed by work in progress. Search by thread title, project,
@@ -1362,8 +1367,14 @@ exercise the choices and verify which prompts reach the harness.
   once the last working thread ends with the drawer put away, until the drawer
   is summoned or put away. It is shown in the bar and, whenever a fullscreen
   window covers the bar while the drawer is put away, in a floating overlay
-  surface (`crowbaros-mark`) at the top right. Click **Waiting** to review a
-  request or **Working** to visit a running thread. When a turn ends
+  surface (`crowbaros-mark`) at the top right. Hover over **Waiting** or
+  **Working** for a count of waiting requests and other working threads.
+  Move away to dismiss it. Super+Space, then `>agent activity`, shows
+  the same counts by keyboard. Neither preview opens the drawer.
+  Click **Waiting** to review a request or **Working** to visit a
+  running thread. If the work changes under the pointer, the first click
+  refreshes the preview. With several requests, the chooser names the
+  project, parent, child and turn. When a turn ends
   with the drawer put away, click **Done**, **Failed**, **Stopped** or
   **Review** (an interrupted turn) to open that thread. **Results** lists
   the threads that finished while the drawer was away, with the outcome

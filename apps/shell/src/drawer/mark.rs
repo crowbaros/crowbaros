@@ -19,10 +19,135 @@ pub(crate) fn chip_height(p: theme::Palette) -> Pixels {
     p.grow(18.).min(p.grow(crate::ui::BAR_HEIGHT) - px(2.))
 }
 
-pub(crate) fn activity_mark(
+pub(crate) fn activity_summary(m: &Model) -> Option<String> {
+    let state = m.agent.state();
+    if m.snapshot.locked
+        || m.agent.stopping()
+        || !matches!(state.mark(), agent::Mark::Working | agent::Mark::Waiting)
+        || state.ask_threads().is_empty() && !m.agent.has_marked_threads()
+    {
+        return None;
+    }
+    let activity = super::rows::Activity::live(m.agent.marked_threads(), m.agent.stopping_threads());
+    let waiting = activity.waiting.len() + state.ask_threads().len();
+    let working = activity.working.len();
+    match (waiting, working) {
+        (0, 0) => None,
+        (0, _) => Some(format!("{working} working")),
+        (_, 0) => Some(format!("{waiting} waiting")),
+        _ => Some(format!("{waiting} waiting · {working} working")),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Hover {
+    mark: agent::Mark,
+    revision: u64,
+    x: Pixels,
+}
+
+impl Hover {
+    fn changed(self, mark: agent::Mark, revision: u64) -> bool {
+        self.mark != mark || self.revision != revision
+    }
+}
+
+pub(crate) fn activity_mark<V: 'static>(
+    model: &Entity<Model>,
+    strip: Size<Pixels>,
+    bar: bool,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> (Option<Stateful<Div>>, Option<Div>) {
+    let can_hover = {
+        let m = model.read(cx);
+        !m.snapshot.locked
+            && m.active_popover.is_none()
+            && !m.agent.stopping()
+            && matches!(
+                m.agent.state().mark(),
+                agent::Mark::Waiting | agent::Mark::Working | agent::Mark::Done
+            )
+    };
+    let hover = can_hover.then(|| window.use_state(cx, |_, _| None::<Hover>));
+    let (p, output, preview) = {
+        let m = model.read(cx);
+        let p = if bar {
+            crate::ui::display_palette(m.palette(), strip.width.into())
+        } else {
+            m.palette()
+        };
+        let output = if bar {
+            m.displays.first().cloned().unwrap_or_default()
+        } else {
+            m.mark_overlay
+                .as_ref()
+                .map_or_else(String::new, |(_, output)| output.clone())
+        };
+        let preview = hover.as_ref().and_then(|h| *h.read(cx)).and_then(|shown| {
+            let changed = shown.changed(m.agent.state().mark(), m.agent.mark_revision());
+            let label = activity_summary(m).or_else(|| changed.then(|| "Activity changed".to_owned()))?;
+            let hint = if changed {
+                "Click to refresh"
+            } else {
+                "Super+Space · Agent Activity"
+            };
+            Some((shown.x, label, hint))
+        });
+        (p, output, preview)
+    };
+    let pill = activity_pill(model, &output, bar.then(|| strip.width.into()), hover, cx);
+    let line = p.grow(17.);
+    let mut wanted = strip;
+    if preview.is_some() {
+        wanted.height += line * 2. + px(18.);
+    }
+    let viewport = window.viewport_size();
+    if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
+        cx.defer_in(window, move |_, w, _| {
+            let region = (wanted.height > strip.height).then(|| Bounds::new(Point::default(), strip));
+            w.set_input_region(region.as_ref().map(std::slice::from_ref));
+            w.resize(wanted);
+            if bar {
+                w.set_exclusive_zone(strip.height);
+            }
+        });
+    }
+    let preview = preview.map(|(_, label, hint)| {
+        div()
+            .absolute()
+            .top(strip.height + px(4.))
+            .left(px(4.))
+            .right(px(4.))
+            .child(
+                div()
+                    .id("agent-mark-preview")
+                    .role(Role::Status)
+                    .aria_label(label.clone())
+                    .aria_description(hint)
+                    .max_w(strip.width - px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .rounded(px(super::style::RADIUS_S))
+                    .bg(rgb(p.elevated()))
+                    .border_1()
+                    .border_color(rgb(p.line))
+                    .font(p.interface.font())
+                    .line_height(line)
+                    .text_size(p.interface.px(super::style::SMALL))
+                    .text_color(rgb(p.text))
+                    .child(div().text_ellipsis().font_weight(p.interface.emphasis()).child(label))
+                    .child(div().text_ellipsis().text_color(rgb(p.muted)).child(hint)),
+            )
+    });
+    (pill, preview)
+}
+
+fn activity_pill(
     model: &Entity<Model>,
     output: &str,
     bar_width: Option<f32>,
+    hover: Option<Entity<Option<Hover>>>,
     cx: &App,
 ) -> Option<Stateful<Div>> {
     let m = model.read(cx);
@@ -62,7 +187,26 @@ pub(crate) fn activity_mark(
     } else {
         Results::None
     };
-    let pill = render_mark_pill(mark, state.mark_highlighted(), p, result, revision)?;
+    let pill = render_mark_pill(mark, state.mark_highlighted(), p, result, revision)?.when_some(
+        hover.clone(),
+        |pill, hover| {
+            pill.on_hover(move |entered, w, cx| {
+                hover.update(cx, |shown, cx| {
+                    if !entered {
+                        *shown = None;
+                    } else if mark != agent::Mark::Done {
+                        shown.get_or_insert(Hover {
+                            mark,
+                            revision,
+                            x: w.mouse_position().x,
+                        });
+                    }
+                    cx.notify();
+                    w.refresh();
+                });
+            })
+        },
+    );
     let label = match mark {
         agent::Mark::Waiting if !state.ask_threads().is_empty() || m.agent.has_marked_threads() => {
             "Open waiting requests"
@@ -87,7 +231,7 @@ pub(crate) fn activity_mark(
         p.focus
     };
     let highlighted = mark == agent::Mark::Done || mark == agent::Mark::Working && state.mark_highlighted();
-    let hover = crowbar_theme::mix(p.surface, ink, 0.15);
+    let hover_fill = crowbar_theme::mix(p.surface, ink, 0.15);
     Some(
         pill.role(Role::Button)
             .aria_label(label)
@@ -96,11 +240,26 @@ pub(crate) fn activity_mark(
                 if highlighted {
                     s.underline()
                 } else {
-                    s.bg(rgb(hover))
-                        .text_color(rgb(crowbar_theme::ensure_contrast(p.text, hover, 4.5)))
+                    s.bg(rgb(hover_fill))
+                        .text_color(rgb(crowbar_theme::ensure_contrast(p.text, hover_fill, 4.5)))
                 }
             })
             .on_click(move |event, window, cx| {
+                if let Some(hover) = &hover
+                    && hover.update(cx, |shown, cx| {
+                        let changed = shown.is_some_and(|old| old.changed(mark, revision));
+                        *shown = changed.then(|| Hover {
+                            mark,
+                            revision,
+                            x: window.mouse_position().x,
+                        });
+                        cx.notify();
+                        window.refresh();
+                        changed
+                    })
+                {
+                    return;
+                }
                 if event.click_count() <= 1
                     && let Some(width) =
                         bar_width.or_else(|| crate::ui::layer_display_size(window, cx).map(|s| s.width.into()))

@@ -685,11 +685,8 @@ fn mark_overlay_size(p: crate::theme::Palette) -> Size<Pixels> {
 
 impl Render for MarkOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wanted = mark_overlay_size(self.model.read(cx).palette());
-        let viewport = window.viewport_size();
-        if (viewport.width - wanted.width).abs() >= px(1.) || (viewport.height - wanted.height).abs() >= px(1.) {
-            cx.defer_in(window, move |_, window, _| window.resize(wanted));
-        }
+        let strip = mark_overlay_size(self.model.read(cx).palette());
+        let (pill, preview) = activity_mark(&self.model, strip, false, window, cx);
         let m = self.model.read(cx);
         let p = m.palette();
         let show_stop = m.agent.state().mark_shows_stop();
@@ -700,10 +697,9 @@ impl Render for MarkOverlay {
         if offset.is_none() {
             clear_mark_bounds(m);
         }
-        let output = m.mark_overlay.as_ref().map_or("", |(_, output)| output.as_str());
-        let pill = activity_mark(&self.model, output, None, cx);
         div()
-            .size_full()
+            .w_full()
+            .h(strip.height)
             .flex()
             .items_center()
             .justify_end()
@@ -738,6 +734,7 @@ impl Render for MarkOverlay {
                         }),
                 )
             })
+            .children(preview)
     }
 }
 
