@@ -243,7 +243,8 @@ impl Prepared {
         let picture_updated = !picture.unchanged(store, current);
         let picture_changed = choice.background() != current.background()
             || choice.preferences().wallpaper != current.preferences().wallpaper
-            || picture_updated;
+            || picture_updated
+            || (current.wallpaper_pinned() && choice.profile_wallpaper() != current.profile_wallpaper());
         let is_current =
             choice.same_design(current) && choice.personalization() == current.personalization() && !picture_changed;
         Ok(Self {

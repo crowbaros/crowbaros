@@ -153,13 +153,15 @@ impl AppearanceProfile {
                 None => wallpaper,
             };
         }
-        next.background = CatalogBackground {
-            filename: self.background.clone().or_else(|| {
-                next.matches_theme(&next.preferences().theme.builtin())
-                    .then(|| next.artwork.wallpaper.background_filename().to_owned())
-            }),
-            revision: None,
-        };
+        if self.wallpaper.is_some() || !next.same_design(current) {
+            next.background = CatalogBackground {
+                filename: self.background.clone().or_else(|| {
+                    next.matches_theme(&next.preferences().theme.builtin())
+                        .then(|| next.artwork.wallpaper.background_filename().to_owned())
+                }),
+                revision: None,
+            };
+        }
         Ok(ProfilePlan {
             profile: self.clone(),
             theme,

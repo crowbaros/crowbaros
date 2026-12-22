@@ -98,6 +98,7 @@ impl Side {
     }
 
     pub(super) fn profile(store: &ThemeStore, current: &SavedAppearance, profile: &AppearanceProfile) -> Self {
+        let mut theme_picture = profile.background.is_some();
         let mut preview = Preview {
             summary: Summary::from(profile),
             renamed_from: None,
@@ -120,6 +121,11 @@ impl Side {
             Ok(prepared) => {
                 preview.is_current = prepared.is_current;
                 let choice = prepared.plan.choice();
+                let choice_picture = choice.profile_wallpaper();
+                if profile.wallpaper.is_none() {
+                    preview.wallpaper = wallpaper(choice_picture, choice.personal_theme(), current.wallpaper_pinned());
+                    theme_picture = choice_picture.is_some_and(|(_, file)| file.is_some());
+                }
                 let theme = prepared.plan.theme();
                 if theme.name != profile.theme_name {
                     preview.renamed_from = Some(profile.theme_name.clone());
@@ -145,7 +151,7 @@ impl Side {
             preview,
             colors,
             apps,
-            theme_picture: profile.background.is_some(),
+            theme_picture,
             picture_updated,
         }
     }
