@@ -1495,10 +1495,10 @@ impl AgentSurface {
         let back = matches!(action, ThreadAction::BackFromVisit);
         let agent = &self.model.read(cx).agent;
         let returning = back && self.navigation().visiting_search(agent.state());
+        if returning && !agent.can_open_from_launcher() {
+            return;
+        }
         if returning && let Some(link) = agent.history_return() {
-            if !agent.can_open_from_launcher() {
-                return;
-            }
             if agent.state().connected() {
                 if let Some(effect) = self.navigation_mut().request_return(link) {
                     self.apply_effects(vec![effect], Some(window), cx);

@@ -1632,7 +1632,12 @@ impl AgentController {
             .unwrap_or_else(|| (self.current_destination(), self.in_hand.place(&self.state)))
     }
 
-    pub(super) fn visit_history(&mut self, link: crowbar_protocol::lever::HistoryLink, effects: &mut Vec<AgentEffect>) {
+    pub(super) fn visit_history(
+        &mut self,
+        link: crowbar_protocol::lever::HistoryLink,
+        source: &crate::agent::types::ResumedThread,
+        effects: &mut Vec<AgentEffect>,
+    ) {
         let list = self.state.list_view();
         let before_list = self.in_hand.before_list.take();
         let previous = if list {
@@ -1649,6 +1654,7 @@ impl AgentController {
         };
         self.project.close();
         self.show_thread(ThreadSource::History(link.clone()), true, effects);
+        self.asks.restore_place(request.as_ref(), &self.state, source);
         self.in_hand.before_list = before_list;
         self.in_hand.before_visit = Some(Visit::Search {
             origin: (previous, place),
@@ -1656,7 +1662,6 @@ impl AgentController {
             request,
             unsaved_input,
         });
-        self.asks.choose(None);
         if let Some(point) = link.point {
             self.read_turn(link.thread, point.turn, Some(point.message), effects);
         } else {

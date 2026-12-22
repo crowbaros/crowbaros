@@ -610,7 +610,7 @@ impl AgentSurface {
             _ => ("Back", "back", "Back"),
         };
         let shortcut = matches!(back, ThreadAction::BackFromVisit | ThreadAction::BackFromList);
-        let enabled = action != "search-back" || !self.model.read(cx).agent.state().is_busy();
+        let enabled = action != "search-back" || self.model.read(cx).agent.can_open_from_launcher();
         div()
             .id("agent-thread-list")
             .role(Role::Button)

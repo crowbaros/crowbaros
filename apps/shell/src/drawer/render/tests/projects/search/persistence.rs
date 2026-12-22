@@ -553,18 +553,55 @@ fn a_title_visit_explains_a_failed_refresh_and_rechecks_the_result_before_retry(
     assert!(has(win, Role::Status, "That result is no longer available."));
 }
 
+fn back_disabled(win: &mut VisualTestContext) -> bool {
+    crowbar_ui::capture_window_tree(win)
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to results"))
+        .unwrap()
+        .1
+        .is_disabled()
+}
+
+#[gpui::test]
+fn back_waits_for_a_project_save_after_the_form_closes(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    visit_old_reply(&view, win, &commands);
+    assert!(!back_disabled(win));
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.action(ThreadAction::AddProject, w, cx);
+            v.action(ThreadAction::PickProjectPlace("/studio".into()), w, cx);
+            v.dispatch_intent(AgentIntent::ProjectNameChanged("Poems".into()), w, cx);
+            v.action(ThreadAction::ConfirmMakeProject, w, cx);
+            v.action(ThreadAction::CancelMakeProject, w, cx);
+        });
+    });
+    win.run_until_parked();
+    assert!(
+        commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenProject { path, .. } if path == "/studio/Poems"))
+    );
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.project().saving));
+    assert!(back_disabled(win));
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    deliver_event(&view, win, AgentEvent::ProjectSaved(Some("three".into())));
+    assert!(!back_disabled(win));
+    win.simulate_keystrokes("alt-left");
+    assert_eq!(open(&commands).1.thread, "parent");
+}
+
 #[gpui::test]
 fn back_during_a_title_import_does_not_queue_a_late_return(cx: &mut TestAppContext) {
-    let back_disabled = |win: &mut VisualTestContext| {
-        crowbar_ui::capture_window_tree(win)
-            .unwrap()
-            .nodes
-            .into_iter()
-            .find(|(_, node)| node.role() == Role::Button && node.label() == Some("Back to results"))
-            .unwrap()
-            .1
-            .is_disabled()
-    };
     let model = from_thread(cx, "parent");
     let (view, win, commands) = setup(cx, model, 360.);
     let (_, mut source) = visit_title(&view, win, &commands);
@@ -921,16 +958,21 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
 
 #[gpui::test]
 fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &mut TestAppContext) {
-    for clear in [true, false] {
+    for (same_thread, clear) in [(false, true), (false, false), (true, true), (true, false)] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 360.);
         let mut rows = threads();
         let mut parent = request_source("parent")["source"].take();
+        let mut waiting = parent["turns"][0].take();
+        waiting["turn"] = json!(3);
+        parent["turns"] = json!(turns(1, 2));
+        parent["turns"].as_array_mut().unwrap().push(waiting);
         let row = &mut rows["threads"][0];
+        row["turns"] = json!(3);
         row["working"] = json!(true);
         row["waiting"] = json!(true);
         row["pending"] = json!([
-            {"link":{"thread":"parent","turn":1,"request":"same"},"title":"Which part?"}
+            {"link":{"thread":"parent","turn":3,"request":"same"},"title":"Which part?"}
         ]);
         deliver(&view, win, rows);
         parent["reply"] = json!("resumed");
@@ -957,12 +999,33 @@ fn back_keeps_a_follow_up_in_front_of_a_question_that_arrived_while_typing(cx: &
             });
         };
         check(win);
-        visit_old_reply(&view, win, &commands);
+        parent.as_object_mut().unwrap().remove("reply");
+        if same_thread {
+            win.simulate_keystrokes("ctrl-k");
+            win.simulate_input("blue heron");
+            let entry = hit("parent", "one", 2, EXCERPT, "blue heron");
+            deliver(&view, win, results(query(&commands).request, &[entry]));
+            win.simulate_keystrokes("enter");
+            let (request, link) = open(&commands);
+            assert_eq!(link.thread, "parent");
+            deliver(
+                &view,
+                win,
+                json!({"reply":"history-source","request":request,"passage":passage(EXCERPT),"source":parent}),
+            );
+            assert!(has(win, Role::Button, "Back to results"));
+            view.read_with(win, |v, cx| {
+                let agent = &v.model.read(cx).agent;
+                assert!(agent.pending_ask().unwrap().collapsed);
+                assert!(agent.pending_question().is_none());
+            });
+        } else {
+            visit_old_reply(&view, win, &commands);
+        }
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
         let (request, link) = open(&commands);
         assert_eq!(link.thread, "parent");
-        parent.as_object_mut().unwrap().remove("reply");
         deliver(
             &view,
             win,

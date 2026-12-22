@@ -11,7 +11,7 @@ const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add an optional message";
 
 #[derive(Debug)]
 pub(super) struct RequestPlace {
-    pub(super) link: RequestLink,
+    link: RequestLink,
     chosen: bool,
     collapsed: bool,
 }
@@ -255,9 +255,17 @@ impl Asks {
         })
     }
 
-    pub(super) fn restore_place(&mut self, place: RequestPlace) {
+    pub(super) fn restore_place(
+        &mut self,
+        place: Option<&RequestPlace>,
+        state: &AgentState,
+        source: &crate::agent::types::ResumedThread,
+    ) {
+        let Some(place) = place.filter(|p| waiting_in_record(&p.link, source) && state.request_waits(&p.link)) else {
+            return;
+        };
         self.chosen = place.chosen.then(|| place.link.clone());
-        self.collapsed = place.collapsed.then_some(place.link);
+        self.collapsed = place.collapsed.then(|| place.link.clone());
     }
 
     pub(super) fn choose(&mut self, request: Option<RequestLink>) {
