@@ -15,14 +15,7 @@ impl State {
         if newly_hidden.is_empty() {
             return;
         }
-        let mut affected_outputs = Vec::new();
-        for &member in &newly_hidden {
-            for output in self.outputs_drawing(member) {
-                if !affected_outputs.contains(&output) {
-                    affected_outputs.push(output);
-                }
-            }
-        }
+        let shown = newly_hidden.iter().any(|member| self.shown_frame(*member).is_some());
         for &member in &newly_hidden {
             self.cancel_grab_for(member);
             if let Some(window) = self.window_mut(member) {
@@ -42,8 +35,8 @@ impl State {
         }
         self.shares_agent_surface_check();
         self.refresh_pointer_focus();
-        for output in affected_outputs {
-            self.queue_redraw(output);
+        if shown {
+            self.queue_redraw_all();
         }
         crate::log::debug!("window minimized surface={surface} newly_hidden={}", newly_hidden.len());
     }
@@ -86,6 +79,7 @@ impl State {
             }
             self.update_outputs_of_window_tree(member);
             self.queue_redraw_for(member);
+            self.queue_redraw_for_frame(member);
         }
         self.refresh_pointer_focus();
         self.shares_agent_surface_check();

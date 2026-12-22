@@ -43,8 +43,6 @@ pub(crate) struct Window {
     /// The thread whose program opened it on that thread's Wayland socket,
     /// or none for the person's window (`agent_workspaces.rs`).
     pub thread: Option<String>,
-    /// The outputs its frame was last to be drawn on.
-    pub(crate) framed: Vec<u64>,
 }
 
 impl Window {

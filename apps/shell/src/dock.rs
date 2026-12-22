@@ -226,8 +226,10 @@ pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snap
 }
 
 /// A window's name for assistive technology: its title, that it is the
-/// Agent's where Fulcrum frames it so, and then `detail`.
+/// Agent's where Fulcrum frames it so and the title does not, and then
+/// `detail`.
 pub(crate) fn spoken(title: &str, agent: bool, detail: Option<&str>) -> String {
+    let agent = agent && title != unlisted_name(AGENT_CHROME);
     let parts = [Some(title), agent.then_some("Agent"), detail];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
@@ -503,6 +505,16 @@ mod tests {
         snapshot.clients = vec![signing_in];
         let shelf = minimized_shelf_entries(&pins, &apps, &[], &snapshot);
         assert_eq!(shelf[0].title, "Google Chrome for the Agent");
+        threads.minimized = true;
+        threads.agent = true;
+        for (title, name) in [
+            ("", "Google Chrome for the Agent · Workspace 1"),
+            ("Example", "Example · Agent · Workspace 1"),
+        ] {
+            threads.title = title.into();
+            snapshot.clients = vec![threads.clone()];
+            assert_eq!(minimized_shelf_entries(&pins, &apps, &[], &snapshot)[0].spoken(), name);
+        }
         assert_eq!(shelf[0].icon, ShelfIcon::AgentMark);
         assert_eq!(
             crate::catalog::icon_entry(&apps, AGENT_CHROME).unwrap().id,

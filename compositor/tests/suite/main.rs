@@ -72,6 +72,7 @@ mod vblank_timeline;
 mod viewporter;
 mod virtual_input;
 mod window_actions;
+mod window_frames;
 mod windows;
 mod workspaces;
 mod xdg_foreign;

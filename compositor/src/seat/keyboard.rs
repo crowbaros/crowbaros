@@ -96,6 +96,9 @@ impl State {
             self.ensure_human_keyboard_focus(new);
         }
         for changed in [old, surface].into_iter().flatten() {
+            if let Some(window) = self.toplevel_of(self.root_of(changed)) {
+                self.queue_redraw_for_frame(window);
+            }
             if let Some(xdg) = self.xdg_surface(changed)
                 && xdg.mapped
                 && matches!(xdg.role, crate::model::xdg::XdgRole::Toplevel { .. })
@@ -248,7 +251,6 @@ mod tests {
             },
         );
         state.windows.push(Window {
-            framed: Vec::new(),
             surface: toplevel,
             location: (48, 48),
             workspace: 1,

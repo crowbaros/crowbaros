@@ -181,6 +181,7 @@ impl State {
                         pending_float: false,
                     });
                 }
+                let before = self.outputs_showing(window);
                 let mut to = (
                     location.0 + (x - from.0).round() as i32,
                     location.1 + (y - from.1).round() as i32,
@@ -199,6 +200,10 @@ impl State {
                 }
                 if let Some(entry) = self.window_mut(window) {
                     entry.location = to;
+                }
+                self.update_outputs_of(window);
+                for output in before {
+                    self.queue_redraw(output);
                 }
                 self.queue_redraw_for(window);
             }

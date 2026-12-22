@@ -116,10 +116,6 @@ fn the_agents_google_chrome_has_a_name_and_does_not_answer_for_the_persons(cx: &
 }
 
 #[gpui::test]
-fn a_threads_window_beside_the_persons_still_says_it_is_the_agents(cx: &mut TestAppContext) {
-}
-
-#[gpui::test]
 fn a_row_tells_only_assistive_technology_that_a_window_beside_the_persons_is_the_agents(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     install(&model, cx);

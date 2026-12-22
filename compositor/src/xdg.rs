@@ -443,7 +443,7 @@ impl State {
                     }
                     self.lift_children(parent);
                 }
-                self.queue_redraw_for_family(surface);
+                self.queue_redraw_for_frame(surface);
             }
             xdg_toplevel::Request::SetTitle { title } => self.xdg_mut(surface).toplevel.title = title,
             xdg_toplevel::Request::SetAppId { app_id } => {

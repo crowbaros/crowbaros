@@ -130,6 +130,7 @@ impl State {
             window.icon = icon;
             window.icon_serial = serial;
             self.queue_redraw_for(surface);
+            self.queue_redraw_for_frame(surface);
         }
     }
 

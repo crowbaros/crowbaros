@@ -157,9 +157,10 @@ screencopy. Other apps' screencopy and every capture under a thread's shares
 show the plain frame, and leave out the screenshot picker with the person's
 own picture.
 
-A frame can reach a display its app's surface is not on. Fulcrum draws every
-display the frame was on or is on now, and tells the app only of those its
-own surface is on.
+A frame can reach a display its app's surface is not on. When a frame
+changes or moves, Fulcrum checks every display, and one that shows nothing
+new draws nothing. A commit that leaves the frame alone draws only the
+displays the app's surface is on.
 
 The snapshot gives the shell the same answer as `agent`, for a window's
 accessible name. What may be done with a window goes by its `thread`.

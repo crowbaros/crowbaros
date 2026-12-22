@@ -2,24 +2,18 @@
 //! it goes and whoever holds the keyboard, and only the person's display and
 //! the shell's picture of it show them.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
-
 use super::{
     agent_workspaces::{entry, id_of, open_drawer, open_threads_window_and_toplevel, reply, snapshot},
     gles::{both_kept, differences},
+    window_frames::Screens,
     xdg_foreign,
 };
 use crate::common::{
     Compositor, OUTPUT_SIZE, agent_ops::LeverOpsHarness, capture::ThreadWayland, control::Control, own_uid,
 };
 use crowbar_compositor::{
-    CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, InputSource, State,
-    backend::{Backend, Drawn},
-    geometry::Rect,
-    image::Image,
+    CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, InputSource,
+    geometry::Rect, image::Image,
 };
 use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
@@ -50,24 +44,8 @@ const OK: &str = r#"{"reply":"ok"}"#;
 const PERSON: u32 = 0xff20_4080;
 const MENU: u32 = 0xff12_ab34;
 
-type Shown = Arc<Mutex<HashMap<u64, Image>>>;
-
-struct Displays(Shown);
-
-impl Backend for Displays {
-    fn draw(&mut self, state: &State, output: u64) -> Drawn {
-        let image = state.render_output(output).unwrap();
-        let mut shown = self.0.lock().unwrap();
-        if shown.get(&output) == Some(&image) {
-            return Drawn::Nothing;
-        }
-        shown.insert(output, image);
-        Drawn::Sent
-    }
-}
-
 struct Desk {
-    shown: Shown,
+    screens: Screens,
     compositor: Compositor,
     control: Control,
     lever: LeverOpsHarness,
@@ -90,8 +68,8 @@ impl Desk {
     }
 
     fn on(displays: u32) -> Self {
-        let shown = Shown::default();
-        let backend = Displays(shown.clone());
+        let screens = Screens::default();
+        let backend = screens.clone();
         let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
             for number in 1..=displays {
                 state.add_output(&format!("TEST-{number}"), OUTPUT_SIZE, 60_000);
@@ -106,7 +84,7 @@ impl Desk {
         let (agents, window) = open_threads_window_and_toplevel(&mut lever, "t-agent", "Page");
         let page = id_of(&snapshot(&mut control), "Page");
         let mut desk = Self {
-            shown,
+            screens,
             compositor,
             control,
             lever,
@@ -172,18 +150,9 @@ impl Desk {
         rings(&self.compositor.screen(display as usize), rect)
     }
 
+    #[track_caller]
     fn settled(&self) {
-        self.compositor.wait_until_still();
-        let current = self.compositor.with(|state| {
-            let numbers: Vec<u64> = state.outputs().iter().map(|output| output.number).collect();
-            numbers
-                .into_iter()
-                .map(|number| (number, state.render_output(number).unwrap()))
-                .collect::<HashMap<_, _>>()
-        });
-        for (number, image) in &*self.shown.lock().unwrap() {
-            assert!(current[number] == *image, "display {number} shows an old frame");
-        }
+        self.screens.settled(&self.compositor, "");
     }
 
     fn reframed(&mut self, titles: &[&'static str], agent: bool, change: impl FnOnce(&mut Self)) {

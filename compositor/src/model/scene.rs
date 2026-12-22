@@ -64,8 +64,6 @@ impl FrameTheme {
 /// The reserved window border and maximum outline width in logical pixels.
 pub const FRAME_WIDTH: i32 = 2;
 
-/// The widest shadow a theme can give a frame, in logical pixels.
-pub(crate) const MAX_SHADOW: i32 = 12;
 /// The width of the Agent's ring outside a frame's own, in logical pixels.
 pub(crate) const AGENT_RING: i32 = 1;
 
