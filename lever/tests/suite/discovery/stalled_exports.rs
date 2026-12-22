@@ -289,6 +289,38 @@ fn a_new_thread_arrives_while_the_listing_and_both_exports_write_to_the_wal() {
 }
 
 #[test]
+fn publishing_a_stamped_session_keeps_the_wal_check_for_an_unstamped_session() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "growing");
+    let stub = opencode_writing_on_list(&dir.0, &db, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &db, stub);
+    write_sessions_file(&db, &json!([session("old", 1), unstamped("growing")]));
+    let mut first = wait_for_reader(&held);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    write_sessions_file(
+        &db,
+        &json!([session("old", 1), unstamped("growing"), session("new", 2)]),
+    );
+    let start = Instant::now();
+    first.write_all(NONEMPTY).unwrap();
+    drop(first);
+    expect_arrival(&mut watcher, "new", None);
+    expect_arrival(&mut watcher, "growing", None);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    let calls = fs::read_to_string(dir.0.join("exports.log")).unwrap();
+    assert!(
+        calls.lines().filter(|line| *line == "ses_growing").count() <= 3,
+        "{calls}"
+    );
+}
+
+#[test]
 fn verifying_a_batch_of_unstamped_sessions_does_not_restart_the_rest_of_the_batch() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");

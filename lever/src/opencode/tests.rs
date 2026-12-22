@@ -979,6 +979,38 @@ fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
 }
 
 #[test]
+fn a_ready_classification_is_returned_before_another_slow_recheck() {
+    let fake = FakeOpenCode::new();
+    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut slow = fake.session("ses_slow", "");
+    slow.stamp = None;
+    fake.write("export-ses_slow.json", r#"{"info":{},"messages":[]}"#);
+    discoverer.classify_sessions(vec![slow.clone()], &listing_now());
+
+    fake.write("slow-ses_slow", "");
+    let mut changed = listing_now();
+    changed.writes.latest = changed.listing_started;
+    let recheck = discoverer.classify_sessions(vec![slow.clone()], &changed);
+    recheck.rescan_when_done.unwrap().join().unwrap();
+    discoverer.classify_sessions(vec![slow.clone()], &listing_now());
+    std::fs::remove_file(fake.dir.join("slow-ses_slow")).unwrap();
+
+    fake.write("export-ses_new.json", r#"{"info":{},"messages":[{}]}"#);
+    let new = fake.session("ses_new", "2026-01-01T00:00:01Z");
+    let mut written = listing_now();
+    written.writes.latest = written.listing_started;
+    written.writes.background = written.listing_started;
+    let found = discoverer.classify_sessions(vec![slow.clone(), new], &written);
+    assert_eq!(by_id(&found.sessions).get("ses_new"), Some(&false));
+    assert_eq!(fake.calls(), ["export ses_slow", "export ses_slow", "export ses_new"]);
+    assert!(found.more);
+    written.listing_started = Some(Instant::now());
+    let remaining = discoverer.classify_sessions(vec![slow], &written);
+    assert!(!remaining.more);
+    assert_eq!(fake.calls().last().unwrap(), "export ses_slow");
+}
+
+#[test]
 fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
     for case in ["unseen", "owned", "gone"] {
         let fake = FakeOpenCode::new();

@@ -457,8 +457,12 @@ impl OpenCodeSessionDiscoverer {
             let ForegroundCheck::Exported(last) = check else {
                 return false;
             };
-            if !last.startup_expected || !last.only_startup_write(known, &self.config) {
+            let startup = last.only_startup_write(known, &self.config);
+            if !last.startup_expected || !startup {
                 if !last.last_attempt {
+                    if startup {
+                        last.startup_before_listing = known.writes.latest.map(|at| (at, known.listing_writes));
+                    }
                     return false;
                 }
                 work.verifications.remove(id);
@@ -572,7 +576,12 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             let foreground_only = index >= regular;
             let full_timeout = index == 0 && !foreground_only && work.pending.is_none();
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
-            if !full_timeout && left < EXPORT_FLOOR {
+            let report_first = found.sessions.len() > known_count
+                && matches!(
+                    work.unstamped_quiet.get(&session.harness_session_id),
+                    Some(QuietExport::BackgroundRecheck(_))
+                );
+            if !full_timeout && (report_first || left < EXPORT_FLOOR) {
                 found.more = true;
                 break;
             }
@@ -787,6 +796,7 @@ impl ForegroundCheck {
             started,
             database: database_version(config),
             listing: known.listing_fingerprint,
+            startup_before_listing: None,
             startup_expected,
             last_attempt,
         }
@@ -797,18 +807,28 @@ struct ForegroundExport {
     started: Instant,
     database: Option<DatabaseVersion>,
     listing: u64,
+    startup_before_listing: Option<(Instant, u8)>,
     startup_expected: bool,
     last_attempt: bool,
 }
 
 impl ForegroundExport {
     fn only_startup_write(&self, known: &KnownSessions, config: &HarnessConfig) -> bool {
-        self.listing == known.listing_fingerprint
-            && known.writes.previous[0] < Some(self.started)
+        let single = known.writes.previous[0] < Some(self.started)
             && known
                 .writes
                 .latest
-                .is_some_and(|at| at >= self.started && at < self.started + EXPORT_FLOOR)
+                .is_some_and(|at| at >= self.started && at < self.started + EXPORT_FLOOR);
+        let followed_by_listing = self.startup_before_listing.is_some_and(|(at, count)| {
+            count == known.listing_writes
+                && match count {
+                    1 => known.writes.previous[0] == Some(at),
+                    2 => known.writes.previous.contains(&Some(at)),
+                    _ => false,
+                }
+        });
+        self.listing == known.listing_fingerprint
+            && (single || followed_by_listing)
             && self.database.is_some()
             && database_version(config) == self.database
     }

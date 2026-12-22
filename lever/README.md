@@ -1631,7 +1631,8 @@ ACP today:
     turn with the full deadline, oldest interruption first. While the
     first export runs, a session that changes after an interruption can
     be tried again once the others have had a turn. This lets a new
-    session appear even while a slower one keeps changing.
+    session appear even while a slower one keeps changing. Lever returns
+    new results before repeating a slow check of a quiet session.
 
     Before recording new threads or subagents, Lever checks for writes
     since it asked for the listing. A write during an export can affect
@@ -1645,9 +1646,10 @@ ACP today:
     A listing can itself write to the store. When two successive listings
     show the same sessions, write on the same number of requests and
     leave the database file unchanged, Lever allows one such write per
-    request that wrote. An extra observed write or a write during an
-    export still calls for a fresh listing. The watcher can report
-    simultaneous writes together.
+    request that wrote. This also applies when the listing reports
+    another thread between checks of an unstamped session. An extra
+    observed write or a write during an export still calls for a fresh
+    listing. The watcher can report simultaneous writes together.
 
     Lever always checks a background result against a listing it starts
     after the export finishes. If a listing drops the session, Lever
