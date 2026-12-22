@@ -123,6 +123,21 @@ destination and asks before replacing a file. Only the calling app writes
 the document. GTK handles multiple-file saves, `current_file`, nonmodal
 dialogs, other parent types, filters and extra choices.
 
+### A window's tree of controls
+
+Every app can give Fulcrum the visible controls of its own window through
+[`crowbar_app_tree_v1`](../compositor/protocols/crowbar-app-tree-v1.xml).
+Our copy of GPUI sends an AccessKit tree and then its changes just before
+presenting each frame on the same Wayland connection. Fulcrum bounds the
+tree and makes it current with that surface's commit, before answering a
+wait for a draw. Places are logical coordinates inside the window frame.
+
+Without the protocol GPUI uses the accessibility bus. For a window whose
+app gives no tree, Fulcrum asks [Lever's bridge](../lever/README.md#the-tree-of-a-windows-controls)
+for one from the bus. The app's first committed tree ends any watch on that
+window. A thread reads one tree through `crowbar_agent_ops_v1.read_tree`.
+Fulcrum checks the same ownership, shares and lock on both paths.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
@@ -905,6 +920,12 @@ part of the plan. See [the trade-offs](#trade-offs).
 `crowbar-actions` is where an act on the machine is written. An action has a two-word name (`<thing> <act>`, as
 `power set` or `software install`), typed arguments, a typed answer, and two
 facts about it: whether it changes anything, and whether it needs root.
+
+A [window's tree](#a-windows-tree-of-controls) also describes acts on
+controls and the app's own commands. GPUI reports registered command
+names on the frame's focus path and at app scope. These names are
+untrusted window content. Reading them grants no permission to act
+and creates no entry in the machine's action catalog.
 
 Three callers reach the same action:
 

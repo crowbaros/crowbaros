@@ -248,6 +248,14 @@ class Changes(unittest.TestCase):
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
 
+    def test_the_app_tree_protocol_builds_both_ends(self):
+        _, _, gpui = classify.load_workspace_graph(REPO_ROOT)
+        head = self.commit({'compositor/protocols/crowbar-app-tree-v1.xml': '<protocol/>\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
+
     def test_a_single_gpui_app_runs_interface_and_guardrails_without_the_compositor(self):
         for path, pkg in (
             ('apps/calc/src/main.rs', 'crowbaros-calc'),
@@ -1566,7 +1574,7 @@ class CachedBuildTimes(unittest.TestCase):
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
         for path in ['base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
-                     'Cargo.lock', 'compositor/Cargo.lock',
+                     'Cargo.lock', 'compositor/Cargo.lock', 'compositor/protocols/crowbar-app-tree-v1.xml',
                      'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()

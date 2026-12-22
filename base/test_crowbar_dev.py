@@ -141,6 +141,14 @@ class TargetResolutionAndClassification(unittest.TestCase):
         self.assertIn("crowbar-lever", wire_change)
         self.assertIn("crowbar", wire_change)
 
+    def test_the_app_tree_protocol_builds_both_ends(self):
+        progs, _ = crowbar_dev.classify_changed_paths(
+            rootfs.ROOT, ["compositor/protocols/crowbar-app-tree-v1.xml"]
+        )
+        self.assertIn("crowbar-compositor", progs)
+        self.assertIn("crowbar-lever", progs)
+        self.assertIn("crowbaros-calc", progs)
+
     def test_classify_changed_paths_maps_layers_and_ignores_docs(self):
         progs, layers = crowbar_dev.classify_changed_paths(
             rootfs.ROOT,

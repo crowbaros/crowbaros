@@ -1,0 +1,712 @@
+--- a/gpui/src/action.rs
++++ b/gpui/src/action.rs
+@@ -343,7 +343,6 @@
+         Ok(self.build_action(name, None)?)
+     }
+
+-    #[cfg(feature = "profiler")]
+     pub(crate) fn try_resolve_action(&self, type_id: &TypeId) -> Option<&'static str> {
+         self.names_by_type_id.get(type_id).copied()
+     }
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -1069,6 +1069,11 @@
+     /// Returns the most recent [`accesskit::TreeUpdate`] delivered to this test window.
+     pub fn last_a11y_tree_update(&self) -> Option<accesskit::TreeUpdate> {
+         self.test_window(self.window).last_a11y_tree_update()
++    }
++
++    /// Returns command names from the same frame as the last accessibility update.
++    pub fn last_a11y_commands(&self) -> Vec<&'static str> {
++        self.test_window(self.window).0.lock().a11y_commands.clone()
+     }
+
+     /// Simulates assistive technology asking for an action on a node, as
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -67,6 +67,7 @@
+     start_external_drag_result: bool,
+     a11y_callbacks: Option<crate::A11yCallbacks>,
+     last_a11y_tree_update: Option<accesskit::TreeUpdate>,
++    pub(crate) a11y_commands: Vec<&'static str>,
+     layer_pixels: Option<Size<DevicePixels>>,
+     layer_mapped: bool,
+ }
+@@ -153,6 +154,7 @@
+             start_external_drag_result: false,
+             a11y_callbacks: None,
+             last_a11y_tree_update: None,
++            a11y_commands: Vec::new(),
+             layer_pixels: None,
+             layer_mapped: true,
+         })))
+@@ -785,8 +787,14 @@
+         self.0.lock().a11y_callbacks = Some(callbacks);
+     }
+
+-    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+-        self.0.lock().last_a11y_tree_update = Some(tree_update);
++    fn a11y_frame(
++        &self,
++        tree_update: accesskit::TreeUpdate,
++        commands: &dyn Fn() -> Vec<&'static str>,
++    ) {
++        let mut state = self.0.lock();
++        state.last_a11y_tree_update = Some(tree_update);
++        state.a11y_commands = commands();
+     }
+
+     fn set_layer_mapped(&self, mapped: bool) {
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1568,6 +1568,15 @@
+     /// Provide a TreeUpdate to the accessibility adapter.
+     fn a11y_tree_update(&self, _tree_update: accesskit::TreeUpdate) {}
+
++    /// Gives the frame's tree and the names of commands on its dispatch path.
++    fn a11y_frame(
++        &self,
++        tree_update: accesskit::TreeUpdate,
++        _commands: &dyn Fn() -> Vec<&'static str>,
++    ) {
++        self.a11y_tree_update(tree_update);
++    }
++
+     /// Inform the adapter of updated window bounds.
+     fn a11y_update_window_bounds(&self) {}
+
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -4277,7 +4277,24 @@
+                     "Sending a11y tree update: {} nodes",
+                     tree_update.nodes.len()
+                 );
+-                self.platform_window.a11y_tree_update(tree_update);
++                self.platform_window.a11y_frame(tree_update, &|| {
++                    let tree = &self.next_frame.dispatch_tree;
++                    let target = self
++                        .focus
++                        .and_then(|focus| tree.focusable_node_id(focus))
++                        .unwrap_or_else(|| tree.root_node_id());
++                    let mut names: Vec<_> = tree
++                        .dispatch_path(target)
++                        .into_iter()
++                        .flat_map(|id| &tree.node(id).action_listeners)
++                        .map(|listener| &listener.action_type)
++                        .chain(cx.global_action_listeners.keys())
++                        .filter_map(|id| cx.actions.try_resolve_action(id))
++                        .collect();
++                    names.sort_unstable();
++                    names.dedup();
++                    names
++                });
+             }
+         }
+     }
+--- a/gpui_linux/Cargo.toml
++++ b/gpui_linux/Cargo.toml
+@@ -49,6 +49,8 @@
+     "gpui_wgpu",
+     "ashpd/wayland",
+     "calloop-wayland-source",
++    "dep:bitflags",
++    "dep:wayland-scanner",
+     "wayland-backend",
+     "wayland-client",
+     "wayland-cursor",
+@@ -203,6 +205,14 @@
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.uuid]
+ version = "1.1"
+ features = ["serde"]
++
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.bitflags]
++version = "2"
++optional = true
++
++[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-scanner]
++version = "0.31"
++optional = true
+
+ [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.wayland-backend]
+ version = "0.3.15"
+--- a/gpui_linux/src/gpui_linux.rs
++++ b/gpui_linux/src/gpui_linux.rs
+@@ -1,4 +1,7 @@
+ #![cfg(any(target_os = "linux", target_os = "freebsd"))]
+ mod linux;
+
++#[cfg(all(feature = "wayland", feature = "test-support"))]
++pub use linux::wayland::app_tree;
++
+ pub use linux::{current_platform, linux_platform};
+--- /dev/null
++++ b/gpui_linux/src/linux/wayland/app_tree.rs
+@@ -0,0 +1,394 @@
++use std::{
++    cell::Cell,
++    collections::{HashMap, HashSet, VecDeque},
++    rc::Rc,
++};
++
++use accesskit::{Action, Node, NodeId, Role, Toggled, TreeUpdate};
++use gpui::{A11yCallbacks, Bounds, Pixels};
++use wayland_client::protocol::wl_surface::WlSurface;
++
++mod protocol {
++    use wayland_client::{self, protocol::*};
++
++    macro_rules! generate {
++        ($xml:literal) => {
++            const _: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/", $xml));
++            pub mod __interfaces {
++                use wayland_client::protocol::__interfaces::*;
++                wayland_scanner::generate_interfaces!($xml);
++            }
++            use self::__interfaces::*;
++            wayland_scanner::generate_client_code!($xml);
++        };
++    }
++
++    generate!("../../../../compositor/protocols/crowbar-app-tree-v1.xml");
++}
++
++pub use protocol::crowbar_app_tree_v1 as wire;
++use wire::{CrowbarAppTreeV1, Limit, State};
++
++pub struct AppTrees {
++    proxy: CrowbarAppTreeV1,
++    windows: Cell<u32>,
++}
++
++impl AppTrees {
++    pub fn new(proxy: CrowbarAppTreeV1) -> Rc<Self> {
++        Rc::new(Self {
++            proxy,
++            windows: Cell::new(0),
++        })
++    }
++}
++
++pub struct Adapter<B>(Target<B>);
++
++enum Target<B> {
++    App {
++        trees: Rc<AppTrees>,
++        pending: Option<(TreeUpdate, Vec<&'static str>)>,
++        shown: Frame,
++    },
++    Bus(B),
++}
++
++impl<B> Drop for Adapter<B> {
++    fn drop(&mut self) {
++        if let Target::App { trees, .. } = &self.0 {
++            trees.windows.set(trees.windows.get() - 1);
++        }
++    }
++}
++
++impl<B> Adapter<B> {
++    pub fn new(trees: Option<&Rc<AppTrees>>, callbacks: A11yCallbacks, bus: impl FnOnce(A11yCallbacks) -> B) -> Self {
++        let Some(trees) = trees.filter(|t| t.windows.get() < Limit::Surfaces as u32) else {
++            return Self(Target::Bus(bus(callbacks)));
++        };
++        (callbacks.activation)();
++        trees.windows.set(trees.windows.get() + 1);
++        Self(Target::App {
++            trees: trees.clone(),
++            pending: None,
++            shown: Frame::default(),
++        })
++    }
++
++    pub fn bus_mut(&mut self) -> Option<&mut B> {
++        match &mut self.0 {
++            Target::App { .. } => None,
++            Target::Bus(bus) => Some(bus),
++        }
++    }
++
++    pub fn update(
++        &mut self,
++        update: TreeUpdate,
++        commands: &dyn Fn() -> Vec<&'static str>,
++        send: impl FnOnce(&mut B, TreeUpdate),
++    ) {
++        match &mut self.0 {
++            Target::App { pending, .. } => *pending = Some((update, commands())),
++            Target::Bus(bus) => send(bus, update),
++        }
++    }
++
++    pub fn before_present(&mut self, surface: &WlSurface, geometry: Bounds<Pixels>, scale: f32) {
++        if let Target::App { trees, pending, shown } = &mut self.0
++            && let Some((update, commands)) = pending.take()
++            && let Some(frame) = shown.frame(update, commands, geometry, scale)
++        {
++            frame.send_changes(shown, &trees.proxy, surface);
++            *shown = frame;
++        }
++    }
++}
++
++#[derive(Default)]
++struct Frame {
++    nodes: HashMap<NodeId, Control>,
++    focus: u32,
++    commands: String,
++}
++
++#[derive(PartialEq)]
++struct Control {
++    id: u32,
++    parent: u32,
++    index: u32,
++    role: String,
++    name: String,
++    value: String,
++    states: u32,
++    actions: u32,
++    rect: (i32, i32, i32, i32),
++}
++
++impl Control {
++    fn bytes(&self) -> usize {
++        Limit::NodeOverhead as usize + self.role.len() + self.name.len() + self.value.len()
++    }
++
++    fn send(&self, proxy: &CrowbarAppTreeV1, surface: &WlSurface) {
++        proxy.node(
++            surface,
++            self.id,
++            self.parent,
++            self.index,
++            self.role.clone(),
++            self.name.clone(),
++            self.value.clone(),
++            self.states,
++            self.actions,
++            self.rect.0,
++            self.rect.1,
++            self.rect.2,
++            self.rect.3,
++        );
++    }
++}
++
++impl Frame {
++    fn frame(&self, update: TreeUpdate, commands: Vec<&str>, geometry: Bounds<Pixels>, scale: f32) -> Option<Self> {
++        let root = update.tree?.root;
++        let mut source: HashMap<_, _> = update.nodes.into_iter().collect();
++        let mut frame = Self {
++            commands: command_names(commands),
++            ..Self::default()
++        };
++        let mut bytes = frame.commands.len();
++        let reserved: HashSet<_> = self.nodes.values().map(|n| n.id).collect();
++        let mut fresh = (1..).filter(|id| !reserved.contains(id));
++        let mut queue = VecDeque::from([(root, 0, 0, 0)]);
++        while let Some((key, parent, index, inherited)) = queue.pop_front() {
++            if frame.nodes.len() == Limit::Nodes as usize {
++                break;
++            }
++            let Some(node) = source.remove(&key) else { continue };
++            if node.is_hidden() {
++                continue;
++            }
++            let Some(rect) = logical_bounds(&node, key == root, geometry, scale) else {
++                continue;
++            };
++            let id = match self.nodes.get(&key) {
++                Some(old) => old.id,
++                None => fresh.next()?,
++            };
++            let (actions, child_actions) = action_bits(&node);
++            let actions = actions | inherited;
++            let focused = key == update.focus;
++            let control = Control {
++                id,
++                parent,
++                index,
++                role: role_name(node.role()),
++                name: text(node.label().unwrap_or_default(), Limit::NameBytes),
++                value: value(&node),
++                states: state_bits(&node, focused, actions),
++                actions,
++                rect,
++            };
++            bytes += control.bytes();
++            if bytes > Limit::Bytes as usize {
++                break;
++            }
++            frame.nodes.insert(key, control);
++            if focused {
++                frame.focus = id;
++            }
++            if node.role() != Role::PasswordInput {
++                queue.extend(
++                    node.children()
++                        .iter()
++                        .enumerate()
++                        .map(|(i, &child)| (child, id, i as u32, child_actions)),
++                );
++            }
++        }
++        frame.nodes.contains_key(&root).then_some(frame)
++    }
++
++    fn send_changes(&self, old: &Self, proxy: &CrowbarAppTreeV1, surface: &WlSurface) {
++        for (key, node) in &old.nodes {
++            if !self.nodes.contains_key(key) {
++                proxy.remove(surface, node.id);
++            }
++        }
++        if self.commands.len() < old.commands.len() {
++            proxy.commands(surface, self.commands.clone());
++        }
++        let mut changes = Vec::new();
++        for (key, node) in &self.nodes {
++            let previous = old.nodes.get(key);
++            if previous != Some(node) {
++                let grows = previous.is_none_or(|old| old.bytes() < node.bytes());
++                changes.push((grows, node));
++            }
++        }
++        changes.sort_unstable_by_key(|(grows, node)| (*grows, node.id));
++        for (_, node) in changes {
++            node.send(proxy, surface);
++        }
++        if self.commands != old.commands && self.commands.len() >= old.commands.len() {
++            proxy.commands(surface, self.commands.clone());
++        }
++        if self.focus != old.focus {
++            proxy.focus(surface, self.focus);
++        }
++    }
++}
++
++fn command_names(names: Vec<&str>) -> String {
++    let mut commands = String::new();
++    for name in names {
++        if name.is_empty() || name.chars().any(char::is_control) {
++            continue;
++        }
++        let separator = usize::from(!commands.is_empty());
++        if commands.len() + separator + name.len() > Limit::CommandBytes as usize {
++            continue;
++        }
++        if separator != 0 {
++            commands.push('\n');
++        }
++        commands.push_str(name);
++    }
++    commands
++}
++
++fn role_name(role: Role) -> String {
++    let mut name = String::new();
++    for c in format!("{role:?}").chars() {
++        if !name.is_empty() && c.is_ascii_uppercase() {
++            name.push('_');
++        }
++        name.push(c.to_ascii_lowercase());
++    }
++    if name.len() > Limit::RoleBytes as usize {
++        "unknown".into()
++    } else {
++        name
++    }
++}
++
++fn text(value: &str, limit: Limit) -> String {
++    let limit = limit as usize;
++    let mut result = value[..value.floor_char_boundary(limit)].replace('\0', "\u{fffd}");
++    result.truncate(result.floor_char_boundary(limit));
++    result
++}
++
++fn value(node: &Node) -> String {
++    if node.role() == Role::PasswordInput {
++        String::new()
++    } else if let Some(value) = node.value() {
++        text(value, Limit::ValueBytes)
++    } else {
++        node.numeric_value().map_or_else(String::new, |n| n.to_string())
++    }
++}
++
++fn logical_bounds(node: &Node, root: bool, geometry: Bounds<Pixels>, scale: f32) -> Option<(i32, i32, i32, i32)> {
++    let pixels = |n: Pixels| f64::from(f32::from(n));
++    let (width, height) = (
++        pixels(geometry.size.width).max(0.),
++        pixels(geometry.size.height).max(0.),
++    );
++    if root {
++        return Some((0, 0, width.round() as i32, height.round() as i32));
++    }
++    let Some(rect) = node.bounds().filter(|r| r.width() > 0. && r.height() > 0.) else {
++        return Some((0, 0, 0, 0));
++    };
++    let x = |p: f64| (p / f64::from(scale) - pixels(geometry.origin.x)).clamp(0., width);
++    let y = |p: f64| (p / f64::from(scale) - pixels(geometry.origin.y)).clamp(0., height);
++    let (left, top, right, bottom) = (x(rect.x0), y(rect.y0), x(rect.x1), y(rect.y1));
++    if left >= right || top >= bottom {
++        return None;
++    }
++    let (left, top) = (left.floor() as i32, top.floor() as i32);
++    Some((left, top, right.ceil() as i32 - left, bottom.ceil() as i32 - top))
++}
++
++fn action_bits(node: &Node) -> (u32, u32) {
++    use wire::Action as Act;
++    let mut actions = 0;
++    let mut children = 0;
++    for (action, bit) in [
++        (Action::Click, Act::Click),
++        (Action::Focus, Act::Focus),
++        (Action::Blur, Act::Blur),
++        (Action::Collapse, Act::Collapse),
++        (Action::Expand, Act::Expand),
++        (Action::CustomAction, Act::CustomAction),
++        (Action::Decrement, Act::Decrement),
++        (Action::Increment, Act::Increment),
++        (Action::HideTooltip, Act::HideTooltip),
++        (Action::ShowTooltip, Act::ShowTooltip),
++        (Action::ReplaceSelectedText, Act::ReplaceSelectedText),
++        (Action::ScrollDown, Act::ScrollDown),
++        (Action::ScrollLeft, Act::ScrollLeft),
++        (Action::ScrollRight, Act::ScrollRight),
++        (Action::ScrollUp, Act::ScrollUp),
++        (Action::ScrollIntoView, Act::ScrollIntoView),
++        (Action::ScrollToPoint, Act::ScrollToPoint),
++        (Action::SetScrollOffset, Act::SetScrollOffset),
++        (Action::SetTextSelection, Act::SetTextSelection),
++        (
++            Action::SetSequentialFocusNavigationStartingPoint,
++            Act::SetSequentialFocusNavigationStartingPoint,
++        ),
++        (Action::SetValue, Act::SetValue),
++        (Action::ShowContextMenu, Act::ShowContextMenu),
++    ] {
++        if node.supports_action(action) {
++            actions |= bit.bits();
++        }
++        if node.child_supports_action(action) {
++            children |= bit.bits();
++        }
++    }
++    (actions, children)
++}
++
++fn state_bits(node: &Node, focused: bool, actions: u32) -> u32 {
++    let mut state = State::empty();
++    let input = matches!(
++        node.role(),
++        Role::TextInput
++            | Role::MultilineTextInput
++            | Role::SearchInput
++            | Role::DateInput
++            | Role::DateTimeInput
++            | Role::WeekInput
++            | Role::MonthInput
++            | Role::TimeInput
++            | Role::EmailInput
++            | Role::NumberInput
++            | Role::PasswordInput
++            | Role::PhoneNumberInput
++            | Role::UrlInput
++    );
++    state.set(State::Disabled, node.is_disabled());
++    state.set(State::Focused, focused);
++    state.set(State::Focusable, actions & wire::Action::Focus.bits() != 0);
++    state.set(State::Selected, node.is_selected() == Some(true));
++    state.set(State::Expanded, node.is_expanded() == Some(true));
++    state.set(State::Collapsed, node.is_expanded() == Some(false));
++    state.set(State::ReadOnly, node.is_read_only());
++    state.set(State::Editable, input && !node.is_read_only() && !node.is_disabled());
++    state.set(State::Multiline, node.role() == Role::MultilineTextInput);
++    state.set(State::Modal, node.is_modal());
++    state.set(State::Required, node.is_required());
++    state.set(State::Invalid, node.invalid().is_some());
++    match node.toggled() {
++        Some(Toggled::True) if node.role() == Role::Button => state |= State::Pressed,
++        Some(Toggled::True) => state |= State::Checked,
++        Some(Toggled::Mixed) => state |= State::Mixed,
++        _ => {}
++    }
++    state.bits()
++}
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -12,6 +12,7 @@
+
+ use anyhow::Context as _;
+ use ashpd::WindowIdentifier;
++use super::app_tree::{AppTrees, wire::CrowbarAppTreeV1};
+ use calloop::{
+     LoopHandle, RegistrationToken,
+     ping::Ping,
+@@ -256,6 +257,7 @@
+         Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
+     pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
+     pub importer: Option<zxdg_importer_v2::ZxdgImporterV2>,
++    pub app_trees: Option<Rc<AppTrees>>,
+     pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+     pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
+     pub background_effects_manager:
+@@ -309,6 +311,7 @@
+             fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             importer: globals.bind(&qh, 1..=1, ()).ok(),
++            app_trees: globals.bind(&qh, 1..=1, ()).ok().map(AppTrees::new),
+             layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
+             kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
+             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
+@@ -1712,6 +1715,7 @@
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
+ delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
++delegate_noop!(WaylandClientStatePtr: ignore CrowbarAppTreeV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+ delegate_noop!(WaylandClientStatePtr: ignore wl_data_device_manager::WlDataDeviceManager);
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -7,6 +7,7 @@
+     time::Instant,
+ };
+
++use super::app_tree::Adapter;
+ use calloop::ping::Ping;
+ use collections::{FxHashMap, HashMap};
+ use futures::channel::oneshot::Receiver;
+@@ -144,7 +145,7 @@
+     window_controls: WindowControls,
+     client_inset: Option<Pixels>,
+     client_corner_radii: Corners<Pixels>,
+-    accesskit_adapter: Option<accesskit_unix::Adapter>,
++    accesskit_adapter: Option<Adapter<accesskit_unix::Adapter>>,
+ }
+
+ pub enum WaylandSurfaceState {
+@@ -1741,7 +1742,7 @@
+             fun(focus);
+             self.callbacks.borrow_mut().active_status_change = Some(fun);
+         }
+-        if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut() {
++        if let Some(adapter) = self.state.borrow_mut().accesskit_adapter.as_mut().and_then(Adapter::bus_mut) {
+             adapter.update_window_focus_state(focus);
+         }
+     }
+@@ -2195,6 +2196,7 @@
+     }
+
+     fn draw(&self, scene: &Scene) {
++        let geometry = self.0.window_geometry();
+         let mut state = self.borrow_mut();
+         let state = &mut *state;
+         if !state.surface_state.is_mapped() {
+@@ -2232,7 +2234,11 @@
+             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
+             state.pending_frame_callback = Some(callback);
+         }
+-        if renderer.draw(scene) {
++        if renderer.draw_with_before_present(scene, || {
++            if let Some(adapter) = state.accesskit_adapter.as_mut() {
++                adapter.before_present(&state.surface, geometry, state.scale);
++            }
++        }) {
+             state.presentation = PresentationState::Presented;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
+@@ -2496,26 +2502,25 @@
+     }
+
+     fn a11y_init(&self, callbacks: gpui::A11yCallbacks) {
+-        let activation_handler = TrivialActivationHandler {
+-            callback: callbacks.activation,
+-        };
+-        let action_handler = TrivialActionHandler(callbacks.action);
+-        let deactivation_handler = TrivialDeactivationHandler {
+-            callback: callbacks.deactivation,
+-        };
+-
+-        let adapter =
+-            accesskit_unix::Adapter::new(activation_handler, action_handler, deactivation_handler);
+-
+         let mut state = self.borrow_mut();
+-        state.accesskit_adapter = Some(adapter);
++        let trees = state.surface_state.toplevel().and(state.globals.app_trees.as_ref());
++        state.accesskit_adapter = Some(Adapter::new(trees, callbacks, |callbacks| {
++            accesskit_unix::Adapter::new(
++                TrivialActivationHandler { callback: callbacks.activation },
++                TrivialActionHandler(callbacks.action),
++                TrivialDeactivationHandler { callback: callbacks.deactivation },
++            )
++        }));
+         sync_a11y_window_bounds(&mut state);
+     }
+
+-    fn a11y_tree_update(&self, tree_update: accesskit::TreeUpdate) {
+-        let mut state = self.borrow_mut();
+-        if let Some(adapter) = state.accesskit_adapter.as_mut() {
+-            adapter.update_if_active(|| tree_update);
++    fn a11y_frame(
++        &self,
++        update: accesskit::TreeUpdate,
++        commands: &dyn Fn() -> Vec<&'static str>,
++    ) {
++        if let Some(adapter) = self.borrow_mut().accesskit_adapter.as_mut() {
++            adapter.update(update, commands, |bus, update| bus.update_if_active(|| update));
+         }
+     }
+
+@@ -2535,7 +2540,7 @@
+         x1: (width * scale) as f64,
+         y1: (height * scale) as f64,
+     };
+-    if let Some(adapter) = state.accesskit_adapter.as_mut() {
++    if let Some(adapter) = state.accesskit_adapter.as_mut().and_then(Adapter::bus_mut) {
+         adapter.set_root_window_bounds(rect, rect);
+     }
+ }
+--- a/gpui_linux/src/linux/wayland.rs
++++ b/gpui_linux/src/linux/wayland.rs
+@@ -1,3 +1,4 @@
++pub mod app_tree;
+ mod axis;
+ mod client;
+ mod clipboard;
+--- a/gpui_linux/src/linux.rs
++++ b/gpui_linux/src/linux.rs
+@@ -9,7 +9,7 @@
+ #[cfg(any(feature = "wayland", feature = "x11"))]
+ mod text_system;
+ #[cfg(feature = "wayland")]
+-mod wayland;
++pub(crate) mod wayland;
+ #[cfg(feature = "x11")]
+ mod x11;
+
+--- a/gpui_wgpu/src/wgpu_renderer.rs
++++ b/gpui_wgpu/src/wgpu_renderer.rs
+@@ -1088,6 +1088,11 @@
+     }
+
+     pub fn draw(&mut self, scene: &Scene) -> bool {
++        self.draw_with_before_present(scene, || {})
++    }
++
++    /// Runs the callback after a successful render, immediately before presentation.
++    pub fn draw_with_before_present(&mut self, scene: &Scene, before_present: impl FnOnce()) -> bool {
+         #[cfg(target_family = "wasm")]
+         if self.device_lost() {
+             if matches!(self.state, RendererState::Ready { .. }) {
+@@ -1165,6 +1170,7 @@
+             return false;
+         }
+
++        before_present();
+         core.resources.queue.present(frame);
+         true
+     }

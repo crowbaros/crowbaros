@@ -258,3 +258,33 @@ the file chooser portal. Its lifetime is tied to the dialog. A destroyed
 export requests window closure, including when the handle has already
 expired. The call returns false on platforms without an importer, on
 surfaces without a toplevel and when an import is already in place.
+
+### app-tree
+
+GPUI binds [`crowbar_app_tree_v1`](../../../compositor/protocols/crowbar-app-tree-v1.xml)
+on the window's Wayland connection (#544). The Linux backend generates its
+client from that XML with `wayland-scanner`. A toplevel activates AccessKit
+on its first frame without waiting for the bus. Other surfaces, windows
+beyond the connection's limit and desktops without the protocol use the
+usual `accesskit_unix` adapter.
+
+Each GPUI frame gives a full `TreeUpdate` and the names of commands
+available on its focused dispatch path or through app listeners. Looking
+up those names neither constructs nor runs an action. The adapter keeps
+only the latest undrawn frame. The renderer calls it after a successful
+render, immediately before `present` commits the surface. On a skipped
+draw no tree requests leave the app.
+
+The adapter maps AccessKit IDs to stable nonzero wire IDs, clips controls
+to the window in logical coordinates, omits hidden subtrees and password
+values, and limits the tree in breadth-first order. It sends only changes
+since the last presentation, removing and shrinking nodes before growing
+others to stay within the bounds throughout.
+
+When updating GPUI, check that `end_frame` still supplies a full tree and
+that no surface commit can intervene between the callback and presentation.
+[The adapter tests](../../../libs/crowbar-ui/tests/gpui_copy/app_tree.rs)
+read the requests from a socket pair, check skipped frames, limits and the
+bus fallback, and render a test window whose controls and commands change.
+The [compositor check](../../../lab/void/README.md) reads Calculator after
+an input op waits for its frame.

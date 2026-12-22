@@ -405,6 +405,8 @@ def classify(repo_root, env):
             boot = True
             if f.startswith((b"compositor/wire/", b"compositor/protocols/")) or f == b"compositor/Cargo.toml":
                 seed_pkgs.add("fulcrum-wire")
+            if f == b"compositor/protocols/crowbar-app-tree-v1.xml":
+                seed_pkgs |= gpui_pkgs
             known_contract = False
             for contract, readers in CONTRACT_READERS.items():
                 if f.startswith(contract):
