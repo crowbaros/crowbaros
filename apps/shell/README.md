@@ -1546,13 +1546,17 @@ historical behavior evidence, not a current Fedora workflow.
   drawer shows the search over the thread list. Reopen the thread once
   Lever reconnects.
   After searching from a waiting request, you can still go back from
-  that request to your original draft. Opening a result from a second search
-  replaces the first set of results. Closing the drawer or popping it
-  out clears the results.
+  that request to your original draft. If the folder for a new thread
+  changes, Back keeps your unsent command and asks you to choose a
+  destination before sending. Opening a result from a second search
+  replaces the first set of results, including any unsaved slash command
+  you left with that search. Closing the drawer or popping it out clears
+  the results.
 - You can search and read saved messages without starting a Model.
   If you open a thread by title and its harness has messages left to
   load, choose **Load history** to read them. This can start the
-  harness. You can still go back to the same result.
+  harness. Other commands from that drawer, including Stop, can wait for
+  the import to finish. You can still go back to the same result.
   This leaves [what the Agent can read](../../lever/README.md#who-can-read-a-thread)
   unchanged. **Stop all** and the waiting count stay available during a search.
 - Each row shows the title and a state or age. When titles match within
