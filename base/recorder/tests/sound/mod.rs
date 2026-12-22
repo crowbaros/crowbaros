@@ -133,8 +133,9 @@ fn a_pause_is_in_neither_the_video_nor_the_time_and_lets_go_of_the_microphone() 
     assert_eq!(recorder.begin_with_sound(display(), true, true), Reply::Started);
     let began = Instant::now();
     std::thread::sleep(Duration::from_millis(1200));
+    let least = began.elapsed();
     assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
-    let ran = began.elapsed();
+    let most = began.elapsed();
     assert!(!recorder.listens_to("microphone") && !recorder.listens_to("desktop"));
     let pictures = recorder.fulcrum.seen().pictures;
     let State::Recording {
@@ -154,10 +155,14 @@ fn a_pause_is_in_neither_the_video_nor_the_time_and_lets_go_of_the_microphone() 
     assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
     let resumed = Instant::now();
     std::thread::sleep(Duration::from_millis(1200));
+    let least = (least + resumed.elapsed()).as_secs_f64();
     let file = saved(recorder.ask(&Request::Stop { id: None }));
-    let ran = (ran + resumed.elapsed()).as_secs_f64();
+    let most = (most + resumed.elapsed()).as_secs_f64();
     let long = length(&file.path);
-    assert!(long < ran + 0.1 && long > ran - 0.6, "{long} of {ran}");
+    assert!(
+        long > least - 0.2 && long < most + 0.1,
+        "{long} is not {least} to {most}"
+    );
     let sound = sound(&file.path);
     let seconds = sound.len() as f64 / HERTZ as f64;
     assert!((seconds - long).abs() < 0.05, "{seconds} of {long}");
