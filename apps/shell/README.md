@@ -2599,8 +2599,9 @@ Press **Super+Print**, or choose **Record Screen** in the launcher. The
 **Window** and **Display**. Drag a region, or press `W` or `D`, then press
 Enter or **Record**. `Ctrl+A` records the display at once. **Show pointer**
 (`P`) and **Desktop sound** (`S`) start on. **Microphone** (`V`) starts off
-every time. The other keys aim as they do for a screenshot, and `?`
-lists them.
+every time, and so does **Camera** (`B`), which is there when the machine has
+a camera. With more than one, the button beside it or `Shift+B` opens the
+choice. The other keys aim as they do for a screenshot, and `?` lists them.
 
 A 3-second countdown follows in a small card (layer
 `crowbaros-recording-countdown`). It sits beside the region or window where
@@ -2630,6 +2631,31 @@ lost microphone says so in its row, and choosing it tries again. **Discard**
 moves the file to the Trash and says so in the notice above the dock. When
 something else ended the recording first, as a lock can, it is saved, and its
 card says so and keeps **Delete**.
+
+With **Camera** on you see yourself in a round bubble (layer
+`crowbaros-recording-camera`) as soon as the countdown begins and the camera is
+ready. The recorder draws the same bubble into the video, at the same place and
+size, and Fulcrum leaves the one on the desktop out. You see yourself mirrored,
+and the video does not. Drag the bubble to move it, and drag its edge or scroll
+over it to resize it. From the keyboard, choose **Move camera** in the menu:
+the arrows move it, with Shift further, `+` and `-` resize it, and Enter or
+Escape is done. It stays inside the region or window you record, and goes along
+with a window that moves.
+
+A camera takes the place of the mark's dot from before the camera is opened
+until the recorder says that it is closed, and the mark says **Camera on** in
+the countdown. If the count ends before the camera is ready, the card says
+**Waiting for the camera** for up to five seconds. `Enter` starts at once. A
+pause, the lock, the switch in the menu and the end of the recording each turn
+the camera off. A camera that is unplugged takes the bubble along, and **Camera
+lost. Try again** in the menu looks for the same one again. If that one is gone,
+the next press takes a camera that is there. If the bubble cannot be shown, the
+shell turns the camera off and says so. The mark stays over a bubble that is
+dragged onto it. On a window that lies across two displays the bubble is on the
+one with its middle: when you let go of it, it moves off the edge between them.
+While you drag it, move it by keyboard or move the window, the part past the
+edge is not shown. The shell holds the camera through a connection to the
+recorder, so the recorder closes it if the shell goes.
 
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
@@ -2676,8 +2702,9 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 ```
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
-`starting`, `recording`, `microphone`, `paused`, `menu`, `saving` and
-`floating`.
+`countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
+`saving`, `floating`, `picker-cameras`, `camera`, `camera-menu` and
+`camera-keys`.
 
 ## Clipboard history and characters
 

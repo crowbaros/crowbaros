@@ -125,6 +125,10 @@ impl Recorder {
             .arg(&fulcrum.socket)
             .arg("--devices")
             .arg(if devices.exists() { &devices } else { Path::new("/dev") })
+            .arg("--system")
+            .arg(folder.join("sys"))
+            .arg("--udev")
+            .arg(folder.join("udev"))
             .arg("--home")
             .arg(folder)
             .env("HOME", "/nonexistent")
@@ -140,6 +144,11 @@ impl Recorder {
             std::thread::sleep(Duration::from_millis(5));
         }
         child
+    }
+
+    /// Asks as the shell does.
+    pub(crate) fn ask_as_shell(&self, request: &Request) -> Reply {
+        line_exchange_with_timeouts(&self.folder.path().join("surface"), request, MAX_LINE, WAIT, WAIT).unwrap()
     }
 
     pub(crate) fn ask(&self, request: &Request) -> Reply {

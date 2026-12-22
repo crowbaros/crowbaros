@@ -19,6 +19,8 @@ pub(crate) enum Event {
     /// The person asked to record the screen, to cancel the countdown or to stop.
     RecordScreen,
     RecordingMenu,
+    /// Where the window that is recorded is.
+    WindowBounds(crate::compositor::WindowBounds),
     /// The recorder service says what it is doing or answers a request.
     Recorder(crate::recorder::Event),
     Picker(crate::compositor::Kind),
@@ -145,6 +147,7 @@ impl From<crate::compositor::Event> for Event {
             Told::AsksWaiting(threads) => Event::AsksWaiting(threads),
             Told::RootState(root) => Event::RootState(root),
             Told::ShareTake(take) => Event::ShareTake(take),
+            Told::WindowBounds(bounds) => Event::WindowBounds(bounds),
         }
     }
 }

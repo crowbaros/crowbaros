@@ -79,6 +79,7 @@ pub(super) fn status(output: &Value) -> String {
             paused,
             desktop_sound,
             microphone,
+            camera,
             ..
         }) => {
             let (minutes, seconds) = (elapsed_ms / 60_000, elapsed_ms / 1000 % 60);
@@ -87,7 +88,12 @@ pub(super) fn status(output: &Value) -> String {
             } else {
                 format!("Recording {} for {minutes}:{seconds:02}.", named(&target))
             };
-            format!("{state}\n{}", heard(desktop_sound, microphone))
+            let seen = match camera {
+                Source::Off => "",
+                Source::On => "\nCamera: on.",
+                Source::Lost => "\nCamera: lost.",
+            };
+            format!("{state}\n{}{seen}", heard(desktop_sound, microphone))
         }
         Ok(State::Saving) => "Saving a recording.".into(),
         Err(_) => raw(output),
