@@ -33,10 +33,14 @@ def preview_activity(session, terminal):
     def undisturbed():
         return not session.agent_view()['drawer_up'] and session.snapshot()['active'].get('address') == terminal
 
-    away = below_mark('19-waiting-away')
+    def elsewhere(name):
+        return session.region('drawer-' + name, 0, 28, 853, 60)
+
+    away, rest = below_mark('19-waiting-away'), elsewhere('19-waiting-away')
     session.qmp.pointer(1072 / 1280, 12 / 960)
     session.wait('hovering the mark shows a summary', lambda: below_mark('19a-mark-hover') != away)
     session.check('the summary leaves the drawer down and the terminal focused', undisturbed())
+    session.check('the summary stays beside the mark', elsewhere('19a-mark-hover') == rest)
     session.qmp.pointer(0.5, 0.7)
     session.wait('moving away dismisses the summary', lambda: below_mark('19b-mark-left') == away)
     launcher_entries._open_launcher(session)

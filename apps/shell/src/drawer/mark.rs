@@ -113,32 +113,29 @@ pub(crate) fn activity_mark<V: 'static>(
             }
         });
     }
-    let preview = preview.map(|(_, label, hint)| {
-        div()
-            .absolute()
-            .top(strip.height + px(4.))
-            .left(px(4.))
-            .right(px(4.))
-            .child(
-                div()
-                    .id("agent-mark-preview")
-                    .role(Role::Status)
-                    .aria_label(label.clone())
-                    .aria_description(hint)
-                    .max_w(strip.width - px(4.))
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(px(super::style::RADIUS_S))
-                    .bg(rgb(p.elevated()))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .font(p.interface.font())
-                    .line_height(line)
-                    .text_size(p.interface.px(super::style::SMALL))
-                    .text_color(rgb(p.text))
-                    .child(div().text_ellipsis().font_weight(p.interface.emphasis()).child(label))
-                    .child(div().text_ellipsis().text_color(rgb(p.muted)).child(hint)),
-            )
+    let preview = preview.map(|(x, label, hint)| {
+        let edge = px(4.);
+        let width = p.grow(220.).min(px(260.)).min(strip.width - edge * 2.);
+        let left = (x - width / 2.).min(strip.width - edge - width).max(edge);
+        div().absolute().top(strip.height + px(4.)).left(left).w(width).child(
+            div()
+                .id("agent-mark-preview")
+                .role(Role::Status)
+                .aria_label(label.clone())
+                .aria_description(hint)
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(super::style::RADIUS_S))
+                .bg(rgb(p.elevated()))
+                .border_1()
+                .border_color(rgb(p.line))
+                .font(p.interface.font())
+                .line_height(line)
+                .text_size(p.interface.px(super::style::SMALL))
+                .text_color(rgb(p.text))
+                .child(div().text_ellipsis().font_weight(p.interface.emphasis()).child(label))
+                .child(div().text_ellipsis().text_color(rgb(p.muted)).child(hint)),
+        )
     });
     (pill, preview)
 }

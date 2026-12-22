@@ -695,9 +695,11 @@ class FocusedDrawer(unittest.TestCase):
                 drawer.preview_activity(session, 'terminal')
             session.type.assert_called_once_with('>agent activity')
 
-        drive([b'bare', b'summary', b'bare'])
-        for regions, up in [([b'bare', b'bare', b'bare'], False), ([b'bare', b'summary', b'summary'], False),
-                            ([b'bare', b'summary', b'bare'], True)]:
+        drive([b'bare', b'rest', b'summary', b'rest', b'bare'])
+        for regions, up in [([b'bare', b'rest', b'bare', b'rest', b'bare'], False),
+                            ([b'bare', b'rest', b'summary', b'wide', b'bare'], False),
+                            ([b'bare', b'rest', b'summary', b'rest', b'summary'], False),
+                            ([b'bare', b'rest', b'summary', b'rest', b'bare'], True)]:
             with self.subTest(regions=regions, up=up), self.assertRaises(AssertionError):
                 drive(regions, up)
 

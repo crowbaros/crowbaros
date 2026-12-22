@@ -62,6 +62,9 @@ fn hovering_shows_only_counts_below_the_strip_without_moving_stop_or_opening_the
             assert!(summary.y0 >= f64::from(f32::from(strip.height)) * scale, "{summary:?}");
             assert!(summary.y1 <= f64::from(f32::from(area.height)) * scale, "{summary:?}");
             assert!(summary.x0 >= 0. && summary.x1 <= f64::from(f32::from(strip.width)) * scale);
+            let pointer = f64::from(f32::from(point.x)) * scale;
+            assert!(summary.x0 <= pointer && pointer <= summary.x1, "{summary:?} {pointer}");
+            assert!(summary.x1 - summary.x0 <= 260. * scale, "{summary:?}");
             assert_eq!(tree.find(Role::Button, "Stop").unwrap().bounds.unwrap(), stop);
             assert_eq!(point, mark(&mut win, count > 0));
             let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
