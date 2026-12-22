@@ -287,29 +287,38 @@ impl ThreadActivity {
         }
     }
 
-    pub(crate) fn show_task(&mut self, answer: &mut Answer, parent: &str, task: &TaskSummary) -> Result<()> {
-        if let Some(old) = self.tasks.get(&task.id)
-            && !task.supersedes(old)
-        {
-            return Ok(());
-        }
-        let print = self.should_print_task(task);
-        let previous = self.tasks.insert(task.id.clone(), task.clone());
-        let messages = discussion_lines(
-            parent,
-            task,
-            previous.as_ref(),
-            self.tasks.values().filter(|t| t.group == task.group),
-        );
-        if !print && messages.is_empty() {
-            return Ok(());
-        }
-        answer.make_way()?;
-        if print {
-            eprintln!("{}", task_update(task));
-        }
-        for line in messages {
-            eprintln!("[message] {} · {line}", plain(&task.group));
+    fn show_task(&mut self, answer: &mut Answer, parent: &str, task: &TaskSummary) -> Result<()> {
+        self.show_tasks(answer, parent, std::slice::from_ref(task))
+    }
+
+    pub(crate) fn show_tasks(&mut self, answer: &mut Answer, parent: &str, tasks: &[TaskSummary]) -> Result<()> {
+        for task in tasks {
+            if let Some(old) = self.tasks.get(&task.id)
+                && !task.supersedes(old)
+            {
+                continue;
+            }
+            let print = self.should_print_task(task);
+            let previous = self.tasks.insert(task.id.clone(), task.clone());
+            let messages = discussion_lines(
+                parent,
+                task,
+                previous.as_ref(),
+                tasks
+                    .iter()
+                    .chain(self.tasks.values())
+                    .filter(|t| t.group == task.group),
+            );
+            if !print && messages.is_empty() {
+                continue;
+            }
+            answer.make_way()?;
+            if print {
+                eprintln!("{}", task_update(task));
+            }
+            for line in messages {
+                eprintln!("[message] {} · {line}", plain(&task.group));
+            }
         }
         Ok(())
     }

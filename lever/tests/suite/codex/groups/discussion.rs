@@ -152,14 +152,7 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
     });
     let child = page["tasks"][0]["child"]["thread"].as_str().unwrap();
     let listed = recovery::terminal(&dir.0, &lever, &["tasks", &parent], "", true);
-    for label in [
-        "Waiting for you",
-        "Question for parent · Draft",
-        "Parent’s answer to Draft",
-        "Direct · Draft to Examples",
-        "Group · Examples · Relayed from Draft",
-        "crowbar-agent stop-group",
-    ] {
+    for label in ["Waiting for you", "crowbar-agent stop-group"] {
         assert!(listed.contains(label), "{label} missing from {listed}");
     }
     assert!(!listed.contains("Which draft may I quote?"));
@@ -181,6 +174,10 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
     let resumed = recovery::terminal(&dir.0, &lever, &["--resume", &parent], "", true);
     for line in [
+        "Question for parent · Draft",
+        "Parent’s answer to Draft",
+        "Direct · Draft to Examples",
+        "Group · Examples · Relayed from Draft",
         "Which section needs a check?",
         "Check the recovery section.",
         "How many recovery examples are there?",
