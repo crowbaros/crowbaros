@@ -645,3 +645,14 @@ fn both_signs_fit_the_mark_beside_its_time_and_stop_on_every_display(cx: &mut Te
         }
     }
 }
+
+#[gpui::test]
+fn the_camera_is_as_sharp_as_its_display_as_soon_as_that_is_known(cx: &mut TestAppContext) {
+    let (model, _sent) = runs(cx);
+    let win = view(&model, cx).unwrap();
+    for (scale, pixels) in [(1., 200), (1.5, 300), (3., 600)] {
+        win.simulate_scale_factor_change(scale);
+        win.run_until_parked();
+        assert_eq!(placed(&model, cx).pixels, pixels, "at {scale}");
+    }
+}

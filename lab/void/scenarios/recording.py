@@ -8,7 +8,7 @@ import time
 
 import guest
 import void_base
-from desktop_session import service_log
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, service_log
 from scenarios import notifications, screenshot
 from scenarios.agent_threads import StubModelSession
 
@@ -504,6 +504,18 @@ CAMERA, SECOND = 'Lab Camera', 'Second Camera'
 ORANGE, VIOLET = (255, 128, 0), (128, 0, 255)
 
 
+# The one picture OpenCode keeps of what its tools gave, as base64.
+PICTURE_GIVEN = r"""
+import os, pwd, re, sqlite3
+kept = sqlite3.connect(pwd.getpwuid(os.getuid()).pw_dir + '/.local/share/opencode/opencode.db')
+tables = [name for name, in kept.execute("select name from sqlite_master where type = 'table'")]
+rows = (str(value) for table in tables for row in kept.execute(f'select * from "{table}"') for value in row)
+pictures = {found for row in rows for found in re.findall('iVBORw0KGgo[A-Za-z0-9+/=]+', row)}
+assert len(pictures) == 1, len(pictures)
+print(pictures.pop())
+"""
+
+
 class Bubble:
     """The camera's round picture in a picture of the display or in a frame of a recording. The camera sees
     orange on its left and violet on its right, and the person sees that mirrored."""
@@ -862,7 +874,7 @@ def recording_with_the_camera(session, recordings):
 
 
 def locked_with_the_camera(session, what):
-    """The camera's own log says when it was let go of, and Fulcrum's when it showed the lock screen."""
+    """By the time the lock screen is seen, the camera's own log says that it was let go of."""
     session.lock()
     session.wait('the lock screen hides the desktop', session.lock_screen_shown)
     session.check(f'a lock in {what} lets go of the camera', not is_on(session))
@@ -870,6 +882,84 @@ def locked_with_the_camera(session, what):
     session.unlock()
     session.wait('unlock after the camera', lambda: not session.snapshot().get('locked'))
     time.sleep(.5)
+
+
+def camera_in_the_theme(session, recordings, theme):
+    """The camera's own surfaces, for a person to look at in another theme."""
+    cards_leave(session)
+    camera_plugged_in(session)
+    before = recordings.files()
+    picker(session)
+    session.key('b')
+    session.capture(f'recording-{theme}-camera-picker')
+    session.key('ctrl', 'a')
+    session.wait(f'the camera is on in {theme}', lambda: is_on(session), 3)
+    time.sleep(.6)
+    session.capture(f'recording-{theme}-camera-count')
+    session.wait('the countdown runs out', lambda: recordings.is_in('recording'), 15)
+    seen = {f'recording-{theme}-camera': steady(session, recordings, f'recording-{theme}-camera')}
+    menu(session)
+    session.capture(f'recording-{theme}-camera-menu')
+    for _ in range(4):
+        session.key('down')
+    session.key('ret')
+    time.sleep(.3)
+    session.capture(f'recording-{theme}-camera-keys')
+    unplug(session, CAMERA)
+    session.wait('the recording says its camera is lost', lambda: recordings.status()['camera'] == 'lost')
+    time.sleep(.6)
+    session.capture(f'recording-{theme}-camera-lost')
+    session.key('esc')
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, f'a recording with a camera in {theme} is saved', timeout=60)
+    compare(session, recordings, path, seen)
+
+
+def camera_kept_from_a_thread(session, recordings):
+    """A thread the display is shared with is given the desktop and not the camera's preview."""
+    look = 'Look at the display'
+    rules = [{'match': look, 'tool_call': {'name': 'crowbar_capture_display', 'arguments': {'name': 'Virtual-1'}},
+              'after_tool': 'I looked at it.'}]
+    cards_leave(session)
+    with StubModelSession(session, seed_clipboard=False, rules=rules) as stub:
+        session.key(*AGENT_SUMMON)
+        session.wait('the Agent reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        stub.write_opencode_cfg(include_spare=False, allow_spare=True, images=True)
+        stub.refresh_lever_models()
+        session.wait('the scripted Model can be sent to', lambda: stub.control(session.agent_view(), 'send'))
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+        before = recordings.files()
+        recording_with_the_camera(session, recordings)
+        time.sleep(.8)
+        session.check('the person sees themselves', bubble_on_display(session, 'recording-camera-not-shared').is_one_disc())
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
+        session.type(look)
+        session.key('ret')
+        def asked_for():
+            asks = [ask for turn in session.agent_view()['state']['turns'] for ask in turn.get('share_requests', [])]
+            return next((ask for ask in asks if ask['state'] == 'waiting'), None)
+
+        ask = session.wait('the thread asks for the display', asked_for, timeout=45)
+        session.check('it asks for the display alone', (ask['kind'], ask['target']) == ('display', 'Virtual-1'), str(ask))
+        time.sleep(1)
+        session.capture('recording-camera-share-asked')
+        stub.click_control(f"share-answer:{ask['request']}:once", click=session.click)
+        session.wait('the thread looked at the display',
+                     lambda: session.agent_view()['state']['turns'][-1]['state']['kind'] == 'done', timeout=20)
+        got = session.work / 'recording-camera-shared.png'
+        got.write_bytes(base64.b64decode(session.python(PICTURE_GIVEN, stub.person)))
+        desktop = pixels(session, 'recording-camera-shared-desktop')
+        _, _, given = guest.png_pixels(got)
+        session.check('it was given the display, with the dock', differing(desktop, given, (560, 922, 160, 24)) is None)
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer closes over the camera', lambda: not session.agent_view()['drawer_up'])
+        session.check('the person sees themselves still', bubble_on_display(session, 'recording-camera-shared-after').is_one_disc())
+        found = Bubble(given)
+        session.check('the picture the thread was given holds nothing of the camera', not found.box, str(found.box))
+        session.key('meta_l', 'sysrq')
+        recordings.new_file(before, 'a recording with a thread that looked on is saved')
 
 
 def camera_beside_sound(session, recordings):
@@ -1219,6 +1309,8 @@ def shell_process(session):
 def records(session, theme):
     shell = shell_process(session)
     found = from_the_picker(session, Recordings(session), theme)
+    if theme == 'dark':
+        camera_in_the_theme(session, Recordings(session), theme)
     session.check(f'the shell runs on through a recording in {theme}', shell_process(session) == shell)
     return found
 
@@ -1239,6 +1331,7 @@ def endings(session, mark):
     camera_beside_sound(session, recordings)
     cost(session, recordings, camera=True)
     camera_in_use(session, recordings)
+    camera_kept_from_a_thread(session, recordings)
     camera_let_go(session, recordings)
     unplug(session, CAMERA)
     lock(session, recordings)

@@ -732,6 +732,8 @@ ends in `frame` comes from the video. The others show the display.
 | Move camera and its keys, a drag, a drag of its edge | `camera-corner`, `camera-keys`, `camera-by-keyboard`, `camera-by-pointer`, `camera-larger` | Each `-frame` has the bubble once, at the same place and size, and not mirrored |
 | A pause, a camera that is unplugged, the switch | `camera-paused`, `camera-lost`, `camera-lost-menu`, `camera-none-once-lost` | The bubble goes with the camera and the recording goes on |
 | A region, and a window that moves and is resized, with a camera | `camera-region*`, `camera-window*` | The bubble stays inside and goes along |
+| The camera's surfaces in the dark theme | `dark-camera*` | They are as readable as in the light one. The menu's row for the camera has the keys once it is lost |
+| A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
 | A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
 | Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
