@@ -755,7 +755,7 @@ fn the_thread_window_menu_closes_one_window_or_every_one_of_the_threads(cx: &mut
             report
                 .find(
                     Role::Alert,
-                    "Close all 2 windows? One is on your own workspaces. A command running in a terminal stops."
+                    "Close all 2 windows? One is on your workspaces. Commands in a terminal stop."
                 )
                 .is_some()
         );
@@ -764,7 +764,19 @@ fn the_thread_window_menu_closes_one_window_or_every_one_of_the_threads(cx: &mut
         on(&mut menu, "Close all windows of Notes");
     }
     menu.simulate_keystrokes("enter tab");
-    on(&mut menu, "Close all 2 windows");
+    for (width, height) in [(213., 133.), (320., 196.), (640., 400.)] {
+        menu.simulate_resize(size(px(width), px(height)));
+        menu.run_until_parked();
+        let scale = f64::from(menu.update(|w, _| w.scale_factor()));
+        let report = on(&mut menu, "Close all 2 windows");
+        for label in ["Cancel", "Close all 2 windows"] {
+            let rect = report.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(
+                rect.y1 / scale <= f64::from(height) - 11.,
+                "{label} at {width}: {rect:?}"
+            );
+        }
+    }
     let late = Client {
         workspace: Workspace { id: 0 },
         thread: Some("Notes".into()),

@@ -342,9 +342,9 @@ impl WindowMenu {
         let count = entries.len();
         let question = format!("Close all {count} windows?");
         let note = match entries.iter().filter(|entry| entry.on.is_some()).count() {
-            0 => "A command running in a terminal stops.".to_string(),
-            1 => "One is on your own workspaces. A command running in a terminal stops.".to_string(),
-            yours => format!("{yours} are on your own workspaces. A command running in a terminal stops."),
+            0 => "Commands in a terminal stop.".to_string(),
+            1 => "One is on your workspaces. Commands in a terminal stop.".to_string(),
+            yours => format!("{yours} are on your workspaces. Commands in a terminal stop."),
         };
         div()
             .flex_none()
@@ -522,17 +522,19 @@ impl Render for WindowMenu {
             .text_size(p.interface.px(12.))
             .line_height(p.interface.line(15.))
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(6.))
-                    .pb(px(3.))
-                    .text_size(p.interface.px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .truncate()
-                    .child(title),
-            );
+            .when(!(asking && tight), |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .px(px(6.))
+                        .pb(px(3.))
+                        .text_size(p.interface.px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.muted))
+                        .truncate()
+                        .child(title),
+                )
+            });
         let mut list = div()
             .id("thread-window-list")
             .flex()
