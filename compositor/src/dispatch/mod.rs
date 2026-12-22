@@ -7,11 +7,11 @@ use fulcrum_wire::{
     protocol::{
         crowbar_agent_v1::{
             crowbar_agent_clipboard_read_v1, crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_agent_op_v1,
-            crowbar_agent_ops_v1, crowbar_agent_tree_bridge_v1, crowbar_agent_tree_update_v1, crowbar_agent_tree_v1,
-            crowbar_thread_socket_v1,
+            crowbar_agent_ops_v1, crowbar_agent_recording_v1, crowbar_agent_tree_bridge_v1,
+            crowbar_agent_tree_update_v1, crowbar_agent_tree_v1, crowbar_thread_socket_v1,
         },
         crowbar_app_tree_v1::crowbar_app_tree_v1,
-        crowbar_recorder_v1::crowbar_recorder_source_manager_v1,
+        crowbar_recorder_v1::{crowbar_recorder_grant_v1, crowbar_recorder_source_manager_v1},
         crowbar_windows_v1::{crowbar_windows_list_v1, crowbar_windows_op_v1, crowbar_windows_v1},
         cursor_shape_v1::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
         ext_foreign_toplevel_list_v1::{ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1},
@@ -299,6 +299,9 @@ impl State {
                 }
                 ObjectKind::WindowsOp(inhibitor) => crowbar_windows_op_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::WindowsOp(*inhibitor, request)),
+                ObjectKind::AgentRecording => {
+                    crowbar_agent_recording_v1::Request::decode(opcode, &mut args).map(Request::AgentRecording)
+                }
                 ObjectKind::AgentClipboardRead => {
                     crowbar_agent_clipboard_read_v1::Request::decode(opcode, &mut args).map(Request::AgentClipboardRead)
                 }
@@ -352,6 +355,8 @@ impl State {
                     crowbar_recorder_source_manager_v1::Request::decode(opcode, &mut args)
                         .map(Request::RecorderSourceManager)
                 }
+                ObjectKind::RecorderGrant(recording) => crowbar_recorder_grant_v1::Request::decode(opcode, &mut args)
+                    .map(|request| Request::RecorderGrant(*recording, request)),
                 ObjectKind::CaptureSource(source_id) => ext_image_capture_source_v1::Request::decode(opcode, &mut args)
                     .map(|request| Request::CaptureSource(*source_id, request)),
                 ObjectKind::XdgOutputManager => {
@@ -474,6 +479,9 @@ impl State {
             Request::AgentContext(request) => self.agent_context_request(client_id, id, request),
             Request::AgentOps(request) => self.agent_ops_request(client_id, id, request)?,
             Request::AgentOp(request) => self.agent_op_request(client_id, id, request),
+            Request::AgentRecording(crowbar_agent_recording_v1::Request::Destroy) => {
+                self.thread_recording_let_go((client_id, id));
+            }
             Request::AgentClipboardRead(request) => self.agent_clipboard_read_request(request),
             Request::AppTree(request) => self.app_tree_request(client_id, id, request)?,
             Request::AgentTreeBridge(request) => self.tree_bridge_request(client_id, id, version, request)?,
@@ -513,6 +521,9 @@ impl State {
             }
             Request::RecorderSourceManager(request) => {
                 self.recorder_source_manager_request(client_id, id, request)?;
+            }
+            Request::RecorderGrant(recording, request) => {
+                self.recorder_grant_request(client_id, id, recording, request)?;
             }
             Request::CaptureSource(source_id, request) => self.capture_source_request(source_id, request),
             Request::XdgOutputManager(request) => self.xdg_output_manager_request(client_id, id, version, request)?,
@@ -642,6 +653,7 @@ enum Request {
     AgentContext(crowbar_agent_context_v1::Request),
     AgentOps(crowbar_agent_ops_v1::Request),
     AgentOp(crowbar_agent_op_v1::Request),
+    AgentRecording(crowbar_agent_recording_v1::Request),
     AgentClipboardRead(crowbar_agent_clipboard_read_v1::Request),
     AgentTreeBridge(crowbar_agent_tree_bridge_v1::Request),
     AppTree(crowbar_app_tree_v1::Request),
@@ -667,6 +679,7 @@ enum Request {
     OutputCaptureSourceManager(ext_output_image_capture_source_manager_v1::Request),
     ToplevelCaptureSourceManager(ext_foreign_toplevel_image_capture_source_manager_v1::Request),
     RecorderSourceManager(crowbar_recorder_source_manager_v1::Request),
+    RecorderGrant(Option<u64>, crowbar_recorder_grant_v1::Request),
     CaptureSource(crate::model::ids::CaptureSourceId, ext_image_capture_source_v1::Request),
     XdgOutputManager(zxdg_output_manager_v1::Request),
     XdgOutput(zxdg_output_v1::Request),

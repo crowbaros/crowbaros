@@ -44,6 +44,9 @@ impl State {
         };
         let conn_id = active.conn_id;
         let Some(act) = active.act.sent() else {
+            if let Some(OwnAsk::Microphone { recording }) = active.own {
+                self.recording_microphone_answered(recording, false);
+            }
             self.dismiss_active_ask();
             return true;
         };

@@ -67,6 +67,7 @@ mod summon;
 mod surfaces;
 mod table;
 mod thread_capture;
+mod thread_recordings;
 mod trees;
 mod vblank_timeline;
 mod viewporter;

@@ -24,6 +24,8 @@
 //! it needs and spends no share, and draws and reports nothing. Its frames
 //! hold what the display shows, less the asks and the layers
 //! `model::layer` keeps from a recording. A lock stops each of its sessions at once.
+//! What it records for a thread is held to that thread's shares and shown as
+//! the thread's watching is (`src/shares/recordings.rs`).
 
 use std::time::Duration;
 

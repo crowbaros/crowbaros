@@ -369,7 +369,10 @@ fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its
         assert_eq!(
             shown.body,
             [
-                (AskFace::Words, "For the whole machine. While it is on, nothing asks."),
+                (
+                    AskFace::Words,
+                    "For the whole machine. While it is on, nothing asks but the Agent for your microphone."
+                ),
                 (AskFace::Heading, "Opens"),
                 (AskFace::Words, "\u{2022}"),
                 (
@@ -384,7 +387,7 @@ fn the_ask_for_yolo_mode_says_what_it_opens_and_when_it_ends_in_the_words_of_its
                 (AskFace::Words, "\u{2022}"),
                 (
                     AskFace::Words,
-                    "The Agent may take the clipboard and captures, and use any app's window, with no share."
+                    "The Agent may take the clipboard and captures, record the screen with what it plays, and use any app's window, with no share."
                 ),
                 (AskFace::Heading, "Still shown"),
                 (

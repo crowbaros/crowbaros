@@ -12,9 +12,9 @@ pub mod crowbar_recorder_source_manager_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_recorder_source_manager_v1";
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_region_source", since: 1, destructor: false, args: &[ArgInfo { name: "source", kind: ArgKind::NewId, nullable: false, interface: Some("ext_image_capture_source_v1") }, ArgInfo { name: "output", kind: ArgKind::Object, nullable: false, interface: Some("wl_output") }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "lock_state", since: 1, destructor: false, args: &[ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_region_source", since: 1, destructor: false, args: &[ArgInfo { name: "source", kind: ArgKind::NewId, nullable: false, interface: Some("ext_image_capture_source_v1") }, ArgInfo { name: "output", kind: ArgKind::Object, nullable: false, interface: Some("wl_output") }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "redeem", since: 2, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_recorder_grant_v1") }, ArgInfo { name: "ticket", kind: ArgKind::String, nullable: false, interface: None }, ] }, ], events: &[MessageInfo { name: "lock_state", since: 1, destructor: false, args: &[ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -30,6 +30,11 @@ pub mod crowbar_recorder_source_manager_v1 {
         },
         /// delete this object
         Destroy,
+        /// take up a thread's recording
+        Redeem {
+            id: NewId,
+            ticket: String,
+        },
     }
 
     impl Request {
@@ -37,6 +42,7 @@ pub mod crowbar_recorder_source_manager_v1 {
             match self {
                 Self::CreateRegionSource { .. } => 0,
                 Self::Destroy => 1,
+                Self::Redeem { .. } => 2,
             }
         }
 
@@ -51,6 +57,10 @@ pub mod crowbar_recorder_source_manager_v1 {
                     height: args.int()?,
                 },
                 1 => Self::Destroy,
+                2 => Self::Redeem {
+                    id: args.new_id()?,
+                    ticket: args.string()?,
+                },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
             args.finish()?;
@@ -68,6 +78,10 @@ pub mod crowbar_recorder_source_manager_v1 {
                     out.int(height);
                 }
                 Self::Destroy => {}
+                Self::Redeem { id, ticket } => {
+                    out.new_id(id);
+                    out.string(&ticket);
+                }
             }
         }
     }
@@ -135,6 +149,159 @@ pub mod crowbar_recorder_source_manager_v1 {
     pub mod lock_state {
         pub const UNLOCKED: u32 = 0;
         pub const LOCKED: u32 = 1;
+    }
+
+}
+
+pub mod crowbar_recorder_grant_v1 {
+    use super::*;
+
+    pub const NAME: &str = "crowbar_recorder_grant_v1";
+    pub const VERSION: u32 = 2;
+
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_source", since: 1, destructor: false, args: &[ArgInfo { name: "source", kind: ArgKind::NewId, nullable: false, interface: Some("ext_image_capture_source_v1") }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "granted", since: 1, destructor: false, args: &[ArgInfo { name: "key", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "thread", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "display", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "desktop_sound", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "seconds", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "microphone", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "microphone_name", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "microphone_description", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[] }, MessageInfo { name: "ended", since: 1, destructor: false, args: &[ArgInfo { name: "ending", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
+
+    /// Every request of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Request {
+        /// create a source for what was granted
+        CreateSource {
+            source: NewId,
+        },
+        /// delete this object
+        Destroy,
+    }
+
+    impl Request {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::CreateSource { .. } => 0,
+                Self::Destroy => 1,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::CreateSource {
+                    source: args.new_id()?,
+                },
+                1 => Self::Destroy,
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::CreateSource { source } => {
+                    out.new_id(source);
+                }
+                Self::Destroy => {}
+            }
+        }
+    }
+
+    impl Encode for Request {
+        fn opcode(&self) -> u16 {
+            Request::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Request::encode(self, out);
+        }
+    }
+
+    /// Every event of this interface, by opcode.
+    #[derive(Debug)]
+    pub enum Event {
+        /// the recording is allowed
+        Granted {
+            key: String,
+            thread: String,
+            window_id: Option<String>,
+            display: Option<String>,
+            desktop_sound: u32,
+            seconds: u32,
+            microphone: Option<String>,
+            microphone_name: Option<String>,
+            microphone_description: Option<String>,
+        },
+        /// nothing may be recorded under that ticket or key
+        Refused,
+        /// what allowed the recording ended
+        Ended {
+            ending: u32,
+        },
+    }
+
+    impl Event {
+        pub fn opcode(&self) -> u16 {
+            match self {
+                Self::Granted { .. } => 0,
+                Self::Refused => 1,
+                Self::Ended { .. } => 2,
+            }
+        }
+
+        pub fn decode(opcode: u16, args: &mut ArgReader<'_>) -> Result<Self, DecodeError> {
+            let message = match opcode {
+                0 => Self::Granted {
+                    key: args.string()?,
+                    thread: args.string()?,
+                    window_id: args.string_opt()?,
+                    display: args.string_opt()?,
+                    desktop_sound: args.uint()?,
+                    seconds: args.uint()?,
+                    microphone: args.string_opt()?,
+                    microphone_name: args.string_opt()?,
+                    microphone_description: args.string_opt()?,
+                },
+                1 => Self::Refused,
+                2 => Self::Ended {
+                    ending: args.uint()?,
+                },
+                _ => return Err(DecodeError::UnknownOpcode(opcode)),
+            };
+            args.finish()?;
+            Ok(message)
+        }
+
+        pub fn encode(self, out: &mut ArgWriter) {
+            match self {
+                Self::Granted { key, thread, window_id, display, desktop_sound, seconds, microphone, microphone_name, microphone_description } => {
+                    out.string(&key);
+                    out.string(&thread);
+                    out.string_opt(window_id.as_deref());
+                    out.string_opt(display.as_deref());
+                    out.uint(desktop_sound);
+                    out.uint(seconds);
+                    out.string_opt(microphone.as_deref());
+                    out.string_opt(microphone_name.as_deref());
+                    out.string_opt(microphone_description.as_deref());
+                }
+                Self::Refused => {}
+                Self::Ended { ending } => {
+                    out.uint(ending);
+                }
+            }
+        }
+    }
+
+    impl Encode for Event {
+        fn opcode(&self) -> u16 {
+            Event::opcode(self)
+        }
+
+        fn encode(self, out: &mut ArgWriter) {
+            Event::encode(self, out);
+        }
+    }
+
+    pub mod ending {
+        pub const SHARE_ENDED: u32 = 0;
+        pub const TURN_ENDED: u32 = 1;
+        pub const STOPPED: u32 = 2;
     }
 
 }

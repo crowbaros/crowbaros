@@ -19,3 +19,6 @@ use std::time::Duration;
 pub(crate) const CAPTURE_OUTLINE_DURATION: Duration = Duration::from_millis(1500);
 
 mod outlines;
+mod recordings;
+
+pub(crate) use recordings::AskedRecording;
