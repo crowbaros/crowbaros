@@ -87,7 +87,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
     let truncated = bytes.as_ref().is_some_and(|b| b.len() > REVIEW_EXCERPT_BYTES);
     let mut task = task_summary(row)?;
-    let answer = bytes.map(|mut bytes| {
+    let mut answer = bytes.map(|mut bytes| {
         if task.ended.is_none() {
             let text = String::from_utf8_lossy(&bytes);
             text[text.ceil_char_boundary(text.len().saturating_sub(REVIEW_EXCERPT_BYTES))..].to_owned()
@@ -96,6 +96,12 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
             bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid()).to_owned()
         }
     });
+    let activity = task.activity.take();
+    let partial = if task.state == TaskState::Interrupted && row.get::<_, bool>("unfinished")? {
+        answer.take().filter(|text| !text.is_empty()).or(activity)
+    } else {
+        None
+    };
     let next_task_result = answer
         .as_ref()
         .filter(|_| truncated && task.ended.is_some())
@@ -106,7 +112,6 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
-    let partial = task.activity.take().filter(|_| task.state == TaskState::Interrupted);
     let prompt_may_have_been_sent = if task.state == TaskState::Interrupted {
         Some(!row.get::<_, bool>("prompt_unsent")?)
     } else {
@@ -676,7 +681,10 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
-                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3) END AS excerpt
+                    c.state IS 'interrupted' AS unfinished,
+                    CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
+                         WHEN t.state='interrupted' AND c.state='interrupted' THEN substr(CAST(c.answer AS BLOB),1,?3)
+                    END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
@@ -700,7 +708,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
-                CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                c.state IS 'interrupted' AS unfinished,
+                CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
+                     WHEN t.state='interrupted' AND c.state='interrupted' THEN substr(CAST(c.answer AS BLOB),1,?2)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,
                 CASE WHEN t.ended_at IS NULL THEN

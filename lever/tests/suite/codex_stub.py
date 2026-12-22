@@ -507,6 +507,8 @@ for line in sys.stdin:
             done(council_summary(text))
         elif forks and (home / "side-answer").exists():
             done((home / "side-answer").read_text())
+        elif review and (home / "partial-finding").exists():
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=(home / "partial-finding").read_text())
         elif review and (home / "finding").exists():
             if answer := (home / "finding").read_text():
                 done(answer)

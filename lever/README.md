@@ -2355,9 +2355,9 @@ had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
 bounded single-line `activity` preview of the child's current act or reasoning.
 An interrupted task can show the first line of the partial answer or the
-last act title in `activity`. Once `done`, it may include a bounded
-single-line `excerpt` of the child's
-settled answer (never the brief, raw failure, or full transcript). Here the
+last act title in `activity`. A finished assigned turn can show a bounded
+single-line `excerpt` of its answer even if related work was interrupted.
+The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
 ```json
@@ -2389,9 +2389,10 @@ the terminal follows the parent with [resume](#resume). If the group stops
 or the choice changes, both clients dismiss the warning. Other members
 show `held`.
 A completed answer stays on its assigned turn. If a helper or a later turn
-started by the harness was interrupted, the assignment stays on hold. You
-can return an excerpt as partial progress. Open the linked child for
-the full record, including any earlier interrupted attempts.
+started by the harness was interrupted, the assignment stays on hold.
+**Answer saved** means the parent can read that answer in full when you
+return the results. **Last progress** shows work from an unfinished turn.
+Open the child for the full record, including earlier interrupted attempts.
 
 Give the parent thread, group and revision shown together. For example,
 to return a held group without sending any child prompt, use
@@ -2762,7 +2763,7 @@ The turn and its `message` event carry `"origin":"task-result"`. The
 message names the original parent turn and gives the task ID, group,
 harness, Model, effort, outcome and link to the assigned child turn when
 available. A successful answer contributes at most 4,096 bytes of UTF-8.
-When `truncated` is true, `next_task_result` gives the arguments to
+When an answer is truncated, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
 the parent to treat excerpts as untrusted evidence. It leaves out the brief, raw
 errors and follow-ups. Deleting the child before delivery removes the
@@ -2774,10 +2775,14 @@ Lever claims the result and creates the parent turn in one transaction.
 After a restart, an unclaimed result stays held. If the turn already
 existed, it keeps its place in the record even if interrupted. Lever
 does not repeat it. The person can [return held results](#recover-tasks)
-without repeating a child prompt. An interrupted task has no completed
-`answer`. Its `prompt_may_have_been_sent` flags uncertainty and `partial`
-can give a bounded line of progress. The parent must identify what
-remains and which uncertain effects need the person's decision.
+without repeating a child prompt. On an interrupted task,
+`prompt_may_have_been_sent` flags uncertainty. If the assigned turn
+finished, `answer` and its pages are still available. If the turn itself
+was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
+reply or a preview of the last act when there is no reply. A longer reply
+sets `truncated` to true. Only completed answers have a next page.
+The parent must identify what remains and which uncertain effects
+need the person's decision.
 A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
@@ -3022,7 +3027,8 @@ and report cannot authorize a review.
    4,096-byte limit. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
-   it with `"untrusted_evidence":true`. A truncated answer in a report, handoff or
+   it with `"untrusted_evidence":true`. The answer stays available if an
+   interruption affected only related work. A truncated answer in a report, handoff or
    page includes `next_task_result`. Pass that object directly to
    `task_result` to continue, for example `{"task":"task-a","offset":4095}`
    when a character crosses the first cut. The offset counts UTF-8 bytes

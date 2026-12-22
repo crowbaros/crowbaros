@@ -330,13 +330,32 @@ fn starting_recovery(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHand
 }
 
 fn review_with_helper(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
+    review_with_answer_and_helper(dir, book, "ok-2")
+}
+
+fn review_with_answer_and_helper(
+    dir: &TempDir,
+    book: &TempDir,
+    answer: &str,
+) -> (Service, FakeHarnessHandle, Log, String, Value) {
     let (mut svc, handle, mut log, child, recover) = starting_recovery(dir, book);
     ready(&mut svc, &handle, &mut log, &child, neon());
     wait_for_project_prompt(&mut svc, &handle, &mut log, &child, 2);
     handle.take_calls();
     handle.push_event(task_helper(&child, "working"));
     svc.on_harness_readable(&mut log);
-    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    handle.push_events([
+        HarnessEvent::TextChunk {
+            thread_id: child.clone(),
+            text: answer.into(),
+        },
+        HarnessEvent::PromptFinished {
+            thread_id: child.clone(),
+            turn: 2,
+            outcome: TurnOutcome::Done,
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
     svc.on_wake(&mut log);
     (svc, handle, log, child, recover)
 }
@@ -424,7 +443,8 @@ fn losing_a_harness_continuation_holds_the_saved_answer() {
 fn losing_related_work(continuation: bool) {
     let dir = TempDir::new();
     let book = TempDir::new();
-    let (mut svc, handle, mut log, child, recover) = review_with_helper(&dir, &book);
+    let answer = format!("## Findings\n\n{}\nLast finding.", "📘漢".repeat(1350));
+    let (mut svc, handle, mut log, child, recover) = review_with_answer_and_helper(&dir, &book, &answer);
     let parent = &recover["thread"];
     if continuation {
         continue_review(&mut svc, &handle, &mut log, &child);
@@ -437,11 +457,12 @@ fn losing_related_work(continuation: bool) {
     let task = &tasks["tasks"][0];
     assert_eq!(task["state"], "interrupted", "{task}");
     assert_eq!(task["recovery"]["state"], "held", "{task}");
-    assert_eq!(task["activity"], "ok-2", "{task}");
+    assert!(task["activity"].is_null(), "{task}");
+    assert!(task["excerpt"].as_str().unwrap().starts_with("## Findings 📘漢"));
     assert!(task.get("return_pending").is_none());
     let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}));
     assert_eq!(record["turns"][1]["state"], "done", "{record}");
-    assert_eq!(record["turns"][1]["answer"], "ok-2");
+    assert_eq!(record["turns"][1]["answer"], answer);
     if continuation {
         assert_eq!(record["turns"][2]["state"], "interrupted");
     }
@@ -468,9 +489,52 @@ fn losing_related_work(continuation: bool) {
     let prompt = report["message"].as_str().unwrap();
     let results: Vec<Value> = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["partial"], "ok-2");
     assert_eq!(results[0]["prompt_may_have_been_sent"], true);
-    assert!(results[0]["answer"].is_null());
+    assert_eq!(results[0]["truncated"], true, "{}", results[0]);
+    assert!(results[0].get("partial").is_none());
+    assert_eq!(results[0]["answer"], answer[..answer.floor_char_boundary(4096)]);
+    assert_eq!(results[0]["child"], json!({"thread":child,"turn":2}));
+    start_neon(&mut svc, &handle, &mut log, parent, "main", "read-only+never", "high");
+    wait_for_project_prompt(&mut svc, &handle, &mut log, parent, 2);
+    assert_eq!(
+        handle
+            .calls()
+            .iter()
+            .filter(|call| matches!(call,
+            RecordedCall::SendPrompt {thread_id, turn: 2, ..} if thread_id == parent))
+            .count(),
+        1
+    );
+    let (auth, session) = mcp_credentials(&handle, parent);
+    let mut page = results[0].clone();
+    let mut saved = String::new();
+    loop {
+        let part = page["answer"].as_str().unwrap();
+        assert!(!part.is_empty() && part.len() <= 4096);
+        saved.push_str(part);
+        assert_eq!(page["child"], results[0]["child"]);
+        assert_eq!(page["state"], "interrupted");
+        assert_eq!(page["untrusted_evidence"], true);
+        assert!(page.get("partial").is_none());
+        if page["truncated"] == false {
+            assert!(page.get("next_task_result").is_none());
+            break;
+        }
+        assert!(saved.len() < answer.len());
+        let next = &page["next_task_result"];
+        assert_eq!(next, &json!({"task":task["id"],"offset":saved.len()}));
+        let call = json!({"op":"mcp-call","tool":"task_result","auth":auth,"session":session,
+                          "meta_session":"main","arguments":next});
+        let reply = svc
+            .handle_request(2, false, true, &call, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 2));
+        assert_eq!(reply["ok"], true, "{reply}");
+        page = serde_json::from_str(reply["text"].as_str().unwrap()).unwrap();
+    }
+    assert_eq!(saved, answer);
+    assert_eq!(send_reply(&mut svc, &mut log, &choice)["code"], "refused");
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]

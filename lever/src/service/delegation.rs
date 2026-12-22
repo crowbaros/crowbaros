@@ -1051,7 +1051,7 @@ impl Service {
             .iter()
             .any(|r| r.task.state == crowbar_protocol::lever::TaskState::Interrupted)
         {
-            " The person chose to return progress without repeating interrupted assignments. Partial progress is not a completed answer. Explain what remains and which effects need the person’s decision. Do not repeat an uncertain action."
+            " The person chose to return interrupted assignments. An answer can be complete even when related work was interrupted. Treat partial text as unfinished progress. Explain what remains and which effects need the person’s decision. Do not repeat an uncertain action."
         } else {
             ""
         };

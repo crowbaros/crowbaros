@@ -1865,8 +1865,11 @@ from what [Lever supports today](../lever/README.md#review).
   of work can join a group continuation. Missing admission history or
   any earlier uncertain attempt requires a separate confirmation. The
   person can release the available results with partial progress and
-  the uncertainty marked for the parent. A Stop that suppressed delivery
-  or an existing claim closes recovery.
+  the uncertainty marked for the parent. Keep a completed assigned answer
+  readable in pages even when an interrupted helper or harness continuation
+  holds the group. Bound unfinished replies separately from the single-line
+  preview and mark any truncation. A Stop that suppressed delivery or an
+  existing claim closes recovery.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
   the unsent report in one transaction. Promotion ends the parent's control

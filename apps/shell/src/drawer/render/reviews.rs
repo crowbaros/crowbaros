@@ -141,6 +141,11 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .as_deref()
             .and_then(|s| agent::single_line_excerpt(s, 120)),
         Activity::Done => task.excerpt.as_deref().and_then(|s| agent::single_line_excerpt(s, 160)),
+        Activity::Interrupted if task.excerpt.is_some() => task
+            .excerpt
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 160))
+            .map(|s| format!("Answer saved · {s}")),
         Activity::Interrupted if task.activity.is_some() => task
             .activity
             .as_deref()

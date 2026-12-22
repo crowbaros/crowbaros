@@ -169,6 +169,35 @@ fn quiet_commands_and_pending_questions_are_live_until_the_harness_is_lost() {
     );
 }
 
+#[test]
+fn an_interrupted_reply_returns_a_bounded_utf8_fragment_without_claiming_a_finished_answer() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let fragment = format!("First line\n{}📘more", "a".repeat(4084));
+    std::fs::write(dir.0.join("partial-finding"), &fragment).unwrap();
+    let accepted = call(&mut peer, review(&parent, "first", "wait"));
+    let child = accepted["child"].as_str().unwrap();
+    wait_until("the interrupted reply", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == fragment
+    });
+    let (lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    assert_eq!(held[0]["activity"], "First line");
+    assert!(held[0]["excerpt"].is_null());
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let release = decision(&parent, &held[0], json!({"kind":"return-results"}));
+    assert_eq!(call(&mut peer, release)["reply"], "ok");
+    let result = &report(&mut drawer, &parent, 1)[0];
+    assert_eq!(result["truncated"], true, "{result}");
+    assert_eq!(result["partial"], fragment[..4095]);
+    assert!(result["answer"].is_null());
+    assert!(result.get("next_task_result").is_none());
+    assert_eq!(result["prompt_may_have_been_sent"], true);
+    assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], fragment);
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+}
+
 fn saved_session_without_a_prompt(dir: &Path) -> (RunningLever, String, Value) {
     let (mut lever, mut peer, parent) = review_parent(dir);
     std::fs::write(dir.join("defer-rollout"), "").unwrap();

@@ -4736,6 +4736,11 @@ fn inline_task_preview_surfaces_live_activity_finished_excerpt_and_errors() {
         Some("Score: 9/10. All checks pass.")
     );
     task.state = TaskState::Interrupted;
+    assert_eq!(
+        task_preview(&task, None, true).as_deref(),
+        Some("Answer saved · Score: 9/10. All checks pass.")
+    );
+    task.excerpt = None;
     task.activity = Some("Running cargo test".into());
     assert_eq!(
         task_preview(&task, None, true).as_deref(),

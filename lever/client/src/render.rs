@@ -191,7 +191,9 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
         line.push_str(" · Waiting for you");
     }
     if let Some(recovery) = task.recovery {
-        if task.state == TaskState::Done && task.child.is_some() {
+        if task.child.is_some()
+            && (task.state == TaskState::Done || task.state == TaskState::Interrupted && task.excerpt.is_some())
+        {
             line.push_str(" · Answer saved");
         }
         if group_status != Some(recovery.state) {
@@ -925,6 +927,20 @@ mod tests {
         task.state = super::TaskState::Stopped;
         task.group_stopped = true;
         assert!(super::task_line(&task, None).ends_with(" · stopped"));
+    }
+
+    #[test]
+    fn an_interrupted_assignment_can_have_a_saved_answer() {
+        let task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"interrupted",
+            "instance":"work","model":"example","started":1,"ended":5,
+            "child":{"thread":"reviewer","turn":2},"excerpt":"The ending fits.",
+            "recovery":{"state":"held","revision":2}
+        }))
+        .unwrap();
+        let line = super::task_line(&task, None);
+        assert!(line.contains("interrupted · reviewer turn 2 · Answer saved"), "{line}");
+        assert!(!line.contains("Last progress"));
     }
 
     #[test]

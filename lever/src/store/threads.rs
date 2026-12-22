@@ -173,12 +173,15 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
-                    ) WHEN t.state='interrupted' THEN COALESCE(
+                    ) WHEN t.state='interrupted' AND EXISTS (SELECT 1 FROM turns c
+                        WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn AND c.state='interrupted')
+                    THEN COALESCE(
                         (SELECT nullif(substr(c.answer,1,512),'') FROM turns c WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn),
                         (SELECT a.title FROM acts a WHERE a.thread_id=t.child_thread AND a.turn_number=t.child_turn ORDER BY a.seq DESC LIMIT 1)
                     ) END,
-                    CASE WHEN t.state='done' AND t.child_thread IS NOT NULL THEN
-                        (SELECT substr(ct.answer,1,512) FROM turns ct WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn)
+                    CASE WHEN t.state IN ('done','interrupted') AND t.child_thread IS NOT NULL THEN
+                        (SELECT substr(ct.answer,1,512) FROM turns ct
+                         WHERE ct.thread_id=t.child_thread AND ct.turn_number=t.child_turn AND ct.state='done')
                     END,
                     t.at,t.seq,g.stopped,g.delivery,g.recovery_version,g.return_turn,
                     CASE WHEN g.return_turn IS NOT NULL THEN
