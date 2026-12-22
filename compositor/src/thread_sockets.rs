@@ -129,11 +129,11 @@ impl State {
                 }
                 Ok(())
             }
-            crowbar_agent_manager_v1::Request::CloseUnseenWindows { thread_id } => {
+            crowbar_agent_manager_v1::Request::CloseUnseenWindows { thread_id, windows } => {
                 if let Err(reason) = validate_thread_id(&thread_id) {
                     log::warning!("ignored close_unseen_windows for invalid thread_id {thread_id:?}: {reason}");
                 } else {
-                    self.close_unseen_windows(&thread_id);
+                    self.close_unseen_windows(&thread_id, &windows);
                 }
                 Ok(())
             }

@@ -109,12 +109,15 @@
 
     <request name="close_unseen_windows" since="4">
       <description summary="ask an idle thread's unseen windows to close">
-        Ask each window in the thread's Agent's workspace to close, as its own
-        close button would. Its app may ask first or refuse. Nothing is asked
-        while the person is in that workspace, and a window on one of the
-        person's workspaces is never asked.
+        Ask each of these windows of the thread to close, as its own close
+        button would. Its app may ask first or refuse. A window that is no
+        longer in the thread's Agent's workspace, or that the person is
+        looking at there, is not asked, nor is one that is not named, such as
+        one the person sent back while the request was on its way.
+        Window IDs are separated by newlines.
       </description>
       <arg name="thread_id" type="string"/>
+      <arg name="windows" type="string"/>
     </request>
   </interface>
 

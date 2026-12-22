@@ -768,14 +768,15 @@ impl FulcrumWaylandManager {
         Some(conn.context.windows.values().map(|window| window.id.clone()).collect())
     }
 
-    /// Asks Fulcrum to ask a thread's unseen windows to close.
-    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str) -> bool {
+    /// Asks Fulcrum to ask these of a thread's unseen windows to close.
+    pub(crate) fn close_unseen_windows(&mut self, thread_id: &str, windows: &[DesktopWindow]) -> bool {
         self.drop_if_peer_closed();
         let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
             return false;
         };
         let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
             thread_id: thread_id.to_string(),
+            windows: windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
         };
         if conn.raw.send_now(conn.manager_id, request).is_err() {
             self.drop_connection();

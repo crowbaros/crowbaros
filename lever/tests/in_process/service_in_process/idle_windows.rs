@@ -104,7 +104,7 @@ impl Desk {
         finish_turn(&mut self.svc, &self.handle, &mut self.log, &self.thread, self.turn);
     }
 
-    fn asked(&mut self) -> Vec<String> {
+    fn asked(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.fulcrum.state.lock().unwrap().asked_to_close)
     }
 
@@ -117,7 +117,12 @@ impl Desk {
             std::thread::sleep(Duration::from_millis(5));
         }
         let asked = self.asked();
-        assert!(asked.iter().all(|thread| *thread == self.thread), "{asked:?}");
+        assert!(
+            asked
+                .iter()
+                .all(|(thread, windows)| *thread == self.thread && !windows.contains("0x1")),
+            "{asked:?}"
+        );
         asked.len()
     }
 }

@@ -1318,8 +1318,15 @@ fn an_idle_threads_unseen_windows_are_asked_to_close_and_no_others() {
         &format!(r#"{{"op":"move_window","id":"{id}","workspace":2}}"#),
     );
 
+    let sent_back = agents
+        .open_toplevel("Sent back", "org.example.Page", (300, 200), AGENTS)
+        .unwrap();
+    let now = snapshot(&mut control);
+    let named = ["Mine", "Theirs", "Page", "Hidden", "Dialog", "Brought"]
+        .map(|title| id_of(&now, title))
+        .join("\n");
     let mut asked = |harness: &mut LeverOpsHarness| {
-        harness.lever.close_unseen_windows("t-agent").unwrap();
+        harness.lever.close_unseen_windows("t-agent", &named).unwrap();
         agents.roundtrip().unwrap();
         [page.toplevel, hidden.toplevel, dialog.toplevel, brought.toplevel]
             .map(|toplevel| agents.take_event(toplevel, "close").is_some())
@@ -1334,6 +1341,11 @@ fn an_idle_threads_unseen_windows_are_asked_to_close_and_no_others() {
 
     person.roundtrip().unwrap();
     other.roundtrip().unwrap();
+    agents.roundtrip().unwrap();
+    assert!(
+        agents.take_event(sent_back.toplevel, "close").is_none(),
+        "a window that came after Lever looked is not named"
+    );
     assert!(person.take_event(mine.toplevel, "close").is_none());
     assert!(other.take_event(others.toplevel, "close").is_none());
 }

@@ -2178,7 +2178,7 @@ struct ShareFulcrumState {
     forced_input_error: Option<(String, String)>,
     revoked_threads: Vec<String>,
     ended_turns: Vec<String>,
-    asked_to_close: Vec<String>,
+    asked_to_close: Vec<(String, String)>,
     read_calls: Vec<(String, String)>,
     input_requests: Vec<serde_json::Value>,
     /// When set, only this Fulcrum thread key holds Agent clipboard and selection state.
@@ -3573,8 +3573,11 @@ impl FakeShareFulcrum {
                                                 .retain(|(t, _), scope| !(t == &thread_id && scope == "once"));
                                             g.ended_turns.push(thread_id);
                                         }
-                                        crowbar_agent_manager_v1::Request::CloseUnseenWindows { thread_id } => {
-                                            st_wl.lock().unwrap().asked_to_close.push(thread_id);
+                                        crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                                            thread_id,
+                                            windows,
+                                        } => {
+                                            st_wl.lock().unwrap().asked_to_close.push((thread_id, windows));
                                         }
                                         crowbar_agent_manager_v1::Request::RevokeThreadShares { thread_id } => {
                                             let mut g = st_wl.lock().unwrap();

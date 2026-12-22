@@ -380,10 +380,10 @@ impl State {
         }
     }
 
-    /// Lever says a thread has long been idle: each of its windows in its
-    /// Agent's workspace is asked to close, unless the person is there. A
-    /// dialog goes with the window it belongs to.
-    pub(crate) fn close_unseen_windows(&mut self, thread: &str) {
+    /// Lever says a thread has long been idle: each of the `named` windows
+    /// still in its Agent's workspace is asked to close, unless the person is
+    /// there. A dialog goes with the window it belongs to.
+    pub(crate) fn close_unseen_windows(&mut self, thread: &str, named: &str) {
         let Some(workspace) = self.agent_workspace_of(thread) else {
             return;
         };
@@ -396,6 +396,7 @@ impl State {
             .filter(|window| window.workspace == workspace && window.thread.as_deref() == Some(thread))
             .map(|window| window.surface)
             .filter(|surface| self.lineage(*surface).nth(1).is_none())
+            .filter(|surface| named.lines().any(|id| id == window_id(*surface)))
             .collect();
         for window in unseen {
             log::info!(

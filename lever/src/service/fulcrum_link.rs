@@ -261,7 +261,7 @@ impl FulcrumLink {
             .filter(|window| window.thread.as_deref() == Some(thread))
             .cloned()
             .collect();
-        if !mgr.close_unseen_windows(thread) {
+        if !mgr.close_unseen_windows(thread, &windows) {
             return 0;
         }
         let count = windows.len();

@@ -14,7 +14,7 @@ pub mod crowbar_agent_manager_v1 {
     pub const NAME: &str = "crowbar_agent_manager_v1";
     pub const VERSION: u32 = 4;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "check_thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "caller", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pending_alias", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "close_unseen_windows", since: 4, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, ], events: &[MessageInfo { name: "thread_asks", since: 2, destructor: false, args: &[ArgInfo { name: "threads", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "allowed", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "create_thread_socket", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_thread_socket_v1") }, ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "end_turn", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "revoke_thread_shares", since: 1, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "check_thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "caller", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "pending_alias", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "close_unseen_windows", since: 4, destructor: false, args: &[ArgInfo { name: "thread_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "windows", kind: ArgKind::String, nullable: false, interface: None }, ] }, ], events: &[MessageInfo { name: "thread_asks", since: 2, destructor: false, args: &[ArgInfo { name: "threads", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "thread_allowances", since: 3, destructor: false, args: &[ArgInfo { name: "serial", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "allowed", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -44,6 +44,7 @@ pub mod crowbar_agent_manager_v1 {
         /// ask an idle thread's unseen windows to close
         CloseUnseenWindows {
             thread_id: String,
+            windows: String,
         },
     }
 
@@ -80,6 +81,7 @@ pub mod crowbar_agent_manager_v1 {
                 },
                 5 => Self::CloseUnseenWindows {
                     thread_id: args.string()?,
+                    windows: args.string()?,
                 },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
@@ -106,8 +108,9 @@ pub mod crowbar_agent_manager_v1 {
                     out.string(&target);
                     out.string_opt(pending_alias.as_deref());
                 }
-                Self::CloseUnseenWindows { thread_id } => {
+                Self::CloseUnseenWindows { thread_id, windows } => {
                     out.string(&thread_id);
+                    out.string(&windows);
                 }
             }
         }
