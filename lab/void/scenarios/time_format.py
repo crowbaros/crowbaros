@@ -12,6 +12,8 @@ from scenarios import compact_notifications
 
 FORMATS = ('12-hour', '24-hour')
 BAR = 24
+CLOCK = 120
+QUIET = range(3, 40)
 
 
 def _command(session, *args):
@@ -24,15 +26,23 @@ def _saved(session):
     return json.loads(_command(session, 'get', '--json'))['format']
 
 
-def _bar(session, width):
-    return session.region('time-format-bar', width // 4, 0, width // 2, BAR)
+def _clock(session, width):
+    """The bar's clock alone: no timer, shield or window title."""
+    return session.region('time-format-clock', (width - CLOCK) // 2, 0, CLOCK, BAR)
+
+
+def _now(session):
+    return int(session.run('date +%s'))
 
 
 def _set(session, choice, width):
-    before = _bar(session, width)
+    session.wait('the minute is far from turning', lambda: _now(session) % 60 in QUIET, timeout=70)
+    minute = _now(session) // 60
+    before = _clock(session, width)
     _command(session, 'set', choice)
+    session.wait(f'the clock changes to {choice}', lambda: _clock(session, width) != before, timeout=10)
+    session.check(f'the clock changes to {choice} with no minute turning', _now(session) // 60 == minute)
     session.check(f'the choice of {choice} is saved', _saved(session) == choice)
-    session.wait(f'the bar changes to {choice}', lambda: _bar(session, width) != before, timeout=10)
     time.sleep(1)
 
 
