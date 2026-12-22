@@ -329,7 +329,7 @@ fn projects(model: &Model, items: &mut Vec<LauncherItem>) {
 }
 
 fn settings(_: &Model, items: &mut Vec<LauncherItem>) {
-    items.extend(super::settings::pages().iter().map(|entry| {
+    items.extend(super::settings::pages().map(|entry| {
         LauncherItem::new(
             entry.uri.to_owned(),
             entry.title.to_owned(),

@@ -108,6 +108,7 @@ pub enum StudioSettingsPage {
     Bluetooth,
     Input,
     Power,
+    DateTime,
     DefaultApps,
     About,
     Storage,
@@ -115,7 +116,7 @@ pub enum StudioSettingsPage {
 
 impl StudioSettingsPage {
     /// All Studio Settings pages in sidebar order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Appearance,
         Self::Displays,
         Self::Windows,
@@ -124,6 +125,7 @@ impl StudioSettingsPage {
         Self::Bluetooth,
         Self::Input,
         Self::Power,
+        Self::DateTime,
         Self::DefaultApps,
         Self::About,
         Self::Storage,
@@ -150,9 +152,10 @@ impl StudioSettingsPage {
             Self::Bluetooth => &STUDIO_SETTINGS_PAGES[5],
             Self::Input => &STUDIO_SETTINGS_PAGES[6],
             Self::Power => &STUDIO_SETTINGS_PAGES[7],
-            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[8],
-            Self::About => &STUDIO_SETTINGS_PAGES[9],
-            Self::Storage => &STUDIO_SETTINGS_PAGES[10],
+            Self::DateTime => &STUDIO_SETTINGS_PAGES[8],
+            Self::DefaultApps => &STUDIO_SETTINGS_PAGES[9],
+            Self::About => &STUDIO_SETTINGS_PAGES[10],
+            Self::Storage => &STUDIO_SETTINGS_PAGES[11],
         }
     }
 }
@@ -261,8 +264,8 @@ impl SettingsPageEntry {
     }
 }
 
-/// All 11 Studio Settings pages in sidebar order.
-pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 11] = [
+/// All 12 Studio Settings pages in sidebar order.
+pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 12] = [
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
         slug: "appearance",
@@ -416,6 +419,16 @@ pub const STUDIO_SETTINGS_PAGES: [SettingsPageEntry; 11] = [
             "timeout",
             "energy",
         ],
+    },
+    SettingsPageEntry {
+        app: SettingsApp::StudioSettings,
+        slug: "date-time",
+        title: "Date & Time",
+        breadcrumb: "Studio Settings › Date & Time",
+        uri: "crowbar-studio-settings://date-time",
+        icon: "clock",
+        summary: "Time zone, clock sync",
+        keywords: &["date", "time", "clock", "sync", "ntp", "utc"],
     },
     SettingsPageEntry {
         app: SettingsApp::StudioSettings,
@@ -592,8 +605,20 @@ pub const LEVER_SETTINGS_PAGES: [SettingsPageEntry; 6] = [
     },
 ];
 
+/// The launcher's way to the time zone picker on the Date & Time page.
+pub const TIME_ZONE_PICKER: SettingsPageEntry = SettingsPageEntry {
+    app: SettingsApp::StudioSettings,
+    slug: "time-zone",
+    title: "Time Zone",
+    breadcrumb: "Studio Settings › Date & Time › Time Zone",
+    uri: "crowbar-studio-settings://time-zone",
+    icon: "clock",
+    summary: "Choose the zone every clock shows",
+    keywords: &["timezone", "time zone", "zone", "travel", "city", "clock"],
+};
+
 /// Every Settings page entry across both Studio Settings and Lever Settings.
-pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 17] = [
+pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 18] = [
     STUDIO_SETTINGS_PAGES[0],
     STUDIO_SETTINGS_PAGES[1],
     STUDIO_SETTINGS_PAGES[2],
@@ -605,6 +630,7 @@ pub const ALL_SETTINGS_PAGES: [SettingsPageEntry; 17] = [
     STUDIO_SETTINGS_PAGES[8],
     STUDIO_SETTINGS_PAGES[9],
     STUDIO_SETTINGS_PAGES[10],
+    STUDIO_SETTINGS_PAGES[11],
     LEVER_SETTINGS_PAGES[0],
     LEVER_SETTINGS_PAGES[1],
     LEVER_SETTINGS_PAGES[2],
@@ -639,6 +665,7 @@ fn parse_studio_slug(raw: &str) -> Option<StudioSettingsPage> {
         "bluetooth" => Some(StudioSettingsPage::Bluetooth),
         "input" => Some(StudioSettingsPage::Input),
         "power" => Some(StudioSettingsPage::Power),
+        "date-time" | "date_time" | "datetime" | "time-zone" => Some(StudioSettingsPage::DateTime),
         "default-apps" | "default_apps" | "defaultapps" => Some(StudioSettingsPage::DefaultApps),
         "about" => Some(StudioSettingsPage::About),
         "storage" => Some(StudioSettingsPage::Storage),
@@ -664,6 +691,17 @@ pub fn parse_studio_settings_arg(raw: &str) -> Option<StudioSettingsPage> {
     } else {
         parse_studio_slug(trimmed.trim_matches('/'))
     }
+}
+
+/// Whether `raw`, a deep link or a bare slug, asks for the time zone picker
+/// and not only the Date & Time page it is on.
+pub fn asks_for_time_zone_picker(raw: &str) -> bool {
+    let slug = strip_scheme_prefix(raw, SettingsApp::StudioSettings.scheme()).unwrap_or(raw);
+    parse_studio_settings_arg(raw).is_some()
+        && slug
+            .trim()
+            .trim_matches('/')
+            .eq_ignore_ascii_case(TIME_ZONE_PICKER.slug)
 }
 
 fn parse_lever_path(raw: &str) -> Option<LeverSettingsTarget> {
@@ -794,6 +832,33 @@ pub enum ControlReply {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn only_the_time_zone_link_asks_for_the_picker_and_it_is_on_the_date_and_time_page() {
+        for raw in [
+            TIME_ZONE_PICKER.uri,
+            TIME_ZONE_PICKER.slug,
+            "Crowbar-Studio-Settings://Time-Zone/",
+        ] {
+            assert_eq!(
+                parse_studio_settings_arg(raw),
+                Some(StudioSettingsPage::DateTime),
+                "{raw}"
+            );
+            assert!(asks_for_time_zone_picker(raw), "{raw}");
+        }
+        for entry in ALL_SETTINGS_PAGES {
+            assert!(!asks_for_time_zone_picker(entry.uri), "{}", entry.uri);
+        }
+        for raw in [
+            "",
+            "crowbar-lever-settings://time-zone",
+            "crowbar-studio-settings://time-zone/x",
+            "time-zone\n",
+        ] {
+            assert!(!asks_for_time_zone_picker(raw), "{raw:?}");
+        }
+    }
 
     #[test]
     fn registry_entries_are_unique_complete_and_roundtrip() {

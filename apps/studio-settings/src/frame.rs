@@ -431,6 +431,7 @@ impl Settings {
             PageId::DefaultApps => self.pages.default_apps.state.compact_notice(),
             PageId::Input => self.pages.input.state.compact_notice(),
             PageId::Power => self.pages.power.state.compact_notice(),
+            PageId::DateTime => self.pages.date_time.compact_notice(),
             PageId::Bluetooth => {
                 bluetooth = self.pages.bluetooth.state.compact_notice();
                 bluetooth.as_deref()

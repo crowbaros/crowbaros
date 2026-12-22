@@ -218,7 +218,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Time zone and clock",
         actions: &["TimeZoneGet", "TimeZoneList", "TimeZoneSet", "ClockStatus"],
-        required_calls: &[],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &["TimeZonePaths::system", "time_zone::clock_status", "time_zone::set("],
+        )],
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,
             &["/etc/localtime", "/usr/share/zoneinfo", "chronyc"],
