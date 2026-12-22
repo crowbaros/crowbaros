@@ -6,7 +6,7 @@ use crowbar_ui::{
 };
 use crowbaros_calc::{Calculator, Page};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
+    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyBinding, Role, Subscription, Window,
     WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
@@ -148,9 +148,11 @@ impl Calc {
         cx.notify();
     }
     fn control(&mut self, spec: ControlSpec, w: &Window, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let active = matches!(spec.action, Control::Page(p) if p == self.calculator.page)
-            || matches!(spec.action, Control::Width(n) if n == self.calculator.width)
-            || matches!(spec.action, Control::Evaluate);
+        let selected = match spec.action {
+            Control::Page(page) => Some(page == self.calculator.page),
+            Control::Width(width) => Some(width == self.calculator.width),
+            _ => None,
+        };
         let focus = self.controls.handle(spec.key, cx);
         let entity = cx.entity().downgrade();
         let action = spec.action;
@@ -160,7 +162,7 @@ impl Calc {
             spec.label,
             self.palette,
             w,
-            if active {
+            if selected == Some(true) || matches!(action, Control::Evaluate) {
                 ButtonVariant::Primary
             } else {
                 ButtonVariant::Secondary
@@ -170,6 +172,12 @@ impl Calc {
                 let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
             },
         )
+        .when_some(selected, |button, selected| button.aria_selected(selected))
+        .when(action == Control::Clear, |button| button.aria_label("Clear expression"))
+        .when(action == Control::Copy, |button| button.aria_label("Copy result"))
+        .when(action == Control::ClearHistory, |button| {
+            button.aria_label("Clear history")
+        })
     }
 }
 struct ControlSpec {
@@ -208,10 +216,10 @@ impl Render for Calc {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let valid = matches!(self.result, Some(Ok(_)));
-        let result = match &self.result {
-            Some(Ok(v)) => v.to_string(),
-            Some(Err(e)) => e.to_string(),
-            None => "0".into(),
+        let (result, role) = match &self.result {
+            Some(Ok(v)) => (v.to_string(), Role::Status),
+            Some(Err(e)) => (e.to_string(), Role::Alert),
+            None => ("0".into(), Role::Status),
         };
         let mut rows: Vec<&[&'static str]> = Vec::new();
         if self.calculator.page == Page::Programmer {
@@ -282,11 +290,17 @@ impl Render for Calc {
                 div()
                     .font(p.mono.font())
                     .text_size(p.mono.px(13.))
-                    .child(crowbar_ui::component_input(&self.input, w, cx)),
+                    .child(crowbar_ui::component_input(&self.input, w, cx).aria_label("Expression")),
             )
             .child(
                 div()
                     .id("result")
+                    .role(role)
+                    .aria_label(if role == Role::Alert {
+                        result.clone()
+                    } else {
+                        format!("Result {result}")
+                    })
                     .min_h(px(48.))
                     .overflow_x_scroll()
                     .font(p.mono.font())
@@ -325,6 +339,7 @@ impl Render for Calc {
                 .and_then(|v| v.bases());
             display = display.child(div().flex().flex_col().gap(px(4.)).children(
                 ["HEX", "DEC", "OCT", "BIN"].into_iter().enumerate().map(|(i, label)| {
+                    let value = bases.as_ref().map_or_else(|| "—".into(), |b| b[i].clone());
                     div()
                         .flex()
                         .gap(px(12.))
@@ -333,12 +348,14 @@ impl Render for Calc {
                         .child(
                             div()
                                 .id(("base", i))
+                                .role(Role::Status)
+                                .aria_label(format!("{label} {value}"))
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_x_scroll()
                                 .font(p.mono.font())
                                 .text_size(p.mono.px(12.))
-                                .child(bases.as_ref().map_or_else(|| "—".into(), |b| b[i].clone())),
+                                .child(value),
                         )
                 }),
             ));
@@ -380,12 +397,19 @@ impl Render for Calc {
                 )
             });
         for (i, expr, page, width, val) in history_items {
+            let mode = if page == Page::Programmer {
+                format!("Programmer · {width}-bit")
+            } else {
+                page.label().into()
+            };
+            let name = format!("{expr} = {val} · {mode}");
             history_list = history_list.child(
                 self.control(
                     ControlSpec::new(("calc-history", i), FocusKey::Reuse(i), expr, Control::Reuse(i)),
                     w,
                     cx,
                 )
+                .aria_label(name)
                 .h_auto()
                 .p(px(12.))
                 .flex_col()
@@ -399,11 +423,7 @@ impl Render for Calc {
                         .font(p.interface.font())
                         .text_size(p.interface.px(11.))
                         .text_color(rgb(p.muted))
-                        .child(if page == Page::Programmer {
-                            format!("Programmer · {width}-bit")
-                        } else {
-                            page.label().into()
-                        }),
+                        .child(mode),
                 )
                 .child(
                     div()
@@ -474,6 +494,11 @@ impl Render for Calc {
         } else {
             None
         };
+        let status = if self.message.is_empty() {
+            "Alt+1 / 2 / 3 changes mode · Ctrl+L focuses the expression".into()
+        } else {
+            self.message.clone()
+        };
         div()
             .key_context("Calculator")
             .track_focus(&self.focus)
@@ -538,6 +563,9 @@ impl Render for Calc {
             )
             .child(
                 div()
+                    .id("calculator-status")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
                     .h(p.grow(32.))
                     .flex_shrink_0()
                     .px(px(16.))
@@ -547,14 +575,26 @@ impl Render for Calc {
                     .border_color(rgb(p.line))
                     .text_size(p.interface.px(12.))
                     .text_color(rgb(p.muted))
-                    .child(if self.message.is_empty() {
-                        "Alt+1 / 2 / 3 changes mode · Ctrl+L focuses the expression".into()
-                    } else {
-                        self.message.clone()
-                    }),
+                    .child(status),
             )
     }
 }
+fn init(cx: &mut App) {
+    bootstrap_component_app(cx);
+    cx.bind_keys([
+        KeyBinding::new("alt-1", Standard, Some("Calculator")),
+        KeyBinding::new("alt-2", Scientific, Some("Calculator")),
+        KeyBinding::new("alt-3", Programmer, Some("Calculator")),
+        KeyBinding::new("ctrl-enter", Evaluate, Some("Calculator")),
+        KeyBinding::new("ctrl-c", CopyResult, Some("Calculator")),
+        KeyBinding::new("escape", Clear, Some("Calculator")),
+        KeyBinding::new("ctrl-l", Expression, Some("Calculator")),
+        KeyBinding::new("ctrl-q", Quit, Some("Calculator")),
+        KeyBinding::new("tab", Tab, Some("Calculator")),
+        KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
+    ]);
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--version") {
         println!("crowbaros-calc {}", env!("CARGO_PKG_VERSION"));
@@ -563,19 +603,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(|cx| {
-            bootstrap_component_app(cx);
-            cx.bind_keys([
-                KeyBinding::new("alt-1", Standard, Some("Calculator")),
-                KeyBinding::new("alt-2", Scientific, Some("Calculator")),
-                KeyBinding::new("alt-3", Programmer, Some("Calculator")),
-                KeyBinding::new("ctrl-enter", Evaluate, Some("Calculator")),
-                KeyBinding::new("ctrl-c", CopyResult, Some("Calculator")),
-                KeyBinding::new("escape", Clear, Some("Calculator")),
-                KeyBinding::new("ctrl-l", Expression, Some("Calculator")),
-                KeyBinding::new("ctrl-q", Quit, Some("Calculator")),
-                KeyBinding::new("tab", Tab, Some("Calculator")),
-                KeyBinding::new("shift-tab", BackTab, Some("Calculator")),
-            ]);
+            init(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(760.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(
@@ -593,3 +621,6 @@ fn main() {
             .expect("open Calculator window");
         }));
 }
+
+#[cfg(test)]
+mod tree_tests;

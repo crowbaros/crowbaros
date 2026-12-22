@@ -53,6 +53,7 @@ pub struct TreeControl {
     pub name: String,
     pub value: Option<String>,
     pub disabled: bool,
+    pub focused: bool,
     /// Hidden, or inside a hidden control, as one scrolled wholly out of its
     /// scroll view is. Assistive technology leaves it out unless it has
     /// focus, and GPUI gives it no bounds.
@@ -76,6 +77,28 @@ impl TreeControl {
         let cy = f64::midpoint(rect.y0, rect.y1) as f32 / scale_factor;
         Some(point(px(cx), px(cy)))
     }
+
+    /// Clicks this control at its reported center, in the window's logical coordinates.
+    #[track_caller]
+    pub fn click(&self, cx: &mut gpui::VisualTestContext) {
+        let (scale, size) = cx.update(|w, _| (w.scale_factor(), w.viewport_size()));
+        let Some(at) = self.center_logical(scale) else {
+            panic!("{:?} {:?} has no click target", self.role, self.name);
+        };
+        assert!(
+            !self.hidden
+                && !self.disabled
+                && at.x >= px(0.)
+                && at.x < size.width
+                && at.y >= px(0.)
+                && at.y < size.height,
+            "{:?} {:?} is not clickable at {at:?}",
+            self.role,
+            self.name
+        );
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
 }
 
 /// Audited snapshot of a window's AccessKit tree.
@@ -89,6 +112,29 @@ impl TreeReport {
     /// Finds the first control matching both role and exact accessible name.
     pub fn find(&self, role: Role, name: &str) -> Option<&TreeControl> {
         self.controls.iter().find(|c| c.role == role && c.name == name)
+    }
+
+    /// Requires exactly one visible control with this role and name and a nonempty box.
+    #[track_caller]
+    pub fn assert_visible(&self, role: Role, name: &str) -> &TreeControl {
+        let mut matches = self
+            .controls
+            .iter()
+            .filter(|c| !c.hidden && c.role == role && c.name == name);
+        let Some(control) = matches.next() else {
+            panic!("missing visible {role:?} {name:?}");
+        };
+        assert!(
+            matches.next().is_none(),
+            "multiple visible {role:?} controls named {name:?}"
+        );
+        assert!(
+            control
+                .bounds
+                .is_some_and(|r| r.width() > 0. && r.height() > 0. && r.width().is_finite() && r.height().is_finite()),
+            "{role:?} {name:?} has no usable bounds"
+        );
+        control
     }
 
     /// Pairs of visible controls drawn across each other: their boxes share
@@ -167,6 +213,7 @@ pub fn audit_tree(update: Option<&TreeUpdate>) -> Result<TreeReport, Vec<TreeIss
             name,
             value: node.value().map(str::to_string),
             disabled: node.is_disabled(),
+            focused: *id == update.focus,
             hidden: hidden(*id),
             selected: node.is_selected(),
             toggled: node.toggled(),

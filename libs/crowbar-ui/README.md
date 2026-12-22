@@ -23,7 +23,7 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
   makes Fulcrum's masks, colors and click points from the same catalog.
 - **`DESIGN.md` primitives** (`src/components.rs`): `titlebar` (app toolbar when Fulcrum draws the frame, 48px fallback titlebar on desktops using client decorations), `window_controls` & `WindowControlFocus` (quiet Minimize, Maximize/Restore, and Close icon buttons with dashed focus rings), `sidebar`, `button` (`Primary`, `Secondary`, `Ghost`, `Danger` with dashed focus rings), `action_button` & `bind_activate` (pointer + `Enter`/`Space` keyboard activation), `action_chip`, `card`, `section_header`, `badge`, `divider`, `status_footer`, `confirm_bar`, and `prompt_bar`. `window_controls`, `button`, `action_chip`, and `TextInput` set AccessKit roles, labels, and states (with sensitive `TextInput` fields staying `Role::PasswordInput` and keeping secret text out of the tree even when visually unmasked).
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
-- **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
+- **[Window tree checks](#window-tree-checks)** (`src/tree_check/`, under `test-support`). Capture the tree GPUI publishes, check the controls a window should have and click where the tree places them.
 
 [FontBook](src/typography.rs) checks the optional families on a background
 thread at startup. For Regular, Semibold and Bold it checks the family
@@ -46,6 +46,28 @@ Settings, Theme Studio and the shell's switcher scale the same 16∶9 scene to t
 space without reading any window content. In history, include artwork only
 for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
+
+## Window tree checks
+
+In a GPUI test, call `assert_window_tree` on the app's window. It fails if
+there is no tree, no control or an unnamed control. A custom control with
+no role can disappear from a tree that passes all three checks. Give it
+an ID, role and name, then use `TreeReport::assert_visible` for each
+expected role and name. This requires one visible match with a nonempty
+box. Use `find` to check a control that should be absent or scrolled away.
+
+Check the returned control's state and text, then use `click` to press
+its center at the window's scale. Capture again after pointer and keyboard
+input to check the effect and focus. For secrets, check the raw nodes from
+`capture_window_tree` too. The audit skips text runs, which can carry text.
+
+Interface runs these checks on GPUI test windows with synthetic data.
+The [compositor check](../../lab/void/README.md#the-compositor-check)
+exercises the separate path through the accessibility bus and Lever's bridge.
+
+| Window | States exercised |
+| --- | --- |
+| [Calculator](../../apps/calc/src/tree_tests.rs) | Every mode and keypad, word width, expression, result, bases, history and an invalid calculation |
 
 ## Settings navigation
 
