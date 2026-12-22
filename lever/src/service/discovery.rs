@@ -693,22 +693,17 @@ impl Service {
     }
 
     fn discovery_writes_done(&mut self, instance_id: &str, failed: bool) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.read_retry_pending = false;
-        }
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        d.read_retry_pending = false;
         if failed {
-            self.discovery_write_failed(instance_id);
-        } else if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.write_retry_pending = false;
-            d.listing_retry = DISCOVERY_READ_RETRY;
-        }
-    }
-
-    fn discovery_write_failed(&mut self, instance_id: &str) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.write_retry_pending = true;
             d.schedule.request_followup(Instant::now() + d.listing_retry);
             d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        } else if !d.write_retry_pending || !d.export_retry_pending {
+            d.write_retry_pending = false;
+            d.listing_retry = DISCOVERY_READ_RETRY;
         }
     }
 

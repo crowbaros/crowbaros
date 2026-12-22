@@ -141,6 +141,33 @@ fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled(
 }
 
 #[test]
+fn a_delayed_export_keeps_the_write_retry_delay_until_it_can_be_saved() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let (_lever, mut watcher, mut reply) = watch_stalled_session(&dir.0, &db);
+    let store = rusqlite::Connection::open(dir.0.join("state/lever.sqlite")).unwrap();
+    store
+        .execute_batch("CREATE TRIGGER refused BEFORE INSERT ON threads BEGIN SELECT RAISE(ABORT, 'refused'); END;")
+        .unwrap();
+    for (attempt, delay) in [(2, 1), (3, 2)] {
+        std::thread::sleep(Duration::from_millis(600));
+        let released = Instant::now();
+        reply.write_all(NONEMPTY).unwrap();
+        drop(reply);
+        reply = wait_for_attempt(&dir.0.join("export-ses_old.json"), attempt);
+        let elapsed = released.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(delay),
+            "attempt {attempt} after {elapsed:?}"
+        );
+    }
+    store.execute_batch("DROP TRIGGER refused").unwrap();
+    reply.write_all(NONEMPTY).unwrap();
+    drop(reply);
+    expect_arrival(&mut watcher, "old", None);
+}
+
+#[test]
 fn a_foreground_export_cannot_publish_a_session_archived_while_it_ran() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
