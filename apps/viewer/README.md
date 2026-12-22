@@ -300,9 +300,9 @@ and, once it can tell, about how long is left. On four processors:
 
 | Length | Copied, 1080p | Copied, 4K | Encoded, 1080p | Encoded, 4K |
 | --- | --- | --- | --- | --- |
-| 1 minute | 3 s | 3 s | 41 s | 1 min 16 s |
-| 5 minutes | 14 s | 16 s | up to 5 min | 5 min |
-| 30 minutes | 1 min 20 s | 1 min 36 s | about 30 min | about 30 min |
+| 1 minute | 4 s | 4 s | 29 s | 55 s |
+| 5 minutes | 14 s | 16 s | 2 min 25 s | 4 min 20 s |
+| 30 minutes | 1 min 20 s | 1 min 36 s | about 15 min | about 26 min |
 
 These are for a moving test picture at 60 frames a second with FFmpeg 6.1. The
 last row's encoding times are six times the five minute ones.
