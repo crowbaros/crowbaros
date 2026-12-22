@@ -299,14 +299,16 @@ default output plays and follows it to another output. The microphone is the
 default one at the moment it is turned on, and no other takes its place: when
 it goes, the recording says so and goes on without it. The recorder mixes the
 two and gives `ffmpeg` one track beside the picture. A pause, a lock and the
-end each end those programs, and nothing else holds a microphone.
+end each end those programs, and nothing else holds a microphone. `setpriv`
+has the kernel end them with a recorder that is killed.
 
 One clock counts the recording for the picture, the sound and the mark. A
 pause stops it, so paused time is in none of them. The sound is written 60 ms
-behind it, for the sources to deliver, and up to 250 ms behind when one is late. When an encoder falls behind, the sound
-waits with the picture, so frames left out take their own sound along. Each source is read by when its samples
-arrive and stretched by at most 0.4% to keep step, because a sound card's
-clock drifts from the machine's.
+behind it, for the sources to deliver, and up to 250 ms behind when one is
+late. When an encoder falls behind, the sound waits with the picture, so
+frames left out take their own sound along. Each source is read by when its
+samples arrive and stretched by at most 0.4% to keep step, because a sound
+card's clock drifts from the machine's.
 
 When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
 displays blank until the recorder has ended them, or for 300 ms. The recorder

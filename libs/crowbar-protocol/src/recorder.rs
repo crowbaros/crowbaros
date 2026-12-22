@@ -109,8 +109,8 @@ pub enum Source {
     Lost,
 }
 
-/// What the recorder is doing. An `id` names one recording until the recorder
-/// ends.
+/// What the recorder is doing. An `id` names one recording, and no other until
+/// the machine starts again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum State {

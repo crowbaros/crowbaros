@@ -357,6 +357,11 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "pw-record",
+        spelled_by: &["base/recorder"],
+        started_by: &[],
+    },
+    OutsideInterface {
+        name: "setpriv",
         spelled_by: &[],
         started_by: &["base/recorder"],
     },

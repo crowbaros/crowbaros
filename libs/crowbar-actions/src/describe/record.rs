@@ -58,7 +58,7 @@ fn status_output() -> Value {
         "type":"object","additionalProperties":false,"required":["state"],
         "properties":{
             "state":{"type":"string","enum":["idle","starting","recording","saving"]},
-            "id":{"type":"integer","minimum":0,"description":"Tells one recording from the next until the recorder restarts."},
+            "id":{"type":"integer","minimum":0,"description":"Tells one recording from every other until the machine restarts."},
             "target":target(),
             "elapsed_ms":{"type":"integer","minimum":0,"description":"The length recorded, without pauses."},
             "paused":{"type":"boolean"},

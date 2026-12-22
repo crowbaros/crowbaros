@@ -277,6 +277,30 @@ fn a_killed_recorder_leaves_footage_that_its_next_run_saves() {
 }
 
 #[test]
+fn a_request_for_a_recording_of_a_killed_recorder_reaches_none_of_its_next_run() {
+    let mut recorder = Recorder::start(SCENE, Some(STUB));
+    let begun = |recorder: &Recorder| {
+        let until = Instant::now() + WAIT;
+        while recorder.begin(display()) != Reply::Started {
+            assert!(Instant::now() < until, "nothing records");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let State::Recording { id, .. } = recorder.status() else {
+            panic!("not recording");
+        };
+        id
+    };
+    let before = begun(&recorder);
+    recorder.signal(Signal::SIGKILL);
+    recorder.child = Recorder::spawn(recorder.folder.path(), &recorder.fulcrum);
+    let after = begun(&recorder);
+    assert_ne!(before, after);
+    let stale = recorder.ask(&Request::Discard { id: Some(before) });
+    assert_eq!(refusal(stale), Refusal::NotRecording);
+    assert!(matches!(recorder.status(), State::Recording { id, .. } if id == after));
+}
+
+#[test]
 fn a_recorder_told_to_end_saves_first_and_in_time() {
     let Some(mut recorder) = Recorder::on_the_cpu(SCENE) else {
         return;

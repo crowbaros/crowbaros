@@ -446,7 +446,7 @@ impl Session<'_> {
                             let output = draft.file().try_clone()?;
                             Ok((options.routes)(plan.clone(), output, Arc::clone(&feed)))
                         },
-                        |_| progress(Progress::Started(handover.timing().clock)),
+                        |clock| progress(Progress::Started(clock)),
                         limits,
                     )
                 });

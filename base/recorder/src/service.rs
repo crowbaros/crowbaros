@@ -62,7 +62,8 @@ struct Subscriber {
 #[derive(Default)]
 struct Inner {
     phase: Phase,
-    /// Which recording this is, counted from the recorder's start.
+    /// Which recording this is. It counts on from the milliseconds since the
+    /// machine started, so that a recorder that starts again repeats none.
     id: u64,
     controls: Arc<Controls>,
     sources: Sources,
@@ -160,11 +161,19 @@ fn admit(stream: &UnixStream, door: Door, lever: &str) -> io::Result<Option<Repl
     Ok(None)
 }
 
+fn since_boot_ms() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    now.tv_sec.unsigned_abs() * 1000 + now.tv_nsec.unsigned_abs() / 1_000_000
+}
+
 impl Service {
     pub(crate) fn new(options: Options, words: SyncSender<Word>, lever: String) -> Arc<Self> {
         Arc::new(Self {
             options,
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                id: since_boot_ms(),
+                ..Inner::default()
+            }),
             changed: Condvar::new(),
             lever,
             words,

@@ -157,9 +157,11 @@ fn read(mut sound: ChildStdout, heard: &Mutex<Heard>) {
 }
 
 impl Listener {
-    /// Listen at `place`, passing on what the program says if `aloud`.
+    /// Listen at `place`, passing on what the program says if `aloud`. It ends
+    /// with the thread that starts it, also when the recorder is killed.
     pub(super) fn start(place: Place<'_>, aloud: bool) -> io::Result<Self> {
-        let mut command = Command::new(PW_RECORD);
+        let mut command = Command::new("setpriv");
+        command.args(["--pdeathsig", "KILL", PW_RECORD]);
         if let Place::Microphone(name) = place {
             command.args(["--target", name]);
         }

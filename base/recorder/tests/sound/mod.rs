@@ -560,3 +560,31 @@ fn a_pause_and_a_resume_right_behind_it_are_both_answered() {
     }
     saved(recorder.ask(&Request::Stop { id: None }));
 }
+
+#[test]
+fn a_listener_that_hears_nothing_goes_with_a_killed_recorder() {
+    let Some(mut recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    let tools = recorder.folder.path().join("tools");
+    let silent = "#!/bin/sh\necho $$ > ${0%/*}/silent\nexec sleep 60\n";
+    std::fs::write(tools.join("pw-record"), silent).unwrap();
+    assert_eq!(recorder.begin_with_sound(display(), false, true), Reply::Started);
+    let until = Instant::now() + WAIT;
+    let command = loop {
+        let listener = std::fs::read_to_string(tools.join("silent")).unwrap_or_default();
+        if !listener.trim().is_empty() {
+            break format!("/proc/{}/cmdline", listener.trim());
+        }
+        assert!(Instant::now() < until, "nothing listens");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let runs = || std::fs::read(&command).is_ok_and(|command| !command.is_empty());
+    assert!(runs());
+    recorder.signal(Signal::SIGKILL);
+    while runs() {
+        assert!(Instant::now() < until, "it listens on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

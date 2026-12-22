@@ -436,12 +436,12 @@ impl Handover {
     }
 
     /// Write the recording until it ends, on the caller's thread, where the
-    /// route is made and stays. `started` is told the moment the recording's
-    /// time counts from, once the head of the video is in the file.
+    /// route is made and stays. `started` is told the recording's clock once
+    /// the head of the video is in the file, and before anything can pause it.
     pub(crate) fn write(
         &self,
         route: impl FnOnce() -> io::Result<Box<dyn Route>>,
-        started: impl FnOnce(Instant),
+        started: impl FnOnce(Clock),
         limits: Limits<'_>,
     ) -> (Tally, io::Result<()>) {
         let failing = Failing(self);
@@ -525,7 +525,7 @@ impl Handover {
     fn write_frames(
         &self,
         route: &mut dyn Route,
-        started: impl FnOnce(Instant),
+        started: impl FnOnce(Clock),
         limits: Limits<'_>,
         tally: &mut Tally,
     ) -> io::Result<()> {
@@ -563,11 +563,11 @@ impl Handover {
                     inner.clock.start(now);
                     inner.next = route.next();
                     self.changed.notify_all();
+                    if let Some(started) = started.take() {
+                        started(inner.clock.clone());
+                    }
                     drop(inner);
                     tally.wrote(true);
-                    if let Some(started) = started.take() {
-                        started(now);
-                    }
                 }
                 Work::Frames(waiting, elapsed) => {
                     if let Some(buffer) = waiting {
@@ -712,7 +712,7 @@ mod tests {
             let handover = Handover::default();
             let start = Mutex::new(None);
             let (tally, end) = std::thread::scope(|scope| {
-                let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), patient()));
+                let writer = scope.spawn(|| handover.write(|| Ok(route), |clock| *start.lock().unwrap() = clock.started(), patient()));
                 allocate(&handover).unwrap();
                 handover.filled(handover.take().unwrap());
                 while start.lock().unwrap().is_none() {
@@ -755,6 +755,30 @@ mod tests {
     }
 
     #[test]
+    fn a_start_is_told_before_anything_can_pause_it() {
+        let (route, _) = slow(0, u64::MAX);
+        let handover = Handover::default();
+        let order = Mutex::new(Vec::new());
+        let tell = |what| order.lock().unwrap().push(what);
+        let started = |_| {
+            std::thread::sleep(Duration::from_millis(200));
+            tell("started");
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| handover.write(|| Ok(route), started, patient()));
+            allocate(&handover).unwrap();
+            handover.filled(handover.take().unwrap());
+            while !handover.started() {
+                std::thread::yield_now();
+            }
+            handover.pause(Instant::now());
+            tell("paused");
+            handover.end(Instant::now());
+        });
+        assert_eq!(order.into_inner().unwrap(), ["started", "paused"]);
+    }
+
+    #[test]
     fn an_end_before_the_first_picture_writes_nothing() {
         let (route, written) = slow(0, u64::MAX);
         let handover = Handover::default();
@@ -771,7 +795,8 @@ mod tests {
         let handover = Handover::default();
         let (told, start) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
-            let writer = scope.spawn(|| handover.write(|| Ok(route), |at| told.send(at).unwrap(), patient()));
+            let writer =
+                scope.spawn(|| handover.write(|| Ok(route), |clock| told.send(clock.started()).unwrap(), patient()));
             allocate(&handover).unwrap();
             let memory = {
                 let mut inner = handover.lock();
@@ -810,7 +835,8 @@ mod tests {
             ..patient()
         };
         let (tally, end, ended) = std::thread::scope(|scope| {
-            let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), limits));
+            let writer =
+                scope.spawn(|| handover.write(|| Ok(route), |clock| *start.lock().unwrap() = clock.started(), limits));
             allocate(&handover).unwrap();
             handover.filled(handover.take().unwrap());
             std::thread::sleep(recorded);
@@ -970,7 +996,7 @@ mod tests {
             let writer = scope.spawn(|| {
                 handover.write(
                     || Ok(Box::new(route)),
-                    |at| *start.lock().unwrap() = Some(at),
+                    |clock| *start.lock().unwrap() = clock.started(),
                     patient(),
                 )
             });

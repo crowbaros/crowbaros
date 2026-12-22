@@ -188,7 +188,7 @@ mod tests {
         for (place, moment) in heard.iter().enumerate().skip(LEAD + PRIMING as usize).step_by(480) {
             let place = (place as f32 + PRIMING as f32) / RATE as f32;
             let moment = moment * 10.0;
-            if moment < 0.05 || (1.07..1.13).contains(&place) {
+            if place < 0.1 || (1.07..1.13).contains(&place) {
                 continue;
             }
             let wanted = if place < 1.1 { place } else { place + 1.0 };
