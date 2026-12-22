@@ -114,10 +114,14 @@ pub(super) fn sync(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| m.recording.marks = marks);
 }
 
-/// Draws the mark's new time, and the bar's space again when the time takes more room.
-pub(super) fn ticked(model: &Entity<Model>, cx: &mut App) {
-    let recording = &model.read(cx).recording;
-    if recording.flow.mark() == Some(Mark::Recording(3600)) {
+/// Draws the mark's new time, and the bar's space again when the time takes another room than
+/// `before` did.
+pub(super) fn ticked(model: &Entity<Model>, before: Option<Mark>, cx: &mut App) {
+    let m = model.read(cx);
+    let recording = &m.recording;
+    let text = m.palette().text_size();
+    let room = |mark: Option<Mark>| mark.map(|mark| [false, true].map(|small| recording_width(mark, small, text)));
+    if room(before) != room(recording.flow.mark()) {
         cx.refresh_windows();
         return;
     }

@@ -210,6 +210,8 @@ fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
         (0., 0.),
         (213., 160.),
         (320., 240.),
+        (359., 240.),
+        (360., 240.),
         (480., 320.),
         (800., 600.),
         (1920., 1080.),
@@ -241,7 +243,49 @@ fn the_countdown_fits_small_displays_and_large_text(cx: &mut TestAppContext) {
                 let shown = bounds(&mut win, &tree, role, name);
                 assert!(shown.size.width >= px(16.), "{name}, {pixels} px at {width}: {shown:?}");
             }
+            let start = if win.debug_bounds("Start").is_some() {
+                "Start"
+            } else {
+                "or click to start"
+            };
+            let edge = Bounds::new(point(px(0.), px(0.)), card);
+            let shown = ["Enter key", start, "Esc key", "Cancel"].map(|label| {
+                let shown = win
+                    .debug_bounds(label)
+                    .unwrap_or_else(|| panic!("no {label}, {pixels} px at {width}"));
+                assert!(
+                    shown.left() >= edge.left() + px(4.)
+                        && shown.right() <= edge.right() - px(4.)
+                        && shown.top() >= edge.top()
+                        && shown.bottom() <= edge.bottom(),
+                    "{label} is clipped, {pixels} px at {width}: {shown:?} in {card:?}"
+                );
+                shown
+            });
+            for (index, one) in shown.iter().enumerate() {
+                assert!(shown[..index].iter().all(|other| !one.intersects(other)), "{shown:?}");
+            }
         }
+    }
+}
+
+#[gpui::test]
+fn a_click_on_the_number_starts_on_every_display(cx: &mut TestAppContext) {
+    for width in [213, 800] {
+        let (model, sent) = desk(cx);
+        let mut target = on(&[]);
+        target.width = width;
+        let mut win = choosing(&model, target, cx);
+        win.simulate_keystrokes("ctrl-a");
+        win.run_until_parked();
+        let view = model.read_with(cx, |m, _| m.popover::<countdown::Countdown>()).unwrap();
+        let mut win = VisualTestContext::from_window(*view, cx);
+        let card = win.update(|w, _| w.bounds().size);
+        settle(&mut win, card.width.into());
+        let at = win.debug_bounds("Seconds left").unwrap().center();
+        win.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        assert!(matches!(sent.try_recv(), Ok(Request::Start { .. })), "{width}");
     }
 }
 
@@ -426,6 +470,24 @@ fn the_mark_goes_with_the_connection_and_comes_back_with_the_time(cx: &mut TestA
             .find(Role::Timer, "Recording, 1:00:00")
             .is_some()
     );
+}
+
+#[gpui::test]
+fn a_late_tick_past_the_hour_still_widens_the_space_in_a_small_bar(cx: &mut TestAppContext) {
+    let (model, _sent) = desk(cx);
+    let mut bar = bar(&model, 400., cx);
+    hear(&model, recording(3_598_500), cx);
+    settle(&mut bar, 400.);
+    let space = |bar: &mut VisualTestContext| bar.debug_bounds("Recording space").unwrap().size.width;
+    let before = space(&mut bar);
+    cx.update(|cx| {
+        let late = cx.background_executor().now() + Duration::from_secs(5);
+        super::tick_at(&model, late, cx);
+    });
+    cx.run_until_parked();
+    let mark = model.read_with(cx, |m, _| m.recording.flow.mark());
+    assert_eq!(mark, Some(Mark::Recording(3_603)));
+    assert!(space(&mut bar) > before);
 }
 
 #[gpui::test]

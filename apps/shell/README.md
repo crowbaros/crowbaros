@@ -2524,7 +2524,8 @@ keyboard, as the bar does not: Super+Print stops the recording from any
 window, and the launcher's command reads **Stop Recording**. The mark says
 **Starting…** and **Saving…** in words, on a plain ground with a red edge.
 While the last recording is saved, Super+Print and **Record Screen** say so
-in the notice above the dock.
+in the notice above the dock. Super+Print and **Stop** also end a recording
+that is still starting, without a message.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that

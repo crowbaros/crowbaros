@@ -11,15 +11,15 @@ use std::{
 };
 
 use crowbar_ipc::line::{LineError, read_bounded_line, read_buffered_bounded_bytes, write_json_line};
-use crowbar_protocol::recorder::{self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, SURFACE_SOCKET, State};
+use crowbar_protocol::recorder::{
+    self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, START_ANSWER, SURFACE_SOCKET, State,
+};
 
 use crate::channel::Sender;
 
 const FIRST_WAIT: Duration = Duration::from_millis(200);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 const WRITE: Duration = Duration::from_secs(2);
-/// How long a start may take to give its first frame.
-const START: Duration = Duration::from_secs(20);
 
 /// What the link tells the shell.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,10 +102,15 @@ fn connect(path: &Path, request: &Request) -> Result<UnixStream, LineError> {
     Ok(stream)
 }
 
+/// How long a request is given to answer. A stop answers once the file is saved, however long that
+/// takes.
+fn patience(request: &Request) -> Option<Duration> {
+    matches!(request, Request::Start { .. }).then_some(START_ANSWER)
+}
+
 fn exchange(path: &Path, request: &Request) -> Result<Reply, LineError> {
     let stream = connect(path, request)?;
-    let wait = matches!(request, Request::Start { .. }).then_some(START);
-    stream.set_read_timeout(wait).map_err(LineError::Io)?;
+    stream.set_read_timeout(patience(request)).map_err(LineError::Io)?;
     let line = read_bounded_line(&stream, MAX_LINE)?;
     serde_json::from_str(&line).map_err(LineError::Json)
 }
@@ -292,6 +297,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_start_is_given_longer_than_the_recorder_takes_and_a_stop_all_the_time_it_needs() {
+        let start = Request::Start {
+            target: display(),
+            pointer: true,
+        };
+        assert!(patience(&start).unwrap() > recorder::START_LIMIT);
+        assert_eq!(patience(&Request::Stop), None);
     }
 
     #[test]

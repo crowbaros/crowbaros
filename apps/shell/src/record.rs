@@ -9,6 +9,8 @@ mod pick;
 #[cfg(test)]
 mod tests;
 
+use std::time::Instant;
+
 use crowbar_protocol::{
     recorder::{Request, State, Target},
     settings_bridge::OutputInfo,
@@ -233,12 +235,14 @@ fn tick(model: Entity<Model>, cx: &mut App) -> Task<()> {
             model.read(cx).recording.flow.next_second(now)
         }) {
             cx.background_executor().timer(wait).await;
-            cx.update(|cx| {
-                let now = cx.background_executor().now();
-                if model.update(cx, |m, _| m.recording.flow.tick(now)) {
-                    mark::ticked(&model, cx);
-                }
-            });
+            cx.update(|cx| tick_at(&model, cx.background_executor().now(), cx));
         }
     })
+}
+
+fn tick_at(model: &Entity<Model>, now: Instant, cx: &mut App) {
+    let before = model.read(cx).recording.flow.mark();
+    if model.update(cx, |m, _| m.recording.flow.tick(now)) {
+        mark::ticked(model, before, cx);
+    }
 }

@@ -19,7 +19,10 @@ enum Phase {
     Picking,
     Counting,
     /// A start is asked for and no frame is in yet.
-    Starting,
+    Starting {
+        /// The recorder has said so, and takes a stop.
+        accepted: bool,
+    },
     Recording {
         since: Instant,
         seconds: u64,
@@ -32,7 +35,7 @@ enum Phase {
 enum Stop {
     #[default]
     No,
-    /// Before there was one to end.
+    /// Before the recorder said it had one to end.
     Wanted,
     Sent,
 }
@@ -110,6 +113,8 @@ pub(crate) struct Flow {
     stop: Stop,
     /// Whether a start of ours has no answer yet.
     asked: bool,
+    /// Whether the person stopped that start, whose refusal is then no news to them.
+    withdrawn: bool,
     chosen: Option<(Target, bool)>,
     locked: bool,
 }
@@ -119,8 +124,8 @@ impl Flow {
         match self.phase {
             Phase::Idle | Phase::Preparing | Phase::Picking | Phase::Counting => None,
             Phase::Saving => Some(Mark::Saving),
-            Phase::Starting | Phase::Recording { .. } if self.stop != Stop::No => Some(Mark::Saving),
-            Phase::Starting => Some(Mark::Starting),
+            Phase::Starting { .. } | Phase::Recording { .. } if self.stop != Stop::No => Some(Mark::Saving),
+            Phase::Starting { .. } => Some(Mark::Starting),
             Phase::Recording { seconds, .. } => Some(Mark::Recording(seconds)),
         }
     }
@@ -172,6 +177,7 @@ impl Flow {
                 if self.mark().is_some() {
                     self.phase = Phase::Idle;
                 }
+                self.stop = Stop::No;
                 Vec::new()
             }
             Input::Started => {
@@ -204,8 +210,9 @@ impl Flow {
             Input::CountedDown if self.phase == Phase::Counting => {
                 let mut effects = self.abandon();
                 if let Some((target, pointer)) = self.chosen.take() {
-                    self.phase = Phase::Starting;
+                    self.phase = Phase::Starting { accepted: false };
                     self.asked = true;
+                    self.withdrawn = false;
                     effects.push(Effect::Send(Request::Start { target, pointer }));
                 }
                 effects
@@ -220,70 +227,86 @@ impl Flow {
             return Vec::new();
         }
         self.phase = Phase::Idle;
-        self.stop = Stop::No;
         vec![Effect::Close]
     }
 
     fn stop(&mut self) -> Vec<Effect> {
-        match (self.phase, self.stop) {
-            (Phase::Starting, Stop::No) => self.stop = Stop::Wanted,
-            (Phase::Recording { .. }, Stop::No | Stop::Wanted) => {
-                self.stop = Stop::Sent;
-                return vec![Effect::Send(Request::Stop)];
-            }
-            _ => {}
+        if !self.stops() {
+            return Vec::new();
         }
-        Vec::new()
+        self.withdrawn = self.asked;
+        self.stop = Stop::Wanted;
+        self.send_stop()
+    }
+
+    /// Sends the stop the person wants, once the recorder has said it has something to end.
+    fn send_stop(&mut self) -> Vec<Effect> {
+        let takes_one = matches!(self.phase, Phase::Starting { accepted: true } | Phase::Recording { .. });
+        if self.stop != Stop::Wanted || !takes_one {
+            return Vec::new();
+        }
+        self.stop = Stop::Sent;
+        vec![Effect::Send(Request::Stop)]
     }
 
     fn heard(&mut self, state: State, now: Instant) -> Vec<Effect> {
-        if state == State::Idle {
-            if self.mark().is_some() && !(self.asked && self.phase == Phase::Starting) {
-                self.phase = Phase::Idle;
-            }
-            if !self.asked {
-                self.stop = Stop::No;
-            }
-            return Vec::new();
+        let mut effects = Vec::new();
+        if state != State::Idle {
+            effects = self.abandon();
         }
-        let mut effects = self.abandon();
-        if self.stop == Stop::Sent {
+        let waits = self.asked && self.stop == Stop::Wanted;
+        if !waits && (self.stop == Stop::Sent || matches!(state, State::Idle | State::Saving)) {
             self.stop = Stop::No;
         }
         match state {
+            State::Idle => {
+                if let (Phase::Starting { accepted }, true) = (&mut self.phase, self.asked) {
+                    *accepted = false;
+                } else if self.mark().is_some() {
+                    self.phase = Phase::Idle;
+                }
+            }
+            State::Starting { .. } => self.phase = Phase::Starting { accepted: true },
             State::Recording { elapsed_ms, .. } => {
                 let elapsed = Duration::from_millis(elapsed_ms);
                 self.phase = Phase::Recording {
                     since: now.checked_sub(elapsed).unwrap_or(now),
                     seconds: elapsed.as_secs(),
                 };
-                if self.stop == Stop::Wanted {
-                    effects.extend(self.stop());
-                }
             }
-            State::Starting { .. } => self.phase = Phase::Starting,
-            State::Saving => {
-                self.phase = Phase::Saving;
-                self.stop = Stop::No;
-            }
-            State::Idle => {}
+            State::Saving => self.phase = Phase::Saving,
         }
+        effects.extend(self.send_stop());
         effects
     }
 
     fn refused(&mut self, asked: Asked, why: Option<(Refusal, String)>) -> Vec<Effect> {
-        self.stop = Stop::No;
-        if asked == Asked::Start {
-            self.asked = false;
-            if self.phase == Phase::Starting {
-                self.phase = Phase::Idle;
+        if asked == Asked::Stop {
+            if self.stop == Stop::Sent {
+                self.stop = Stop::No;
+            }
+            return match why {
+                Some((Refusal::NotRecording, _)) => Vec::new(),
+                Some((_, message)) => self.say(&message),
+                None => self.say(UNREACHABLE),
+            };
+        }
+        self.asked = false;
+        if matches!(self.phase, Phase::Starting { .. }) {
+            self.phase = Phase::Idle;
+        }
+        if self.stop == Stop::Wanted {
+            self.stop = Stop::No;
+            if why.is_none() {
+                self.stop = Stop::Sent;
+                return vec![Effect::Send(Request::Stop)];
             }
         }
-        match why {
-            Some((Refusal::NotRecording, _)) if asked == Asked::Stop => Vec::new(),
-            Some((_, message)) => self.say(&message),
-            None => self.say(UNREACHABLE),
+        if std::mem::take(&mut self.withdrawn) {
+            return Vec::new();
         }
+        let message = why.map_or_else(|| UNREACHABLE.to_owned(), |(_, message)| message);
+        self.say(&message)
     }
 
     fn say(&self, message: &str) -> Vec<Effect> {
@@ -339,6 +362,36 @@ mod tests {
         ]
     }
 
+    /// Orders in which most of what is told comes to a start the shell asked for.
+    fn told_of_starts() -> impl Strategy<Value = Vec<Input>> {
+        let start = vec![
+            Input::Lock(false),
+            Input::Heard(State::Idle),
+            Input::Toggle,
+            Input::Opened,
+            Input::Chose(display(), true),
+            Input::CountedDown,
+        ];
+        let refused = Some((Refusal::Unavailable, "Why not.".to_owned()));
+        let answers = prop::sample::select(vec![
+            Input::Stop,
+            Input::Started,
+            Input::Lost,
+            Input::Heard(State::Idle),
+            Input::Heard(State::Starting { target: display() }),
+            recording(0),
+            Input::Refused(Asked::Start, None),
+            Input::Refused(Asked::Start, refused.clone()),
+            Input::Refused(Asked::Stop, refused),
+        ]);
+        let part = prop_oneof![
+            1 => Just(start),
+            4 => answers.prop_map(|input| vec![input]),
+            1 => inputs().prop_map(|input| vec![input]),
+        ];
+        prop::collection::vec(part, 1..40).prop_map(|parts| parts.concat())
+    }
+
     fn requests(effects: &[Effect]) -> Vec<&Request> {
         effects
             .iter()
@@ -356,11 +409,21 @@ mod tests {
         locked: bool,
         chosen: Option<(Target, bool)>,
         unanswered: bool,
+        stops: usize,
         /// The recorder was last heard recording, and no stop was sent since.
         recording: bool,
     }
 
     impl Desktop {
+        /// An answer comes only to what was asked.
+        fn can_be_told(&self, input: &Input) -> bool {
+            match input {
+                Input::Started | Input::Refused(Asked::Start, _) => self.unanswered,
+                Input::Refused(Asked::Stop, _) => self.stops > 0,
+                _ => true,
+            }
+        }
+
         fn follow(&mut self, flow: &Flow, input: &Input, effects: &[Effect]) {
             let before = self.open;
             for effect in effects {
@@ -379,6 +442,7 @@ mod tests {
                     self.chosen = Some((target.clone(), *pointer));
                 }
                 Input::Started | Input::Refused(Asked::Start, _) => self.unanswered = false,
+                Input::Refused(Asked::Stop, _) => self.stops -= 1,
                 _ => {}
             }
             for layer in [Layer::Preparation, Layer::Picker, Layer::Countdown] {
@@ -406,8 +470,9 @@ mod tests {
                         self.unanswered = true;
                     }
                     Request::Stop => {
-                        assert_eq!(flow.mark(), Some(Mark::Saving));
+                        assert!(!flow.stops());
                         self.recording = false;
+                        self.stops += 1;
                     }
                     other => panic!("{other:?}"),
                 }
@@ -418,17 +483,98 @@ mod tests {
                     assert!(flow.mark().is_some());
                 }
                 Input::Lost => assert_eq!(flow.mark(), None),
-                Input::Refused(asked, why) if !self.locked => {
-                    let quiet = *asked == Asked::Stop && matches!(why, Some((Refusal::NotRecording, _)));
-                    let said = effects.iter().filter(|effect| matches!(effect, Effect::Say(_))).count();
-                    assert_eq!(said, usize::from(!quiet));
-                }
                 _ => {}
             }
         }
     }
 
+    /// The person's one press of Stop, until it is sent or has nothing left to end.
+    #[derive(Default)]
+    struct Press {
+        waits: bool,
+        /// The recorder said it was starting or recording, on this connection and since the last
+        /// start of ours.
+        has_one: bool,
+        unanswered: bool,
+        withdrawn: bool,
+    }
+
+    impl Press {
+        /// How many stops `input` must send.
+        fn owes(&mut self, input: &Input, ends: bool, effects: &[Effect]) -> usize {
+            if ends {
+                self.withdrawn = self.unanswered;
+                self.waits = !self.has_one;
+                return usize::from(self.has_one);
+            }
+            match input {
+                Input::Heard(State::Starting { .. } | State::Recording { .. }) => {
+                    self.has_one = true;
+                    usize::from(std::mem::take(&mut self.waits))
+                }
+                Input::Heard(State::Idle | State::Saving) => {
+                    self.has_one = false;
+                    self.waits &= self.unanswered;
+                    0
+                }
+                Input::Lost => {
+                    (self.has_one, self.waits) = (false, false);
+                    0
+                }
+                Input::Started => {
+                    self.unanswered = false;
+                    0
+                }
+                Input::Refused(Asked::Start, why) => {
+                    self.unanswered = false;
+                    usize::from(std::mem::take(&mut self.waits) && why.is_none())
+                }
+                _ => {
+                    if effects.contains(&Effect::Pick) {
+                        self.waits = false;
+                    }
+                    if requests(effects)
+                        .iter()
+                        .any(|request| matches!(request, Request::Start { .. }))
+                    {
+                        (self.unanswered, self.withdrawn, self.has_one) = (true, false, false);
+                    }
+                    0
+                }
+            }
+        }
+    }
+
     proptest! {
+        #[test]
+        fn each_press_of_stop_ends_the_recording_it_was_pressed_for_and_no_other(
+            told in told_of_starts(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let mut desktop = Desktop::default();
+            let mut press = Press::default();
+            for input in told {
+                if !desktop.can_be_told(&input) {
+                    continue;
+                }
+                let ends = matches!(input, Input::Toggle | Input::Stop) && flow.stops() && !flow.is_locked();
+                let effects = flow.step(input.clone(), now);
+                desktop.follow(&flow, &input, &effects);
+                let owed = press.owes(&input, ends, &effects);
+                let sent = requests(&effects).into_iter().filter(|request| **request == Request::Stop).count();
+                prop_assert_eq!(sent, owed, "{:?}", input);
+                if let Input::Refused(asked, why) = &input {
+                    let quiet = match asked {
+                        Asked::Start => press.withdrawn,
+                        Asked::Stop => matches!(why, Some((Refusal::NotRecording, _))),
+                    };
+                    let said = effects.iter().filter(|effect| matches!(effect, Effect::Say(_))).count();
+                    prop_assert_eq!(said, usize::from(!quiet && !flow.is_locked()), "{:?}", input);
+                }
+            }
+        }
+
         #[test]
         fn every_order_of_keys_locks_and_answers_keeps_one_recording(
             told in prop::collection::vec(inputs(), 1..60),
@@ -437,6 +583,9 @@ mod tests {
             let mut flow = Flow::default();
             let mut desktop = Desktop::default();
             for input in told {
+                if !desktop.can_be_told(&input) {
+                    continue;
+                }
                 let effects = flow.step(input.clone(), now);
                 desktop.follow(&flow, &input, &effects);
 
@@ -450,7 +599,6 @@ mod tests {
                     prop_assert_eq!(effects, vec![]);
                 } else if flow.stops() {
                     let sent = requests(&effects).len();
-                    prop_assert_eq!(sent, usize::from(mark != Some(Mark::Starting)));
                     prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
                     let begun = if sent == 0 { recording(0) } else { Input::Toggle };
                     let later = [Input::Toggle, begun, Input::Toggle, Input::Stop].map(|input| {

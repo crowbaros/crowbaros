@@ -2,7 +2,6 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::tell;
@@ -16,7 +15,7 @@ use crate::{
 
 const SECONDS: u8 = 3;
 const WIDTH: f32 = 336.;
-const NARROW: f32 = 104.;
+const NARROW: f32 = 156.;
 const HEIGHT: f32 = 56.;
 const GAP: f32 = 12.;
 
@@ -163,6 +162,92 @@ impl Render for Countdown {
         let p = display_palette(m.palette(), width);
         let narrow = self.narrow;
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
+        let start = || {
+            cx.listener(|view, event, _, cx| {
+                if fresh(event) {
+                    view.leave(Input::CountedDown, cx);
+                }
+            })
+        };
+        let number = div()
+            .id("recording-countdown")
+            .debug_selector(|| "Seconds left".into())
+            .role(Role::Timer)
+            .aria_label(format!("Recording starts in {}", self.left))
+            .flex_none()
+            .w(p.grow(26.))
+            .flex()
+            .justify_center()
+            .font(p.mono.font())
+            .text_size(p.mono.px(28.))
+            .line_height(p.mono.line(32.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(red))
+            .child(self.left.to_string());
+        let skip = div()
+            .id("recording-start-now")
+            .debug_selector(|| "Start recording now".into())
+            .role(Role::Button)
+            .aria_label("Start recording now")
+            .aria_keyshortcuts("Enter")
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .on_click(start());
+        let cancel = button("recording-cancel", "Cancel recording", p, false)
+            .aria_keyshortcuts("Escape")
+            .on_click(cx.listener(|view, event, _, cx| {
+                if fresh(event) {
+                    view.leave(Input::Gone(Step::Countdown), cx);
+                }
+            }));
+        let card = div()
+            .id("countdown")
+            .role(Role::Group)
+            .aria_label("Recording countdown")
+            .key_context("RecordingCountdown")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
+            .size_full()
+            .flex()
+            .items_center()
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(12.))
+            .font(p.interface.font())
+            .text_size(p.interface.px(13.))
+            .text_color(rgb(p.text));
+        if narrow {
+            let row = |name: &'static str, word: &'static str| {
+                [
+                    div().flex_none().w(p.grow(44.)).flex().child(key(name, p)),
+                    said(word).font_weight(p.interface.emphasis()),
+                ]
+            };
+            let keys = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .py(px(3.))
+                .flex()
+                .flex_col()
+                .child(skip.flex_1().min_h_0().gap(px(6.)).children(row("Enter", "Start")))
+                .child(
+                    cancel
+                        .flex_1()
+                        .min_h_0()
+                        .px_0()
+                        .justify_start()
+                        .children(row("Esc", "Cancel")),
+                );
+            return card
+                .pl(px(10.))
+                .pr(px(4.))
+                .gap(px(10.))
+                .child(number.h_full().items_center().cursor_pointer().on_click(start()))
+                .child(keys);
+        }
         let words = div()
             .flex_1()
             .min_w_0()
@@ -184,78 +269,34 @@ impl Render for Countdown {
                     .text_size(p.interface.px(12.))
                     .line_height(p.interface.line(16.))
                     .text_color(rgb(p.muted))
-                    .child(palette_keycap("Enter", p).flex_none())
-                    .child(div().min_w_0().truncate().child("or click to start")),
+                    .child(key("Enter", p))
+                    .child(said("or click to start")),
             );
-        let skip = div()
-            .id("recording-start-now")
-            .debug_selector(|| "Start recording now".into())
-            .role(Role::Button)
-            .aria_label("Start recording now")
-            .aria_keyshortcuts("Enter")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .items_center()
-            .gap(px(12.))
-            .pl(px(if narrow { 10. } else { 14. }))
-            .cursor_pointer()
-            .on_click(cx.listener(|view, event, _, cx| {
-                if fresh(event) {
-                    view.leave(Input::CountedDown, cx);
-                }
-            }))
+        card.pr(px(12.))
             .child(
-                div()
-                    .id("recording-countdown")
-                    .role(Role::Timer)
-                    .aria_label(format!("Recording starts in {}", self.left))
-                    .flex_none()
-                    .w(p.grow(26.))
-                    .flex()
-                    .justify_center()
-                    .font(p.mono.font())
-                    .text_size(p.mono.px(28.))
-                    .line_height(p.mono.line(32.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(red))
-                    .child(self.left.to_string()),
+                skip.flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap(px(12.))
+                    .pl(px(14.))
+                    .child(number)
+                    .child(words),
             )
-            .when(!narrow, |d| d.child(words));
-        let cancel = button("recording-cancel", "Cancel recording", p, false)
-            .aria_keyshortcuts("Escape")
-            .on_click(cx.listener(|view, event, _, cx| {
-                if fresh(event) {
-                    view.leave(Input::Gone(Step::Countdown), cx);
-                }
-            }))
-            .map(|d| {
-                if narrow {
-                    d.child(p.icon(Icon::Close, p.text, 16.))
-                } else {
-                    d.child("Cancel").child(palette_keycap("Esc", p))
-                }
-            });
-        div()
-            .id("countdown")
-            .role(Role::Group)
-            .aria_label("Recording countdown")
-            .key_context("RecordingCountdown")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(Self::key))
-            .size_full()
-            .flex()
-            .items_center()
-            .pr(px(if narrow { 8. } else { 12. }))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .rounded(px(12.))
-            .font(p.interface.font())
-            .text_size(p.interface.px(13.))
-            .text_color(rgb(p.text))
-            .child(skip)
-            .child(cancel)
+            .child(cancel.child(said("Cancel")).child(key("Esc", p)))
     }
+}
+
+fn key(name: &'static str, p: Palette) -> Div {
+    palette_keycap(name, p)
+        .debug_selector(|| format!("{name} key"))
+        .flex_none()
+        .whitespace_nowrap()
+}
+
+fn said(words: &'static str) -> Div {
+    div()
+        .debug_selector(|| words.to_owned())
+        .flex_none()
+        .whitespace_nowrap()
+        .child(words)
 }
