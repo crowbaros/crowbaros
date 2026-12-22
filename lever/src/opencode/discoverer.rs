@@ -568,29 +568,29 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             unseen.clear();
             foreground_checks.clear();
         } else {
-            found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
+            found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()), known);
         }
         let regular = unseen.len();
         let total = regular + foreground_checks.len();
+        let mut new_session_ready = false;
         for (index, session) in unseen.into_iter().chain(foreground_checks).enumerate() {
             let foreground_only = index >= regular;
             let full_timeout = index == 0 && !foreground_only && work.pending.is_none();
             let left = CLASSIFY_BUDGET.saturating_sub(started.elapsed());
+            let verification = work.verifications.get(&session.harness_session_id);
+            let quiet = work.unstamped_quiet.get(&session.harness_session_id);
+            let recheck = quiet.is_some() || verification.is_some();
             let report_first = found.sessions.len() > known_count
-                && matches!(
-                    work.unstamped_quiet.get(&session.harness_session_id),
-                    Some(QuietExport::BackgroundRecheck(_))
-                );
+                && (verification.is_some()
+                    || matches!(quiet, Some(QuietExport::BackgroundRecheck(_)))
+                    || new_session_ready && recheck);
             if !full_timeout && (report_first || left < EXPORT_FLOOR) {
                 found.more = true;
                 break;
             }
             found.changed_after = true;
             let export_started = Instant::now();
-            let check = work
-                .verifications
-                .get(&session.harness_session_id)
-                .map(|plan| plan.start(export_started, known, &self.config));
+            let check = verification.map(|plan| plan.start(export_started, known, &self.config));
             let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
                 let check = confirm
                     .take()
@@ -603,7 +603,8 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             } else {
                 Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
             };
-            if foreground_only && !export.as_ref().is_ok_and(ExportSummary::positive) {
+            let positive = export.as_ref().is_ok_and(ExportSummary::positive);
+            if foreground_only && !positive {
                 work.unstamped_quiet.insert(
                     session.harness_session_id,
                     QuietExport::BackgroundRecheck(export_started),
@@ -616,8 +617,9 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 found.more = true;
                 break;
             }
+            new_session_ready |= !recheck && positive;
             let check = check
-                .filter(|_| export.as_ref().is_ok_and(ExportSummary::positive))
+                .filter(|_| positive)
                 .map(|check| (session.harness_session_id.clone(), check));
             self.finish_export(session, export, export_started, &mut found, &mut work);
             if let Some((id, check)) = check {
@@ -712,12 +714,17 @@ impl ExportWork {
         }
     }
 
-    fn order(&mut self, unseen: &mut Vec<ExternalSession>, confirm: Option<&str>) -> bool {
+    fn order(&mut self, unseen: &mut Vec<ExternalSession>, confirm: Option<&str>, known: &KnownSessions) -> bool {
+        let now = Instant::now();
         let revisit = |session: &ExternalSession| {
-            matches!(
-                self.unstamped_quiet.get(&session.harness_session_id),
-                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck(_))
-            )
+            let id = &session.harness_session_id;
+            let recheck = self.verifications.contains_key(id)
+                || match self.unstamped_quiet.get(id) {
+                    Some(QuietExport::Checked(at)) => now.duration_since(*at) >= EXPORT_FLOOR,
+                    Some(_) => true,
+                    None => false,
+                };
+            (recheck, recheck && !known.unverified.contains_key(id))
         };
         unseen.sort_by(|a, b| {
             b.updated

@@ -1632,7 +1632,10 @@ ACP today:
     first export runs, a session that changes after an interruption can
     be tried again once the others have had a turn. This lets a new
     session appear even while a slower one keeps changing. Lever returns
-    new results before repeating a slow check of a quiet session.
+    new results before checking an unstamped session again. For sessions
+    with no update time, a new session goes ahead of a confirmation or
+    a recheck once the first attempt has had 0.5 s. Several quiet sessions
+    that gain messages together can share a pass.
 
     Before recording new threads or subagents, Lever checks for writes
     since it asked for the listing. A write during an export can affect

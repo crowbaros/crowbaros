@@ -74,9 +74,8 @@ pub struct Listing {
 }
 
 impl Listing {
-    /// Whether the harness's store has been written since the listing was
-    /// taken. The listing harness writes nothing then itself, so the write
-    /// was someone else's, or a command the pass ran since.
+    /// Whether the store changed since the watcher was armed or last drained.
+    /// Listing requests and exports can also cause these writes.
     pub fn changed_since(&mut self) -> bool {
         self.watcher.as_mut().is_some_and(StoreWatcher::drain_changed)
     }
@@ -341,15 +340,10 @@ pub const DISCOVERY_MAX_WAIT: Duration = Duration::from_secs(2);
 /// one after a quiet `debounce`, but never later than `max_wait` after the
 /// first change, so a store that keeps changing is still read.
 ///
-/// Listing a harness's sessions writes to its store, so a change seen while a
-/// pass runs may be the pass's own, or the person's after the listing was
-/// taken. Such a change brings a follow-up pass, and a follow-up brings
-/// another only when its listing differs from the one before it: a listing's
-/// own writes change no session, so a quiet store goes quiet. After a pass
-/// ends, a background classification can still write until it finishes.
-/// The service reads every change a pass made before calling
-/// [`Self::pass_finished`]. A listing makes all its writes before it answers
-/// or ends.
+/// A write during a pass can come from the harness itself. The schedule
+/// limits follow-ups when a listing repeats without progress. A background
+/// export can keep writing after a pass ends. The service drains the store
+/// watcher before calling [`Self::pass_finished`].
 #[derive(Debug)]
 pub struct DiscoverySchedule {
     debounce: Duration,

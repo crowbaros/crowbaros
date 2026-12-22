@@ -160,6 +160,54 @@ fn a_foreground_export_cannot_publish_a_session_archived_while_it_ran() {
 }
 
 #[test]
+fn a_new_session_is_listed_before_an_unstamped_session_is_checked_again() {
+    for (response, new, delay_ms, writes_wal) in [
+        (NONEMPTY, session("new", 2), 0, false),
+        (EMPTY, session("new", 2), 0, false),
+        (NONEMPTY, unstamped("new"), 0, false),
+        (NONEMPTY, unstamped("new"), 0, true),
+        (EMPTY, unstamped("new"), 700, false),
+    ] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let held = hold_export(&dir.0, "edited");
+        let stub = if writes_wal {
+            let wal = dir.0.join("opencode.db-wal");
+            opencode_writing_on_list(&dir.0, &db, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap())
+        } else {
+            opencode(&dir.0, &db)
+        };
+        let (lever, mut watcher, mut older) = watch_stalled_with(&dir.0, &db, stub);
+        write_sessions_file(&db, &json!([session("old", 1), unstamped("edited")]));
+        let mut first = wait_for_reader(&held);
+        replace_with_fifo(&held);
+        write_sessions_file(&db, &json!([session("old", 1), unstamped("edited"), new]));
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        first.write_all(response).unwrap();
+        drop(first);
+
+        let mut recheck = wait_for_reader(&held);
+        let mut client = handshake(&lever.person);
+        let listed = ask_lever(&mut client, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed["threads"][0]["title"], "new");
+        expect_arrival(&mut watcher, "new", None);
+
+        fs::remove_file(&held).unwrap();
+        fs::write(&held, ARCHIVED).unwrap();
+        recheck.write_all(ARCHIVED).unwrap();
+        drop(recheck);
+        older.write_all(NONEMPTY).unwrap();
+        drop(older);
+        expect_arrival(&mut watcher, "old", None);
+        write_frame(&mut watcher, &json!({"op":"list"})).unwrap();
+        let listed = read_frame(&mut watcher).unwrap();
+        assert_eq!(listed["reply"], "list", "{listed}");
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    }
+}
+
+#[test]
 fn a_write_during_a_later_export_invalidates_earlier_results_in_the_batch() {
     for stamped in [true, false] {
         let dir = TempDir::new();
