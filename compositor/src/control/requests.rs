@@ -418,7 +418,7 @@ impl State {
                     "available"
                 };
                 format!(
-                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{}}}"#,
+                    r#"{{"id":{},"app_id":{},"title":{},"workspace":{},"attention":{},"fullscreen":{},"minimized":{},"placement":"{placement}","output":{},"thread":{},"agent":{}}}"#,
                     quote(&window_id(window.surface)),
                     quote(requests.map_or("", |requests| requests.app_id.as_str())),
                     quote(requests.map_or("", |requests| requests.title.as_str())),
@@ -427,7 +427,8 @@ impl State {
                     window.mode == crate::model::modes::Mode::Fullscreen && !window.minimized,
                     window.minimized,
                     quote(output),
-                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote)
+                    window.thread.as_deref().map_or_else(|| "null".to_string(), quote),
+                    self.is_threads_window(window.surface)
                 )
             })
             .collect();

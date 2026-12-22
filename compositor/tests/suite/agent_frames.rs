@@ -1,24 +1,38 @@
-//! The Agent's ring and mark: a window a thread opened wears them wherever
+//! The Agent's ring and sign: a window a thread opened wears them wherever
 //! it goes and whoever holds the keyboard, and only the person's display and
 //! the shell's picture of it show them.
 
+use std::collections::BTreeSet;
+
 use super::{
-    agent_workspaces::{id_of, open_drawer, open_threads_window_and_toplevel, reply, snapshot},
+    agent_workspaces::{entry, id_of, open_drawer, open_threads_window_and_toplevel, reply, snapshot},
     gles::{both_kept, differences},
     xdg_foreign,
 };
-use crate::common::{Compositor, agent_ops::LeverOpsHarness, capture::ThreadWayland, control::Control};
+use crate::common::{
+    Compositor, OUTPUT_SIZE, agent_ops::LeverOpsHarness, capture::ThreadWayland, control::Control, own_uid,
+};
 use crowbar_compositor::{
     CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, InputSource,
     geometry::Rect, image::Image,
 };
-use crowbar_probe::{Client, Toplevel};
+use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
     ObjectId,
     protocol::{
         crowbar_agent_v1::crowbar_agent_ops_v1::button::LEFT,
         server_decoration::{org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager},
+        wayland::wl_surface,
+        wlr_layer_shell_unstable_v1::{
+            zwlr_layer_shell_v1::layer::OVERLAY,
+            zwlr_layer_surface_v1::{
+                self,
+                anchor::{self, BOTTOM, TOP},
+            },
+        },
         wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1 as frame, zwlr_screencopy_manager_v1 as screencopy},
+        xdg_foreign_unstable_v2::zxdg_imported_v2,
+        xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
     },
 };
 
@@ -29,6 +43,7 @@ const RIGHT: u32 = 106;
 const F: u32 = 33;
 const OK: &str = r#"{"reply":"ok"}"#;
 const PERSON: u32 = 0xff20_4080;
+const MENU: u32 = 0xff12_ab34;
 
 struct Desk {
     compositor: Compositor,
@@ -49,7 +64,16 @@ impl Desk {
     }
 
     fn untouched() -> Self {
-        let compositor = Compositor::start();
+        Self::on(1)
+    }
+
+    fn on(displays: u32) -> Self {
+        let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
+            for number in 1..=displays {
+                state.add_output(&format!("TEST-{number}"), OUTPUT_SIZE, 60_000);
+            }
+            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+        });
         let mut control = Control::connect(&compositor);
         let mut lever = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
         let mut person = compositor.app();
@@ -117,9 +141,59 @@ impl Desk {
     }
 
     fn rings(&self, title: &'static str) -> [u32; 2] {
-        let rect = self.rect(title);
-        rings(&self.screen(), rect)
+        let mut rect = self.rect(title);
+        let display = rect.x / OUTPUT_SIZE.0;
+        rect.x -= display * OUTPUT_SIZE.0;
+        rings(&self.compositor.screen(display as usize), rect)
     }
+
+    fn reframed(&mut self, titles: &[&'static str], agent: bool, change: impl FnOnce(&mut Self)) {
+        let (before, _) = self.compositor.wait_until_still();
+        change(self);
+        let (after, _) = self.compositor.wait_until_still();
+        let displays: BTreeSet<i32> = titles.iter().map(|title| self.rect(title).x / OUTPUT_SIZE.0).collect();
+        assert!(
+            after - before >= displays.len() as u64,
+            "{titles:?} drew {}",
+            after - before
+        );
+        let told = snapshot(&mut self.control);
+        for title in titles {
+            let outer = if agent { FRAME_AGENT } else { FRAME_UNFOCUSED };
+            assert_eq!(self.rings(title), [outer, FRAME_UNFOCUSED], "{title}");
+            let entry = entry(&told, title);
+            assert!(entry.contains(&format!(r#""thread":null,"agent":{agent}"#)), "{entry}");
+        }
+    }
+}
+
+fn set_parent(client: &mut Client, window: &Toplevel, parent: Option<&Toplevel>) {
+    client
+        .request(
+            window.toplevel,
+            xdg_toplevel::Request::SetParent {
+                parent: parent.map(|parent| ObjectId(parent.toplevel)),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+}
+
+fn import_as_parent(client: &mut Client, import: u32, window: &Toplevel) {
+    client
+        .request(
+            import,
+            zxdg_imported_v2::Request::SetParentOf {
+                surface: ObjectId(window.surface),
+            },
+        )
+        .unwrap();
+    client.roundtrip().unwrap();
+}
+
+fn forget_import(client: &mut Client, import: u32) {
+    client.request(import, zxdg_imported_v2::Request::Destroy).unwrap();
+    client.roundtrip().unwrap();
 }
 
 fn rings(image: &Image, rect: Rect) -> [u32; 2] {
@@ -143,6 +217,21 @@ fn slot(image: &Image, rect: Rect, index: i32) -> Vec<u32> {
         .collect()
 }
 
+fn both_agree(compositor: &Compositor, scale: u32, at: &str) {
+    let Some((cpu, gpu)) = both_kept(compositor) else {
+        return;
+    };
+    let pixel = |n: i32| (n * scale as i32 + 60) / 120;
+    let windows = compositor.with(|state| state.window_rects());
+    for (x, y, a, b) in differences(&cpu, &gpu) {
+        let icon = windows.iter().any(|rect| {
+            (pixel(rect.x + 10)..pixel(rect.x + 26)).contains(&x)
+                && (pixel(rect.y - 23)..pixel(rect.y - 7)).contains(&y)
+        });
+        assert!(icon, "{at} ({x},{y}): {a:#x} and {b:#x}");
+    }
+}
+
 fn blank(pixels: &[u32]) -> bool {
     pixels.iter().all(|pixel| *pixel == pixels[0])
 }
@@ -155,15 +244,15 @@ fn style(border: u8, radius: u8, shadow: u8, background: &str, agent: &str) -> S
 }
 
 #[test]
-fn a_threads_window_wears_the_agents_ring_and_mark_and_focus_still_reads_inside_it() {
+fn a_threads_window_wears_the_agents_ring_and_sign_and_focus_still_reads_inside_it() {
     let mut desk = Desk::new();
     assert_eq!(desk.rings("Page"), [FRAME_AGENT, FRAME_UNFOCUSED]);
     assert_eq!(desk.rings("Mine"), [FRAME_FOCUSED; 2]);
     let (page, mine) = (desk.rect("Page"), desk.rect("Mine"));
     let shown = desk.screen();
     assert!(!blank(&slot(&shown, page, 0)), "the app keeps its icon");
-    assert!(!blank(&slot(&shown, page, 1)), "with the Agent's mark beside it");
-    assert!(blank(&slot(&shown, mine, 1)), "the person's window has no mark");
+    assert!(!blank(&slot(&shown, page, 1)), "with the Agent's sign beside it");
+    assert!(blank(&slot(&shown, mine, 1)), "the person's window has no sign");
 
     desk.focus("Page");
     assert_eq!(desk.rings("Page"), [FRAME_AGENT, FRAME_FOCUSED]);
@@ -215,7 +304,7 @@ fn every_frame_style_keeps_the_agents_ring_and_shows_focus_apart_from_it() {
 }
 
 #[test]
-fn the_ring_and_mark_hold_at_each_scale_in_every_mode_on_both_renderers() {
+fn the_ring_and_sign_hold_at_each_scale_in_every_mode_on_both_renderers() {
     let mut desk = Desk::new();
     desk.focus("Page");
     for scale in [120_u32, 150, 180, 240] {
@@ -247,17 +336,7 @@ fn the_ring_and_mark_hold_at_each_scale_in_every_mode_on_both_renderers() {
                     .count() as i32;
                 assert!(inked * 6 > (right - left) * (bottom - top), "{at}: {inked}");
             }
-            if let Some((cpu, gpu)) = both_kept(&desk.compositor) {
-                let icon = pixel(window.x + 10)..pixel(window.x + 26);
-                let mine = desk.compositor.with(|state| state.window_rects());
-                let icons: Vec<_> = mine.iter().map(|r| pixel(r.x + 10)..pixel(r.x + 26)).collect();
-                for (x, y, a, b) in differences(&cpu, &gpu) {
-                    assert!(
-                        icon.contains(&x) || icons.iter().any(|icon| icon.contains(&x)),
-                        "{at} ({x},{y}): {a:#x} and {b:#x}"
-                    );
-                }
-            }
+            both_agree(&desk.compositor, scale, &at);
             if key == Some(F) {
                 desk.compositor.chord(&[SUPER, F]);
             }
@@ -268,10 +347,27 @@ fn the_ring_and_mark_hold_at_each_scale_in_every_mode_on_both_renderers() {
 }
 
 #[test]
-fn a_narrow_threads_window_shows_the_mark_in_the_icons_place() {
+fn rounded_and_shadowed_rings_match_on_both_renderers_at_fractional_scales() {
+    let mut desk = Desk::new();
+    for scale in [150_u32, 180, 210] {
+        desk.compositor
+            .with(move |state| state.set_output_scale(state.outputs()[0].number, scale).unwrap());
+        for (border, radius, shadow) in [(2, 14, 12), (1, 10, 8), (0, 14, 12), (0, 14, 0)] {
+            desk.ask(&style(border, radius, shadow, "#11161c", ""));
+            both_agree(
+                &desk.compositor,
+                scale,
+                &format!("scale {scale}, border {border}, radius {radius}, shadow {shadow}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_narrow_threads_window_shows_the_sign_in_the_icons_place() {
     let mut desk = Desk::new();
     let page = desk.rect("Page");
-    let mark = slot(&desk.screen(), page, 1);
+    let sign = slot(&desk.screen(), page, 1);
     for (title, width, left) in [("Slim", 160, 700), ("Sliver", 100, 900)] {
         desk.agents
             .open_toplevel(title, "chromium", (width, 80), PERSON)
@@ -282,7 +378,7 @@ fn a_narrow_threads_window_shows_the_mark_in_the_icons_place() {
         let rect = desk.rect(title);
         assert_eq!(rect.width, width);
         assert_eq!(desk.rings(title), [FRAME_AGENT, FRAME_UNFOCUSED]);
-        assert_eq!(slot(&desk.screen(), rect, 0) == mark, title == "Slim", "{title}");
+        assert_eq!(slot(&desk.screen(), rect, 0) == sign, title == "Slim", "{title}");
     }
 }
 
@@ -316,25 +412,109 @@ fn an_app_that_draws_its_own_titlebar_gets_the_ring_alone() {
     assert_eq!(image.pixel(rect.x + 200, rect.y - 1), Some(FRAME_UNFOCUSED));
 }
 
+fn portal(desk: &mut Desk) -> (Client, u32) {
+    let (_, handle) = xdg_foreign::export(&mut desk.agents, &desk.window);
+    let mut portal = desk.compositor.app();
+    let import = xdg_foreign::import(&mut portal, &handle);
+    (portal, import)
+}
+
+fn plain(portal: &mut Client, title: &str) -> Toplevel {
+    portal.open_toplevel(title, "test.dialog", (200, 150), PERSON).unwrap()
+}
+
 #[test]
 fn a_dialog_wears_the_ring_while_it_belongs_to_a_threads_window() {
     let mut desk = Desk::new();
-    let (_export, handle) = xdg_foreign::export(&mut desk.agents, &desk.window);
-    let mut portal = desk.compositor.app();
-    let import = xdg_foreign::import(&mut portal, &handle);
-    let _dialog = xdg_foreign::open_dialog(&mut portal, import, "Picker", (200, 150));
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (300, 500));
+    desk.focus("Mine");
+    desk.reframed(&["Picker"], true, |_| import_as_parent(&mut portal, import, &picker));
+    desk.reframed(&["Picker"], false, |_| forget_import(&mut portal, import));
+}
+
+#[test]
+fn a_window_given_and_denied_a_parent_by_its_own_app_is_drawn_again() {
+    let mut desk = Desk::new();
+    let (mut portal, import) = portal(&mut desk);
+    let picker = xdg_foreign::open_dialog(&mut portal, import, "Picker", (200, 150));
+    desk.drag_bar("Picker", (300, 500));
+    let folder = plain(&mut portal, "Folder");
+    desk.drag_bar("Folder", (700, 500));
+    desk.focus("Mine");
+    desk.reframed(&["Folder"], true, |_| set_parent(&mut portal, &folder, Some(&picker)));
+    desk.reframed(&["Folder"], false, |_| set_parent(&mut portal, &folder, None));
+}
+
+#[test]
+fn a_dialog_of_a_dialog_on_another_display_is_drawn_again_with_its_parent() {
+    let mut desk = Desk::on(2);
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (300, 500));
+    let folder = plain(&mut portal, "Folder");
+    desk.drag_bar("Folder", (1500, 300));
+    set_parent(&mut portal, &folder, Some(&picker));
+    desk.focus("Mine");
+    let both = ["Picker", "Folder"];
+    desk.reframed(&both, true, |_| import_as_parent(&mut portal, import, &picker));
+    desk.reframed(&both, false, |_| forget_import(&mut portal, import));
+}
+
+#[test]
+fn a_dialog_on_another_display_loses_the_ring_with_the_window_it_belonged_to() {
+    let mut desk = Desk::on(2);
+    let (mut portal, import) = portal(&mut desk);
+    let _picker = xdg_foreign::open_dialog(&mut portal, import, "Picker", (200, 150));
+    desk.drag_bar("Picker", (1500, 300));
     desk.focus("Mine");
     assert_eq!(desk.rings("Picker"), [FRAME_AGENT, FRAME_UNFOCUSED]);
-    let (drawn, _) = desk.compositor.wait_until_still();
-    portal
-        .request(
-            import,
-            fulcrum_wire::protocol::xdg_foreign_unstable_v2::zxdg_imported_v2::Request::Destroy,
-        )
-        .unwrap();
-    portal.roundtrip().unwrap();
+    let (before, _) = desk.compositor.wait_until_still();
+    desk.agents.show(desk.window.surface, None).unwrap();
+    desk.agents.roundtrip().unwrap();
+    let (after, _) = desk.compositor.wait_until_still();
     assert_eq!(desk.rings("Picker"), [FRAME_UNFOCUSED; 2]);
-    assert!(desk.compositor.wait_until_still().0 > drawn, "the display is redrawn");
+    assert!(after - before >= 2, "both displays are drawn: {}", after - before);
+}
+
+#[test]
+fn a_dialog_handed_to_a_window_that_is_not_shown_loses_the_ring() {
+    let mut desk = Desk::new();
+    let (mut portal, import) = portal(&mut desk);
+    let picker = plain(&mut portal, "Picker");
+    desk.drag_bar("Picker", (300, 500));
+    let hidden = desk
+        .agents
+        .open_toplevel("Hidden", "test.app", (100, 80), PERSON)
+        .unwrap();
+    let (_, handle) = xdg_foreign::export(&mut desk.agents, &hidden);
+    let other = xdg_foreign::import(&mut portal, &handle);
+    desk.agents.show(hidden.surface, None).unwrap();
+    desk.agents.roundtrip().unwrap();
+    desk.focus("Mine");
+    desk.reframed(&["Picker"], true, |_| import_as_parent(&mut portal, import, &picker));
+    desk.reframed(&["Picker"], false, |_| import_as_parent(&mut portal, other, &picker));
+}
+
+#[test]
+fn a_borderless_rounded_corner_keeps_the_ring_as_strong_as_any_border() {
+    let mut desk = Desk::new();
+    for (radius, shadow) in [(14, 0), (14, 12), (6, 4)] {
+        let mut corner = |border, agent, title| {
+            desk.ask(&style(border, radius, shadow, "#11161c", agent));
+            let rect = desk.rect(title);
+            let image = desk.screen();
+            (rect.y - 45..rect.y - 8)
+                .flat_map(|y| (rect.x - 15..rect.x + 10).map(move |x| (x, y)))
+                .map(|(x, y)| image.pixel(x, y).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let border = corner(1, "", "Mine");
+        let ring = corner(0, r##","agent":"#49d7e8""##, "Page");
+        assert!(border.contains(&FRAME_FOCUSED));
+        assert!(ring == border, "radius {radius}, shadow {shadow}");
+    }
 }
 
 #[test]
@@ -374,7 +554,7 @@ fn the_use_and_capture_outlines_stay_whole_beside_the_ring() {
 }
 
 fn screencopy(client: &mut Client) -> Vec<u32> {
-    let (width, height) = crate::common::OUTPUT_SIZE;
+    let (width, height) = OUTPUT_SIZE;
     let manager = client.bind(screencopy::NAME, 1).unwrap();
     let output = client.bind("wl_output", 4).unwrap();
     let id = client.new_id(frame::NAME);
@@ -456,6 +636,117 @@ fn only_the_person_and_the_shells_picture_learn_whose_window_it_is() {
         !desk.screen().pixels.contains(&FRAME_AGENT),
         "nor anyone at the lock screen"
     );
+}
+
+#[test]
+fn the_screenshot_picker_keeps_the_persons_picture_to_the_person() {
+    let mut desk = Desk::new();
+    let mut other = desk.compositor.app();
+    let live = screencopy(&mut other);
+    let mut shell = desk.compositor.shell();
+    let mut frozen = screencopy(&mut shell);
+    assert!(frozen.contains(&FRAME_AGENT) && !live.contains(&FRAME_AGENT));
+    assert!(reply(&mut desk.control, r#"{"op":"prepare_screenshot"}"#).contains(r#""reply":"screenshot""#));
+    let picker = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture",
+                layer: OVERLAY,
+                anchor: TOP | BOTTOM | anchor::LEFT | anchor::RIGHT,
+                size: (0, 0),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            PERSON,
+        )
+        .unwrap();
+    frozen[0] = MENU;
+    let picture = shell
+        .painted_buffer(OUTPUT_SIZE, |x, y| frozen[(y * OUTPUT_SIZE.0 + x) as usize])
+        .unwrap();
+    shell.show(picker.surface, Some(&picture)).unwrap();
+    layer_popup(&mut shell, picker.layer_surface, MENU);
+    let screen = desk.screen();
+    assert_eq!(screen.pixel(0, 0), Some(MENU), "the person sees the picker");
+    assert!(
+        screen.pixels.iter().filter(|pixel| **pixel == MENU).count() > 1000,
+        "and its menu"
+    );
+    assert!(screen.pixels.contains(&FRAME_AGENT));
+    assert_eq!(screencopy(&mut shell), screen.pixels);
+    assert!(screencopy(&mut other) == live, "an app sees the live desktop");
+
+    let _drawer = open_drawer(&desk.compositor, &mut desk.control);
+    desk.compositor.with(|state| {
+        state.handle_key_from(InputSource::Human, 28, true, 1);
+        state.handle_key_from(InputSource::Human, 28, false, 2);
+    });
+    desk.ask(r#"{"op":"grant_share","thread":"t-other","kind":"use_display","scope":"allowance","target":"TEST-1"}"#);
+    desk.lever.thread("t-other");
+    let path = desk.lever.sockets["t-other"].path.clone();
+    let taken = ThreadWayland::connect(&path)
+        .unwrap()
+        .capture_display("TEST-1")
+        .unwrap();
+    for hidden in [MENU, FRAME_AGENT] {
+        let [_, r, g, b] = hidden.to_be_bytes();
+        let shown = (0..taken.height).any(|y| (0..taken.width).any(|x| taken.pixel_rgba(x, y) == [r, g, b, 0xff]));
+        assert!(!shown, "a thread is not shown {hidden:#x}");
+    }
+}
+
+fn layer_popup(shell: &mut Client, layer: u32, colour: u32) {
+    let base = shell.bind(xdg_wm_base::NAME, 6).unwrap();
+    let positioner = shell.new_id(xdg_positioner::NAME);
+    shell
+        .request(base, xdg_wm_base::Request::CreatePositioner { id: positioner })
+        .unwrap();
+    for request in [
+        xdg_positioner::Request::SetSize { width: 120, height: 90 },
+        xdg_positioner::Request::SetAnchorRect {
+            x: 600,
+            y: 600,
+            width: 10,
+            height: 10,
+        },
+    ] {
+        shell.request(positioner.0, request).unwrap();
+    }
+    let surface = shell.create_surface().unwrap();
+    let xdg = shell.new_id(xdg_surface::NAME);
+    shell
+        .request(
+            base,
+            xdg_wm_base::Request::GetXdgSurface {
+                id: xdg,
+                surface: ObjectId(surface),
+            },
+        )
+        .unwrap();
+    let popup = shell.new_id(xdg_popup::NAME);
+    shell
+        .request(
+            xdg.0,
+            xdg_surface::Request::GetPopup {
+                id: popup,
+                parent: None,
+                positioner: ObjectId(positioner.0),
+            },
+        )
+        .unwrap();
+    shell
+        .request(
+            layer,
+            zwlr_layer_surface_v1::Request::GetPopup {
+                popup: ObjectId(popup.0),
+            },
+        )
+        .unwrap();
+    shell.request(surface, wl_surface::Request::Commit).unwrap();
+    shell.roundtrip().unwrap();
+    let buffer = shell.shm_buffer((120, 90), colour).unwrap();
+    shell.show(surface, Some(&buffer)).unwrap();
+    shell.roundtrip().unwrap();
 }
 
 #[test]

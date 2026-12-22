@@ -226,7 +226,7 @@ pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snap
 }
 
 /// A window's name for assistive technology: its title, that it is the
-/// Agent's where a thread opened it, and then `detail`.
+/// Agent's where Fulcrum frames it so, and then `detail`.
 pub(crate) fn spoken(title: &str, agent: bool, detail: Option<&str>) -> String {
     let parts = [Some(title), agent.then_some("Agent"), detail];
     parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
@@ -249,7 +249,7 @@ pub(crate) struct ShelfEntry {
     pub(crate) workspace: i32,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
-    /// A thread opened the window.
+    /// Fulcrum frames the window as the Agent's.
     pub(crate) agent: bool,
 }
 
@@ -317,7 +317,7 @@ pub(crate) fn minimized_shelf_entries(
                 workspace: client.workspace.id,
                 icon,
                 attention: client.attention,
-                agent: client.thread.is_some(),
+                agent: client.agent,
             }
         })
         .collect()
@@ -778,6 +778,7 @@ mod tests {
             workspace: Workspace { id: ws },
             minimized,
             thread: thread.map(str::to_string),
+            agent: thread.is_some(),
             ..Default::default()
         };
 

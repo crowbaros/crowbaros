@@ -235,6 +235,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
         minimized: false,
         output: String::new(),
         thread: None,
+        agent: false,
     };
     assert_eq!(
         snapshot,
@@ -252,6 +253,7 @@ fn a_snapshot_reply_becomes_the_shells_snapshot() {
                     minimized: false,
                     output: String::new(),
                     thread: None,
+                    agent: false,
                 },
                 studio.clone(),
             ],
@@ -305,7 +307,8 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
         "windows": [
             {"id": "0x1", "app_id": "foot", "title": "~", "workspace": 0, "thread": "t-1"},
             {"id": "0x2", "app_id": "foot", "title": "build", "workspace": 2, "thread": "t-1"},
-            {"id": "0x3", "app_id": "org.example.Notes", "title": "Notes", "workspace": 2, "thread": null}
+            {"id": "0x3", "app_id": "org.example.Notes", "title": "Notes", "workspace": 2, "thread": null},
+            {"id": "0x4", "app_id": "portal", "title": "Open", "workspace": 2, "thread": null, "agent": true}
         ]
     }))
     .unwrap();
@@ -314,6 +317,11 @@ fn a_snapshot_names_each_windows_thread_and_the_agents_workspace_the_person_visi
     assert_eq!(snapshot.clients[0].thread.as_deref(), Some("t-1"));
     assert_eq!(snapshot.clients[1].thread.as_deref(), Some("t-1"));
     assert_eq!(snapshot.clients[2].thread, None);
+    assert_eq!(snapshot.clients[3].thread, None);
+    assert_eq!(
+        snapshot.clients.iter().map(|c| c.agent).collect::<Vec<_>>(),
+        [true, true, false, true]
+    );
 
     let older = snapshot_from(serde_json::json!({
         "reply": "snapshot", "workspace": 1, "active": null,
@@ -1034,6 +1042,7 @@ fn pinned_desk() -> Snapshot {
         title: "Example Domain".into(),
         workspace: Workspace { id: AGENT_WORKSPACE },
         thread: Some("t-0123456789ab".into()),
+        agent: true,
         ..Client::default()
     };
     Snapshot {

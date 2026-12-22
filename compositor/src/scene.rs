@@ -18,7 +18,7 @@ use crate::{
     model::{
         cursor::Cursor,
         ids::SurfaceId,
-        layer::{LayerSurface, kept_out_of_recordings},
+        layer::{CAPTURE_NAMESPACE, LayerSurface, kept_out_of_recordings},
         modes::Mode,
         scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene},
         windows::Window,
@@ -63,7 +63,8 @@ enum View {
     /// The desktop as a recording holds it: less the asks, and the layers
     /// `kept_out_of_recordings` names.
     Recording,
-    /// All of it, as an app may picture it: less what tells whose a window is.
+    /// All of it, as an app may picture it: less what tells whose a window is,
+    /// which the screenshot picker's own picture does.
     App,
 }
 
@@ -189,7 +190,11 @@ impl State {
                 elements,
             });
         }
-        let kept_out = |layer: &LayerSurface| view == View::Recording && kept_out_of_recordings(&layer.namespace);
+        let kept_out = |layer: &LayerSurface| match view {
+            View::Live | View::Desktop => false,
+            View::Recording => kept_out_of_recordings(&layer.namespace),
+            View::App => layer.namespace == CAPTURE_NAMESPACE,
+        };
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
                 for layer in self.layers.iter().filter(|layer| {
@@ -367,10 +372,9 @@ impl State {
             }
         }
         Some(Scene {
-            output: Some(if view == View::Recording {
-                OutputView::Capture(number)
-            } else {
-                OutputView::Live(number)
+            output: Some(match view {
+                View::Live | View::Desktop => OutputView::Live(number),
+                View::Recording | View::App => OutputView::Capture(number),
             }),
             size: output_logical,
             background: self.theme_colors.background(),
@@ -381,9 +385,11 @@ impl State {
     /// Whether a layer surface must be omitted from visual captures: the
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
     /// colour), the Agent's surface, floating mark overlay, lock
-    /// screen, global Quote overlays, and any ask cards.
-    fn is_capture_excluded_layer(&self, layer: &crate::model::layer::LayerSurface) -> bool {
+    /// screen, the screenshot picker with the person's own picture of the
+    /// desktop, global Quote overlays, and any ask cards.
+    fn is_capture_excluded_layer(&self, layer: &LayerSurface) -> bool {
         layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
+            || layer.namespace == CAPTURE_NAMESPACE
             || layer.namespace == crate::agent::AGENT_NAMESPACE
             || layer.namespace == crate::agent::MARK_NAMESPACE
             || layer.namespace == crate::lock::LOCK_NAMESPACE
@@ -721,7 +727,7 @@ impl State {
     }
 
     /// A window, its frame and its popups, with what `audience` is told of
-    /// the Agent: the ring and mark of a thread's window, and the standing
+    /// the Agent: the ring and sign of a thread's window, and the standing
     /// outline of one a thread is using.
     fn push_window(
         &self,
@@ -792,7 +798,9 @@ impl State {
                             ..style
                         };
                     }
-                    style.decorate(outer, height, colour, palette.surface, elements);
+                    if agent.is_none() || style.border > 0 {
+                        style.decorate(outer, height, colour, palette.surface, elements);
+                    }
                 } else {
                     push_rings(elements, outer, style.border, colour, agent);
                     elements.push(Element::Solid {
@@ -1402,7 +1410,7 @@ fn push_titlebar(
         let end = rect.x + rect.width;
         (bar.x + bar.width >= end + 10 && buttons(bar, window.mode).all(|(_, r)| r.x >= end + 6)).then_some(rect)
     };
-    let mark = agent.and_then(|colour| {
+    let sign = agent.and_then(|colour| {
         let rect = slot(1).or_else(|| slot(0))?;
         Some(Element::Glyph {
             rect,
@@ -1410,14 +1418,14 @@ fn push_titlebar(
             glyph: Glyph::Agent,
         })
     });
-    if let Some(rect) = slot(0).filter(|_| mark.is_none() || slot(1).is_some()) {
+    if let Some(rect) = slot(0).filter(|_| sign.is_none() || slot(1).is_some()) {
         elements.push(Element::Icon {
             rect,
             surface: window.surface,
             serial: window.icon_serial,
         });
     }
-    elements.extend(mark);
+    elements.extend(sign);
     for (part, rect) in buttons(bar, window.mode) {
         let (fill, ink) = palette.control(part, hover == Some(part));
         if fill != palette.surface {

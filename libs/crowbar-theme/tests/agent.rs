@@ -86,31 +86,97 @@ fn the_design_systems_palettes_have_the_agents_tokens_it_lists() {
     }
 }
 
+#[test]
+fn a_gray_accent_or_a_raised_surface_moves_the_color_instead_of_hiding_it() {
+    let mut mono = builtin_theme("nullkeel-mono").unwrap().colors;
+    mono.accent = 0xb5b5b5;
+    assert!(gray(mono.agent()));
+    assert!(apart(mono.agent(), mono.accent) >= 0.09, "{:06x}", mono.agent());
+    let mut dark = builtin_theme("nullkeel-dark").unwrap().colors;
+    dark.surface_elevated = 0x585858;
+    assert!(
+        contrast_ratio(dark.agent(), dark.surface_elevated) >= 3.,
+        "{:06x}",
+        dark.agent()
+    );
+}
+
+#[test]
+fn a_palette_with_no_clear_color_left_gets_the_readable_one_farthest_from_the_others() {
+    let c = ThemeColors {
+        canvas: 0,
+        surface: 0xffffff,
+        surface_elevated: 0xffffff,
+        accent: 0x767676,
+        focus: 0x7a7a7a,
+        line: 0x7e7e7e,
+        ..ThemeColors::studio_neutral()
+    };
+    let agent = c.agent();
+    assert!(readable(&c, agent, 0.), "{agent:06x}");
+    assert!((0.04..0.09).contains(&apart(agent, c.line)), "{agent:06x}");
+}
+
+fn readable(c: &ThemeColors, rgb: u32, slack: f64) -> bool {
+    contrast_ratio(rgb, c.canvas) >= 4.5 + slack
+        && contrast_ratio(rgb, c.surface) >= 3. + slack
+        && contrast_ratio(rgb, c.surface_elevated) >= 3. + slack
+}
+
 proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+
     #[test]
-    fn a_personal_accent_never_takes_the_agents_color(
+    fn a_personal_accent_or_focus_never_takes_the_agents_color(
         theme in 0..builtin_themes().len(),
-        lightness in 0.35..0.9_f64,
-        chroma in 0.05..0.3_f64,
-        hue in 0.0..360.0_f64,
+        accent in (0.35..0.95_f64, prop_oneof![Just(0.), 0.03..0.3_f64], 0.0..360.0_f64),
+        focus in proptest::option::of((0.35..0.95_f64, prop_oneof![Just(0.), 0.03..0.3_f64], 0.0..360.0_f64)),
     ) {
         let mut c = builtin_themes().swap_remove(theme).colors;
-        c.accent = oklch_to_rgb(lightness, chroma, hue).rgb;
+        let rgb = |(lightness, chroma, hue)| oklch_to_rgb(lightness, chroma, hue).rgb;
+        [c.accent, c.focus] = [rgb(accent), focus.map_or(c.focus, rgb)];
         let agent = c.agent();
-        prop_assert!(contrast_ratio(agent, c.canvas) >= 4.5);
-        for other in [c.accent, c.focus, c.line] {
-            prop_assert!(apart(agent, other) >= 0.15, "{agent:06x} {other:06x}");
+        prop_assert!(readable(&c, agent, 0.), "{agent:06x}");
+        if !(gray(c.accent) && gray(c.focus)) {
+            for other in [c.accent, c.focus, c.line] {
+                prop_assert!(apart(agent, other) >= 0.15, "{agent:06x} {other:06x}");
+            }
         }
     }
 
     #[test]
-    fn any_palette_has_an_agents_color_that_meets_its_canvas(
-        canvas in 0..=0xffffff_u32,
-        accent in 0..=0xffffff_u32,
-        focus in 0..=0xffffff_u32,
-        line in 0..=0xffffff_u32,
+    fn a_gray_palette_keeps_a_gray_as_clear_of_the_others_as_there_is_room_for(
+        theme in prop_oneof![Just("nullkeel-mono"), Just("nullkeel-dark"), Just("nullkeel-light")],
+        accent in 0..=255_u32,
+        focus in 0..=255_u32,
     ) {
-        let c = ThemeColors { canvas, accent, focus, line, ..ThemeColors::studio_neutral() };
-        prop_assert!(contrast_ratio(c.agent(), canvas) >= 4.5);
+        let mut c = builtin_theme(theme).unwrap().colors;
+        c.accent = accent * 0x010101;
+        c.focus = focus * 0x010101;
+        let agent = c.agent();
+        prop_assert!(gray(agent) && readable(&c, agent, 0.), "{agent:06x}");
+        let clear = |rgb| [c.accent, c.focus, c.line].map(|other| apart(rgb, other)).into_iter().fold(1., f64::min);
+        let room = (0..=255)
+            .map(|gray| gray * 0x010101)
+            .filter(|rgb| readable(&c, *rgb, 0.1))
+            .map(clear)
+            .fold(0., f64::max);
+        prop_assert!(clear(agent) >= 0.09_f64.min(room - 0.02), "{agent:06x} {room:.3}");
+    }
+
+    #[test]
+    fn any_palette_has_an_agents_color_that_gives_way_in_the_order_the_design_says(
+        grounds in proptest::array::uniform3(0..=0xffffff_u32),
+        inks in proptest::array::uniform3(0..=0xffffff_u32),
+    ) {
+        let [canvas, surface, surface_elevated] = grounds;
+        let [accent, focus, line] = inks;
+        let c = ThemeColors {
+            canvas, surface, surface_elevated, accent, focus, line, ..ThemeColors::studio_neutral()
+        };
+        let agent = c.agent();
+        prop_assert!(contrast_ratio(agent, canvas) >= 4.5);
+        let room = (0..=255).map(|gray| gray * 0x010101).any(|rgb| readable(&c, rgb, 0.1));
+        prop_assert!(!room || readable(&c, agent, 0.), "{agent:06x} {c:?}");
     }
 }

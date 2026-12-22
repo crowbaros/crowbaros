@@ -148,11 +148,14 @@ Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
 Fulcrum alone says whose a window is. It draws the Agent's ring and sign
 from the thread it recorded when the window opened, or the thread of the
 window a dialog belongs to. Neither the app nor the shell can set or clear
-them. Without a color from the shell, or with one that would be lost on
+them on a window a thread opened. An app's own window gains or loses them
+as the app makes it a dialog of a thread's window or stops. Without a color from the shell, or with one that would be lost on
 the titlebar, it uses a built-in color for a dark or light bar. They
 appear on the person's display and in the shell's own screencopy. Other
 apps' screencopy and every capture under a thread's shares show the plain
-frame.
+frame, and leave out the screenshot picker with the person's own picture.
+The snapshot gives the shell the same answer as `agent`, for a window's
+accessible name. What may be done with a window goes by its `thread`.
 
 The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
 holds the shell and Fulcrum to the same names. The shell draws the

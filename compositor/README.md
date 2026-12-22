@@ -154,7 +154,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   keeps both when the person brings it to their workspace. An app that draws
   its own titlebar gets the ring alone. The display and the shell's
   `wlr-screencopy` show them. Another app's screencopy and a thread's
-  captures do not.
+  captures do not. Those also leave out the screenshot picker, which holds
+  the person's own picture, and show the desktop beneath it.
 - **Nine workspaces**, each spanning every output, one showing at a time. An idle window on a hidden workspace stays quiet: not drawn on
   any display, given no input from the person, on no output, and without the
   person's keyboard. When the Agent captures or uses a shared window on a
@@ -1013,8 +1014,8 @@ is offered the first three, without the shares), Fulcrum offers:
   sources from a `wl_output` or an `ext_foreign_toplevel_handle_v1`.
 - **`ext_image_copy_capture_manager_v1`**: captures shared windows (visible or
   on a hidden workspace) and shared displays with frame damage, excluding the
-  Agent's surface, mark overlay, ask cards, capture outlines, and the Agent's
-  pointer. Where the GPU renderer runs, Fulcrum advertises `dmabuf_device` and
+  Agent's surface, mark overlay, screenshot picker, ask cards, capture
+  outlines, and the Agent's pointer. Where the GPU renderer runs, Fulcrum advertises `dmabuf_device` and
   renderable `dmabuf_format` modifiers (`AR24` / `XR24`, excluding
   `external_only` modifiers) alongside `wl_shm` (`ARGB8888` / `XRGB8888`), and
   draws directly into the client's imported dma-buf (respecting the union of

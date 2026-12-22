@@ -23,6 +23,7 @@ fn editor(address: &str, title: &str, workspace: i32) -> Client {
 fn desktop() -> Snapshot {
     let mut agent = editor("0x3", "Parser", 0);
     agent.thread = Some("t-1".into());
+    agent.agent = true;
     let mut other = editor("0x2", "Work notes", 2);
     other.minimized = true;
     let active = editor("0x1", "Draft", 1);
@@ -116,19 +117,41 @@ fn the_agents_google_chrome_has_a_name_and_does_not_answer_for_the_persons(cx: &
 
 #[gpui::test]
 fn a_threads_window_beside_the_persons_still_says_it_is_the_agents(cx: &mut TestAppContext) {
+}
+
+#[gpui::test]
+fn a_row_tells_only_assistive_technology_that_a_window_beside_the_persons_is_the_agents(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     install(&model, cx);
-    let mut snapshot = desktop();
-    snapshot.clients[2].workspace.id = 1;
-    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
-    search(&mut win, "#parser editor");
-    handle
-        .read_with(cx, |v, _| {
-            let item = v.selected_item().unwrap();
-            assert_eq!(item.title, "Parser");
-            assert_eq!(item.subtitle, "Editor · Workspace 1 · Agent · Fix parser");
-        })
-        .unwrap();
+    let named = |win: &mut VisualTestContext| {
+        let report = crowbar_ui::assert_window_tree(win);
+        let mut rows = report
+            .controls
+            .iter()
+            .filter(|item| !item.hidden && item.role == gpui::Role::ListBoxOption && item.name.starts_with("Parser"));
+        let name = rows.next().unwrap().name.clone();
+        assert!(rows.next().is_none());
+        name
+    };
+    for (thread, agent, name) in [
+        (Some("t-1"), true, "Parser · Agent"),
+        (None, true, "Parser · Agent"),
+        (None, false, "Parser"),
+    ] {
+        let mut snapshot = desktop();
+        snapshot.clients[2].workspace.id = 1;
+        snapshot.clients[2].thread = thread.map(Into::into);
+        snapshot.clients[2].agent = agent;
+        cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+        search(&mut win, "#parser editor");
+        assert_eq!(named(&mut win), name);
+        handle
+            .read_with(cx, |v, _| {
+                let item = v.selected_item().unwrap();
+                assert_eq!((&*item.title, &*item.subtitle), ("Parser", "Editor · Workspace 1"));
+            })
+            .unwrap();
+    }
 }
 
 #[gpui::test]

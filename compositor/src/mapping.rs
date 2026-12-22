@@ -440,7 +440,7 @@ impl State {
                 }
                 None => self.foreign.parent_changed(child),
             }
-            self.queue_redraw_for(child);
+            self.queue_redraw_for_family(child);
         }
     }
 }

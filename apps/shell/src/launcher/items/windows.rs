@@ -33,20 +33,18 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
         }
         if client.workspace.id == AGENT_WORKSPACE {
             details.push("Agent Workspace".into());
+            if let Some(chip) = chips.iter().find(|chip| Some(&chip.thread) == client.thread.as_ref()) {
+                details.push(chip.title.clone());
+            }
         } else {
             details.push(format!("Workspace {}", client.workspace.id));
-            if client.thread.is_some() {
-                details.push("Agent".into());
-            }
-        }
-        if let Some(chip) = chips.iter().find(|chip| Some(&chip.thread) == client.thread.as_ref()) {
-            details.push(chip.title.clone());
         }
         if client.minimized {
             details.push("Minimized".into());
         }
-        items.push(
-            LauncherItem::new(
+        items.push(LauncherItem {
+            agent: client.agent && client.workspace.id != AGENT_WORKSPACE,
+            ..LauncherItem::new(
                 format!("crowbaros:window/{}", client.address),
                 title.to_owned(),
                 details.join(" · "),
@@ -56,8 +54,8 @@ pub(super) fn provide(model: &Model, items: &mut Vec<LauncherItem>) {
                     app: app.map(|a| a.id.clone()),
                 },
             )
-            .with_metadata(&client.class),
-        );
+            .with_metadata(&client.class)
+        });
     }
 
     if snapshot.connected {

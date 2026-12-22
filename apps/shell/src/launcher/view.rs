@@ -487,7 +487,7 @@ impl Launcher {
         div()
             .id(SharedString::from(format!("launcher-result-{}", item.id)))
             .role(Role::ListBoxOption)
-            .aria_label(name.clone())
+            .aria_label(crate::dock::spoken(&name, item.agent, None))
             .aria_selected(selected)
             .aria_description(match (pinned, item.subtitle.is_empty()) {
                 _ if confirming => "Press Enter to confirm or Escape to cancel".to_owned(),

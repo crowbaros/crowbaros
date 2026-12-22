@@ -55,6 +55,7 @@ fn the_desk() -> Snapshot {
         title: "Example Domain".into(),
         workspace: Workspace { id: AGENT_WORKSPACE },
         thread: Some(THREAD.into()),
+        agent: true,
         ..Client::default()
     };
     Snapshot {

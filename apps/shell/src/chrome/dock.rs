@@ -686,7 +686,7 @@ pub(crate) struct DockMenuWindow {
     pub(crate) workspace: Option<i32>,
     pub(crate) minimized: bool,
     pub(crate) focused: bool,
-    /// A thread opened the window.
+    /// Fulcrum frames the window as the Agent's.
     pub(crate) agent: bool,
 }
 
@@ -726,7 +726,7 @@ pub(crate) fn dock_menu_windows(
                 workspace,
                 minimized: client.minimized,
                 focused,
-                agent: client.thread.is_some(),
+                agent: client.agent,
             }
         })
         .collect()

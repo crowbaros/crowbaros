@@ -269,11 +269,11 @@ fn a_pinned_idle_app_defaults_to_open_and_clicking_outside_preserves_the_pin(cx:
 }
 
 #[gpui::test]
-fn a_threads_window_is_named_the_agents_in_its_menus(cx: &mut TestAppContext) {
+fn a_window_framed_as_the_agents_is_named_so_in_its_menus(cx: &mut TestAppContext) {
     let (model, mut win) = open_app_menu(true, cx);
     assert_focused(&mut win, "Terminal · Current window");
     model.update(cx, |m, cx| {
-        m.snapshot.clients[0].thread = Some("t-1".into());
+        m.snapshot.clients[0].agent = true;
         cx.notify();
     });
     win.update(|_, cx| cx.refresh_windows());
@@ -282,7 +282,7 @@ fn a_threads_window_is_named_the_agents_in_its_menus(cx: &mut TestAppContext) {
 
     let (model, mut win) = shelf_menu(cx);
     model.update(cx, |m, cx| {
-        m.snapshot.clients[0].thread = Some("t-1".into());
+        m.snapshot.clients[0].agent = true;
         cx.notify();
     });
     win.update(|_, cx| cx.refresh_windows());

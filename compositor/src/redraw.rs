@@ -56,6 +56,20 @@ impl State {
         }
     }
 
+    /// A window gained or lost a parent: queues a redraw for it and for every
+    /// window below it, since each one's frame says whose it is.
+    pub(crate) fn queue_redraw_for_family(&mut self, surface: SurfaceId) {
+        let family: Vec<SurfaceId> = self
+            .window_stack()
+            .iter()
+            .map(|window| window.surface)
+            .filter(|window| self.is_ancestor_or_self(surface, *window))
+            .collect();
+        for window in family {
+            self.queue_redraw_for(window);
+        }
+    }
+
     /// Cancels any pending off-screen frame-wait timer and removes off-screen
     /// redraw state for `workspace`.
     pub(crate) fn clear_offscreen_workspace(&mut self, workspace: u32) {

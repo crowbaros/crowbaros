@@ -173,11 +173,11 @@ impl Palette {
 pub(crate) fn glyph_image(glyph: Glyph, width: i32, height: i32, colour: u32) -> Image {
     match glyph {
         Glyph::Close => close_glyph_image(width, height, colour),
-        Glyph::Agent => agent_mark_image(width, height, colour),
+        Glyph::Agent => agent_sign_image(width, height, colour),
     }
 }
 
-fn agent_mark_image(width: i32, height: i32, colour: u32) -> Image {
+fn agent_sign_image(width: i32, height: i32, colour: u32) -> Image {
     const SIDE: usize = 96;
     const MASK: &[u8; SIDE * SIDE] = include_bytes!("../../assets/robot-96.alpha");
     let mut image = Image::new(width, height);
@@ -300,10 +300,10 @@ mod tests {
     }
 
     #[test]
-    fn the_agents_mark_is_the_shells_symbol_at_every_size() {
+    fn the_agents_sign_is_the_shells_symbol_at_every_size() {
         const SMALL: &[u8; 256] = include_bytes!("../../assets/robot.alpha");
-        assert!(agent_mark_image(0, 16, 0xffff_ffff).pixels.is_empty());
-        let small = agent_mark_image(16, 16, 0xffff_ffff);
+        assert!(agent_sign_image(0, 16, 0xffff_ffff).pixels.is_empty());
+        let small = agent_sign_image(16, 16, 0xffff_ffff);
         for (pixel, alpha) in small.pixels.iter().zip(SMALL) {
             assert!((pixel >> 24).abs_diff(u32::from(*alpha)) <= 24, "{pixel:#x} {alpha}");
         }
@@ -312,7 +312,7 @@ mod tests {
             total as f64 / (255. * image.pixels.len() as f64)
         };
         for (width, height) in [(20, 20), (24, 24), (25, 24), (28, 28), (32, 32), (48, 48)] {
-            let image = agent_mark_image(width, height, 0xffff_ffff);
+            let image = agent_sign_image(width, height, 0xffff_ffff);
             assert!((ink(&image) - ink(&small)).abs() < 0.002, "{width} × {height}");
             assert!(
                 image.pixels.iter().any(|pixel| pixel >> 24 >= 250),

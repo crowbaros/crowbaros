@@ -36,6 +36,12 @@ rectangle in `windows`, in the same order.
 The shell decides what it does: open the picker, cancel the countdown, or
 stop the recording.
 
+`thread` names the thread that opened a window, and decides what may be done
+with it. `agent` says that Fulcrum frames the window as the Agent's, which is
+also so for a dialog another program opened over a thread's window. The shell
+uses `agent` in the window's accessible names alone. Without the field it
+goes by `thread`.
+
 The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
 two hexadecimal digits per byte. Empty text selects the built-in icon.
 
