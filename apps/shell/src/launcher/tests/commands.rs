@@ -1048,6 +1048,7 @@ fn the_record_command_stops_a_recording_that_is_under_way(cx: &mut TestAppContex
                 paused: false,
                 desktop_sound: crowbar_protocol::recorder::Source::On,
                 microphone: crowbar_protocol::recorder::Source::Off,
+                camera: crowbar_protocol::recorder::Source::Off,
             },
             "Stop Recording",
             "Save it to Videos/Recordings",

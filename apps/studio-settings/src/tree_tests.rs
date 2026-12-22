@@ -16,6 +16,7 @@ mod displays;
 mod history;
 mod icons;
 mod network;
+mod profiles;
 mod sound;
 mod storage;
 mod styles;

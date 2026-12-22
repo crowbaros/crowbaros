@@ -91,6 +91,9 @@ gpui-component = { path = "third_party/gpui/gpui-source/gpui_component" }
 # Line tables keep backtraces while cutting debug info size and link time (overridden in CI).
 debug = "line-tables-only"
 
+[profile.test.package.crowbar-recorder]
+opt-level = 2
+
 [profile.test.package.gpui-pre]
 opt-level = 1
 

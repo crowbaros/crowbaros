@@ -94,7 +94,7 @@ If you cannot read the desktop, press **Super+Ctrl+Shift+R** while
 unlocked, or run [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 in a terminal. You get Nullkeel Dark with Signal Feather. Recovery keeps
 high contrast, reduced motion, personal designs and history. It pauses
-appearance rules.
+automatic appearance changes.
 
 The [headless foundation check](../../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md#one-account-through-the-desktop)
 follows the [first acceptance journey](roadmap.md#1-foundation) from

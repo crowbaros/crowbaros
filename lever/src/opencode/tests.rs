@@ -1,7 +1,7 @@
 use super::*;
 use crate::acp::testing::{HistoryBuilder, extract_model_catalog, extract_modes};
 use crate::acp::{AcpDialect, AcpHarness, ChildUpdateBody, GenericAcpDialect};
-use crate::discovery::{KnownSessions, Listing, SessionDiscoverer};
+use crate::discovery::{Classified, DiscoveryRunner, KnownSessions, Listing, SessionDiscoverer};
 use crate::harness::{ExternalSession, Harness, HarnessConfig, HarnessLaunchOptions, ModelOption};
 use crate::mcp::McpServerSpec;
 use crate::sys;
@@ -753,21 +753,25 @@ impl FakeOpenCode {
         std::fs::create_dir_all(&dir).unwrap();
         let script = dir.join("opencode");
         std::fs::write(
-                &script,
-                "#!/bin/sh\n\
+            &script,
+            "#!/bin/sh\n\
                  d=\"$FAKE_OPENCODE_DIR\"\n\
                  echo \"$2 $4\" >> \"$d/calls\"\n\
                  case \"$2\" in\n\
-                 export) [ -f \"$d/hang-$4\" ] && exec sleep 30; [ -f \"$d/export-$4.json\" ] || exit 1; cat \"$d/export-$4.json\" ;;\n\
+                 export)\n\
+                 [ -f \"$d/hang-$4\" ] && exec sleep 30\n\
+                 [ -f \"$d/slow-$4\" ] && sleep 1\n\
+                 [ -f \"$d/export-$4.json\" ] || exit 1\n\
+                 cat \"$d/export-$4.json\" ;;\n\
                  esac\n",
-            )
-            .unwrap();
+        )
+        .unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         Self { dir }
     }
 
-    fn discoverer(&self, timeout: Duration) -> OpenCodeSessionDiscoverer {
-        let config = HarnessConfig {
+    fn config(&self) -> HarnessConfig {
+        HarnessConfig {
             id: "opencode".into(),
             name: "OpenCode".into(),
             program: self.dir.join("opencode").to_string_lossy().into_owned(),
@@ -781,7 +785,10 @@ impl FakeOpenCode {
             ],
             watch_paths: Vec::new(),
             kind: HarnessKind::OpenCode,
-        };
+        }
+    }
+
+    fn discoverer(&self, timeout: Duration) -> OpenCodeSessionDiscoverer {
         struct NoopLister;
         impl SessionDiscoverer for NoopLister {
             fn watch_specs(&self) -> Vec<Target> {
@@ -794,7 +801,7 @@ impl FakeOpenCode {
                 Ok(Listing::default())
             }
         }
-        OpenCodeSessionDiscoverer::with_cli_timeout(config, Box::new(NoopLister), timeout)
+        OpenCodeSessionDiscoverer::with_cli_timeout(self.config(), Box::new(NoopLister), timeout)
     }
 
     fn write(&self, name: &str, content: &str) {
@@ -947,6 +954,654 @@ fn a_classification_command_that_hangs_is_ended_and_tried_again_later() {
     let changed = vec![fake.session("ses_slow", "2026-01-01T00:00:02Z")];
     let found = discoverer.classify_sessions(changed, &KnownSessions::default());
     assert_eq!(by_id(&found.sessions).get("ses_slow"), Some(&false));
+}
+
+fn listing_now() -> KnownSessions {
+    KnownSessions {
+        listing_started: Some(Instant::now()),
+        ..KnownSessions::default()
+    }
+}
+
+#[test]
+fn an_inconclusive_confirmation_waits_for_its_own_session_and_preserves_cli_backoff() {
+    for change in ["gone", "owned", "ignored", "child", "title", "stamp"] {
+        let fake = FakeOpenCode::new();
+        let discoverer = fake.discoverer(Duration::from_secs(5));
+        let mut busy = fake.session("ses_busy", "");
+        busy.stamp = None;
+        for name in ["busy", "sibling"] {
+            fake.write(&format!("export-ses_{name}.json"), r#"{"info":{},"messages":[{}]}"#);
+        }
+        let mut known = listing_now();
+        for _ in 0..3 {
+            let mut found = discoverer.classify_sessions(vec![busy.clone()], &known);
+            assert_eq!(found.sessions.len(), 1);
+            known
+                .unverified
+                .insert("ses_busy".into(), found.sessions.pop().unwrap());
+            known.listing_started = Some(Instant::now());
+        }
+        let now = Instant::now();
+        let rejected = discoverer.classify_sessions(vec![busy.clone()], &known);
+        assert!(rejected.sessions.is_empty());
+        let retry = rejected.retry_at.unwrap();
+        assert!(retry >= now + Duration::from_secs(5));
+        let mut known = listing_now();
+        for revision in 0..6 {
+            known.listing_fingerprint = revision;
+            known.writes.latest = Some(Instant::now());
+            let mut rows = vec![busy.clone()];
+            if revision % 2 != 0 {
+                rows.push(fake.session("ses_sibling", &revision.to_string()));
+            }
+            let found = discoverer.classify_sessions(rows, &known);
+            assert_eq!(found.retry_at, Some(retry));
+            assert_eq!(found.sessions.len(), usize::from(revision % 2 != 0));
+            assert!(found.sessions.iter().all(|s| s.harness_session_id == "ses_sibling"));
+        }
+        assert!(discoverer.failures().is_empty());
+        let mut rows = vec![busy.clone()];
+        match change {
+            "gone" => rows.clear(),
+            "owned" => assert!(known.owned.insert("ses_busy".into())),
+            "ignored" => assert!(known.ignored.insert("ses_busy".into())),
+            "child" => rows[0].is_subagent = true,
+            "title" => rows[0].title = Some("Edited".into()),
+            "stamp" => rows[0].stamp = Some("new".into()),
+            _ => unreachable!(),
+        }
+        let changed = discoverer.classify_sessions(rows, &known);
+        assert!(changed.retry_at.is_none());
+        if !matches!(change, "title" | "stamp") {
+            assert_eq!(fake.calls().len(), 6);
+            let reappeared = discoverer.classify_sessions(vec![busy], &listing_now());
+            assert_eq!(reappeared.sessions.len(), 1);
+        }
+        assert_eq!(fake.calls().len(), 7);
+        std::fs::remove_file(fake.dir.join("export-ses_busy.json")).unwrap();
+        let mut failed = fake.session("ses_busy", "");
+        failed.stamp = None;
+        let found = discoverer.classify_sessions(vec![failed], &listing_now());
+        assert!(found.retry_at.is_some());
+        assert_eq!(discoverer.failures()["ses_busy"].count, 1);
+    }
+}
+
+#[test]
+fn only_a_repeated_listing_with_an_intact_wal_can_explain_the_observed_writes() {
+    for (initial, next, repeats) in [
+        (None, None, true),
+        (Some(1), Some(1), true),
+        (None, Some(1), false),
+        (Some(1), None, false),
+        (Some(0), Some(0), false),
+        (Some(2), Some(2), false),
+        (Some(usize::MAX), Some(usize::MAX), false),
+    ] {
+        for size in [None, Some(0), Some(1), Some(2), Some(3)] {
+            for replace in [false, true] {
+                let fake = FakeOpenCode::new();
+                let data = fake.dir.join("data/opencode");
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::write(data.join("opencode.db"), b"data").unwrap();
+                let wal = data.join("opencode.db-wal");
+                std::fs::write(&wal, b"ab").unwrap();
+                fake.write("export-ses_active.json", r#"{"info":{},"messages":[{}]}"#);
+                let discoverer = fake.discoverer(Duration::from_secs(5));
+                let session = fake.session("ses_active", "2026-01-01T00:00:01Z");
+                let mut known = listing_now();
+                known.startup_writes = initial;
+                known.listing_writes = 2;
+                let mut found = discoverer.classify_sessions(vec![session.clone()], &known);
+                known
+                    .unverified
+                    .insert("ses_active".into(), found.sessions.pop().unwrap());
+                known.listing_started = Some(Instant::now());
+                let mut writes = crate::discovery::StoreWrites::default();
+                writes.previous[0] = Some(Instant::now());
+                if replace {
+                    std::fs::rename(&wal, data.join("previous")).unwrap();
+                }
+                if let Some(size) = size {
+                    std::fs::write(&wal, vec![0; size]).unwrap();
+                } else if !replace {
+                    std::fs::remove_file(&wal).unwrap();
+                }
+                writes.latest = Some(Instant::now());
+                known.startup_writes = next;
+                let repeated = discoverer.classify_sessions(vec![session], &known);
+                let check = repeated.verification.unwrap();
+                assert!(check.relisted);
+                assert_eq!(
+                    check.needs_listing(writes),
+                    !repeats || replace || size.is_none_or(|len| len < 2),
+                    "startup writes {initial:?} and {next:?}, WAL size {size:?}, replaced {replace}"
+                );
+                assert_eq!(fake.calls(), ["export ses_active"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
+    let fake = FakeOpenCode::new();
+    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut session = fake.session("ses_empty", "");
+    session.stamp = None;
+    let failed = discoverer.classify_sessions(vec![session.clone()], &listing_now());
+    assert!(failed.retry_at.is_some());
+    discoverer.failures().get_mut("ses_empty").unwrap().retry = Instant::now();
+    fake.write("slow-ses_empty", "");
+    fake.write("export-ses_empty.json", r#"{"info":{},"messages":[]}"#);
+    let retry = discoverer.classify_sessions(vec![session.clone()], &listing_now());
+    retry.rescan_when_done.unwrap().join().unwrap();
+    let found = discoverer.classify_sessions(vec![session], &listing_now());
+    assert!(found.sessions.is_empty() && !found.pending && !found.more);
+    assert!(!discoverer.failures().contains_key("ses_empty"));
+}
+
+#[test]
+fn a_ready_classification_is_returned_before_another_slow_recheck() {
+    let fake = FakeOpenCode::new();
+    let discoverer = fake.discoverer(Duration::from_secs(5));
+    let mut slow = fake.session("ses_slow", "");
+    slow.stamp = None;
+    fake.write("export-ses_slow.json", r#"{"info":{},"messages":[]}"#);
+    discoverer.classify_sessions(vec![slow.clone()], &listing_now());
+
+    fake.write("slow-ses_slow", "");
+    let mut changed = listing_now();
+    changed.writes.latest = changed.listing_started;
+    let recheck = discoverer.classify_sessions(vec![slow.clone()], &changed);
+    recheck.rescan_when_done.unwrap().join().unwrap();
+    discoverer.classify_sessions(vec![slow.clone()], &listing_now());
+    std::fs::remove_file(fake.dir.join("slow-ses_slow")).unwrap();
+
+    fake.write("export-ses_new.json", r#"{"info":{},"messages":[{}]}"#);
+    let new = fake.session("ses_new", "2026-01-01T00:00:01Z");
+    let mut written = listing_now();
+    written.writes.latest = written.listing_started;
+    written.writes.background = written.listing_started;
+    let found = discoverer.classify_sessions(vec![slow.clone(), new], &written);
+    assert_eq!(by_id(&found.sessions).get("ses_new"), Some(&false));
+    assert_eq!(fake.calls(), ["export ses_slow", "export ses_slow", "export ses_new"]);
+    assert!(found.more);
+    written.listing_started = Some(Instant::now());
+    let remaining = discoverer.classify_sessions(vec![slow], &written);
+    assert!(!remaining.more);
+    assert_eq!(fake.calls().last().unwrap(), "export ses_slow");
+}
+
+#[test]
+fn a_background_timeout_only_backs_off_a_session_that_still_needs_an_export() {
+    for case in ["unseen", "owned", "gone"] {
+        let fake = FakeOpenCode::new();
+        fake.write("hang-ses_slow", "");
+        let discoverer = fake.discoverer(Duration::from_millis(700));
+        let session = || vec![fake.session("ses_slow", "2026-01-01T00:00:01Z")];
+        let first = discoverer.classify_sessions(session(), &listing_now());
+        assert!(first.pending && first.retry_at.is_none());
+        first.rescan_when_done.unwrap().join().unwrap();
+        let mut known = listing_now();
+        if case == "owned" {
+            known.owned.insert("ses_slow".to_string());
+        }
+        let found = discoverer.classify_sessions(if case == "gone" { vec![] } else { session() }, &known);
+        assert!(!found.pending && !found.changed_after);
+        assert_eq!(found.retry_at.is_some(), case == "unseen");
+        assert_eq!(discoverer.failures().contains_key("ses_slow"), case == "unseen");
+        assert_eq!(fake.calls(), ["export ses_slow"]);
+    }
+}
+
+fn finished_scan(runner: &mut DiscoveryRunner) -> Classified {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some((outcome, _)) = runner.take_result() {
+            return outcome.unwrap().0;
+        }
+        assert!(Instant::now() < deadline, "waiting for classification");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_listing_write_reaches_the_service_before_the_next_export_can_write() {
+    for request in ["2", "3", "both"] {
+        let fake = FakeOpenCode::new();
+        fake.write(
+            "opencode",
+            r#"#!/bin/sh
+if [ "$2" = export ]; then
+    echo "$2 $4" >> "$FAKE_OPENCODE_DIR/calls"
+    echo export >> "$OPENCODE_DB-wal"
+    echo '{"info":{},"messages":[{}]}'
+    exit
+fi
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    if [ "$WRITE_ON" = "$id" ] || [ "$WRITE_ON" = both ]; then
+        echo listed >> "$OPENCODE_DB-wal"
+    fi
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp"}]}}'
+done
+"#,
+        );
+        let mut config = fake.config();
+        config.env.extend([
+            ("OPENCODE_DB".into(), fake.dir.join("opencode.db").display().to_string()),
+            ("WRITE_ON".into(), request.into()),
+        ]);
+        let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+        let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+            .unwrap()
+            .unwrap();
+        runner.request_scan(listing_now());
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert!(watcher.drain_changed());
+        assert!(fake.calls().is_empty(), "write on request {request}");
+        assert!(runner.take_result().is_none());
+        let found = finished_scan(&mut runner);
+        assert!(watcher.drain_changed());
+        assert_eq!(fake.calls(), ["export ses_ready"]);
+        assert_eq!(by_id(&found.sessions).get("ses_ready"), Some(&false));
+    }
+}
+
+#[test]
+fn a_late_notification_for_an_initialization_write_does_not_invalidate_a_fresh_listing() {
+    for later_write in [true, false] {
+        let fake = FakeOpenCode::new();
+        fake.write(
+            "opencode",
+            r#"#!/bin/sh
+echo started >> "$OPENCODE_DB-wal"
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp","updatedAt":"2026-01-01T00:00:00Z"}]}}'
+done
+"#,
+        );
+        let mut config = fake.config();
+        config
+            .env
+            .push(("OPENCODE_DB".into(), fake.dir.join("opencode.db").display().to_string()));
+        let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+        let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+            .unwrap()
+            .unwrap();
+        let mut known = listing_now();
+        known
+            .unverified
+            .insert("ses_ready".into(), fake.session("ses_ready", "2026-01-01T00:00:00Z"));
+        runner.request_scan(known);
+        let mut writes = crate::discovery::StoreWrites::default();
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let found = loop {
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            if later_write && writes.latest.is_none() {
+                fake.write("opencode.db-wal", "another change");
+            }
+            if watcher.drain_changed() {
+                writes.latest = Some(Instant::now());
+            }
+            if let Some((outcome, _)) = runner.take_result() {
+                break outcome.unwrap().0;
+            }
+        };
+        assert!(writes.latest.is_some());
+        assert_eq!(by_id(&found.sessions).get("ses_ready"), Some(&false));
+        let check = found.verification.unwrap();
+        assert!(check.relisted);
+        assert_eq!(check.needs_listing(writes), later_write);
+    }
+}
+
+#[test]
+fn a_listing_with_an_explicit_watch_settles_when_startup_writes_reach_the_service_late() {
+    use crate::discovery::{DiscoverySchedule, PassEnd};
+
+    let fake = FakeOpenCode::new();
+    fake.write("store", "");
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+read -r request
+echo startup >> "$FAKE_OPENCODE_DIR/store"
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[]}}'
+done
+"#,
+    );
+    let mut config = fake.config();
+    config.watch_paths.push(fake.dir.join("store"));
+    let mut runner = DiscoveryRunner::new(discoverer(&config, None, vec![]).unwrap()).unwrap();
+    assert!(!runner.needs_classification());
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    let mut schedule = DiscoverySchedule::new(Duration::ZERO, Duration::from_secs(2));
+    schedule.request(Instant::now());
+    for _ in 0..2 {
+        assert!(schedule.take_due(Instant::now()));
+        runner.request_scan(listing_now());
+        let (mut found, fingerprint) = loop {
+            let mut fd = libc::pollfd {
+                fd: runner.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+            if watcher.drain_changed() {
+                schedule.store_changed(Instant::now(), true);
+            }
+            if let Some((outcome, _)) = runner.take_result() {
+                break outcome.unwrap();
+            }
+        };
+        schedule.observe_handoff(&mut found);
+        schedule.pass_finished(
+            Instant::now(),
+            PassEnd::Listed {
+                fingerprint,
+                changed_after: found.changed_after,
+                progressed: false,
+            },
+        );
+    }
+    assert_eq!(schedule.wait(Instant::now()), None);
+}
+
+#[test]
+fn a_store_write_after_a_quiet_follow_up_is_seen_before_its_result_is_collected() {
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[]}}'
+done
+"#,
+    );
+    let mut runner = DiscoveryRunner::new(discoverer(&fake.config(), None, vec![]).unwrap()).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    let debounce = Duration::from_millis(40);
+    for (reconciling, late) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut schedule = crate::discovery::DiscoverySchedule::new(debounce, Duration::from_secs(2));
+        let first = Instant::now()
+            .checked_sub(crate::discovery::RECONCILE_AFTER + Duration::from_secs(1))
+            .unwrap();
+        schedule.request_followup(first);
+        assert!(schedule.take_due(first));
+        let quiet = crate::discovery::PassEnd::Listed {
+            fingerprint: crate::discovery::listing_fingerprint(&[]),
+            changed_after: false,
+            progressed: false,
+        };
+        schedule.pass_finished(first, quiet);
+        schedule.request_followup(first);
+        assert!(schedule.take_due(first));
+        let overlap = crate::discovery::PassEnd::Listed {
+            fingerprint: crate::discovery::listing_fingerprint(&[]),
+            changed_after: true,
+            progressed: false,
+        };
+        if reconciling {
+            let mut at = first;
+            for delay in [debounce, debounce, debounce, crate::discovery::RECONCILE_AFTER] {
+                schedule.store_changed(at, true);
+                schedule.pass_finished(at, overlap);
+                assert_eq!(schedule.wait(at), Some(delay));
+                at += delay;
+                assert!(schedule.take_due(at));
+            }
+        }
+        let background = schedule.writes.background;
+        if !late {
+            fake.write("data/opencode/opencode.db-wal", "already in the listing");
+            assert!(watcher.drain_changed());
+            schedule.store_changed(Instant::now(), true);
+        }
+        runner.request_scan(listing_now());
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        if late {
+            fake.write("data/opencode/opencode.db-wal", "new session");
+            assert!(watcher.drain_changed());
+            schedule.store_changed(Instant::now(), true);
+        }
+        let (outcome, _) = runner.take_result().unwrap();
+        let (mut found, fingerprint) = outcome.unwrap();
+        schedule.observe_handoff(&mut found);
+        let now = Instant::now();
+        schedule.pass_finished(
+            now,
+            crate::discovery::PassEnd::Listed {
+                fingerprint,
+                changed_after: found.changed_after,
+                progressed: false,
+            },
+        );
+        assert_eq!(
+            schedule.take_due(now + debounce),
+            late,
+            "reconciling={reconciling}, late={late}"
+        );
+        if reconciling && late {
+            let mut at = now + debounce;
+            for _ in 0..2 {
+                schedule.store_changed(at, true);
+                schedule.pass_finished(at, overlap);
+                assert_eq!(schedule.wait(at), Some(debounce));
+                at += debounce;
+                assert!(schedule.take_due(at));
+            }
+            schedule.store_changed(at, true);
+            schedule.pass_finished(at, overlap);
+            assert_eq!(schedule.wait(at), None);
+            assert_eq!(schedule.writes.background, background);
+        }
+    }
+}
+
+#[test]
+fn a_write_after_a_live_reply_with_only_a_stalled_export_gets_one_more_listing() {
+    use crate::discovery::{DiscoverySchedule, PassEnd, RECONCILE_AFTER, listing_fingerprint};
+
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    fake.write("slow-ses_old", "");
+    let old = vec![fake.session("ses_old", "2026-01-01T00:00:01Z")];
+    let source = fake.discoverer(Duration::from_secs(2));
+    let initial = source.classify_sessions(old.clone(), &listing_now());
+    assert!(initial.pending);
+    let listing = listing_now();
+    initial.rescan_when_done.unwrap().join().unwrap();
+    let mut runner = DiscoveryRunner::new(Box::new(source)).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+
+    let mut schedule = DiscoverySchedule::new(Duration::ZERO, Duration::from_secs(2));
+    let first = Instant::now().checked_sub(RECONCILE_AFTER).unwrap();
+    let end = PassEnd::Listed {
+        fingerprint: listing_fingerprint(&old),
+        changed_after: true,
+        progressed: false,
+    };
+    schedule.request(first);
+    for _ in 0..5 {
+        assert!(schedule.take_due(first));
+        schedule.store_changed(first, true);
+        schedule.pass_finished(first, end);
+    }
+    let now = Instant::now();
+    assert!(schedule.take_due(now));
+    let background = schedule.writes.background;
+    runner.request_classify(old, listing);
+    let mut fd = libc::pollfd {
+        fd: runner.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    fake.write("data/opencode/opencode.db-wal", "new session");
+    assert!(watcher.drain_changed());
+    let write = Instant::now();
+    schedule.store_changed(write, true);
+    let (outcome, _) = runner.take_result().unwrap();
+    let (mut found, _) = outcome.unwrap();
+    assert!(found.pending && found.changed_after);
+    schedule.observe_handoff(&mut found);
+    schedule.pass_finished(write, end);
+    assert!(schedule.take_due(write));
+    schedule.store_changed(write, true);
+    schedule.observe_handoff(&mut found);
+    schedule.pass_finished(write, end);
+    assert_eq!(schedule.wait(write), None);
+    assert_eq!(schedule.writes.background, background);
+    assert_eq!(fake.calls(), ["export ses_old"]);
+}
+
+#[test]
+fn a_first_message_after_a_quiet_delayed_export_gets_one_foreground_check() {
+    use crate::discovery::{DiscoverySchedule, PassEnd, RECONCILE_AFTER, listing_fingerprint};
+
+    let fake = FakeOpenCode::new();
+    std::fs::create_dir_all(fake.dir.join("data/opencode")).unwrap();
+    fake.write(
+        "opencode",
+        r#"#!/bin/sh
+if [ "$2" = export ]; then
+    echo "$2 $4" >> "$FAKE_OPENCODE_DIR/calls"
+    [ -f "$FAKE_OPENCODE_DIR/slow" ] && sleep 1
+    exec cat "$FAKE_OPENCODE_DIR/response"
+fi
+read -r request
+echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"list":{}}}}}'
+for id in 2 3; do
+    read -r request
+    echo '{"jsonrpc":"2.0","id":'"$id"',"result":{"sessions":[{"sessionId":"ses_ready","cwd":"/tmp"}]}}'
+done
+"#,
+    );
+    let source = discoverer(&fake.config(), None, vec![]).unwrap();
+    let rows = source.list_sessions().unwrap().sessions;
+    let fingerprint = listing_fingerprint(&rows);
+    fake.write("response", r#"{"info":{},"messages":[]}"#);
+    let initial = source.classify_sessions(rows.clone(), &listing_now());
+    assert!(!initial.pending && initial.sessions.is_empty());
+    let debounce = Duration::from_millis(40);
+    let mut schedule = DiscoverySchedule::new(debounce, Duration::from_secs(2));
+    let listed = |changed_after| PassEnd::Listed {
+        fingerprint,
+        changed_after,
+        progressed: false,
+    };
+    let at = Instant::now();
+    schedule.store_changed(at, false);
+    schedule.request(at);
+    assert!(schedule.take_due(at));
+    schedule.pass_finished(at, listed(initial.changed_after));
+    schedule.reconcile_write(at, at);
+    assert!(schedule.take_due(at + RECONCILE_AFTER));
+    let before = schedule.writes.background;
+    fake.write("slow", "");
+    let known = KnownSessions {
+        writes: schedule.writes,
+        ..listing_now()
+    };
+    let pending = source.classify_sessions(rows, &known);
+    assert!(pending.pending && pending.rechecking);
+    pending.rescan_when_done.unwrap().join().unwrap();
+    std::fs::remove_file(fake.dir.join("slow")).unwrap();
+    let mut runner = DiscoveryRunner::new(source).unwrap();
+    let mut watcher = crate::watcher::StoreWatcher::new(runner.watch_specs())
+        .unwrap()
+        .unwrap();
+    runner.request_scan(known);
+    let mut fd = libc::pollfd {
+        fd: runner.fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+    fake.write("response", r#"{"info":{},"messages":[{}]}"#);
+    fake.write("data/opencode/opencode.db-wal", "first message");
+    assert!(watcher.drain_changed());
+    schedule.store_changed(Instant::now(), true);
+    let (outcome, _) = runner.take_result().unwrap();
+    let (mut found, current) = outcome.unwrap();
+    assert_eq!(current, fingerprint);
+    assert!(!found.changed_after && !found.pending && !found.rechecking);
+    schedule.observe_handoff(&mut found);
+    schedule.rechecking = found.rechecking;
+    let now = Instant::now();
+    schedule.pass_finished(now, listed(found.changed_after));
+    assert!(schedule.take_due(now + debounce));
+    assert_eq!(schedule.writes.background, before);
+    runner.request_scan(KnownSessions {
+        writes: schedule.writes,
+        ..listing_now()
+    });
+    let arrived = finished_scan(&mut runner);
+    assert_eq!(by_id(&arrived.sessions).get("ses_ready"), Some(&false));
+    assert_eq!(fake.calls(), ["export ses_ready"; 3]);
+    assert!(!arrived.pending && !arrived.more && arrived.reconcile.is_none());
+    schedule.pass_finished(Instant::now(), listed(arrived.changed_after));
+    assert_eq!(schedule.wait(Instant::now()), None);
+}
+
+#[test]
+fn an_export_finishing_during_another_scan_requests_one_fresh_listing_when_idle() {
+    let fake = FakeOpenCode::new();
+    fake.write("hang-ses_old", "");
+    fake.write("hang-ses_second", "");
+    let mut runner = DiscoveryRunner::new(Box::new(fake.discoverer(Duration::from_millis(700)))).unwrap();
+    let old = || fake.session("ses_old", "2026-01-01T00:00:01Z");
+    runner.request_classify(vec![old()], listing_now());
+    let overlapping = listing_now();
+    assert!(finished_scan(&mut runner).pending);
+    runner.request_classify(
+        vec![old(), fake.session("ses_second", "2026-01-01T00:00:02Z")],
+        overlapping,
+    );
+    assert!(!runner.take_deferred_rescan());
+    let second = finished_scan(&mut runner);
+    assert!(second.pending && second.retry_at.is_some());
+    assert!(runner.take_deferred_rescan());
+    assert!(!runner.take_deferred_rescan());
+    runner.request_classify(vec![old()], listing_now());
+    let last = finished_scan(&mut runner);
+    assert!(!last.pending && last.retry_at.is_some());
+    assert_eq!(fake.calls(), ["export ses_old", "export ses_second"]);
 }
 
 #[test]

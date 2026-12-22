@@ -11,6 +11,9 @@ use crate::{
     json::quote,
 };
 
+pub(crate) const QUOTE_NAMESPACE: &str = "crowbaros-global-quote";
+pub(crate) const QUOTE_LANDING_NAMESPACE: &str = "crowbaros-quote-landing";
+
 pub(crate) const ITEM_BYTES: usize = 8 * 1024;
 
 pub(crate) const TOTAL_BYTES: usize = 64 * 1024;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The desktop notification that says what became of a recording.
 
+use crate::camera::Loss;
 use crate::sound::Sources;
 use crowbar_protocol::notifications::{BUS_NAME, CloseReason, OBJECT_PATH};
 use crowbar_protocol::recorder::{Ending, Event, Saved, Source};
@@ -59,6 +60,24 @@ impl Notice {
 }
 
 impl Notice {
+    /// What to tell the person of a camera that gives nothing more.
+    pub(crate) fn of_camera(loss: Loss) -> Self {
+        let (summary, body) = match loss {
+            Loss::Busy => (
+                "Camera in use",
+                "Another app is using the camera. Close it there, then turn the camera on again from the recording mark.",
+            ),
+            Loss::Gone => (
+                "Camera lost",
+                "The recording goes on without the camera. Turn it on again from the recording mark.",
+            ),
+        };
+        Self {
+            summary,
+            body: body.into(),
+        }
+    }
+
     /// What to tell the person of the sources of sound that were just lost.
     pub(crate) fn of_sources(before: Sources, now: Sources) -> impl Iterator<Item = Self> {
         let lost = |before: Source, now: Source| now == Source::Lost && before != Source::Lost;

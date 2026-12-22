@@ -568,6 +568,9 @@ fn the_installed_theme_copy_of_shell_art_counts_but_a_personal_override_does_not
     fs::create_dir_all(personal.join("backgrounds")).unwrap();
     fs::write(personal.join("theme.json"), manifest).unwrap();
     fs::write(personal.join("backgrounds").join(filename), b"personal artwork").unwrap();
+    let saved = fx.store.display_appearance().unwrap();
+    assert!(saved.selected_theme(&fx.store).unwrap().builtin);
+    assert!(saved.active(&fx.store).background_path.is_none());
     assert_eq!(fx.store.load_identity().unwrap().selected_background(), None);
 }
 

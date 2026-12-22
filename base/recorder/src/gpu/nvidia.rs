@@ -6,6 +6,7 @@ use super::{
     error::Error,
     nvenc::{Input, Output, Session},
 };
+use crate::bubble::Worn;
 use crate::picture::Size;
 use std::{collections::VecDeque, rc::Rc};
 
@@ -62,26 +63,46 @@ impl NvidiaEncoder {
 
     /// Makes the picture in `buffer` the one of the frames from here on.
     pub(crate) fn draw(&mut self, buffer: &Buffer) -> Result<Reading, Error> {
-        let free = loop {
+        let free = self.free()?;
+        let reading = self.converter.draw(&buffer.texture)?;
+        self.take_in(free)?;
+        Ok(reading)
+    }
+
+    /// Has the camera's bubble in the frames from here on, or none.
+    pub(crate) fn wear(&mut self, bubble: Option<Worn>) {
+        self.converter.wear(bubble);
+    }
+
+    /// An input that neither the encoder nor the next frame needs.
+    fn free(&mut self) -> Result<usize, Error> {
+        loop {
             let unused = (0..self.inputs.len())
                 .find(|input| self.newest != Some(*input) && self.pending.iter().all(|frame| frame.input != *input));
             if let Some(input) = unused {
-                break input;
+                return Ok(input);
             }
             self.collect()?;
-        };
-        let reading = self.converter.draw(&buffer.texture)?;
+        }
+    }
+
+    /// Makes what the converter holds the picture of the frames from here on.
+    fn take_in(&mut self, free: usize) -> Result<(), Error> {
         let Some(input) = self.inputs.get_mut(free) else {
             return Err(Error::Failed("the encoder has no frames".to_owned()));
         };
         input.refill(|frame| self.planes.copy_to(frame))?;
         self.newest = Some(free);
-        Ok(reading)
+        Ok(())
     }
 
     /// Encodes one frame of the last picture drawn, and gives the video that
     /// is ready, which may be none or that of several frames.
     pub(crate) fn tick(&mut self) -> Result<&[u8], Error> {
+        if self.converter.dress()? {
+            let free = self.free()?;
+            self.take_in(free)?;
+        }
         let Some(newest) = self.newest else {
             return Err(Error::Failed("no picture has been drawn".to_owned()));
         };

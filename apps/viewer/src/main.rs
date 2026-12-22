@@ -28,6 +28,7 @@ mod render_queue;
 mod shortcuts;
 #[cfg(test)]
 mod tree_tests;
+mod trim;
 mod view_model;
 mod vips;
 mod wallpaper;
@@ -103,6 +104,7 @@ actions!(
         Find,
         GoTo,
         FillSign,
+        TrimVideo,
         Thumbnails,
         Outline,
         Text,
@@ -148,6 +150,8 @@ enum Location {
     Start,
     Page(usize),
     Time(u64),
+    /// The start of a video, with Trim open.
+    Trim,
 }
 
 fn location(args: &[std::ffi::OsString]) -> Result<Location, String> {
@@ -212,7 +216,14 @@ fn main() -> std::process::ExitCode {
             }
         };
     }
-    let (paths, comparison, location) = if first.as_deref() == Some(std::ffi::OsStr::new("compare")) {
+    let trimming = first.as_deref() == Some(std::ffi::OsStr::new(crowbar_actions::viewer::TRIM));
+    let (paths, comparison, location) = if trimming {
+        let (Some(path), None) = (args.next(), args.next()) else {
+            eprintln!("Choose one video to trim.");
+            return std::process::ExitCode::FAILURE;
+        };
+        (vec![PathBuf::from(path)], None, Location::Trim)
+    } else if first.as_deref() == Some(std::ffi::OsStr::new("compare")) {
         match lightbox::Launch::parse(args) {
             Ok(launch) => (Vec::new(), Some(launch), Location::Start),
             Err(error) => {

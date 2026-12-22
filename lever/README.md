@@ -596,6 +596,26 @@ way, no window that comes of it takes the person's keyboard while they type
 code of its own for this: the tool and its description come from
 `crowbar describe`.
 
+### Checking visible work
+
+An ordinary request to create or change an interface, image, document
+or video includes checking the rendered result. The Agent should compare
+an edit with the original when available, correct defects within scope
+and check the same detail again. It should say what it checked, what
+changed and what it could not verify. The person can opt out. Required
+tests still apply.
+
+Lever supplies the same short rule in the Crowbar bridge's initialization
+instructions and the `capture_window` description for harnesses that
+expose tools directly. The [skill description](../base/desktop/skills/crowbaros/SKILL.md)
+also names the check for harnesses that defer tool lookup.
+The [System guide](../base/desktop/skills/crowbaros/system.md#check-visible-work)
+covers the thread's own windows, optional Viewer actions and checks when
+images are unavailable. The rule grants no access and starts no capture.
+The [scripted desktop check](../lab/void/README.md#check-visible-work)
+exercises the tools. Whether a Model notices a defect is a separate
+question for [Hone](../docs/development/hone-plan.md).
+
 ### Shipped OS skills
 
 Base ships a [CrowbarOS guide](../base/desktop/skills/crowbaros/SKILL.md)
@@ -1611,29 +1631,42 @@ ACP today:
     harness starts, so a change seen while a pass runs brings a follow-up pass,
     and a follow-up brings another only when what it listed differs from the
     pass before it, or when the store may have changed after it listed. A
-    one-shot listing lists twice in the same harness: the harness writes to its
-    store as it starts and not once it has answered, so the second listing,
-    taken once the first has answered, has every write made since in it, and
-    the store is watched from then to the pass's end for any write after it.
+    one-shot listing asks twice in the same harness and uses the second
+    answer. Lever sets aside startup writes when the harness answers
+    `initialize`, then watches the store through both requests and the
+    rest of the pass. If the harness writes at startup, Lever drains its
+    watcher before the worker finishes, even for a harness with no
+    exports. Otherwise a late startup notification could make Lever
+    start the harness over and over on a quiet store. If either listing
+    request wrote, Lever also drains the watcher before it starts an
+    OpenCode export. Lever sets a startup write aside only if the
+    listing's watcher covered the same files and saw no further change.
     The harness's own commands, run after listing as classifying a session
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
     know of, and still sees a change brings another at most three times in a
-    row, in case a harness
-    writes to its store as it ends; one pass 5 s later then looks once more,
-    and brings no more unless what it lists has changed. Lever's own running harness is asked
-    again when a write came while it listed, which may be its own turn's or
-    the person's, within the same three while what it lists does not
-    change. A failed pass brings at most one follow-up. A listing that fails
-    while a session waits to be tried again or to be written, or a session a
-    pass found and could not write, brings another pass after a wait that
-    doubles from 1 s to 60 s and starts again once a pass's writes all
-    succeed; such a pass is a follow-up, and brings no run of its own. A
-    change seen once a pass has ended always brings a pass. What a pass
-    cannot tell from its own writes is a write in the moment a pass hands
-    what it found to Lever, or one while that later pass lists; a session's
-    next write brings it. Closing a file written to is not watched, as every
-    write was seen as it was made. No listing starts a harness while the
+    row, in case a harness writes to its store as it ends. One pass 5 s
+    later looks once more. The same limit applies to Lever's own running
+    harness, where a write during listing can be its own turn's or the
+    person's. A pass that finishes without an overlapping write ends
+    that run of follow-ups. A write between passes can bring up to
+    three more while an export is still running. The same holds when
+    the listing watched every target, saw no further change and a write
+    arrives as Lever collects its result. Even after the delayed pass,
+    these writes can start another short run without renewing the
+    delayed pass or the export's deadline.
+    A failed pass brings at most one follow-up. Lever retries a failed
+    write, or a failed listing with a session waiting for another try
+    or a write, after a delay that doubles from 1 s to 60 s. After a
+    failed write, the delay returns to 1 s once all writes succeed and
+    no export is pending, even for another session. A retry counts as a
+    follow-up and brings no run of its own. A change seen once a pass
+    has ended always brings a pass. What a pass
+    cannot always tell from its own writes is another change that Linux
+    combines with one of them, or one during the last check of a store
+    that keeps changing. A session's next write brings it. Opening or
+    closing a file by itself never
+    requests a listing. No listing starts a harness while the
     harness's store has no data, as starting it would make one, nor, once
     the store appears, until it has gone 1 s unwritten or 3 s have passed:
     two OpenCode 2.4.1 processes that set up a new store at once can end one
@@ -1645,19 +1678,183 @@ ACP today:
     OpenCode, Lever lists across all directories via one-shot `opencode acp`
     `session/list` and classifies each unseen session with OpenCode's own
     `opencode session export --standalone <id>`, without reading OpenCode's
-    internal SQLite schema. Sessions are classified newest first. The first
-    export of a pass has the full 15 s, and the rest only what is left of
-    the pass's 2 s, none starting with less than 0.5 s; what is left waits
-    for the next pass, which follows at once. A session becomes a thread
-    only on positive evidence: its export has messages and no parent. Only
-    an export that names a parent marks it a subagent. A session whose
-    export fails is tried again after a wait that doubles each time, from 5
-    s up to 5 minutes, or at once when the harness changes it. An empty or
-    archived one is remembered in Lever's database with its `updated` stamp,
-    and looked at again only once that stamp changes. Sessions Lever started
-    itself, the sessions it opens to read what the harness offers, the
-    sessions a replacement took over from, and subagents Lever knows about
-    are never listed twice or promoted to threads.
+    internal SQLite schema. Lever starts with the newest sessions. The
+    first export gets up to 15 s. After 0.5 s it can finish in the
+    background so a store change can bring a fresh listing. Each active
+    discovery runner allows one such export and one other command at a
+    time. When an instance changes or is disabled, its old runner can
+    still be finishing as a new one starts.
+    Later exports share the pass's 2 s budget, including in new passes
+    while the first export runs. With less than 0.5 s left, the rest wait
+    for the next pass. An export cut short by that budget gets another
+    turn with the full deadline, oldest interruption first. While the
+    first export runs, a session that changes after an interruption can
+    be tried again once the others have had a turn. This lets a new
+    session appear even while a slower one keeps changing. Lever returns
+    new results before checking an unstamped session again. For sessions
+    with no update time, a new session goes ahead of a confirmation or
+    a recheck once the first attempt has had 0.5 s. Several quiet sessions
+    that gain messages together can share a pass.
+
+    Before recording new threads or subagents, Lever checks for writes
+    since it asked for the listing. A write during an export can affect
+    any earlier result in that batch. Lever holds those results for a
+    fresh listing, including when another export is still running in the
+    background. If that listing overlaps no further write, a matching
+    session ID and update stamp let Lever use the result with the fresh
+    listing's title and folder. A changed or missing stamp calls for
+    another export.
+
+    Other sessions can keep writing during every check. Lever can use
+    a stamped result once two successive listings taken after the export
+    show that session with the same stamp. Even if the first of those
+    listings appears to have made the write itself, Lever asks again.
+    Repeating a listing to confirm that stamp counts toward the limit
+    on unchanged follow-ups. If the stamp keeps changing,
+    Lever needs two exports that agree about the parent, messages and
+    archive state, with a fresh listing after each. If only the second
+    listing overlaps a write, Lever checks the list again. A further
+    stamp change then needs one more matching export and a fresh
+    listing. The same checks apply whether either export finishes in
+    the foreground or in the background. A stamped result that needs a
+    final listing gets that check even if the export was a retry and
+    the store has used up its follow-ups. Lever checks each session
+    separately, so confirming one cannot confirm its neighbors. A
+    missing session or stamp, a failed export or a conflicting result
+    breaks the sequence.
+
+    These checks establish what the harness reported. A store write
+    alone does not say which session changed. If an archive or removal
+    is too late to appear in those replies, Lever can still record
+    the thread.
+
+    A listing can itself write to the store. Lever compares successive
+    listings before it accepts an unstamped result. They must show the
+    same sessions, write on the same number of requests and leave the
+    database file unchanged. Lever allows one write per request that
+    wrote. It also allows a single write before the first request if
+    both listings made one. It can record
+    that result while a stamped session in the same batch waits for
+    another listing. If an unstamped export still needs a check when
+    the stamped session is confirmed, that check can resume immediately.
+    If the write-ahead log appears, disappears, is replaced or shrinks
+    between checks, Lever asks again. An extra
+    observed write or a write during an export still calls for a fresh
+    listing. The watcher can report simultaneous writes together. For an
+    unstamped session, a write that leaves the same log in place at the
+    same size or longer can then look like part of the listing.
+
+    Lever always checks a background result against a listing it starts
+    after the export finishes. If a listing drops the session, Lever
+    discards that result even if the session returns. If its `updated` stamp
+    changes, even temporarily, or it has no stamp, Lever asks for a fresh
+    export before recording a thread or a subagent. While the stamp keeps changing,
+    two exports that agree about the parent, messages and archive state
+    suffice. The title can change. Lever uses the latest listing's title
+    or, if it has none, the fresh export's.
+
+    Without a stamp, Lever also checks for writes throughout the confirming
+    export. A single early write on each export can be OpenCode starting up
+    if the database file itself stays unchanged. When Lever reads several
+    write notifications at once, it counts each one. If Linux reports
+    that it lost notifications, Lever checks again. Extra writes during
+    the confirming listing, including while OpenCode starts, also call
+    for a fresh check. Even writes by OpenCode itself can use up the
+    retries if it writes to both the database and its log at startup.
+    Interrupted exports still get their next turn, even if the store
+    has used up its follow-ups.
+
+    An unstamped foreground result affected by a write gets up to
+    two further checks. A background export that cannot be
+    confirmed gets one more pair of checks. If the result is still
+    inconclusive, Lever tries again after 5 s and once more after a
+    further 10 s. Other sessions can still appear during those waits.
+
+    If the same session remains inconclusive, Lever stops asking until
+    its listing changes or the watcher sees a write while no discovery
+    command is running. This includes a write after a quiet listing's
+    last check if it watched every target and no export is outstanding.
+    An unchanged listing or a change to a neighbor's title alone cannot
+    restart the retries. The log can grow in the same way whether
+    OpenCode is starting up or someone has archived a session. When
+    every export keeps writing, a real first message can therefore
+    stay hidden until a later change allows a clear check.
+
+    Lever records empty and archived sessions in its database until their
+    stamps change. Without a stamp, Lever remembers an empty or archived
+    session in memory while the harness still lists it. A write after
+    the export starts can bring a recheck. If a pass runs out of time,
+    Lever carries the write through the remaining work. Sessions still
+    waiting for a turn go ahead of repeated rechecks.
+
+    A write between passes can bring another foreground recheck even
+    while a slow export is running. Writes during a pass use the same
+    limit on follow-ups that list the same sessions. When a background
+    recheck might itself have caused a write, Lever can check again on
+    the one later pass after 5 s. Further writes can share that pass
+    without postponing it or letting two slow exports keep restarting
+    each other. If that pass comes due while a scan is running, it waits
+    for the scan to finish. A write beyond the export's own startup write
+    during that last recheck can give quiet sessions, including the one
+    being checked, one more try within the foreground budget.
+    A write during the delayed listing can use that same check, even
+    if the only export is still running or an empty session writes
+    again as its export starts. This includes a live harness listing
+    only sessions Lever owns and a write that reaches Lever after the
+    reply. If the listing stays the same, further writes during the
+    extra check cannot trigger another one.
+
+    Once the delayed pass has started, a write during a regular export
+    or the listing that started it can bring a fresh list of sessions.
+    That covers an export that fails, keeps running in the background or
+    retries after a timeout. If Lever cannot read or save the result in
+    its own database, it keeps the database retry delay. Asking for this
+    list does not renew the export retries. An export already running
+    when the pass starts cannot keep asking for lists.
+
+    OpenCode can write once just by starting a listing. It can even
+    recreate the log. Lever treats this as a repeat only if the database
+    file is unchanged and the listing made the same number of writes.
+    A second write can mean that an empty session got its first message.
+    One unexpected write is enough when the listing
+    watched the whole store and saw no further change. Lever checks
+    again even if an older export is still running or the last export
+    never wrote. After the delayed pass, Lever allows one such check
+    within the foreground budget. If the pass runs out of time, the
+    next pass keeps that check.
+
+    After a quiet listing's final check of every target, one change
+    before the service picks up the result is enough for a foreground
+    check. A database replacement and a write to its log count
+    separately, even if the watcher reads both at once. Creating a file
+    and writing to it counts once. Further writes during an unchanged
+    follow-up cannot renew that check or restart the full export deadline.
+
+    Linux can combine consecutive writes to the same file into one
+    notification. The service also asks Linux to report when a file
+    opens and when a writable file descriptor closes. Those events can
+    separate a first message from a startup write to the same log.
+    They never trigger a scan on their own or identify the writer.
+    Writes through descriptors already open can still arrive as one
+    notification if no other event separates them. After the three
+    follow-ups and the delayed pass, that single signal can look like
+    the harness's own write. In that case, or if the final check fails
+    or times out, an unstamped session's first message may wait for
+    the next store write.
+
+    For a session OpenCode lists without an update time, Lever uses
+    the discovery time when it creates the thread. A later listing can
+    change its title, but only an actual update time can move it up the
+    list.
+
+    An unarchived session becomes a thread only when its export has messages
+    and no parent. Only an export that names a parent marks it a subagent.
+    When a regular export fails or reaches its full deadline, Lever tries
+    again after a wait that doubles each time, from 5 s up to 5 minutes,
+    or at once when the harness changes it. Sessions Lever started itself,
+    the sessions it opens to read what the harness offers, the sessions a
+    replacement took over from, and subagents Lever knows about are never
+    listed twice or promoted to threads.
   - **Lazy import on open or send.** A newly discovered session becomes a thread
     in Lever's database with its own `t-...` ID and the folder (`cwd`) it was
     started in, and appears in `list` and live `thread-changes` updates. The first

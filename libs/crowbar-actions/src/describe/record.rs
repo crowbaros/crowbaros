@@ -63,7 +63,8 @@ fn status_output() -> Value {
             "elapsed_ms":{"type":"integer","minimum":0,"description":"The length recorded, without pauses."},
             "paused":{"type":"boolean"},
             "desktop_sound":source(),
-            "microphone":source()
+            "microphone":source(),
+            "camera":source()
         }
     })
 }

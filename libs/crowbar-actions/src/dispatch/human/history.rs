@@ -135,6 +135,7 @@ pub(super) fn page(page: &HistoryPage) -> String {
         let source = match entry.source {
             ChangeSource::Appearance => "appearance",
             ChangeSource::Theme => "theme",
+            ChangeSource::Profile => "profile",
             ChangeSource::Wallpaper => "wallpaper",
             ChangeSource::Restore => "restore",
             ChangeSource::Undo => "undo",
