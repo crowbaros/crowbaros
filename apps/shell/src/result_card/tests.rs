@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Action, Card, Content, Host, IDLE, open};
+use super::{Action, Card, Content, Host, IDLE, Thumbnail, open};
 use crate::{launcher_client::LauncherClient, model::Model, tests::test_model};
 use crowbar_ui::Icon;
 use gpui::{
@@ -33,7 +33,7 @@ impl Render for Recording {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = Content {
             name: "Recording",
-            thumbnail: crowbar_ui::render_image_from_rgba(1, 1, vec![255; 4]),
+            thumbnail: Thumbnail::Blank(Icon::Video),
             details: "0:42 · 12 MB".into(),
             actions: vec![
                 Action::new("Trim", |s: &mut Self, _, _| s.trims += 1),
@@ -49,7 +49,7 @@ fn recording(cx: &mut TestAppContext) -> (WindowHandle<Recording>, VisualTestCon
     let owner = model.clone();
     let handle = cx
         .update(|cx| {
-            open(&model, "recording", cx, |_| Recording {
+            open(&model, "recording", None, cx, |_| Recording {
                 model: owner,
                 card: Card::new(None),
                 shown: true,
@@ -146,6 +146,32 @@ fn resting_the_pointer_pauses_the_time_a_card_has_left(cx: &mut TestAppContext) 
 #[gpui::test]
 fn a_card_left_alone_closes_after_the_idle_time(cx: &mut TestAppContext) {
     let (handle, _view) = recording(cx);
+    wait(cx, IDLE.as_secs() - 1);
+    assert!(handle.read_with(cx, |_, _| ()).is_ok());
+    wait(cx, 1);
+    assert!(handle.read_with(cx, |_, _| ()).is_err());
+}
+
+#[gpui::test]
+fn a_held_card_stays_with_its_actions_on_until_it_is_released(cx: &mut TestAppContext) {
+    let (handle, mut view) = recording(cx);
+    handle
+        .update(cx, |s, w, cx| {
+            s.card = Card::new(None).held();
+            s.card.restart(w, cx);
+        })
+        .unwrap();
+    wait(cx, 60);
+    click(&mut view, "Trim");
+    assert_eq!(handle.read_with(cx, |s, _| s.trims).unwrap(), 1);
+    handle.update(cx, |s, w, cx| s.card.finish(None, w, cx)).unwrap();
+    wait(cx, 60);
+    handle
+        .update(cx, |s, w, cx| {
+            s.card.release();
+            s.card.restart(w, cx);
+        })
+        .unwrap();
     wait(cx, IDLE.as_secs() - 1);
     assert!(handle.read_with(cx, |_, _| ()).is_ok());
     wait(cx, 1);

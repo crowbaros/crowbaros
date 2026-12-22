@@ -12,7 +12,7 @@ use std::{
 
 use crowbar_ipc::line::{LineError, read_bounded_line, read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{
-    self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, START_ANSWER, SURFACE_SOCKET, State,
+    self, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, START_ANSWER, SURFACE_SOCKET, Saved, State,
 };
 
 use crate::channel::Sender;
@@ -21,7 +21,6 @@ const FIRST_WAIT: Duration = Duration::from_millis(200);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Longer than the recorder takes to do what it is asked of a recording, or to give up.
 const CHANGE: Duration = Duration::from_secs(10);
-const SAVED_FIRST: &str = "The recording was saved before it could be discarded.";
 const WRITE: Duration = Duration::from_secs(2);
 
 /// What the link tells the shell.
@@ -29,12 +28,16 @@ const WRITE: Duration = Duration::from_secs(2);
 pub(crate) enum Event {
     /// The recorder says what it is doing.
     State(State),
+    /// A recording has its file.
+    Saved(Saved),
     /// No connection follows the recorder.
     Lost,
     /// The answer to a request: what refused it, or `None` when it reached no recorder.
     Answered(Request, Result<(), Option<(Refusal, String)>>),
     /// A recording the shell discarded is in the Trash.
     Discarded,
+    /// A recording the shell asked to discard had its file first.
+    SavedFirst(Saved),
 }
 
 /// Sends requests to the recorder and never waits for one.
@@ -78,6 +81,7 @@ fn start(path: PathBuf, events: Sender<Event>) -> Client {
                 follow_soon(&wake);
                 let _ = told.send(match answer {
                     Ok(Came::Discarded) => Event::Discarded,
+                    Ok(Came::SavedFirst(saved)) => Event::SavedFirst(saved),
                     Ok(Came::Done) => Event::Answered(request, Ok(())),
                     Err(why) => Event::Answered(request, Err(why)),
                 });
@@ -97,15 +101,14 @@ fn follow_soon(wake: &SyncSender<()>) {
 enum Came {
     Done,
     Discarded,
+    SavedFirst(Saved),
 }
 
 fn ask(path: &Path, request: &Request) -> Result<Came, Option<(Refusal, String)>> {
     match exchange(path, request) {
         Ok(Reply::Refused { refusal, message }) => Err(Some((refusal, message))),
         Ok(Reply::Discarded) => Ok(Came::Discarded),
-        Ok(Reply::Saved(_)) if matches!(request, Request::Discard { .. }) => {
-            Err(Some((Refusal::Unavailable, SAVED_FIRST.into())))
-        }
+        Ok(Reply::Saved(saved)) if matches!(request, Request::Discard { .. }) => Ok(Came::SavedFirst(saved)),
         Ok(_) => Ok(Came::Done),
         Err(error) => {
             log::warn!("Recorder: {error}");
@@ -141,7 +144,7 @@ fn exchange(path: &Path, request: &Request) -> Result<Reply, LineError> {
 fn follow(path: &Path, events: &Sender<Event>, woken: &Receiver<()>) {
     let mut wait = FIRST_WAIT;
     loop {
-        let heard = hear(path, |state| events.send(Event::State(state)).is_ok());
+        let heard = hear(path, |event| events.send(event).is_ok());
         if events.send(Event::Lost).is_err() {
             return;
         }
@@ -156,28 +159,30 @@ fn follow(path: &Path, events: &Sender<Event>, woken: &Receiver<()>) {
     }
 }
 
-/// Passes on each state the recorder tells until the connection ends or `tell` is done. True if
-/// there was one.
-fn hear(path: &Path, mut tell: impl FnMut(State) -> bool) -> bool {
+/// Passes on what the recorder tells until the connection ends or `tell` is done. True if there was
+/// anything.
+fn hear(path: &Path, mut tell: impl FnMut(Event) -> bool) -> bool {
     let Ok(stream) = connect(path, &Request::Subscribe) else {
         return false;
     };
     let mut reader = BufReader::new(stream);
     let mut heard = false;
     while let Ok(line) = read_buffered_bounded_bytes(&mut reader, MAX_LINE, false) {
-        match serde_json::from_slice(&line) {
-            Ok(recorder::Event::State { status }) => {
-                heard = true;
-                if !tell(status) {
-                    break;
-                }
+        let event = match serde_json::from_slice(&line) {
+            Ok(recorder::Event::State { status }) => Event::State(status),
+            Ok(recorder::Event::Saved(saved)) => Event::Saved(saved),
+            Ok(recorder::Event::Lost { message }) => {
+                log::warn!("SHELL recording lost: {message}");
+                continue;
             }
-            Ok(recorder::Event::Saved(saved)) => log::info!("SHELL recording saved ending={:?}", saved.ending),
-            Ok(recorder::Event::Lost { message }) => log::warn!("SHELL recording lost: {message}"),
             Err(error) => {
                 log::warn!("Recorder: an event: {error}");
                 break;
             }
+        };
+        heard = true;
+        if !tell(event) {
+            break;
         }
     }
     heard
@@ -186,7 +191,7 @@ fn hear(path: &Path, mut tell: impl FnMut(State) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::recorder::{Ending, Saved, Source, Target};
+    use crowbar_protocol::recorder::{Ending, Source, Target};
     use std::{io::Write, os::unix::net::UnixListener};
 
     fn display() -> Target {
@@ -254,15 +259,16 @@ mod tests {
             let (request, mut stream) = recorder.accept();
             assert_eq!(request, Request::Subscribe);
             tell(&mut stream, &says(State::Idle));
-            tell(
-                &mut stream,
-                &recorder::Event::Saved(Saved {
-                    path: "/home/p/Videos/Recordings/a.mp4".into(),
-                    ending: Ending::Stopped,
-                }),
-            );
+            let saved = Saved {
+                path: "/home/p/Videos/Recordings/a.mp4".into(),
+                bytes: 7,
+                ending: Ending::Stopped,
+            };
+            tell(&mut stream, &recorder::Event::Saved(saved.clone()));
+            tell(&mut stream, &recorder::Event::Lost { message: "Why.".into() });
             tell(&mut stream, &says(recording()));
             assert_eq!(heard.recv_blocking(), Ok(Event::State(State::Idle)));
+            assert_eq!(heard.recv_blocking(), Ok(Event::Saved(saved)));
             assert_eq!(heard.recv_blocking(), Ok(Event::State(recording())));
             drop(stream);
             assert_eq!(heard.recv_blocking(), Ok(Event::Lost));
@@ -297,6 +303,7 @@ mod tests {
         };
         let saved = Reply::Saved(Saved {
             path: "/a.mp4".into(),
+            bytes: 7,
             ending: Ending::Stopped,
         });
         let low = Some((Refusal::LowDisk, "There is too little room to record.".into()));
@@ -365,20 +372,19 @@ mod tests {
         let recorder = Recorder::new();
         let (events, heard) = crate::channel::channel();
         let client = start(recorder.path.clone(), events);
-        let discard = Request::Discard { id: Some(1) };
-        assert!(client.send(discard.clone()));
+        assert!(client.send(Request::Discard { id: Some(1) }));
         let (_, mut stream) = recorder.accept_other_than_subscribe();
         let saved = Saved {
             path: "/a.mp4".into(),
+            bytes: 7,
             ending: Ending::Locked,
         };
-        tell(&mut stream, &Reply::Saved(saved));
+        tell(&mut stream, &Reply::Saved(saved.clone()));
         loop {
             match heard.recv_blocking().unwrap() {
                 Event::Lost => {}
                 other => {
-                    let why = Some((Refusal::Unavailable, SAVED_FIRST.to_owned()));
-                    assert_eq!(other, Event::Answered(discard, Err(why)));
+                    assert_eq!(other, Event::SavedFirst(saved));
                     break;
                 }
             }

@@ -81,6 +81,7 @@ fn a_recording_is_one_at_a_time_and_followed_from_start_to_file() {
         panic!("{states:?}");
     };
     assert_eq!(*told, file);
+    assert_eq!(told.bytes, std::fs::metadata(&told.path).unwrap().len());
     let Seen {
         pointer,
         region,

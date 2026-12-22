@@ -7,10 +7,15 @@ import time
 
 import guest
 from desktop_session import service_log
-from scenarios import screenshot
+from scenarios import notifications, screenshot
+from scenarios.agent_threads import StubModelSession
 
 SCREEN = (1280, 960)
 FOLDER = 'Videos/Recordings'
+CARD = (888, 832, 384, 72)
+CARD_PICTURE = (900, 842, 72, 50)
+ACTIONS = {'Open': (1018, 886), 'Copy': (1084, 886), 'Ask': (1150, 886), 'Delete': (1216, 886)}
+FILES = 'com.crowbaros.Files'
 COVERED, ABOVE, ANIMATED = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop', 'org.crowbaros.Probe'
 
 
@@ -130,6 +135,39 @@ def cards_leave(session):
     time.sleep(.6)
 
 
+def told(session):
+    """How often the person was told of a saved recording, by a card and by a notification."""
+    log = session.shell_log()
+    return (log.count('SHELL recording card=true'),
+            len(re.findall(r'SHELL notification show .*app="Screen recording"', log)))
+
+
+def carded(session, act, name, *, hold=True):
+    """Does what ends a recording, waits for its card to be read, and rests the pointer on it."""
+    before = len(session.shell_log())
+    act()
+    session.wait(f'{name}: the card opens', lambda: 'SHELL recording card=true' in session.shell_log()[before:], 60)
+    if hold:
+        session.qmp.pointer((CARD[0] + 300) / 1280, (CARD[1] + 14) / 960)
+    line = session.wait(f'{name}: the card is read', lambda: next(
+        (line for line in session.shell_log()[before:].splitlines() if 'SHELL recording card length=' in line), None))
+    session.check(f'{name}: the card has a length and a picture', 'length=true picture=true' in line, line)
+    time.sleep(.3)
+
+
+def record(session, recordings, seconds=1.5, arguments=''):
+    """Records from a terminal, stops, and returns the file with its card held open."""
+    before = recordings.files()
+    recordings.crowbar(f'start {arguments}')
+    time.sleep(seconds)
+    carded(session, lambda: session.key('meta_l', 'sysrq'), 'a recording')
+    return recordings.new_file(before, 'a recording for its card')
+
+
+def act(session, action):
+    session.click(*ACTIONS[action])
+
+
 def from_the_picker(session, recordings, theme):
     cards_leave(session)
     before = recordings.files()
@@ -158,11 +196,16 @@ def from_the_picker(session, recordings, theme):
     session.check('the bar shows the mark', mark is not None and mark[2] > 60 and mark[3] > 10, str(mark))
     card = differing(without, shown, (820, 40, 440, 200))
     session.check('a notification card shows on the display', card is not None and card[2] > 200, str(card))
-    session.key('meta_l', 'sysrq')
+    cards, notices = told(session)
+    carded(session, lambda: session.key('meta_l', 'sysrq'), f'a recording in {theme}')
+    saved = pixels(session, f'recording-{theme}-card')
+    seen = {pixel(saved, x, y) for x in range(CARD_PICTURE[0], CARD_PICTURE[0] + CARD_PICTURE[2], 2)
+            for y in range(CARD_PICTURE[1], CARD_PICTURE[1] + CARD_PICTURE[3], 2)}
+    session.check(f'the card shows a frame of the desktop in {theme}', len(seen) > 20, f'{len(seen)} colours')
     path = recordings.new_file(before, f'Super+Print stops and saves in {theme}')
+    session.check('the card tells of the recording and no notification repeats it',
+                  told(session) == (cards + 1, notices), str(told(session)))
     recordings.plays(path, f'the display in {theme}', SCREEN)
-    session.wait('a notification says the recording is saved',
-                 lambda: 'SHELL notification show id=' in session.shell_log() and "app=\"Screen recording\"" in session.shell_log())
     _, _, rows = recordings.frame(path, f'recording-{theme}-frame', last=True)
     session.check('the recording has the bar without the mark',
                   share(rows, mark, pixel(rows, mark[0] + 1, mark[1] + 1)) > .98)
@@ -433,6 +476,7 @@ def sound(session, recordings):
 
 def discard(session, recordings):
     before = recordings.files()
+    before_told = told(session)
     trash = f'{recordings.home}/.local/share/Trash/files'
     trashed = set(session.run(f'ls -A {trash} 2>/dev/null || true').split())
     recordings.crowbar('start')
@@ -444,10 +488,13 @@ def discard(session, recordings):
     now = set(session.run(f'ls -A {trash}').split())
     session.check('a discarded recording is in the Trash and not in its folder',
                   recordings.files() == before and len(now - trashed) == 1, str(sorted(now - trashed)))
+    time.sleep(1)
+    session.check('a discarded recording has no card and no notification', told(session) == before_told, str(told(session)))
 
 
 def lock(session, recordings):
     before = recordings.files()
+    cards, notices = told(session)
     a_node(session, MICROPHONE, 'Audio/Source/Virtual')
     recordings.crowbar('start --microphone')
     session.wait('the microphone is heard before the lock', lambda: listening(session, 'microphone'))
@@ -462,8 +509,10 @@ def lock(session, recordings):
     session.check('no recording starts while locked', refused.returncode != 0 and recordings.is_in('idle'))
     session.run(f"pkill -f '[n]ode.name={MICROPHONE}' || true")
     session.capture('recording-locked')
-    session.unlock()
-    session.wait('unlock after a recording', lambda: not session.snapshot().get('locked'))
+    session.check('no card opens over the lock screen', told(session) == (cards, notices), str(told(session)))
+    carded(session, session.unlock, 'a recording the lock ended')
+    session.capture('recording-locked-card')
+    session.check('unlocking shows its card once', told(session) == (cards + 1, notices), str(told(session)))
     recordings.plays(path, 'a recording the lock ended', SCREEN)
     session.wait('the lock is the reason', lambda: 'ending=Locked' in session.shell_log())
     _, _, last = recordings.frame(path, 'recording-lock-last-frame', last=True)
@@ -476,6 +525,7 @@ def killed(session, recordings, mark):
     cards_leave(session)
     before = recordings.files()
     without = pixels(session, 'recording-before-kill')
+    before_told = told(session)
     recordings.crowbar('start')
     time.sleep(4)
     session.run('pkill -KILL -x crowbar-recorde')
@@ -485,6 +535,9 @@ def killed(session, recordings, mark):
     session.wait('the mark clears after a crash',
                  lambda: differing(without, pixels(session, 'recording-after-kill'), mark) is None)
     session.wait('the recorder takes requests again', lambda: recordings.is_in('idle'))
+    session.wait('the person is told of the footage', lambda: told(session) != before_told)
+    time.sleep(6)
+    session.check('the person is told of it once', sum(told(session)) == sum(before_told) + 1, f'{before_told} {told(session)}')
 
 
 def full_disk(session, recordings):
@@ -546,9 +599,196 @@ def fullscreen(session, recordings):
     session.run('pkill -f "crowbar-probe drop"')
 
 
-def played(session, path):
+def copied(session, recordings):
+    """Copy on the card pastes the file in Files and in Chromium."""
+    person, home = session.person()
+    target = f'{home}/Pasted'
+    session.run(f'install -d -o {person} -g {person} {target}')
+    session.as_app(f'crowbaros-files {target}', '/tmp/recording-files.log')
+    files = session.wait('Files opens an empty folder', lambda: next(
+        (c for c in session.snapshot()['clients'] if c['class'] == FILES), None))
+    session.wait('Files takes the keyboard', lambda: session.snapshot()['active'].get('address') == files['address'])
+    path = record(session, recordings)
+    session.check('the card leaves the keyboard with Files', session.snapshot()['active'].get('address') == files['address'])
+    act(session, 'Copy')
+    time.sleep(.5)
+    session.capture('recording-card-copied')
+    session.check('Copy leaves the keyboard with Files', session.snapshot()['active'].get('address') == files['address'])
+    session.key('ctrl', 'v')
+    pasted = f'{target}/{path.rsplit("/", 1)[1]}'
+    session.wait('Files pastes the recording', lambda: session.guest.ssh(
+        f'cmp {shlex.quote(path)} {shlex.quote(pasted)}', check=False).returncode == 0)
+    session.capture('recording-pasted-in-files')
+    session.key('ctrl', 'q')
+    session.wait('Files closes', lambda: all(c['class'] != FILES for c in session.snapshot()['clients']))
+    size = int(session.run(f'stat -c %s {shlex.quote(path)}'))
+    page = ('<title>waiting</title><body style="background:#fff">Paste here<script>document.onpaste=e=>{'
+            'const f=e.clipboardData.files[0];document.title=f?"pasted "+f.name+" "+f.size:"no file"}</script>')
+    encoded = base64.b64encode(page.encode()).decode()
+    session.run(f'echo {encoded} | base64 -d > {home}/paste.html; chown {person} {home}/paste.html')
+    session.as_app(f'chromium --no-first-run --user-data-dir=/tmp/recording-chromium file://{home}/paste.html',
+                   '/tmp/recording-paste.log')
+    session.wait('Chromium opens the page', lambda: any(
+        c['title'].startswith('waiting') for c in session.snapshot()['clients']), 60)
+    session.click(640, 600)
+    time.sleep(.5)
+    session.key('ctrl', 'v')
+    title = session.wait('Chromium is given a paste', lambda: next(
+        (c['title'] for c in session.snapshot()['clients'] if c['title'].startswith(('pasted', 'no file'))), None))
+    session.check('Chromium pastes the recording as a file', title.startswith(f'pasted {path.rsplit("/", 1)[1]} {size}'), title)
+    session.run('pkill chromium || true')
+    session.wait('Chromium closes', lambda: all('hromium' not in c['class'] for c in session.snapshot()['clients']))
+
+
+def deleted(session, recordings):
+    path = record(session, recordings)
+    digest = session.run(f'sha256sum < {shlex.quote(path)}')
+    act(session, 'Delete')
+    trash = f'{recordings.home}/.local/share/Trash'
+    name = path.rsplit('/', 1)[1]
+    session.wait('Delete takes the file from its folder', lambda: name not in recordings.files())
+    session.check('the file is whole in the Trash', session.run(f'sha256sum < {trash}/files/{name}') == digest)
+    session.check('the Trash knows where it came from', path in session.run(f'cat {trash}/info/{name}.trashinfo'))
+    session.capture('recording-card-deleted')
+
+
+def asked(session, recordings, theme):
+    """Ask shows the file, its length and stills, and sends them only once the person does."""
+    with StubModelSession(session, seed_clipboard=False) as stub:
+        stub.write_opencode_cfg(include_spare=False, images=True)
+        stub.refresh_lever_models()
+        session.key('meta_l', 'l')
+        session.wait('the stub Model is there to ask', lambda: (v := session.agent_view()) and v['drawer_up']
+                     and [m['id'] for m in v['state']['models']] == ['stub/stub-1'])
+        session.key('meta_l', 'l')
+        session.wait('the drawer is put away', lambda: not session.agent_view()['drawer_up'])
+        path = record(session, recordings, 3)
+        frame = 'first frame shown: layer crowbaros-global-quote '
+        before = session.count(frame)
+        act(session, 'Ask')
+        session.wait('Ask opens Quote', lambda: session.count(frame) > before, 30)
+        time.sleep(1)
+        session.capture(f'recording-{theme}-ask')
+        session.key('ctrl', 'ret')
+        session.wait('the quote is in a draft', lambda: (v := session.agent_view())
+                     and v['drawer_up'] and stub.control(v, 'staged-quote:1'))
+        time.sleep(1)
+        session.capture(f'recording-{theme}-ask-draft')
+        session.check('nothing reaches the Model before the person sends it', not stub.stub_requests())
+        session.type('What happens here?')
+        session.key('ret')
+        sent = session.wait('the Model gets the question', lambda: next(
+            (r for r in stub.stub_requests() if r['has_tools'] and 'What happens here?' in r['prompt']), None), 60)
+        session.check('the Model gets the path of the file, its length and four stills',
+                      path in sent['prompt'] and '00:03' in sent['prompt'] and sent['images'] == 4,
+                      f"{sent['images']} images: {sent['prompt'][-600:]}")
+        session.key('meta_l', 'l')
+        session.wait('the drawer closes after the question', lambda: not session.agent_view()['drawer_up'])
+
+
+def shell_gone(session, recordings):
+    """A shell that goes while its card waits for the unlock leaves the telling to a notification."""
+    before = recordings.files()
+    cards, notices = told(session)
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    session.lock()
+    session.wait('the lock screen hides the desktop again', session.lock_screen_shown)
+    recordings.new_file(before, 'locking saves a recording before the shell goes')
+    old = shell_process(session)
+    locks = session.shell_log().count('SHELL lock open=true')
+    session.run('pkill -KILL -x crowbaros-shell')
+    session.wait('another shell starts', lambda: shell_process(session) not in ('', old))
+    session.wait('it puts the lock screen up', lambda: session.shell_log().count('SHELL lock open=true') > locks)
+    time.sleep(1.5)
+    session.check('nothing is said while the desktop is locked', told(session) == (cards, notices), str(told(session)))
+    session.unlock()
+    session.wait('the desktop unlocks for the new shell', lambda: not session.snapshot().get('locked'))
+    session.wait('the notification comes in place of the card', lambda: told(session)[1] > notices)
+    time.sleep(6)
+    session.check('the person is told once though the shell went', told(session) == (cards, notices + 1), str(told(session)))
+    session.capture('recording-shell-gone')
+
+
+def elsewhere(session, recordings):
+    """The card of a recording of a second, narrow display opens there, wherever the pointer is."""
+    session.guest.plug_monitor(1, 360, 640)
+    session.wait('a narrow display connects', lambda: len(session.displays({'op': 'outputs'})['outputs']) == 2)
+    time.sleep(1.5)
+    session.qmp.pointer(640 / (1280 + 360), 480 / 960)
+    for theme in ('dark', 'light'):
+        notifications.use_theme(session, theme)
+        before = recordings.files()
+        session.capture(f'recording-{theme}-narrow-before', 1)
+        session.capture(f'recording-{theme}-wide-before')
+        recordings.crowbar('start --display Virtual-2')
+        time.sleep(1.5)
+        carded(session, lambda: session.key('meta_l', 'sysrq'), f'the narrow display in {theme}', hold=False)
+        session.capture(f'recording-{theme}-narrow-card', 1)
+        session.capture(f'recording-{theme}-wide-without')
+        recordings.new_file(before, f'the narrow display is saved in {theme}')
+        of = {name: guest.png_pixels(session.work / f'recording-{theme}-{name}.png')[2]
+              for name in ('narrow-before', 'narrow-card', 'wide-before', 'wide-without')}
+        box = differing(of['narrow-before'], of['narrow-card'], (0, 480, 360, 100))
+        session.check(f'the card is on the narrow display and fits it in {theme}',
+                      box is not None and 340 <= box[2] <= 352 and box[0] + box[2] <= 352, str(box))
+        session.check(f'no card is on the pointer\'s display in {theme}',
+                      differing(of['wide-before'], of['wide-without'], CARD) is None)
+        time.sleep(5)
+    moved(session, recordings, 1280 + 360)
+
+
+def moved(session, recordings, across):
+    """The card of a window's recording opens where it was started, though the window went to the other display."""
+    def window():
+        listed = json.loads(session.run(f'chpst -u {recordings.person}:{recordings.person} env -i HOME={recordings.home} '
+                                        'PATH=/usr/local/bin:/usr/bin:/bin crowbar windows list --json'))
+        return next((w for w in listed['windows'] if w['app_id'] == 'com.crowbaros.Calc'), None)
+
+    session.as_app('crowbaros-calc', '/tmp/recording-calc.log')
+    found = session.wait('Calculator opens', window)
+    session.check('Calculator opens on the wide display', found['display'] == 'Virtual-1', json.dumps(found))
+    time.sleep(1)
+    before = recordings.files()
+    recordings.crowbar(f"start --window {found['id']} --no-pointer")
+    time.sleep(1.5)
+    x, y = found['geometry']['x'] + 60, found['geometry']['y'] + 39
+    session.qmp.pointer(x / across, y / 960)
+    session.button(True)
+    for along in (700, 1200, 1280 + 80):
+        session.qmp.pointer(along / across, y / 960)
+    session.button(False)
+    session.wait('the window is on the narrow display', lambda: window()['display'] == 'Virtual-2')
+    recordings.crowbar('pause')
+    session.qmp.pointer(640 / across, 480 / 960)
+    time.sleep(1)
+    session.capture('recording-moved-narrow-before', 1)
+    session.capture('recording-moved-wide-before')
+    carded(session, lambda: session.key('meta_l', 'sysrq'), 'a window that moved', hold=False)
+    session.capture('recording-moved-narrow-without', 1)
+    session.capture('recording-moved-card')
+    recordings.new_file(before, 'a window that moved is saved')
+    of = {name: guest.png_pixels(session.work / f'recording-moved-{name}.png')[2]
+          for name in ('narrow-before', 'narrow-without', 'wide-before', 'card')}
+    box = differing(of['wide-before'], of['card'], CARD)
+    session.check('the card is on the display the recording was started from',
+                  box is not None and box[2] > 340 and box[3] > 50, str(box))
+    session.check('no card is on the display the window went to',
+                  differing(of['narrow-before'], of['narrow-without'], (0, 480, 360, 160)) is None)
+    session.run('pkill -x crowbaros-calc')
+
+
+def opened(session, recordings):
+    """Open on the card shows the file in Viewer, which starts paused."""
+    path = record(session, recordings, 3)
+    act(session, 'Open')
+    played(session, path, started=True)
+
+
+def played(session, path, *, started=False):
     """The file opens in Viewer and in Chromium."""
-    session.as_app(f'crowbaros-viewer {shlex.quote(path)}', '/tmp/recording-viewer.log')
+    if not started:
+        session.as_app(f'crowbaros-viewer {shlex.quote(path)}', '/tmp/recording-viewer.log')
     window = session.wait('Viewer opens the recording', lambda: next(
         (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
     time.sleep(4)
@@ -573,7 +813,7 @@ def played(session, path):
 
 
 def shell_process(session):
-    return session.run('pgrep -x crowbaros-shell').strip()
+    return session.run('pgrep -x crowbaros-shell || true').strip()
 
 
 def records(session, theme):
@@ -583,7 +823,7 @@ def records(session, theme):
     return found
 
 
-def endings(session, path, mark):
+def endings(session, mark):
     recordings = Recordings(session)
     shell = shell_process(session)
     with_stop(session, recordings, mark)
@@ -596,5 +836,12 @@ def endings(session, path, mark):
     lock(session, recordings)
     killed(session, recordings, mark)
     full_disk(session, recordings)
-    played(session, path)
+    copied(session, recordings)
+    deleted(session, recordings)
+    asked(session, recordings, 'light')
+    opened(session, recordings)
     session.check('the shell runs on through every ending', shell_process(session) == shell)
+    shell_gone(session, recordings)
+    shell = shell_process(session)
+    elsewhere(session, recordings)
+    session.check('the shell runs on through a card on another display', shell_process(session) == shell)

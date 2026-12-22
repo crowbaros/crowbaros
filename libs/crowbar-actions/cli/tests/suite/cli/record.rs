@@ -87,6 +87,7 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
     let saved = |ending| {
         Reply::Saved(Saved {
             path: path.into(),
+            bytes: 1_500_000,
             ending,
         })
     };

@@ -543,7 +543,7 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
 }
 
 #[test]
-fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
+fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved() {
     if !tools::installed(&["ffmpeg"]) {
         return;
     }
@@ -558,14 +558,15 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
         start_limit: START_LIMIT,
     };
     let controls = Controls::default();
-    let refused = AtomicU64::new(0);
+    let late = AtomicU64::new(0);
     let outcome = std::thread::scope(|scope| {
         record(&options, &display(), true, &controls, &|progress| match progress {
             Progress::Started(_) => {
                 scope.spawn(|| a_while_later(&fulcrum));
             }
             Progress::Saving => {
-                refused.fetch_add(u64::from(!controls.discard()), Ordering::Relaxed);
+                controls.discard();
+                late.fetch_add(1, Ordering::Relaxed);
             }
             _ => {}
         })
@@ -574,7 +575,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_is_refused() {
         matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
         "{outcome:?}"
     );
-    assert_eq!(refused.into_inner(), 1);
+    assert_eq!(late.into_inner(), 1);
 }
 
 #[test]

@@ -237,6 +237,10 @@ _Avoid_: Screencast, capture (which is one picture)
 The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears. It is apart from the Agent's mark.
 _Avoid_: Recording indicator
 
+**Result card**:
+The small card above the dock that shows what a capture made, with what can be done with it. A screenshot's and a finished recording's are the same card. It takes no keyboard focus and leaves on its own.
+_Avoid_: Toast, preview window, notification card (which an app sends)
+
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.
 _Avoid_: Notification, indicator, badge

@@ -40,6 +40,13 @@ def _extract_text(content):
     return ""
 
 
+def _count_images(messages):
+    """How many pictures the person's messages carry."""
+    return sum(isinstance(item, dict) and item.get("type") == "image_url"
+               for msg in messages if isinstance(msg, dict) and msg.get("role") == "user"
+               and isinstance(msg.get("content"), list) for item in msg["content"])
+
+
 def _latest_turn(messages):
     """Returns `(system_text, prompt_text, tool_output)` for the latest turn.
 
@@ -553,6 +560,7 @@ def make_handler(script, log_path=None, forbidden=None):
                 "has_tools": bool(body.get("tools")),
                 "effort": body.get("reasoning_effort"),
                 "prompt": prompt,
+                "images": _count_images(messages),
                 "tool_output": tool_output,
                 "history_tool_outputs": _tool_outputs(messages),
                 "decision": decision["kind"],

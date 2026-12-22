@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The card above the dock that shows what a capture made: a thumbnail, its
 //! details and a row of actions. It closes itself after [`IDLE`] unless the
-//! pointer rests on it or an action is running.
+//! pointer rests on it, an action is running or its host holds it.
 
 #[cfg(test)]
 mod tests;
@@ -55,10 +55,18 @@ impl<H> Action<H> {
     }
 }
 
+/// The picture at the left of a card.
+pub(crate) enum Thumbnail {
+    None,
+    Picture(Arc<RenderImage>),
+    /// Keeps the picture's place while there is none to show.
+    Blank(Icon),
+}
+
 pub(crate) struct Content<H> {
     /// What the card shows, such as `Screenshot`. It names the card's elements.
     pub(crate) name: &'static str,
-    pub(crate) thumbnail: Option<Arc<RenderImage>>,
+    pub(crate) thumbnail: Thumbnail,
     pub(crate) details: SharedString,
     pub(crate) actions: Vec<Action<H>>,
 }
@@ -68,6 +76,7 @@ pub(crate) struct Card {
     remaining: Duration,
     hovering: bool,
     busy: bool,
+    held: bool,
     message: Option<SharedString>,
 }
 
@@ -79,8 +88,29 @@ impl Card {
             remaining: IDLE,
             hovering: false,
             busy: false,
+            held: false,
             message,
         }
+    }
+
+    /// Keeps the card up, its actions on, until [`Card::release`].
+    pub(crate) fn held(mut self) -> Self {
+        self.hold();
+        self
+    }
+
+    pub(crate) fn hold(&mut self) {
+        self.held = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Lets the card's time run from the next [`Card::restart`] or [`Card::finish`].
+    pub(crate) fn release(&mut self) {
+        self.held = false;
     }
 
     /// Shows `message` and holds the card open, its actions off, until [`Card::finish`].
@@ -95,6 +125,19 @@ impl Card {
     pub(crate) fn finish<H: Host>(&mut self, message: Option<&'static str>, w: &Window, cx: &mut Context<H>) {
         self.message = message.map(Into::into);
         self.busy = false;
+        self.restart(w, cx);
+    }
+
+    /// Shows `message` in place of the details, unless an action is running.
+    pub(crate) fn say<H: Host>(&mut self, message: SharedString, w: &Window, cx: &mut Context<H>) {
+        if !self.busy {
+            self.message = Some(message);
+            self.restart(w, cx);
+        }
+    }
+
+    /// Gives a card its whole time again, unless an action is running or it is held.
+    pub(crate) fn restart<H: Host>(&mut self, w: &Window, cx: &mut Context<H>) {
         self.expiry = None;
         self.remaining = IDLE;
         self.expire(w, cx);
@@ -113,7 +156,7 @@ impl Card {
         if let Some((started, _)) = self.expiry.take() {
             self.remaining = self.remaining.saturating_sub(now.saturating_duration_since(started));
         }
-        if self.busy || self.hovering {
+        if self.busy || self.hovering || self.held {
             return;
         }
         let remaining = self.remaining;
@@ -220,17 +263,25 @@ impl Card {
                     s.card().hover(*hover, w, cx);
                 }
             }))
-            .children(thumbnail.map(|thumbnail| {
-                div()
+            .when(!matches!(thumbnail, Thumbnail::None), |d| {
+                let frame = div()
                     .debug_selector(|| format!("{name} thumbnail"))
                     .w(px(if small { 32. } else { 80. }))
                     .h(px(if small { 42. } else { 54. }))
                     .flex_none()
                     .rounded(px(5.))
                     .overflow_hidden()
-                    .bg(rgb(p.surface))
-                    .child(img(thumbnail).size_full().object_fit(ObjectFit::Contain))
-            }))
+                    .bg(rgb(p.surface));
+                d.child(match thumbnail {
+                    Thumbnail::Picture(picture) => frame.child(img(picture).size_full().object_fit(ObjectFit::Contain)),
+                    Thumbnail::Blank(icon) => frame
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(p.icon(icon, p.muted, 20.)),
+                    Thumbnail::None => frame,
+                })
+            })
             .child(if commands.is_empty() {
                 heading
             } else {
@@ -259,10 +310,12 @@ fn fit(display: Size<Pixels>, p: Palette) -> Size<Pixels> {
 }
 
 /// Opens the view `host` builds on a layer named `name`, above the dock at the
-/// right, and starts its time. The layer follows its display's size.
+/// right of `display`, and starts its time. With no display it is on the
+/// pointer's. The layer follows its display's size.
 pub(crate) fn open<H: Host>(
     model: &Entity<Model>,
     name: &str,
+    display: Option<DisplayId>,
     cx: &mut App,
     host: impl FnOnce(&mut Context<H>) -> H + 'static,
 ) -> anyhow::Result<WindowHandle<H>> {
@@ -271,38 +324,37 @@ pub(crate) fn open<H: Host>(
     let initial = cx
         .displays()
         .into_iter()
-        .next()
+        .find(|shown| display.is_none_or(|display| shown.id() == display))
         .map_or(size(palette.grow(WIDTH), palette.grow(HEIGHT)), |d| {
             fit(d.bounds().size, fitted(palette, d.bounds().size))
         });
-    cx.open_window(
-        with_margin(
-            layer(
-                name,
-                Layer::Overlay,
-                Anchor::BOTTOM | Anchor::RIGHT,
-                initial.width.into(),
-                initial.height.into(),
-                Some(-1.),
-                KeyboardInteractivity::None,
-            ),
-            (px(0.), px(EDGE), px(DOCK_HEIGHT + GAP), px(0.)),
+    let mut options = with_margin(
+        layer(
+            name,
+            Layer::Overlay,
+            Anchor::BOTTOM | Anchor::RIGHT,
+            initial.width.into(),
+            initial.height.into(),
+            Some(-1.),
+            KeyboardInteractivity::None,
         ),
-        move |w, cx| {
-            w.observe_window_display(move |w, cx| {
-                if let Some(display) = layer_display_size(w, cx) {
-                    let wanted = fit(display, fitted(shown.read(cx).palette(), display));
-                    if w.bounds().size != wanted {
-                        w.resize(wanted);
-                    }
+        (px(0.), px(EDGE), px(DOCK_HEIGHT + GAP), px(0.)),
+    );
+    options.display_id = display;
+    cx.open_window(options, move |w, cx| {
+        w.observe_window_display(move |w, cx| {
+            if let Some(display) = layer_display_size(w, cx) {
+                let wanted = fit(display, fitted(shown.read(cx).palette(), display));
+                if w.bounds().size != wanted {
+                    w.resize(wanted);
                 }
-            })
-            .detach();
-            cx.new(|cx| {
-                let mut host = host(cx);
-                host.card().expire(w, cx);
-                host
-            })
-        },
-    )
+            }
+        })
+        .detach();
+        cx.new(|cx| {
+            let mut host = host(cx);
+            host.card().expire(w, cx);
+            host
+        })
+    })
 }

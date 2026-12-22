@@ -572,6 +572,27 @@ pub enum Request {
         /// Its file name, as the reply to [`Request::SaveScreenshot`] gave it.
         name: String,
     },
+    /// Whether a saved recording is still there. Replies with [`RecordingFound`].
+    FindRecording {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+    },
+    /// Read a saved recording for its card or for the Agent. Replies with
+    /// [`RecordingRead`].
+    RecordingStills {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+        /// How many stills, at most [`crate::viewer::MAX_STILLS`].
+        count: u8,
+        /// The most pixels along the longer edge of each, at most
+        /// [`crate::viewer::MAX_STILL_EDGE`].
+        edge: u32,
+    },
+    /// Move a saved recording to the person's Trash. Replies with [`Done`].
+    TrashRecording {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+    },
     /// Open a local regular file in the person's default app. Replies with [`Done`].
     OpenFile {
         /// Full path to the file.
@@ -1054,6 +1075,22 @@ pub struct AttachmentInspected {
     pub data_base64: Option<String>,
 }
 
+/// The reply to [`Request::FindRecording`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingFound {
+    /// The file is no longer in the recordings folder.
+    pub missing: bool,
+}
+
+/// The reply to [`Request::RecordingStills`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingRead {
+    /// The file is no longer in the recordings folder, so nothing was read.
+    pub missing: bool,
+    #[serde(flatten)]
+    pub stills: crate::viewer::Stills,
+}
+
 /// The reply to [`Request::SaveScreenshot`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenshotSaved {
@@ -1288,7 +1325,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 54;
+    const REQUEST_VARIANTS: usize = 57;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1344,6 +1381,9 @@ mod tests {
             Request::CaptureWindowPlacement { .. } => 49,
             Request::SetTextSize { .. } => 50,
             Request::OpenUrl { .. } => 51,
+            Request::RecordingStills { .. } => 54,
+            Request::TrashRecording { .. } => 55,
+            Request::FindRecording { .. } => 56,
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
         }
@@ -1600,6 +1640,26 @@ mod tests {
                     path: "/home/alex/spec.pdf".into(),
                 },
                 json!({"op": "open_file", "path": "/home/alex/spec.pdf"}),
+            ),
+            (
+                Request::FindRecording {
+                    name: "recording-20261221-120000.mp4".into(),
+                },
+                json!({"op": "find_recording", "name": "recording-20261221-120000.mp4"}),
+            ),
+            (
+                Request::RecordingStills {
+                    name: "recording-20261221-120000.mp4".into(),
+                    count: 4,
+                    edge: 1920,
+                },
+                json!({"op": "recording_stills", "name": "recording-20261221-120000.mp4", "count": 4, "edge": 1920}),
+            ),
+            (
+                Request::TrashRecording {
+                    name: "recording-20261221-120000.mp4".into(),
+                },
+                json!({"op": "trash_recording", "name": "recording-20261221-120000.mp4"}),
             ),
             (
                 Request::OpenUrl {
@@ -2549,6 +2609,20 @@ mod tests {
             (
                 accepted(LauncherEntries::default()),
                 json!({"ok": true, "entries": [], "icons": {}, "omitted": 0, "deferred": 0}),
+            ),
+            (
+                accepted(RecordingFound { missing: true }),
+                json!({"ok": true, "missing": true}),
+            ),
+            (
+                accepted(RecordingRead {
+                    missing: false,
+                    stills: crate::viewer::Stills {
+                        duration_ms: Some(4200),
+                        stills: vec![],
+                    },
+                }),
+                json!({"ok": true, "missing": false, "duration_ms": 4200, "stills": []}),
             ),
             (
                 accepted(ScreenshotSaved {

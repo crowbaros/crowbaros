@@ -4,7 +4,7 @@
 
 use crate::ffmpeg::{self, Finish, Rewrite};
 use crowbar_fs::capture::{Draft, Unpublished};
-use crowbar_fs::trash::move_to_trash_in;
+use crowbar_fs::trash::{home_trash, move_to_trash_in};
 use crowbar_protocol::recorder::{Ending, Saved};
 use rustix::fs::fstatvfs;
 use std::fs::File;
@@ -83,28 +83,29 @@ pub(crate) fn plays(draft: &Draft) -> io::Result<bool> {
     Ok(playable_len(&mut draft.reader()?, draft.file().metadata()?.len())? > 0)
 }
 
-/// Cut off what follows the last whole fragment. Returns whether anything
-/// plays.
-fn trim(draft: &Draft) -> io::Result<bool> {
+/// Cut off what follows the last whole fragment. Returns how many bytes are
+/// left, which is zero when nothing plays.
+fn trim(draft: &Draft) -> io::Result<u64> {
     let len = draft.file().metadata()?.len();
     let playable = playable_len(&mut draft.reader()?, len)?;
     if playable > 0 && playable < len {
         draft.file().set_len(playable)?;
     }
-    Ok(playable > 0)
+    Ok(playable)
 }
 
-fn rewritten(draft: &Draft, how: Rewrite<'_>, disk: Disk) -> io::Result<Draft> {
+fn rewritten(draft: &Draft, how: Rewrite<'_>, disk: Disk) -> io::Result<(Draft, u64)> {
     let len = draft.file().metadata()?.len();
     if disk.free(draft.file())? < len.saturating_add(disk.stop) {
         return Err(io::Error::other("there is no room for a second copy"));
     }
     let copy = draft.copy()?;
     ffmpeg::rewrite(draft.reader()?, copy.file(), how)?;
-    if copy.file().metadata()?.len() == 0 {
+    let bytes = copy.file().metadata()?.len();
+    if bytes == 0 {
         return Err(io::Error::other("FFmpeg wrote nothing"));
     }
-    Ok(copy)
+    Ok((copy, bytes))
 }
 
 /// Move a recording to the person's Trash, or remove one that has nothing to
@@ -112,8 +113,8 @@ fn rewritten(draft: &Draft, how: Rewrite<'_>, disk: Disk) -> io::Result<Draft> {
 /// disk.
 pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<bool> {
     match trim(&draft) {
-        Ok(true) => {}
-        Ok(false) => return Ok(false),
+        Ok(0) => return Ok(false),
+        Ok(_) => {}
         Err(error) => {
             draft.leave();
             return Err(error);
@@ -124,7 +125,7 @@ pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<bool> {
         draft.leave();
         error
     })?;
-    move_to_trash_in(&dir.join(&name), &home.join(".local/share/Trash"))
+    move_to_trash_in(&dir.join(&name), &home_trash(home))
         .map_err(|error| io::Error::other(format!("{error} It is saved as {name}")))?;
     Ok(true)
 }
@@ -140,14 +141,14 @@ pub(crate) fn save(
     rewrite: Option<Rewrite<'_>>,
     disk: Disk,
 ) -> io::Result<Option<Saved>> {
-    match trim(&draft) {
-        Ok(true) => {}
-        Ok(false) => return Ok(None),
+    let bytes = match trim(&draft) {
+        Ok(0) => return Ok(None),
+        Ok(bytes) => bytes,
         Err(error) => {
             draft.leave();
             return Err(error);
         }
-    }
+    };
     let dir = draft.dir().to_owned();
     let copied = rewrite.and_then(|how| {
         rewritten(&draft, how, disk)
@@ -162,19 +163,23 @@ pub(crate) fn save(
                 };
                 rewritten(&draft, how, disk)
             })
-            .and_then(|copy| Ok(copy.publish()?))
+            .and_then(|(copy, bytes)| Ok((copy.publish()?, bytes)))
             .inspect_err(|error| eprintln!("Saving the recording as it was written: {error}"))
             .ok()
     });
-    let name = match copied {
-        Some(name) => name,
-        None => draft.publish().map_err(|Unpublished { draft, error }| {
-            draft.leave();
-            error
-        })?,
+    let (name, bytes) = match copied {
+        Some(named) => named,
+        None => match draft.publish() {
+            Ok(name) => (name, bytes),
+            Err(Unpublished { draft, error }) => {
+                draft.leave();
+                return Err(error);
+            }
+        },
     };
     Ok(Some(Saved {
         path: dir.join(name).to_string_lossy().into_owned(),
+        bytes,
         ending,
     }))
 }
@@ -305,6 +310,7 @@ mod tests {
             };
             let saved = save(draft, Ending::Interrupted, None, Disk::PERSONS).unwrap().unwrap();
             assert_eq!(saved.path, free.to_str().unwrap());
+            assert_eq!(saved.bytes, bytes.len() as u64);
             assert_eq!(std::fs::read(free).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1000);
         }

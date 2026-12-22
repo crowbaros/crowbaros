@@ -3,13 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use crowbar_protocol::recorder::{Refusal, Request, Source, State, Target};
+use crowbar_protocol::recorder::{Refusal, Request, Saved, Source, State, Target};
 
 /// What is said when a request reaches no recorder.
 const UNREACHABLE: &str = "Screen recording is unavailable. Try again.";
 const SAVING: &str = "The last recording is still being saved.";
 const UNREADABLE: &str = "The display could not be read. Try again.";
 const DISCARDED: &str = "Recording moved to Trash";
+const SAVED_FIRST: &str = "Saved. Too late to discard.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
@@ -113,6 +114,8 @@ pub(crate) enum Input {
     Started,
     /// The recording is in the Trash.
     Discarded,
+    /// The recording to discard had its file first.
+    SavedFirst(Saved),
     /// A request was refused, or reached no recorder.
     Refused(Asked, Option<(Refusal, String)>),
 }
@@ -135,6 +138,8 @@ pub(crate) enum Effect {
     CountDown,
     Send(Request),
     Say(String),
+    /// Say something of a recording that has its file, once the desktop is unlocked.
+    SayOf(Saved, String),
 }
 
 /// What the mark says.
@@ -254,6 +259,10 @@ impl Flow {
                 Vec::new()
             }
             Input::Discarded => self.say(DISCARDED),
+            Input::SavedFirst(saved) => {
+                self.not_ended();
+                vec![Effect::SayOf(saved, SAVED_FIRST.to_owned())]
+            }
             Input::Refused(asked, why) => self.refused(asked, why),
             _ if self.locked => Vec::new(),
             Input::Toggle if self.phase == Phase::Idle => {
@@ -402,10 +411,17 @@ impl Flow {
         effects
     }
 
+    /// Lets the person ask for the end again, once what was sent did not bring it.
+    fn not_ended(&mut self) {
+        if self.stop.is_sent() {
+            self.stop = Stop::No;
+        }
+    }
+
     fn refused(&mut self, asked: Asked, why: Option<(Refusal, String)>) -> Vec<Effect> {
         if asked != Asked::Start {
-            if asked == Asked::Stop && self.stop.is_sent() {
-                self.stop = Stop::No;
+            if asked == Asked::Stop {
+                self.not_ended();
             }
             return match why {
                 Some((Refusal::NotRecording, _)) => Vec::new(),
@@ -470,6 +486,14 @@ mod tests {
         })
     }
 
+    fn saved() -> Saved {
+        Saved {
+            path: "/a.mp4".into(),
+            bytes: 7,
+            ending: crowbar_protocol::recorder::Ending::WindowClosed,
+        }
+    }
+
     fn chosen(target: Target, pointer: bool) -> Chosen {
         Chosen {
             target,
@@ -510,6 +534,7 @@ mod tests {
             1 => Just(Input::Lost),
             1 => Just(Input::Started),
             1 => refused.prop_map(|(asked, why)| Input::Refused(asked, why)),
+            1 => Just(Input::SavedFirst(saved())),
         ]
     }
 
@@ -573,7 +598,7 @@ mod tests {
         fn can_be_told(&self, input: &Input) -> bool {
             match input {
                 Input::Started | Input::Refused(Asked::Start, _) => self.unanswered,
-                Input::Refused(Asked::Stop, _) => self.stops > 0,
+                Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.stops > 0,
                 Input::Refused(Asked::Change, _) => self.changes > 0,
                 _ => true,
             }
@@ -586,7 +611,7 @@ mod tests {
                     Effect::Pick => assert_eq!(self.open.replace(Layer::Preparation), None),
                     Effect::CountDown => assert_eq!(self.open.replace(Layer::Countdown), None),
                     Effect::Close => assert!(self.open.take().is_some()),
-                    Effect::Send(_) | Effect::Say(_) => {}
+                    Effect::Send(_) | Effect::Say(_) | Effect::SayOf(..) => {}
                 }
             }
             match input {
@@ -595,7 +620,7 @@ mod tests {
                 Input::Unreadable if self.open == Some(Layer::Preparation) => self.open = None,
                 Input::Chose(chosen) if before == Some(Layer::Picker) => self.chosen = Some(chosen.clone()),
                 Input::Started | Input::Refused(Asked::Start, _) => self.unanswered = false,
-                Input::Refused(Asked::Stop, _) => self.stops -= 1,
+                Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.stops -= 1,
                 Input::Refused(Asked::Change, _) => self.changes -= 1,
                 _ => {}
             }
@@ -617,7 +642,7 @@ mod tests {
                     self.recording = matches!(state, State::Recording { .. }) && !self.ending;
                 }
                 Input::Lost => (self.recording, self.ending) = (false, false),
-                Input::Refused(Asked::Stop, _) => self.ending = false,
+                Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.ending = false,
                 _ => {}
             }
             for request in requests(effects) {
@@ -765,6 +790,10 @@ mod tests {
                 let effects = flow.step(input.clone(), now);
                 desktop.follow(&flow, &input, &effects);
 
+                if let Input::SavedFirst(saved) = &input {
+                    let said = vec![Effect::SayOf(saved.clone(), SAVED_FIRST.to_owned())];
+                    prop_assert_eq!(effects, said);
+                }
                 let mark = flow.mark();
                 if desktop.recording {
                     prop_assert!(matches!(mark, Some(Mark::Recording(_))), "{mark:?}");

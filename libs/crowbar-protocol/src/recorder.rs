@@ -72,7 +72,8 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u64>,
     },
-    /// End the recording and move its file to the Trash.
+    /// End the recording and move its file to the Trash. When something else ended
+    /// it first, the reply is [`Reply::Saved`], once the file is saved.
     Discard {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u64>,
@@ -159,6 +160,8 @@ pub enum Ending {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
     pub path: String,
+    /// The size of the finished file.
+    pub bytes: u64,
     pub ending: Ending,
 }
 
@@ -260,11 +263,12 @@ mod tests {
     fn replies_and_events_have_these_words() {
         let saved = Saved {
             path: "/home/p/Videos/Recordings/recording-20261221-120000.mp4".into(),
+            bytes: 1_500_000,
             ending: Ending::WindowClosed,
         };
         assert_eq!(
             there_and_back(&Reply::Saved(saved.clone())),
-            r#"{"reply":"saved","path":"/home/p/Videos/Recordings/recording-20261221-120000.mp4","ending":"window_closed"}"#
+            r#"{"reply":"saved","path":"/home/p/Videos/Recordings/recording-20261221-120000.mp4","bytes":1500000,"ending":"window_closed"}"#
         );
         there_and_back(&Event::Saved(saved));
         assert_eq!(

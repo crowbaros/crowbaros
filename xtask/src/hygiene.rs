@@ -350,7 +350,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "ffmpeg",
-        spelled_by: &[],
+        spelled_by: &["base/recorder", "libs/crowbar-actions"],
         started_by: &["apps/viewer", "base/recorder"],
     },
     OutsideInterface {
@@ -370,7 +370,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     },
     OutsideInterface {
         name: "ffprobe",
-        spelled_by: &[],
+        spelled_by: &["libs/crowbar-actions"],
         started_by: &["apps/viewer"],
     },
     OutsideInterface {

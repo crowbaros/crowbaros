@@ -8,7 +8,7 @@ use super::{Frame, OutputStatus, Saved, open, quote};
 pub(super) use crate::result_card::IDLE;
 use crate::{
     model::{Model, close_active_popover},
-    result_card::{self, Card, Content, Host},
+    result_card::{self, Card, Content, Host, Thumbnail},
     ui::{CAPTURE_NOTICE_LAYER, CAPTURE_STATUS_LAYER},
 };
 
@@ -200,7 +200,10 @@ impl Render for Notice {
         });
         let content = Content {
             name: "Screenshot",
-            thumbnail: self.saved.as_ref().map(|saved| saved.thumbnail.clone()),
+            thumbnail: self
+                .saved
+                .as_ref()
+                .map_or(Thumbnail::None, |saved| Thumbnail::Picture(saved.thumbnail.clone())),
             details: self.status().into(),
             actions,
         };
@@ -208,11 +211,14 @@ impl Render for Notice {
     }
 }
 
+/// Closes the result card that is up, whatever it is for.
 pub(crate) fn close_notice(model: &Entity<Model>, cx: &mut App) {
-    if let Some(view) = model.update(cx, |m, _| m.screenshot_notice.take())
-        && let Some(view) = view.downcast::<Notice>()
-    {
-        let _ = view.update(cx, Notice::dismiss);
+    let Some(card) = model.update(cx, |m, _| m.screenshot_notice.take()) else {
+        return;
+    };
+    match card.downcast::<Notice>() {
+        Some(notice) => drop(notice.update(cx, Notice::dismiss)),
+        None => drop(card.update(cx, |_, w, _| w.remove_window())),
     }
 }
 
@@ -236,7 +242,7 @@ fn show(model: &Entity<Model>, saved: Option<Saved>, message: Option<SharedStrin
     } else {
         CAPTURE_NOTICE_LAYER
     };
-    if let Ok(view) = result_card::open(model, layer, cx, move |cx| Notice {
+    if let Ok(view) = result_card::open(model, layer, None, cx, move |cx| Notice {
         _output: cx.subscribe(&owner, |notice: &mut Notice, _, status: &OutputStatus, cx| {
             if notice.saved.as_mut().is_some_and(|saved| status.apply(saved)) {
                 cx.notify();

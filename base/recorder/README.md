@@ -21,7 +21,7 @@ draws the picture and what is left out of it. The messages are
 | `shm.rs`, `picture.rs` | The route through ordinary memory, and fitting a picture into the video's frame |
 | `ffmpeg.rs` | Every command line of `ffmpeg` |
 | `footage.rs` | What of a file plays, and giving it a name |
-| `desktop.rs` | Notifications, held until the desktop is unlocked |
+| `desktop.rs` | Notifications for what no card of the shell's shows, held until the desktop is unlocked |
 
 A recording tries its routes in order: NVENC, reading back from the GPU, then
 ordinary memory. The first that takes Fulcrum's offer makes the buffers. With

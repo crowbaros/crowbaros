@@ -333,6 +333,32 @@ evened out, into an MP4
 with its index at the front before it gets its name. Free disk space bounds
 a recording, since it has no time limit.
 
+The recorder tells its followers when a recording has its file, with the
+file's path and size and why it ended. A shell that follows shows the [result
+card](../apps/shell/src/result_card.rs) on the display the recording was
+started from, and the recorder sends no notification. It sends one when no
+shell follows at that moment and when nothing could be saved. A shell told
+while the desktop is locked shows the card on unlock. The recorder remembers
+that recording until then, and sends the notification if that shell goes away
+first. The card also waits while the shell has no display for it or has not
+heard yet whether the desktop is locked.
+
+The shell cannot read the file. Open sends its full path through the launcher
+service's `OpenFile`, as for any other file. To ask whether the file is still
+there, for the Trash and for stills the shell names a recording instead, and
+the launcher takes only the name of a file in the recordings folder, so the
+shell can move nothing else to the Trash. The launcher has Viewer make the
+stills and stops a Viewer that does not answer. `crowbaros-viewer --headless`
+runs `ffmpeg` as the person under Viewer's limits on time, memory and output,
+and answers with small PNGs and the length. The recorder does not make them,
+because it alone can reach Fulcrum's recorder socket and a reader of files has
+no use for that. The shell gets no path from Viewer and decodes no video. A
+still that cannot be made is left out, and the card and the quote do without
+it.
+
+Ask puts the file's path, its length and up to four stills in Quote for
+review. A Model that cannot read video still sees them.
+
 ### The sockets
 
 Every arrow goes from the program that connects to the program that listens.
@@ -1303,8 +1329,15 @@ and signed-copy writer share the same source rules.
 Only opening local media starts a playback thread. It holds a regular file
 descriptor checked by `crowbar-fs`. The player and the readers reopen that
 descriptor through procfs, so renaming or replacing the path cannot redirect
-a frame capture. Viewer owns `ffprobe` for stream and chapter information and
-`ffmpeg` for grid thumbnails, preview strips and full-resolution PNGs.
+a frame capture. Viewer is the one program that starts `ffprobe` and `ffmpeg`
+to read media, for stream and chapter information, grid thumbnails, preview
+strips and full-resolution PNGs. Their command lines, their limits and the
+readers of what they print are
+[`crowbar_actions::ffmpeg`](../libs/crowbar-actions/src/ffmpeg.rs), which starts
+neither. A program that needs pictures from a video without showing it sends
+`Read::Stills` to `crowbaros-viewer --headless`. It asks for up to four, spread
+from the first frame to the last, and gets those made within 20 seconds. The
+[recorder](#screen-recording) writes video and owns that half of `ffmpeg`.
 Closing or replacing the grid cancels its thumbnail readers. The readers accept
 local file input and a bounded list of containers. They share the Poppler
 child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
@@ -2276,8 +2309,8 @@ it. Where no check does, a reviewer holds it.
     words that carry a meaning between programs are each a constant in the
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
-    CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd, and
-    BlueZ is one module of `crowbar-actions` for each: its name and path, its command
+    CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd,
+    BlueZ, and reading media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The names of the Secret Service on the bus are
@@ -2723,7 +2756,8 @@ the programs a crate starts is
   wherever a string spells them as a whole word: `xbps-query`,
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
   `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
-  (`crowbar-actions`); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
+  (`crowbar-actions`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
+  (`crowbar-actions` to read, `base/recorder` to write); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).

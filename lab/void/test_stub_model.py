@@ -85,6 +85,19 @@ class StubModelTests(unittest.TestCase):
         self.assertEqual(len(logged), 1)
         self.assertEqual(logged[0]["model"], "stub-2")
         self.assertEqual(logged[0]["prompt"], "say hello")
+        self.assertEqual(logged[0]["images"], 0)
+
+    def test_the_log_counts_the_pictures_a_person_sends(self):
+        picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        self._post("/v1/chat/completions", {
+            "model": "stub-2",
+            "messages": [
+                {"role": "assistant", "content": [picture]},
+                {"role": "user", "content": [{"type": "text", "text": "say hello"}, picture, picture]},
+            ],
+        })
+        [logged] = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual((logged["prompt"], logged["images"]), ("say hello", 2))
 
     def test_tool_call_and_follow_up_reply(self):
         status, _, raw = self._post("/v1/chat/completions", {

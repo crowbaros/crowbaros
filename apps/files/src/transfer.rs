@@ -1,33 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! Wayland file selections. The URI list is byte-preserving for Unix filenames.
 use crate::state::{ClipboardOp, FileClipboard};
-use crowbar_fs::{parse_file_uri, percent_encode_path};
+pub(crate) use crowbar_fs::{GNOME_FILES_MIME as GNOME_FILES, KDE_CUT_MIME as KDE_CUT, URI_LIST_MIME as URI_LIST};
+use crowbar_fs::{file_selection, parse_file_uri, percent_encode_path};
 use gpui::{ClipboardEntry, ClipboardItem};
 use std::{collections::HashSet, io::Read, path::PathBuf};
 
-pub(crate) const URI_LIST: &str = "text/uri-list";
-pub(crate) const KDE_CUT: &str = "application/x-kde-cutselection";
-pub(crate) const GNOME_FILES: &str = "x-special/gnome-copied-files";
 // A Files-to-Files cut carries the identity observed when the person selected the source.
 pub(crate) const FILES_CUT: &str = "application/vnd.crowbaros.files.cut+json";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 pub(crate) fn offer(clips: &[FileClipboard]) -> ClipboardItem {
     let cut = clips.first().is_some_and(|clip| clip.op == ClipboardOp::Cut);
-    let files: Vec<_> = clips
-        .iter()
-        .map(|clip| (format!("file://{}", percent_encode_path(&clip.path)), clip.identity))
+    let selection = file_selection(clips.iter().map(|clip| clip.path.as_path()), cut);
+    let mut entries: Vec<_> = selection
+        .into_iter()
+        .map(|(kind, bytes)| ClipboardEntry::Mime(kind, bytes))
         .collect();
-    let uris: Vec<_> = files.iter().map(|(uri, _)| uri.as_str()).collect();
-    let mut entries = vec![
-        ClipboardEntry::Mime(URI_LIST, format!("{}\r\n", uris.join("\r\n")).into_bytes()),
-        ClipboardEntry::Mime(KDE_CUT, if cut { b"1" } else { b"0" }.to_vec()),
-        ClipboardEntry::Mime(
-            GNOME_FILES,
-            format!("{}\n{}", if cut { "cut" } else { "copy" }, uris.join("\n")).into_bytes(),
-        ),
-    ];
     if cut {
+        let files: Vec<_> = clips
+            .iter()
+            .map(|clip| (format!("file://{}", percent_encode_path(&clip.path)), clip.identity))
+            .collect();
         let data = if files.len() == 1 {
             serde_json::to_vec(&files[0])
         } else {

@@ -188,8 +188,8 @@ def run_recording(session, built):
                    'The recorder, shell, Fulcrum and crowbar match the build')
     for theme in ('dark', 'light'):
         notifications.use_theme(session, theme)
-        path, mark = recording.records(session, theme)
-    recording.endings(session, path, mark)
+        _, mark = recording.records(session, theme)
+    recording.endings(session, mark)
 
 
 def run_viewer(session, built):

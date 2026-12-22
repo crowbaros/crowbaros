@@ -1984,8 +1984,8 @@ The shell talks to one compositor, Fulcrum, over the control channel
 (`src/compositor/`), and starts apps only through Base's launcher service
 (`src/launcher_client.rs`). It reaches the person's files through that
 service alone too: their launcher entries, saved appearance, custom
-wallpaper, dock pins, the place of the Agent's surface, screenshots, and
-saved Input and Power settings. A shell started without
+wallpaper, dock pins, the place of the Agent's surface, screenshots,
+recordings, and saved Input and Power settings. A shell started without
 `CROWBAR_SHELL_CONTROL_FD` has no compositor to talk to. One started without
 `CROWBAR_LAUNCH_SOCKET` has no launcher service, and does what it does when
 the service cannot be reached: it starts no app, lists only the entries it
@@ -2572,7 +2572,9 @@ The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
 arrows, Tab, Home and End move through it, and Enter or Space chooses. While
 paused, the mark is outlined with a pause sign and its time stands still. A
 lost microphone says so in its row, and choosing it tries again. **Discard**
-moves the file to the Trash and says so in the notice above the dock.
+moves the file to the Trash and says so in the notice above the dock. When
+something else ended the recording first, as a lock can, it is saved, and its
+card says so and keeps **Delete**.
 
 **Stop** takes a click in at least 24
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
@@ -2587,8 +2589,29 @@ or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
 `crowbar record` starts has the same mark. The mark clears when that
 connection ends and comes back with the right time when the recorder
 answers again. A refused start shows the recorder's reason in the notice
-above the dock. The recorder sends the notification that says where the
-file was saved.
+above the dock.
+
+A finished recording has the card a screenshot has, on the display the
+recording was started from, wherever a recorded window went since. For a
+recording that ran before the shell did, it is the display the window was on
+when the shell first saw it. The card shows a frame, the length and the size,
+and why the recording ended when you did not stop it.
+
+- **Open** shows the file in your default video app, which is Viewer until
+  you choose another. Viewer starts paused. Press Space to play.
+- **Copy** puts the file on the clipboard, to paste in Files or a web page.
+- **Ask** opens Quote for review with the file's path, its length and up to
+  four stills. Nothing reaches the Agent before you confirm.
+- **Delete** moves the file to Trash.
+
+The card closes after five idle seconds, counted from when its frame is
+read. A recording the lock ended has its card on unlock, and so does one
+whose card was up when the desktop locked. The shell cannot read the file,
+so the launcher service has Viewer make the stills. When it cannot, the card
+keeps a video icon in the frame's place and its actions still work. When the
+file is gone the card says **File no longer there**. With no
+shell to show a card, or nothing saved, the recorder sends a notification
+instead.
 
 The recording gallery shows each of these from fixed records:
 

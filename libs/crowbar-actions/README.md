@@ -870,6 +870,14 @@ Viewer. Image dimensions refer to the oriented source, even for a large
 picture that opens at a reduced scale. For a large scan, request just
 the region you need. Frame and page write a new PNG at the requested
 resolution and return its path, width and height.
+
+`crowbar_actions::viewer::stills` is no action. It has Viewer give up to four
+small PNGs spread across a video, with its length, for a program that shows or
+hands on the file. The launcher service uses it for the shell's
+[recording card](../../apps/shell/README.md#screen-recording).
+[`crowbar_actions::ffmpeg`](src/ffmpeg.rs) holds the command lines Viewer reads
+media with.
+
 Existing entries, including symlinks, stay untouched. Pages start at 1.
 The default is 144 dpi and the range is 36 to 432. A region is
 `x,y,width,height` in rendered pixels from the top left, up to 4096 pixels

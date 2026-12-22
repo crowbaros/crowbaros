@@ -126,7 +126,7 @@ pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalet
                     fs_model::format_inspector_date(entry.modified, crowbar_ui::time_format::current(cx)),
                 ))
                 .when(!entry.is_dir, |d| {
-                    d.child(meta_row("Size", fs_model::format_size(entry.size)))
+                    d.child(meta_row("Size", crowbar_ui::file_size(entry.size)))
                 })
                 .child(meta_row("Mode", fs_model::format_permissions(entry.mode)))
                 .when_some(entry.symlink_target.clone(), |d, target| {

@@ -20,6 +20,7 @@ mod icons;
 pub mod quote;
 pub mod scroll;
 pub mod settings_navigation;
+mod size;
 pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;
@@ -43,6 +44,7 @@ pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use icons::{Icon, IconPalette};
 pub use settings_navigation::SettingsNavigation;
+pub use size::file_size;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};
 pub use text_input::{TextInput, TextInputEvent, TextInputStyle, bind_text_input_keys};
 pub use theme::{
