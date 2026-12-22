@@ -17,6 +17,7 @@ mod secret;
 pub(crate) mod selection;
 mod style;
 mod thread_list;
+mod waits;
 mod window;
 
 #[cfg(feature = "gallery")]

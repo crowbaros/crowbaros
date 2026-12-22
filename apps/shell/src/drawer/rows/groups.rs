@@ -3,9 +3,10 @@
 use super::{attached_to, display_title, project_name, row_title_or_untitled};
 use crate::agent::{
     AgentController, AgentRenderSnapshot, UnsentThreadDraft, display_folder_path,
-    types::{FinishedTurn, format_local_time},
+    types::{FinishedTurn, format_local_second},
 };
 use crate::drawer::style::thread_matches;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{ProjectSummary, RequestLink, ThreadState, ThreadSummary};
 use std::collections::{HashMap, HashSet};
 
@@ -198,7 +199,7 @@ impl<'a> Group<'a> {
             .collect()
     }
 
-    pub(crate) fn title_hints(&self, now: i64) -> HashMap<&'a str, TitleHint> {
+    pub(crate) fn title_hints(&self, now: i64, format: TimeFormat) -> HashMap<&'a str, TitleHint> {
         let mut hints = HashMap::new();
         let local;
         let matches = if let Some(matches) = &self.unfiltered_matches {
@@ -210,8 +211,12 @@ impl<'a> Group<'a> {
         for group in matches {
             let mut starts = HashMap::new();
             for (index, &(at, id)) in group.iter().enumerate() {
-                let time = if at > 0 { format_local_time(at, now) } else { None };
-                let start = time.map(|time| format!("Started {time}:{:02}", at % 60));
+                let time = if at > 0 {
+                    format_local_second(at, now, format)
+                } else {
+                    None
+                };
+                let start = time.map(|time| format!("Started {time}"));
                 starts.entry(start).or_insert_with(Vec::new).push((id, index + 1));
             }
             for (start, ids) in starts {
@@ -274,7 +279,7 @@ pub(crate) fn groups<'a>(controller: &'a AgentRenderSnapshot, query: &str) -> Ve
     groups_for(controller, query, controller.focused_project.as_deref())
 }
 
-pub(crate) fn thread_hints(controller: &AgentController) -> HashMap<&str, TitleHint> {
+pub(crate) fn thread_hints(controller: &AgentController, format: TimeFormat) -> HashMap<&str, TitleHint> {
     let mut groups = HashMap::<_, Group<'_>>::new();
     let listed: HashSet<_> = controller.project().saved.iter().map(|p| p.id.as_str()).collect();
     for thread in controller.state().listed(false) {
@@ -298,7 +303,10 @@ pub(crate) fn thread_hints(controller: &AgentController) -> HashMap<&str, TitleH
         groups.entry(project).or_default().drafts.push(draft);
     }
     let now = crate::agent::unix_now();
-    groups.into_values().flat_map(|group| group.title_hints(now)).collect()
+    groups
+        .into_values()
+        .flat_map(|group| group.title_hints(now, format))
+        .collect()
 }
 
 fn groups_for<'a>(controller: &'a AgentRenderSnapshot, query: &str, focused: Option<&str>) -> Vec<Group<'a>> {

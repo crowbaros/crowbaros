@@ -69,6 +69,10 @@ links none of what is here (`xtask` checks it,
   requires the checkout’s `identity`. The shell sends it to Lever as
   `expected_identity` in `open-project` for this checkout.
 
+  On the shell's socket, `watch_time_format` returns a stream of
+  [`Reply<TimeFormatSnapshot>`](../../base/launcher/README.md#time-format)
+  lines, each with the person's whole choice.
+
   On the shell's socket, `watch_appearance` returns a stream of
   `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
   confirms that the watch is armed. Each carries a connection sequence and

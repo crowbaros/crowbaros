@@ -882,6 +882,9 @@ and needs no password. **Time Zone** in the launcher opens the same list.
 
 The arrow keys move into the list, and typing goes back to the search.
 
+**Use 24-hour time** shows times as `15:05` in place of `3:05 PM`. The bar, the
+lock screen and open apps follow at once.
+
 **Clock sync** says whether the clock follows a time server that still
 answers, and when it last synced. The page reads it again every 15 seconds while it is open.
 

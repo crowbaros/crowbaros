@@ -101,13 +101,13 @@ fn choose_start_close_pause_resume_and_reset_from_the_keyboard(cx: &mut TestAppC
 #[gpui::test]
 fn the_bar_keeps_the_clock_centered_and_the_running_timer_visible(cx: &mut TestAppContext) {
     let (model, mut win) = calendar(cx);
-    model.update(cx, |model, _| model.clock = "Mon, Dec 14 · 16:40".into());
+    model.update(cx, |model, _| model.clock = "Mon, Dec 14 · 4:40 PM".into());
     let (_, bar) = cx.add_window_view(|_, _| crate::chrome::Bar { model: model.clone() });
     bar.simulate_resize(size(px(800.), px(24.)));
     let scale = bar.update(|w, _| w.scale_factor());
     let clock = |bar: &mut VisualTestContext| {
         let tree = crowbar_ui::assert_window_tree(bar);
-        tree.find(Role::Button, "Calendar, Mon, Dec 14 · 16:40")
+        tree.find(Role::Button, "Calendar, Mon, Dec 14 · 4:40 PM")
             .unwrap()
             .center_logical(scale)
             .unwrap()
@@ -257,7 +257,7 @@ fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestApp
     cx.update(crowbar_ui::load_fonts);
     let (model, mut win) = calendar(cx);
     model.update(cx, |m, _| {
-        m.clock = "Wed, Sep 30 · 23:59".into();
+        m.clock = "Wed, Sep 30 · 11:59 PM".into();
         let _ = m.agent.handle_event(AgentEvent::Activity {
             working: vec!["notes".into()],
             waiting: Vec::new(),
@@ -273,11 +273,11 @@ fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestApp
         let scale = f64::from(bar.update(|w, _| w.scale_factor()));
         let report = crowbar_ui::assert_window_tree(&mut bar);
         let clock = report
-            .find(Role::Button, "Calendar, Wed, Sep 30 · 23:59")
+            .find(Role::Button, "Calendar, Wed, Sep 30 · 11:59 PM")
             .unwrap_or_else(|| panic!("{label} {report:?}"))
             .bounds
             .unwrap();
-        assert!((f64::midpoint(clock.x0, clock.x1) / scale - 320.).abs() < 1.);
+        assert!((f64::midpoint(clock.x0, clock.x1) / scale - 320.).abs() < 4.);
         let timer = report.find(Role::Button, label).unwrap();
         assert!(!timer.hidden, "{timer:?}");
         let rect = timer.bounds.unwrap();

@@ -46,8 +46,8 @@ fn desk(cx: &mut TestAppContext) -> (Entity<Model>, Receiver<Request>) {
         m.recording.client = client;
         m.snapshot.connected = true;
         m.snapshot.workspace = 1;
-        m.clock = "Wed, Sep 30 · 23:59".into();
-        m.lock_time = "23:59".into();
+        m.clock = "Wed, Sep 30 · 11:59 PM".into();
+        m.lock_time = "11:59 PM".into();
     });
     (model, sent)
 }

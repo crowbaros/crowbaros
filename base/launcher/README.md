@@ -9,7 +9,8 @@ It runs as root, then as the person. It binds the shell's launcher socket (`/run
 
 It checks peers with `SO_PEERCRED`. Each shell or person request starts with a JSON
 line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell),
-[spelling watch](#spelling) and native palette watches stream updates.
+[spelling watch](#spelling), [time format watch](#time-format) and native
+palette watches stream updates.
 Other requests receive one reply. Each listener handles up to 16 concurrent
 requests. After decoding, each shell watch has a separate slot and up to
 64 native watches have their own slots. Excess connections are refused. A connected trial
@@ -227,6 +228,17 @@ or a refusal without echoing the word. The shell clears its local checker
 on a refusal from the watch or a lost connection. It reconnects with
 increasing delays and resumes with the latest snapshot. Drafts, checks,
 suggestions and temporary ignores stay in the shell.
+
+## Time format
+
+Only the shell socket accepts `{"op":"watch_time_format"}`. The launcher
+subscribes to the [person's choice](../../libs/crowbar-actions/README.md#time-format)
+and sends a complete `TimeFormatSnapshot` on connection and after each
+change, such as `{"ok":true,"format":"12-hour"}`. A read failure sends a
+refusal and the watch stays open for recovery. Each line is bounded by
+`crowbar_protocol::launcher::MAX_TIME_FORMAT_REPLY_BYTES`. The shell keeps
+the last choice through a refusal or a lost connection, and reconnects with
+increasing delays. It never changes the choice over this socket.
 
 ## Command Launcher history
 

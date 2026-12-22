@@ -44,6 +44,7 @@ use crate::software::{
 };
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
+use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
 use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
@@ -72,6 +73,7 @@ pub struct DispatchContext<'a> {
     pub appearance_paths: Option<&'a AppearancePaths>,
     pub input_paths: Option<&'a InputPaths>,
     pub spelling_paths: Option<&'a SpellingPaths>,
+    pub time_format_paths: Option<&'a TimeFormatPaths>,
     pub power_paths: Option<&'a PowerPaths>,
     pub windows_paths: Option<&'a WindowsPaths>,
     pub idle_art_paths: Option<&'a IdleArtPaths>,
@@ -123,6 +125,7 @@ pub(crate) fn run_json(
             appearance_paths: Some(paths),
             input_paths: Some(&input_paths),
             spelling_paths: Some(&SpellingPaths::in_dir(paths.config_dir().to_path_buf())),
+            time_format_paths: Some(&TimeFormatPaths::in_dir(paths.config_dir().to_path_buf())),
             power_paths: Some(&power_paths),
             windows_paths: Some(&windows_paths),
             idle_art_paths: Some(&idle_art_paths),
@@ -164,6 +167,8 @@ pub fn run_json_streaming_in(
             | ActionId::SpellingSet
             | ActionId::SpellingAdd
             | ActionId::SpellingRemove
+            | ActionId::TimeFormatGet
+            | ActionId::TimeFormatSet
             | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
@@ -221,6 +226,10 @@ pub fn run_json_streaming_in(
     let spelling_paths = || {
         ctx.spelling_paths
             .ok_or_else(|| ActionError::unavailable("Spelling settings are unavailable."))
+    };
+    let time_format_paths = || {
+        ctx.time_format_paths
+            .ok_or_else(|| ActionError::unavailable("Time format settings are unavailable."))
     };
     let windows_paths = || {
         ctx.windows_paths
@@ -296,6 +305,16 @@ pub fn run_json_streaming_in(
                 spelling::remove(paths, &parsed)?
             };
             serde_json::json!(result)
+        }
+        ActionId::TimeFormatGet => {
+            let _: TimeFormatGetArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Time format get takes no arguments."))?;
+            serde_json::json!(time_format::get(time_format_paths()?)?)
+        }
+        ActionId::TimeFormatSet => {
+            let choice: TimeFormatChoice = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide format as 12-hour or 24-hour."))?;
+            serde_json::json!(time_format::set(time_format_paths()?, &choice)?)
         }
         ActionId::AppearanceGet => {
             let paths = appearance_paths()?;

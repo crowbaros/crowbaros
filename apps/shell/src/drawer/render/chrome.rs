@@ -3,7 +3,11 @@ mod projects;
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
-use crate::drawer::WorkspaceTarget;
+use crate::drawer::{
+    WorkspaceTarget,
+    waits::{wait_title, wait_when},
+};
+use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::project_items;
 use std::fmt::Write as _;
 
@@ -158,23 +162,6 @@ pub(super) fn wait_icon(on: &str) -> &'static str {
     }
 }
 
-/// When a wait on the clock next comes, in the person's own time.
-fn wait_when(next: i64, today: chrono::NaiveDate) -> String {
-    use chrono::TimeZone;
-    let Some(at) = chrono::Local.timestamp_opt(next, 0).single() else {
-        return String::new();
-    };
-    let date = at.date_naive();
-    let clock = at.format("%H:%M");
-    if date == today {
-        format!("today at {clock}")
-    } else if today.succ_opt() == Some(date) {
-        format!("tomorrow at {clock}")
-    } else {
-        format!("on {} at {clock}", at.format("%a, %b %-d"))
-    }
-}
-
 struct HeaderFork {
     label: String,
     control: String,
@@ -196,25 +183,13 @@ pub(super) fn header_action_off(connected: bool) -> &'static str {
     }
 }
 
-/// What a wait waits on, as the strip says it: a time for once in the
-/// person's own time, and anything else as Lever says it.
-pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> String {
-    match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", false, Some(next)) => {
-            let when = wait_when(next, today);
-            let mut chars = when.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => wait.what.clone(),
-            }
-        }
-        _ => wait.what.clone(),
-    }
-}
-
 /// The line under a wait in the strip: why it is held, that it came, or when
 /// it comes and how often.
-pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate) -> (String, WaitTone) {
+pub(super) fn wait_line(
+    wait: &agent::types::WaitWire,
+    today: chrono::NaiveDate,
+    format: TimeFormat,
+) -> (String, WaitTone) {
     match wait.held.as_deref() {
         Some("too-often") => {
             return (
@@ -233,7 +208,7 @@ pub(super) fn wait_line(wait: &agent::types::WaitWire, today: chrono::NaiveDate)
     }
     let mut parts = Vec::new();
     match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today))),
+        ("time", true, Some(next)) => parts.push(format!("Next: {}", wait_when(next, today, format))),
         (_, true, _) => parts.push("Each time".to_string()),
         _ => parts.push("Once".to_string()),
     }
@@ -261,8 +236,9 @@ pub(super) fn wait_detail_line(
     wait: &agent::types::WaitWire,
     today: chrono::NaiveDate,
     now: i64,
+    format: TimeFormat,
 ) -> (String, WaitTone) {
-    let (line, tone) = wait_line(wait, today);
+    let (line, tone) = wait_line(wait, today, format);
     if tone == WaitTone::Quiet
         && let Some(countdown) = wait_countdown(wait, now)
     {
@@ -1744,6 +1720,7 @@ impl AgentSurface {
         let connected = state.connected();
         let can_stop_turn = state.can_stop();
         let today = chrono::Local::now().date_naive();
+        let format = crowbar_ui::time_format::current(cx);
         let folded = controller.waits_folded;
         let total = items.len();
         let held = items
@@ -1785,7 +1762,7 @@ impl AgentSurface {
         let summary_text = if total == 1 {
             match &items[0] {
                 WaitingItem::Lever(w) => {
-                    let title = wait_title(w, today);
+                    let title = wait_title(w, today, format);
                     if wait_is_held(w) {
                         format!("Waiting · {title} (held)")
                     } else if wait_is_passed(w) {
@@ -1965,8 +1942,8 @@ impl AgentSurface {
             for (ix, item) in items.iter().enumerate() {
                 match item {
                     WaitingItem::Lever(wait) => {
-                        let (line, tone) = wait_detail_line(wait, today, view.now);
-                        let title = wait_title(wait, today);
+                        let (line, tone) = wait_detail_line(wait, today, view.now, format);
+                        let title = wait_title(wait, today, format);
                         let color = match tone {
                             WaitTone::Held => p.warning(),
                             WaitTone::Came => p.focus,

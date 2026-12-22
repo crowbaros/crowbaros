@@ -35,6 +35,9 @@ jump to a cited page or time.
 or add and remove a single learned word. For a private word, pass JSON
 on standard input with `--input -`.
 
+[Time format commands](../README.md#time-format) read and set whether times
+show in 12-hour or 24-hour, for example `crowbar time-format set 24-hour`.
+
 Use [theme releases](../README.md#install-a-theme) in stages. `crowbar theme download` saves an archive pinned by GitHub
 commit and SHA-256. `crowbar theme install` checks a download ID, local
 folder, manifest or archive offline. Use `--review` to see the proposed

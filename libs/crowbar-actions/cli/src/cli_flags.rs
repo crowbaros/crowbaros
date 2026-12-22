@@ -583,6 +583,16 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             [word] => Ok(json!({"word":word})),
             _ => Err(ActionError::invalid_input("Provide one word.")),
         },
+        ActionId::TimeFormatGet => match flags {
+            [] => Ok(json!({})),
+            _ => Err(ActionError::invalid_input("Time format get takes no arguments.")),
+        },
+        ActionId::TimeFormatSet => match flags {
+            [format] => Ok(json!({"format":format})),
+            _ => Err(ActionError::invalid_input(
+                "Use crowbar time-format set 12-hour or 24-hour.",
+            )),
+        },
         ActionId::InputSet => {
             let mut map = Map::new();
             let mut i = 0;

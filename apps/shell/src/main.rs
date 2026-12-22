@@ -595,17 +595,39 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     true
 }
 
-fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) {
-    let now = ClockDisplay::now();
-    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
-        let mut refresh = false;
-        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
-            refresh = true;
-        }
-        if m.clock != now.bar || m.lock_time != now.lock_time || m.lock_date != now.lock_date {
+fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
+    let format = crowbar_ui::time_format::current(cx);
+    let now = ClockDisplay::now(format);
+    model.update(cx, |m, _| {
+        let changed = m.time_format != format
+            || m.clock != now.bar
+            || m.lock_time != now.lock_time
+            || m.lock_date != now.lock_date;
+        if changed {
+            m.time_format = format;
             m.clock = now.bar;
             m.lock_time = now.lock_time;
             m.lock_date = now.lock_date;
+        }
+        changed
+    })
+}
+
+fn follow_time_format(model: &Entity<Model>, cx: &mut App) {
+    read_clock(model, cx);
+    let model = model.clone();
+    crowbar_ui::time_format::observe(cx, move |cx| {
+        read_clock(&model, cx);
+        launcher::refresh_entries(&model, cx);
+    })
+    .detach();
+}
+
+fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) {
+    let clock_changed = read_clock(model, cx);
+    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
+        let mut refresh = clock_changed;
+        if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
         }
         let timer_changed = m.timer.tick(cx.background_executor().now());
@@ -735,6 +757,7 @@ fn run() -> anyhow::Result<()> {
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         crowbar_ui::load_fonts(cx);
         launcher_client::spelling::install(&launcher_client, cx);
+        launcher_client::time_format::install(&launcher_client, cx);
         crowbar_ui::bind_text_input_keys(cx);
         composer::bind(cx);
         ui::bind_keys(cx);
@@ -835,6 +858,8 @@ fn run() -> anyhow::Result<()> {
         })
         .detach();
 
+        follow_time_format(&model, cx);
+
         let tick_model = model.clone();
         cx.spawn(async move |cx| {
             loop {
@@ -857,8 +882,9 @@ mod tests {
     use super::agent::AgentController;
     use super::{
         AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient, apply_appearance,
-        events, theme, theme_catalog, tick,
+        events, follow_time_format, theme, theme_catalog, tick,
     };
+    use crowbar_actions::time_format::TimeFormat;
     use gpui::AppContext;
     use std::io::ErrorKind;
     use std::os::unix::net::UnixListener;
@@ -982,6 +1008,33 @@ mod tests {
         assert_eq!(model.read_with(cx, |m, _| m.agent_window), Some(kept.1));
         display(&["Left"], cx);
         assert!(model.read_with(cx, |m, _| m.hidden_drawer.is_none() && m.agent.drawer_up()));
+    }
+
+    #[gpui::test]
+    fn a_new_time_format_changes_the_bar_and_the_lock_screen_with_no_tick(cx: &mut gpui::TestAppContext) {
+        let model = test_model(LauncherClient::default(), cx);
+        let (updates, heard) = async_channel::bounded(1);
+        updates.force_send(TimeFormat::TwentyFourHour).unwrap();
+        cx.update(|cx| {
+            crowbar_ui::time_format::install((), heard, cx);
+            follow_time_format(&model, cx);
+        });
+        for (format, sent) in [
+            (TimeFormat::TwentyFourHour, false),
+            (TimeFormat::TwelveHour, true),
+            (TimeFormat::TwentyFourHour, true),
+        ] {
+            if sent {
+                updates.force_send(format).unwrap();
+                cx.run_until_parked();
+            }
+            model.read_with(cx, |m, _| {
+                let half = m.lock_time.ends_with(" AM") || m.lock_time.ends_with(" PM");
+                assert_eq!(half, format == TimeFormat::TwelveHour, "{}", m.lock_time);
+                assert!(m.clock.ends_with(&format!(" · {}", m.lock_time)), "{}", m.clock);
+                assert_eq!(m.time_format, format);
+            });
+        }
     }
 
     #[gpui::test]

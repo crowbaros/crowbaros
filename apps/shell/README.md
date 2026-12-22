@@ -283,6 +283,10 @@ shows the shell on Fulcrum on real hardware.
   the dock and dismisses itself without taking focus.
   [Volume in One Light](docs/assets/quick-volume.webp) ·
   [Power in One Dark](docs/assets/quick-power.webp)
+- The bar, the lock screen and the drawer show times in the person's
+  [12-hour or 24-hour format](../../DESIGN.md#times). A change with
+  `crowbar time-format set` arrives through the
+  [launcher service](../../base/launcher/README.md#time-format) at once.
 - Click the clock to open the calendar. Left and Right browse months.
   Choose Today or press Home to return to this month. Escape or a click
   outside closes the calendar and returns focus. On a narrow screen the

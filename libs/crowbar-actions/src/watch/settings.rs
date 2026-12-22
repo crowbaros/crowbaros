@@ -12,6 +12,7 @@ use crate::idle_art::{self, IDLE_ART_FILE_NAME, IdleArtPaths, IdleArtSettings};
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 use crate::spelling::{self, SpellingPaths};
+use crate::time_format::{self, TimeFormat, TimeFormatPaths};
 
 /// Snapshot emitted by [`AppearanceWatcher`] when appearance files change on disk.
 #[derive(Clone, Debug)]
@@ -203,6 +204,57 @@ impl SpellingWatcher {
             return Err(ActionError::unavailable("Spelling subscriber closed."));
         }
         spawn_watcher("crowbar-spelling-watch", Self { paths, watcher, last }, on_change)
+    }
+}
+
+/// Watch the person's settings directory before reading the first time format.
+pub struct TimeFormatWatcher {
+    paths: TimeFormatPaths,
+    watcher: DirFileWatcher,
+    last: Result<TimeFormat, ActionError>,
+}
+
+impl SnapshotWatcher for TimeFormatWatcher {
+    type Snapshot = Result<TimeFormat, ActionError>;
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let next = time_format::get(&self.paths).map(|saved| saved.format);
+        if next == self.last {
+            return None;
+        }
+        self.last.clone_from(&next);
+        Some(next)
+    }
+}
+
+impl TimeFormatWatcher {
+    /// Deliver the saved format before returning and later ones on the watcher thread.
+    pub fn spawn_with<F>(paths: TimeFormatPaths, mut on_change: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(Result<TimeFormat, ActionError>) -> bool + Send + 'static,
+    {
+        let watcher = DirFileWatcher::new(paths.dir.clone(), vec![time_format::FILE_NAME.to_owned()])
+            .map_err(|_| ActionError::io("Could not start the time format watcher."))?;
+        let last = time_format::get(&paths).map(|saved| saved.format);
+        if !on_change(last.clone()) {
+            return Err(ActionError::unavailable("Time format subscriber closed."));
+        }
+        spawn_watcher("crowbar-time-watch", Self { paths, watcher, last }, on_change)
+    }
+
+    /// Deliver each choice that can be read from the caller's own settings. A file that cannot be
+    /// read delivers nothing, so a program keeps the last choice it had.
+    pub fn for_user<F>(mut on_choice: F) -> Result<WatchHandle, ActionError>
+    where
+        F: FnMut(TimeFormat) -> bool + Send + 'static,
+    {
+        Self::spawn_with(TimeFormatPaths::for_user()?, move |next| {
+            next.map_or(true, &mut on_choice)
+        })
     }
 }
 

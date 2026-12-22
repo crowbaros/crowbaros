@@ -23,6 +23,7 @@ use crate::software::{
 };
 use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
+use crate::time_format::{TimeFormatChoice, TimeFormatGetArgs};
 use crate::transfer::{TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsRemoveArgs,
@@ -77,6 +78,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SpellingGet => args_type::<SpellingGetArgs>(),
         ActionId::SpellingSet => args_type::<SpellingSetArgs>(),
         ActionId::SpellingAdd | ActionId::SpellingRemove => args_type::<SpellingWordArgs>(),
+        ActionId::TimeFormatGet => args_type::<TimeFormatGetArgs>(),
+        ActionId::TimeFormatSet => args_type::<TimeFormatChoice>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
         ActionId::DisplaysList => args_type::<DisplaysListArgs>(),

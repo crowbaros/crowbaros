@@ -235,6 +235,14 @@ pub(crate) fn action_help(id: ActionId) -> String {
             id.act(),
             desc.description
         ),
+        ActionId::TimeFormatGet => format!(
+            "Usage: crowbar time-format get [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::TimeFormatSet => format!(
+            "Usage: crowbar time-format set <12-hour|24-hour> [--json]\n       crowbar time-format set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::InputGet => format!("Usage: crowbar input get [--json]\n\n{}\n", desc.description),
         ActionId::InputSet => format!(
             "Usage: crowbar input set [--layout <code>] \\\n\

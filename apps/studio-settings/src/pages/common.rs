@@ -3,10 +3,17 @@
 
 use crate::Settings;
 use crate::theme::Palette;
+use chrono::{DateTime, FixedOffset};
+use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_ui::{ButtonVariant, TEXT_BODY, TEXT_SUPPORTING, TEXT_TITLE, action_button, badge, card, section_header};
 use gpui::{
     Context, Div, ElementId, FocusHandle, FontWeight, SharedString, Stateful, Toggled, Window, div, prelude::*, px, rgb,
 };
+
+pub(super) fn moment(at: &DateTime<FixedOffset>, format: TimeFormat) -> String {
+    let time = time_format::clock_with_seconds(format, at);
+    format!("{} · {time} {}", at.format("%b %-d, %Y"), at.format("%:z"))
+}
 
 /// Maps a boolean toggle state to AccessKit's [`Toggled`].
 pub(crate) fn toggled(on: bool) -> Toggled {

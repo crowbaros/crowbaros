@@ -6,19 +6,27 @@ use crate::{
     launcher_client::LauncherClient,
     model::Model,
     tests::test_model,
+    ui::ClockDisplay,
 };
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_ui::{TreeReport, assert_window_tree};
 use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
 
-const CLOCK: &str = "Calendar, Wed, Sep 30 · 23:59";
+const CLOCK: &str = "Calendar, Wed, Sep 30 · 11:59 PM";
+
+fn show_clock(m: &mut Model, format: TimeFormat) {
+    let late = chrono::NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
+    let now = ClockDisplay::at(format, late.and_hms_opt(23, 59, 0).unwrap());
+    m.time_format = format;
+    (m.clock, m.lock_time) = (now.bar, now.lock_time);
+}
 
 fn bar(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
     cx.update(crowbar_ui::load_fonts);
     cx.update(crate::ui::bind_keys);
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| {
-        m.clock = "Wed, Sep 30 · 23:59".into();
-        m.lock_time = "23:59".into();
+        show_clock(m, TimeFormat::TwelveHour);
         m.snapshot.connected = true;
         m.snapshot.workspace = 9;
         m.snapshot.active.title = "Long document name ".repeat(60);
@@ -1165,7 +1173,7 @@ fn the_bar_and_its_strip_grow_to_hold_text_at_every_size() {
             };
             let clock = report.find(Role::Button, CLOCK).unwrap().bounds.unwrap();
             assert!(clock.height() >= line, "{pixels}: {clock:?}");
-            let needed = shaped(&mut win, "Wed, Sep 30 · 23:59", emphasis.clone(), 11.5);
+            let needed = shaped(&mut win, "Wed, Sep 30 · 11:59 PM", emphasis.clone(), 11.5);
             assert!(
                 clock.width() >= needed,
                 "{pixels}: the clock needs {needed} in {clock:?}"
@@ -1251,4 +1259,275 @@ fn the_workspace_menu_opens_under_the_strip_and_grows_its_rows_at_every_text_siz
         assert!(model.read_with(&cx, |m, _| m.active_popover.is_none()));
     }
     assert!(text_sizes::grows(&heights), "{heights:?}");
+}
+
+#[test]
+fn a_crowded_bar_shows_the_time_in_either_format_beside_everything_that_must_stay() {
+    use super::{Workspaces, layout::Face};
+    use gpui::Font;
+    use std::collections::HashSet;
+
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, platform.text_system());
+    let (model, mut win) = bar(&mut cx);
+    model.update(&mut cx, |m, cx| {
+        m.timer.toggle(cx.background_executor().now());
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+    });
+    let widest = |win: &mut VisualTestContext, words: Vec<String>, font: &Font| {
+        let width =
+            |win: &mut VisualTestContext, word: &str| crate::ui::text_sizes::shaped(win, word, font.clone(), px(100.));
+        words
+            .into_iter()
+            .map(|word| (width(win, &word), word))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+            .1
+    };
+    let start = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+    let days = |pattern: &str| {
+        (0..365)
+            .map(|day| (start + chrono::Days::new(day)).format(pattern).to_string())
+            .collect()
+    };
+    let mut faces = HashSet::new();
+    for (format, pixels) in TimeFormat::ALL
+        .into_iter()
+        .flat_map(|format| crate::ui::text_sizes::WALK.map(|pixels| (format, pixels)))
+    {
+        crate::ui::text_sizes::set(&model, pixels, &mut cx);
+        let designed = model.read_with(&cx, |m, _| m.palette());
+        let font = Font {
+            weight: designed.interface.emphasis(),
+            ..designed.interface.font()
+        };
+        let midnight = start.and_hms_opt(0, 0, 0).unwrap();
+        let time = widest(
+            &mut win,
+            (0..1440)
+                .map(|minute| ClockDisplay::at(format, midnight + chrono::TimeDelta::minutes(minute)).lock_time)
+                .collect(),
+            &font,
+        );
+        let date = format!(
+            "{}, {}",
+            widest(&mut win, days("%a"), &font),
+            widest(&mut win, days("%b %-d"), &font)
+        );
+        for recording in [None, Some(7_000), Some(3_600_000)] {
+            model.update(&mut cx, |m, cx| {
+                m.time_format = format;
+                m.clock = format!("{date} · {time}");
+                m.lock_time.clone_from(&time);
+                heard_recording(m, recording, cx.background_executor().now());
+                cx.refresh_windows();
+            });
+            for width in [
+                213., 232., 240., 280., 320., 360., 400., 480., 600., 610., 640., 800., 940., 1280., 1920.,
+            ] {
+                let report = resized(&mut win, width);
+                let case = format!("{format:?}, {pixels} px, {recording:?} at {width}");
+                no_overlaps(&mut win, &report, width);
+                let named = |start: &str| report.controls.iter().find(|c| c.name.starts_with(start));
+                for name in ["YOLO mode", "Timer running, ", "Agent working", "Stop"] {
+                    assert!(named(name).is_some(), "{case}: no {name}");
+                }
+                let full = format!("Calendar, {date} · {time}");
+                assert!(report.find(Role::Button, &full).is_some(), "{case}: no {full}");
+                model.read_with(&cx, |m, _| assert_the_period_goes_only_when_it_must(m, width, &case));
+                let fit = model.read_with(&cx, |m, _| Workspaces::read(m).layout(m, width));
+                faces.insert((format, fit.face));
+                let shown = win.debug_bounds("Bar time").unwrap().size.width;
+                assert!(shown <= px(fit.clock), "{case}: {shown:?} in {}", fit.clock);
+                let text = match fit.face {
+                    Face::Dated => format!("{date} · {time}"),
+                    Face::Time => time.clone(),
+                    Face::Digits => time.split(' ').next().unwrap().to_owned(),
+                };
+                let at_100 = crate::ui::text_sizes::shaped(&mut win, &text, font.clone(), px(100.));
+                let scale = f64::from(win.update(|w, _| w.scale_factor()));
+                let drawn = f64::from(f32::from(shown)) * scale * 100. / at_100;
+                assert!(drawn >= 8.5, "{case}: {text} drawn at {drawn} px");
+            }
+        }
+    }
+    let twelve = [Face::Dated, Face::Time, Face::Digits].map(|face| (TimeFormat::TwelveHour, face));
+    let day = [Face::Dated, Face::Time].map(|face| (TimeFormat::TwentyFourHour, face));
+    assert_eq!(faces, twelve.into_iter().chain(day).collect());
+}
+
+fn heard_recording(m: &mut Model, elapsed_ms: Option<u64>, now: std::time::Instant) {
+    use crate::recorder::Input;
+    use crowbar_protocol::recorder::{State, Target};
+    m.recording.by_bar = true;
+    let heard = elapsed_ms.map_or(Input::Lost, |elapsed_ms| {
+        Input::Heard(State::Recording {
+            target: Target::Display {
+                output: "Virtual-1".into(),
+            },
+            elapsed_ms,
+        })
+    });
+    m.recording.flow.step(heard, now);
+}
+
+fn assert_the_period_goes_only_when_it_must(m: &Model, width: f32, case: &str) {
+    use super::{
+        Workspaces, layout,
+        layout::{Face, Layout},
+    };
+    let bar = Workspaces::read(m);
+    let fit = bar.layout(m, width);
+    if fit.face != Face::Digits {
+        return;
+    }
+    let timer = m.timer.phase != super::Phase::Ready;
+    let text = crate::ui::display_palette(m.palette(), width).text_size();
+    let marks = match m.recording.in_bar() {
+        Some(mark) if fit.record > 0. => [false, true]
+            .map(|small| layout::recording_width(mark, small, text))
+            .to_vec(),
+        _ => vec![0.],
+    };
+    for record in marks {
+        let small = Some(Face::Time);
+        let time = Layout::measure(m, width, bar.numbered.len(), bar.threads.len(), timer, small, record);
+        assert!(
+            !time.fits || time.group > fit.group,
+            "{case}: {:?} holds the whole time beside a {record} px mark",
+            time.group
+        );
+    }
+}
+
+fn stage_a_quote(m: &mut Model) {
+    let _ = m
+        .agent
+        .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Current,
+            preview: "A line".into(),
+            markdown: "A line".into(),
+            is_code: false,
+            code_language: None,
+            comment: String::new(),
+            source: None,
+            images: Vec::new(),
+        })));
+}
+
+fn busy(m: &mut Model, workspaces: i32, threads: usize, now: std::time::Instant) {
+    m.timer = crate::quick_timer::QuickTimer::default();
+    m.timer.toggle(now);
+    let _ = m.agent.handle_event(AgentEvent::Activity {
+        working: vec!["notes".into()],
+        waiting: Vec::new(),
+    });
+    m.snapshot.workspace = 1;
+    m.snapshot.clients = (1..=workspaces)
+        .map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        })
+        .chain((0..threads).map(|thread| Client {
+            thread: Some(format!("thread-{thread}")),
+            ..Default::default()
+        }))
+        .collect();
+}
+
+#[gpui::test]
+fn a_bar_keeps_am_and_pm_beside_a_stacked_timer_or_a_small_mark_and_drops_them_before_it_folds(
+    cx: &mut TestAppContext,
+) {
+    use super::{Workspaces, layout::Face};
+    let (model, mut win) = bar(cx);
+    for (width, pixels, workspaces, threads, recording, face) in [
+        (232., 13, 4, 0, None, Face::Time),
+        (610., 13, 5, 0, Some(7_000), Face::Time),
+        (600., 16, 9, 0, Some(7_000), Face::Time),
+        (640., 13, 9, 3, None, Face::Digits),
+    ] {
+        crate::ui::text_sizes::set(&model, pixels, cx);
+        let mut folds = Vec::new();
+        for format in [TimeFormat::TwentyFourHour, TimeFormat::TwelveHour] {
+            model.update(cx, |m, cx| {
+                let now = cx.background_executor().now();
+                busy(m, workspaces, threads, now);
+                heard_recording(m, recording, now);
+                show_clock(m, format);
+                cx.refresh_windows();
+            });
+            let report = resized(&mut win, width);
+            let case = format!("{format:?} at {width}");
+            no_overlaps(&mut win, &report, width);
+            let clock = model.read_with(cx, |m, _| format!("Calendar, {}", m.clock));
+            assert!(report.find(Role::Button, &clock).is_some(), "{case}: no {clock}");
+            model.read_with(cx, |m, _| {
+                assert_the_period_goes_only_when_it_must(m, width, &case);
+                let fit = Workspaces::read(m).layout(m, width);
+                assert_eq!(fit.record > 0., recording.is_some(), "{case}");
+                folds.push(fit.group);
+                if format == TimeFormat::TwelveHour {
+                    assert_eq!(fit.face, face, "{case}");
+                }
+            });
+        }
+        assert_eq!(folds[0], folds[1], "{width}");
+    }
+}
+
+#[gpui::test]
+fn twelve_hour_never_costs_a_bar_more_than_am_and_pm(cx: &mut TestAppContext) {
+    use super::Workspaces;
+    let (model, _win) = bar(cx);
+    let crowds = [
+        (4, 0, false, false),
+        (9, 0, false, false),
+        (9, 3, false, false),
+        (4, 0, true, false),
+        (4, 0, true, true),
+    ];
+    for ((workspaces, threads, quotes, allowance), pixels) in crowds
+        .into_iter()
+        .flat_map(|crowd| [11, 13, 16, 18, 20].map(|pixels| (crowd, pixels)))
+    {
+        crate::ui::text_sizes::set(&model, pixels, cx);
+        for (timer, recording) in [true, false]
+            .into_iter()
+            .flat_map(|timer| [None, Some(7_000), Some(3_600_000)].map(|recording| (timer, recording)))
+        {
+            model.update(cx, |m, cx| {
+                let now = cx.background_executor().now();
+                busy(m, workspaces, threads, now);
+                if quotes && m.agent.total_staged_quotes() == 0 {
+                    stage_a_quote(m);
+                }
+                let _ = m.agent.handle_intent(AgentIntent::RootState {
+                    yolo: false,
+                    until: None,
+                    allowances: if allowance { vec!["notes".into()] } else { Vec::new() },
+                });
+                if !timer {
+                    m.timer = crate::quick_timer::QuickTimer::default();
+                }
+                heard_recording(m, recording, now);
+                for width in (200..1000).step_by(3).chain(590..720).map(|width| width as f32) {
+                    let case = format!(
+                        "{pixels} px, {workspaces} workspaces, {threads} threads, quotes {quotes}, allowance {allowance}, timer {timer}, {recording:?} at {width}"
+                    );
+                    let [day, twelve] = [TimeFormat::TwentyFourHour, TimeFormat::TwelveHour].map(|format| {
+                        m.time_format = format;
+                        Workspaces::read(m).layout(m, width)
+                    });
+                    assert!(twelve.group <= day.group, "{case}: 12-hour folds more");
+                    assert!(twelve.record > 0. || day.record <= 0., "{case}: 12-hour hides the mark");
+                    assert!(twelve.fits || !day.fits, "{case}: 12-hour overflows");
+                    assert_the_period_goes_only_when_it_must(m, width, &case);
+                }
+            });
+        }
+    }
 }

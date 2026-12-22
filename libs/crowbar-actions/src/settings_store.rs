@@ -36,6 +36,16 @@ pub(crate) fn user_crowbar_config_dir() -> Result<PathBuf, ActionError> {
     crowbar_fs::crowbar_config_dir().map_err(|_| ActionError::unavailable("Cannot find your configuration directory."))
 }
 
+/// `~/.config/crowbaros`, whatever `XDG_CONFIG_HOME` a terminal sets: for a
+/// setting that a service of Base's reads too, which a terminal's environment
+/// never reaches.
+pub(crate) fn home_crowbar_config_dir() -> Result<PathBuf, ActionError> {
+    std::env::var_os("HOME")
+        .filter(|home| Path::new(home).is_absolute())
+        .map(|home| crowbar_fs::person_config_dir(Path::new(&home)))
+        .ok_or_else(|| ActionError::unavailable("Cannot find your home directory."))
+}
+
 pub(crate) fn write_error(spec: &StoreSpec, config_dir: &Path, error: std::io::Error) -> ActionError {
     let folder = config_dir.display();
     if error.kind() == std::io::ErrorKind::PermissionDenied {

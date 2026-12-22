@@ -16,5 +16,5 @@ mod tests;
 pub use inotify::DirFileWatcher;
 pub use settings::{
     AppearanceSnapshot, AppearanceWatchHandle, AppearanceWatcher, IdleArtSnapshot, IdleArtWatcher, InputSnapshot,
-    InputWatcher, PowerSnapshot, PowerWatcher, SpellingWatcher, WatchHandle,
+    InputWatcher, PowerSnapshot, PowerWatcher, SpellingWatcher, TimeFormatWatcher, WatchHandle,
 };
