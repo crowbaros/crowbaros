@@ -179,23 +179,31 @@ fn draw_band(
 
 fn to_luma(pixels: &[u8], out: &mut [u8]) {
     for (pixel, luma) in pixels.as_chunks::<BYTES_PER_PIXEL>().0.iter().zip(out) {
-        let [blue, green, red] = [pixel[0], pixel[1], pixel[2]].map(u16::from);
-        *luma = ((16 * blue + 157 * green + 47 * red + 128) >> 8) as u8 + BLACK_LUMA;
+        *luma = luma_of(*pixel);
     }
+}
+
+/// How light a pixel is in the video.
+pub(crate) fn luma_of(pixel: [u8; BYTES_PER_PIXEL]) -> u8 {
+    let [blue, green, red] = [pixel[0], pixel[1], pixel[2]].map(u16::from);
+    ((16 * blue + 157 * green + 47 * red + 128) >> 8) as u8 + BLACK_LUMA
+}
+
+/// The color of a square of four pixels in the video.
+pub(crate) fn chroma_of(pixels: [[u8; BYTES_PER_PIXEL]; 4]) -> [u8; 2] {
+    let sum = |channel: usize| pixels.iter().map(|pixel| i32::from(pixel[channel])).sum::<i32>();
+    let (blue, green, red) = (sum(0), sum(1), sum(2));
+    [
+        (((112 * blue - 86 * green - 26 * red + 512) >> 10) + 128) as u8,
+        (((112 * red - 102 * green - 10 * blue + 512) >> 10) + 128) as u8,
+    ]
 }
 
 fn to_chroma(upper: &[u8], lower: &[u8], out: &mut [u8]) {
     let [upper, lower] = [upper, lower].map(|row| row.as_chunks::<{ BYTES_PER_PIXEL * 2 }>().0);
     for ((upper, lower), chroma) in upper.iter().zip(lower).zip(out.as_chunks_mut::<2>().0) {
-        let sum = |channel: usize| {
-            i32::from(upper[channel])
-                + i32::from(upper[channel + BYTES_PER_PIXEL])
-                + i32::from(lower[channel])
-                + i32::from(lower[channel + BYTES_PER_PIXEL])
-        };
-        let (blue, green, red) = (sum(0), sum(1), sum(2));
-        chroma[0] = (((112 * blue - 86 * green - 26 * red + 512) >> 10) + 128) as u8;
-        chroma[1] = (((112 * red - 102 * green - 10 * blue + 512) >> 10) + 128) as u8;
+        let [above, below] = [upper, lower].map(|pair| pair.as_chunks().0);
+        *chroma = chroma_of([above[0], above[1], below[0], below[1]]);
     }
 }
 

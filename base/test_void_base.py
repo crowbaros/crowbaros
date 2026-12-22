@@ -1943,7 +1943,7 @@ class DesktopServicesCheck(unittest.TestCase):
         run = (rootfs.HERE / 'desktop/recorder-run').read_text()
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
         self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
-        self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" """, run)
+        self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder:video" """, run)
         self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/empty \\\n'
                       '  /usr/local/bin/crowbar-recorder \\\n', run)
         contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
@@ -1955,7 +1955,9 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
         self.assertEqual(boot_checks.FULCRUM_RECORDER_SOCKET, fulcrum)
         self.assertIn('chroot "$R" groupadd -r crowbar-recorder\n', (rootfs.HERE / 'host/image.sh').read_text())
-        self.assertNotIn('crowbar-recorder', re.search(r'useradd .*\$PERSON_UID.*', (rootfs.HERE / 'host/image.sh').read_text()).group())
+        person = re.search(r'useradd .*\$PERSON_UID.*', (rootfs.HERE / 'host/image.sh').read_text()).group()
+        self.assertNotIn('crowbar-recorder', person)
+        self.assertNotIn('video', person)
         self.assertFalse(self.passes(self.status(crowbar_recorder='down: {}: 12s')))
 
     def test_the_recorder_does_not_start_without_its_group_and_says_how_to_add_it(self):
@@ -1991,6 +1993,19 @@ class DesktopServicesCheck(unittest.TestCase):
                              ('/var/empty', '/home/alex'), ('root 755', 'alex 755'), ('755 0', '777 0'), ('755 0', '755 1'),
                              ('path ', 'path /home/alex/.local/bin:'), ('path ', 'path :'), ('path ', 'path /usr/../tmp:'),
                              ('path /usr/local/bin:/usr/bin:/bin\n', '')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
+    def test_the_boot_check_wants_a_camera_refused_to_the_persons_groups_and_opened_with_the_recorders(self):
+        command, passes = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                               if name == 'only the recorder opens a camera')
+        self.assertEqual(subprocess.run(['sh', '-n'], input=command, text=True).returncode, 0)
+        compile(boot_checks.USB_CAMERA, 'usb_camera.py', 'exec')
+        good = 'person PermissionError\nrecorder opened\nnode root video 660\nmembers 0\nprocess has the group\n'
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('person PermissionError', 'person opened'), ('person PermissionError', 'person FileNotFoundError'),
+                             ('recorder opened', 'recorder PermissionError'), ('video 660', 'video 666'),
+                             ('root video', 'root root'), ('members 0', 'members 1'), ('process has', 'process lacks')):
             self.assertFalse(passes(good.replace(right, wrong)), wrong)
 
     def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):

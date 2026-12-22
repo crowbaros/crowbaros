@@ -56,6 +56,13 @@ pub(super) fn stills(person: &Account, name: &str, count: u8, edge: u32) -> Resu
         })
 }
 
+/// Opens the recording in Viewer with Trim on, and does not wait for the window to close.
+pub(super) fn trim(person: &Account, name: &str) -> Result<(), String> {
+    let recording = recording(person, name)?.ok_or("The recording is no longer there")?;
+    let viewer = app::app_command(VIEWER_PROGRAM, person, &app::system_locale(Path::new(app::LOCALE)));
+    crowbar_actions::viewer::trim(viewer, recording.path()).map_err(|error| error.message)
+}
+
 pub(super) fn move_to_trash(person: &Account, name: &str) -> Result<(), String> {
     let recording = recording(person, name)?.ok_or("The recording is no longer there")?;
     trash::move_file_to_trash_in(&recording, &trash::home_trash(&person.dir)).map(drop)
@@ -173,6 +180,50 @@ mod tests {
         fs::write(&program, format!("{script}rm '{}'\n", path.display())).unwrap();
         assert!(stills(&person, NAME, 1, 240).unwrap().missing);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn viewer_opens_the_recording_to_trim_and_stays_open_after_the_answer() {
+        use std::time::{Duration, Instant};
+        let (_home, person) = person();
+        let path = footage(&person);
+        viewer(&person, "");
+        let program = person.dir.join(".local/bin").join(VIEWER_PROGRAM);
+        let noted = person.dir.join("noted");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 30\n",
+            noted.display()
+        );
+        fs::write(&program, script).unwrap();
+        let began = Instant::now();
+        trim(&person, NAME).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "it does not wait for the window"
+        );
+        while !noted.exists() {
+            assert!(began.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let noted = fs::read_to_string(noted).unwrap();
+        let [option, file, pid] = noted.lines().collect::<Vec<_>>()[..] else {
+            panic!("{noted}")
+        };
+        assert_eq!(
+            (option, Path::new(file)),
+            ("--trim", path.canonicalize().unwrap().as_path())
+        );
+        assert!(Path::new("/proc").join(pid).exists(), "Viewer runs on");
+        std::process::Command::new("kill").arg(pid).status().unwrap();
+
+        fs::write(person.dir.join("notes.mp4"), b"notes").unwrap();
+        for name in ["../../notes.mp4", "notes.mp4", "", "screenshot-20261221-120000.png"] {
+            assert!(trim(&person, name).is_err(), "{name}");
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(trim(&person, NAME).is_err());
+        symlink(person.dir.join("notes.mp4"), &path).unwrap();
+        assert!(trim(&person, NAME).is_err());
     }
 
     #[test]

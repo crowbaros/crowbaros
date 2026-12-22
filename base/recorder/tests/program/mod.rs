@@ -125,6 +125,10 @@ impl Recorder {
             .arg(&fulcrum.socket)
             .arg("--devices")
             .arg(if devices.exists() { &devices } else { Path::new("/dev") })
+            .arg("--system")
+            .arg(folder.join("sys"))
+            .arg("--udev")
+            .arg(folder.join("udev"))
             .arg("--home")
             .arg(folder)
             .env("HOME", "/nonexistent")
@@ -140,6 +144,11 @@ impl Recorder {
             std::thread::sleep(Duration::from_millis(5));
         }
         child
+    }
+
+    /// Asks as the shell does.
+    pub(crate) fn ask_as_shell(&self, request: &Request) -> Reply {
+        line_exchange_with_timeouts(&self.folder.path().join("surface"), request, MAX_LINE, WAIT, WAIT).unwrap()
     }
 
     pub(crate) fn ask(&self, request: &Request) -> Reply {
@@ -244,7 +253,9 @@ impl Recorder {
         let stream = UnixStream::connect(self.folder.path().join("surface")).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         write_json_line(&mut &stream, &Request::Subscribe).unwrap();
-        Follower(BufReader::new(stream))
+        let mut follower = Follower(BufReader::new(stream));
+        assert_eq!(follower.next(), Event::State { status: State::Idle });
+        follower
     }
 
     pub(crate) fn videos(&self) -> PathBuf {

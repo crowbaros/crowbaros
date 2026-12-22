@@ -51,7 +51,7 @@ impl Picker {
     ) -> Div {
         let drawn = self.sheet.is_some();
         let covered = drawn || around.covered;
-        let choosing = matches!(self.sheet, Some(Sheet::Modes(_)));
+        let choosing = matches!(self.sheet, Some(Sheet::Modes(_) | Sheet::Choice(..)));
         div()
             .size_full()
             .relative()
@@ -262,8 +262,64 @@ impl Picker {
                 p.grow(252.),
                 self.modes(*highlighted, focus, room.compact, p, cx),
             ),
+            Sheet::Choice(index, highlighted) => {
+                let name = self.setup.switches[*index].choice.map_or("", |choice| choice.name);
+                capture_ui::Sheet::new(
+                    name,
+                    "Close",
+                    p.grow(252.),
+                    self.names(*index, *highlighted, name, focus, p, cx),
+                )
+            }
         }
         .view(size, p, close_sheet::<H>, cx)
+    }
+
+    fn names<H: Host>(
+        &self,
+        index: usize,
+        highlighted: usize,
+        title: &'static str,
+        focus: &FocusHandle,
+        p: Palette,
+        cx: &mut Context<H>,
+    ) -> Stateful<Div> {
+        let offer = self.offers.get(index).and_then(Option::as_ref);
+        let names = offer.into_iter().flat_map(|offer| {
+            let named = offer.names.iter().cloned().enumerate();
+            named.map(|(at, name)| (at, name, at == offer.chosen))
+        });
+        div()
+            .id("capture-choice")
+            .role(Role::Menu)
+            .aria_label(title)
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(names.map(|(at, name, active)| {
+                button(("capture-choice", at), name.clone(), p, active)
+                    .role(Role::MenuItemRadio)
+                    .aria_toggled(active.into())
+                    .w_full()
+                    .px(px(8.))
+                    .h(p.grow(32.))
+                    .map(|row| menu_item(row, (at == highlighted).then_some(focus), active, p))
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(div().min_w_0().truncate().child(name))
+                    .when(active, |row| {
+                        row.child(p.icon(Icon::Check, p.on_accent, 13.).flex_none())
+                    })
+                    .on_click(cx.listener(move |host: &mut H, event, _, cx| {
+                        if fresh(event)
+                            && let Some(picker) = host.picker()
+                        {
+                            picker.choose(index, at);
+                            cx.notify();
+                        }
+                    }))
+            }))
     }
 
     fn modes<H: Host>(

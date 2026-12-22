@@ -17,18 +17,19 @@ use crate::{
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
     record,
-    recorder::{self, Input},
+    recorder::{self, Client, Input, Sight},
     theme::{Preferences, Theme},
     ui::{self, Assets, BAR_HEIGHT, layer},
     unlock::UnlockClient,
 };
 
 /// The recording gallery's scenes, by name.
-pub(crate) const RECORD_SCENES: [&str; 11] = [
+pub(crate) const RECORD_SCENES: [&str; 16] = [
     "picker",
     "picker-window",
     "picker-modes",
     "countdown",
+    "countdown-camera",
     "starting",
     "recording",
     "microphone",
@@ -36,6 +37,10 @@ pub(crate) const RECORD_SCENES: [&str; 11] = [
     "menu",
     "saving",
     "floating",
+    "picker-cameras",
+    "camera",
+    "camera-menu",
+    "camera-keys",
 ];
 
 /// How long a scene is given to draw before the next key.
@@ -76,6 +81,39 @@ pub(super) fn record_options(args: Vec<String>) -> anyhow::Result<RecordOptions>
     Ok(out)
 }
 
+const CAMERAS: [(&str, &str); 2] = [("a", "Integrated Camera"), ("b", "Desk Camera")];
+
+/// A person of two shades in place of a camera's frame.
+fn show_a_camera(model: &Entity<Model>, cx: &mut App) {
+    const SIDE: u32 = 400;
+    model.update(cx, |m, _| {
+        m.recording.area = Some(recorder::Area {
+            display: size(px(1280.), px(800.)),
+            recorded: None,
+        });
+    });
+    record::tell(model, Input::Camera(Some(CAMERAS[0].0.into())), cx);
+    let pixels = (0..SIDE * SIDE)
+        .flat_map(|at| {
+            let (x, y) = ((at % SIDE) as f32, (at / SIDE) as f32);
+            let head = (x - 200.).hypot(y - 160.) < 75. || ((x - 200.) / 1.3).hypot(y - 400.) < 140.;
+            if head {
+                [0x9a, 0xb4, 0xd8, 0xff]
+            } else {
+                [0x6b, 0x58, 0x3c, 0xff]
+            }
+        })
+        .collect();
+    let turn = model.read_with(cx, |m, _| {
+        let mirror = m.recording.camera.mirror.as_ref()?;
+        mirror.give_frame(recorder::Frame { side: SIDE, pixels });
+        Some(mirror.turn)
+    });
+    if let Some(turn) = turn {
+        record::heard(model, recorder::Event::Camera(turn, Sight::Frame), cx);
+    }
+}
+
 fn frozen(target: &compositor::Target) -> anyhow::Result<FrozenOutput> {
     let (width, height) = (target.width as u32, target.height as u32);
     let bgra = (0..height)
@@ -96,6 +134,10 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         m.snapshot.clients[0].fullscreen = scene == "floating";
         m.clock = "Mon, Dec 21 · 9:15 AM".into();
         m.lock_time = "9:15 AM".into();
+        if scene.contains("camera") {
+            m.recording.client = Client::capture_with(&CAMERAS).0;
+            m.recording.camera.there = m.recording.client.cameras();
+        }
     });
     let target = compositor::Target {
         output: "Virtual-1".into(),
@@ -115,18 +157,21 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
             target: recorded,
         },
         "saving" => State::Saving,
-        "recording" | "microphone" | "paused" | "menu" | "floating" => State::Recording {
-            id: 1,
-            target: recorded,
-            elapsed_ms: 754_000,
-            paused: scene == "paused",
-            desktop_sound: Source::On,
-            microphone: if matches!(scene, "microphone" | "menu") {
-                Source::On
-            } else {
-                Source::Off
-            },
-        },
+        "recording" | "microphone" | "paused" | "menu" | "floating" | "camera" | "camera-menu" | "camera-keys" => {
+            State::Recording {
+                id: 1,
+                target: recorded,
+                elapsed_ms: 754_000,
+                paused: scene == "paused",
+                desktop_sound: Source::On,
+                microphone: if matches!(scene, "microphone" | "menu" | "camera") {
+                    Source::On
+                } else {
+                    Source::Off
+                },
+                camera: Source::Off,
+            }
+        }
         _ => {
             model.update(cx, |m, cx| {
                 m.recording.flow.step(Input::Toggle, cx.background_executor().now());
@@ -137,9 +182,12 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
             let keys: &'static [&'static str] = match scene {
                 "picker-window" => &["w"],
                 "picker-modes" => &["m"],
+                "picker-cameras" => &["b", "shift-b"],
                 "countdown" => &["w", "enter"],
+                "countdown-camera" => &["b", "w", "enter"],
                 _ => &[],
             };
+            let waits = scene == "countdown-camera";
             let (model, picker) = (model.clone(), AnyWindowHandle::from(picker));
             cx.spawn(async move |cx| {
                 for key in keys {
@@ -150,6 +198,10 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
                 cx.update(|cx| {
                     if let Some(countdown) = model.read(cx).popover::<record::Countdown>() {
                         let _ = countdown.update(cx, |view, _, _| view.hold());
+                        if waits {
+                            record::tell(&model, Input::CountedDown, cx);
+                            let _ = countdown.update(cx, |_, _, cx| cx.notify());
+                        }
                     }
                 });
             })
@@ -158,8 +210,14 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         }
     };
     record::heard(model, recorder::Event::State(state), cx);
-    if scene == "menu" {
+    if scene.starts_with("camera") {
+        show_a_camera(model, cx);
+    }
+    if matches!(scene, "menu" | "camera-menu" | "camera-keys") {
         record::toggle_menu(model, cx);
+    }
+    if scene == "camera-keys" {
+        model.update(cx, |m, _| m.recording.camera.placing = true);
     }
     Ok(())
 }
@@ -281,10 +339,11 @@ mod tests {
                 );
                 assert_eq!(
                     flow.waits_for(recorder::Layer::Countdown),
-                    name == "countdown",
+                    name.starts_with("countdown"),
                     "{name}"
                 );
                 let marked = !(name.starts_with("picker") || name == "countdown");
+                assert_eq!(flow.waits_for_the_camera(), name == "countdown-camera", "{name}");
                 assert_eq!(flow.mark().is_some(), marked, "{name}");
                 let floats = m
                     .recording

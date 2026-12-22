@@ -1,7 +1,11 @@
 # Delivering projects in Lever
 
+These are the deliveries for the [projects plan](lever-projects.md).
 [Tracker #1318](https://github.com/crowbaros/crowbaros/issues/1318) holds
-the implementation issues for the [projects plan](lever-projects.md).
+most of them, as stage 4 of the [Lever tracker](https://github.com/crowbaros/crowbaros/issues/1046).
+Copies are in [stage 2](https://github.com/crowbaros/crowbaros/issues/1670) and paired
+machines in [stage 7](https://github.com/crowbaros/crowbaros/issues/1674), beside the
+delegated work that uses them.
 Each row gives a change a person can use, what it needs and the evidence
 that would close it. The seven stages group related outcomes. Follow the
 dependencies for each row. P numbers refer to project decisions. L numbers
@@ -176,12 +180,13 @@ and [terminal launch and replay checks](lever-project-launch-timing-2026-12-21.m
 | Issue | Needs | Acceptance check |
 | --- | --- | --- |
 | [#1334](https://github.com/crowbaros/crowbaros/issues/1334) **5a. Choose where to work** | 1b, project copy facility from #737 | Show simultaneous writers and potential overlap. Exercise Git and ordinary copies, intended uncommitted edits, exclusions, several roots and an existing copy. Cancel creation or exhaust space. The original remains intact. Verify the actual location and applicable limits before launch. |
-| [#1335](https://github.com/crowbaros/crowbaros/issues/1335) **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
+| [#1082](https://github.com/crowbaros/crowbaros/issues/1082), [#1083](https://github.com/crowbaros/crowbaros/issues/1083), [#1085](https://github.com/crowbaros/crowbaros/issues/1085) **5b. Compare, combine and recover** | 5a, project history | Try two versions. Keep one change, combine another and preserve an intervening edit. Interrupt integration, undo and cleanup separately. Recover unique work, including an unpushed commit and a plain document. Recheck retained storage after restart. |
 
 Share the copy facility with [L31–38](lever-issues.md#7-room-to-experiment).
 The project work supplies independent threads and the common operations.
-L32 attaches a copy to an assignment. L33–38 exercise the assignment,
-integration, undo and retention paths. System copies remain with L39.
+L32 attaches a copy to an assignment. Integration (L35), undo (L36) and
+cleanup (L38) are each built once for every managed copy, so 5b has no
+issue of its own. System copies remain with L39.
 
 ## 6. Desktop integration
 

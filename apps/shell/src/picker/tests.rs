@@ -48,6 +48,7 @@ const fn switch(id: &'static str, starts_on: bool, key: fn(&gpui::Keystroke) -> 
         look: Look::Check { width: 90., small: 60. },
         starts_on,
         takes: false,
+        choice: None,
     }
 }
 

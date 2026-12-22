@@ -142,7 +142,7 @@ fn entry() -> Value {
             "pinned": { "type": "boolean" },
             "unix_seconds": { "type": "integer", "minimum": 0 },
             "local_time": { "type": ["string","null"], "description": "Local time with UTC offset, or null if unavailable." },
-            "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo", "reset"] },
+            "source": { "type": "string", "enum": ["appearance", "theme", "profile", "wallpaper", "restore", "undo", "reset"] },
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
             "accent_changes": accent_changes(),

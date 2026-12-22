@@ -88,10 +88,9 @@ impl State {
             kinds
                 .into_iter()
                 .find_map(|kind| {
-                    self.layers
-                        .iter()
+                    self.stacked_layers(kind)
+                        .into_iter()
                         .rev()
-                        .filter(|surface| surface.layer() == kind && self.layer_is_shown(surface))
                         .find_map(|surface| self.layer_hit(surface, (x, y)))
                 })
                 .map(Hit::from)

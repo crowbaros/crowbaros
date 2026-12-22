@@ -27,6 +27,7 @@ fn source(entry: &HistoryEntry) -> String {
     let action = match entry.source {
         ChangeSource::Appearance => "Appearance",
         ChangeSource::Theme => "Theme change",
+        ChangeSource::Profile => "Profile applied",
         ChangeSource::Wallpaper => "Wallpaper change",
         ChangeSource::Restore => "Restore",
         ChangeSource::Undo => "Undo",

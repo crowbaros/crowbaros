@@ -25,12 +25,14 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
 const RETRY_INTERVAL: Duration = Duration::from_millis(50);
+/// How often who waits for the socket asks whether to go on.
+const GIVE_UP_INTERVAL: Duration = Duration::from_millis(20);
 const WAIT_SLICE: Duration = Duration::from_millis(100);
 /// The version of `wl_output` that says a display's name.
 const OUTPUT_VERSION: u32 = 4;
@@ -67,32 +69,91 @@ pub(crate) enum Happening {
 /// Fulcrum's socket for the recorder, which takes one connection at a time.
 pub(crate) struct Fulcrum {
     socket: PathBuf,
-    turn: Mutex<()>,
+    turns: Arc<Turns>,
+}
+
+/// Whether someone has the socket.
+#[derive(Default)]
+struct Turns {
+    taken: Mutex<bool>,
+    freed: Condvar,
+}
+
+/// The right to the socket, until it is dropped.
+struct Ticket(Arc<Turns>);
+
+impl Ticket {
+    /// Wait for the socket, until `by` or until it is given up.
+    fn wait(turns: &Arc<Turns>, by: Instant, given_up: &dyn Fn() -> bool) -> Option<Self> {
+        loop {
+            let left = by.saturating_duration_since(Instant::now());
+            let mut taken = turns
+                .freed
+                .wait_timeout_while(
+                    turns.taken.lock().unwrap_or_else(PoisonError::into_inner),
+                    left.min(GIVE_UP_INTERVAL),
+                    |taken| *taken,
+                )
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+            if !std::mem::replace(&mut *taken, true) {
+                return Some(Self(Arc::clone(turns)));
+            }
+            drop(taken);
+            if left.is_zero() || given_up() {
+                return None;
+            }
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        *self.0.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.freed.notify_all();
+    }
 }
 
 /// A session, and its turn on the socket.
-pub(crate) struct Turn<'a> {
+pub(crate) struct Turn {
     pub capture: Capture,
-    _turn: MutexGuard<'a, ()>,
+    _ticket: Ticket,
 }
 
 impl Fulcrum {
     pub(crate) fn new(socket: PathBuf) -> Self {
         Self {
             socket,
-            turn: Mutex::new(()),
+            turns: Arc::default(),
         }
     }
 
     /// Begin a session on `target`, by `by`. Fulcrum turns a connection away
     /// until it has seen the last one end, so a failure is tried again for a
     /// moment.
-    pub(crate) fn capture(&self, target: &Target, pointer: bool, by: Instant) -> Result<Turn<'_>, NoSession> {
-        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+    pub(crate) fn capture(&self, target: &Target, pointer: bool, by: Instant) -> Result<Turn, NoSession> {
+        self.capture_unless(target, pointer, by, &|| false)
+    }
+
+    /// Begin a session as [`Fulcrum::capture`] does, unless it is given up while
+    /// another has the socket.
+    pub(crate) fn capture_unless(
+        &self,
+        target: &Target,
+        pointer: bool,
+        by: Instant,
+        given_up: &dyn Fn() -> bool,
+    ) -> Result<Turn, NoSession> {
+        let ticket = Ticket::wait(&self.turns, by, given_up).ok_or_else(|| lost("another recording has it"))?;
         let retry_until = by.min(Instant::now() + RETRY_TIMEOUT);
         loop {
             match Capture::open(&self.socket, target, pointer, by) {
-                Ok(capture) => return Ok(Turn { capture, _turn: turn }),
+                Ok(capture) => {
+                    return Ok(Turn {
+                        capture,
+                        _ticket: ticket,
+                    });
+                }
                 Err(NoSession::Failed(_)) if Instant::now() < retry_until => std::thread::sleep(RETRY_INTERVAL),
                 Err(error) => return Err(error),
             }
@@ -101,12 +162,10 @@ impl Fulcrum {
 
     /// Whether the desktop is there and not locked. It is while it is recorded.
     pub(crate) fn unlocked(&self) -> bool {
-        match self.turn.try_lock() {
-            Err(TryLockError::WouldBlock) => true,
-            Err(TryLockError::Poisoned(_)) | Ok(_) => {
-                Capture::connect(&self.socket, Instant::now() + LOCK_TIMEOUT).is_ok_and(|capture| !capture.locked)
-            }
-        }
+        let Some(_ticket) = Ticket::wait(&self.turns, Instant::now(), &|| false) else {
+            return true;
+        };
+        Capture::connect(&self.socket, Instant::now() + LOCK_TIMEOUT).is_ok_and(|capture| !capture.locked)
     }
 }
 
@@ -338,13 +397,30 @@ impl Capture {
         }
     }
 
+    /// Read what Fulcrum says until `until`, and keep it for later. Gives what
+    /// ended the session, if anything did.
+    pub(crate) fn watch(&mut self, until: Instant) -> io::Result<Option<Ending>> {
+        self.flush(Instant::now() + WAIT_SLICE)?;
+        while self.over().is_none() {
+            match self.wayland.next_before(until, WAIT_SLICE).map_err(lost)? {
+                Some(incoming) => self.take_in(incoming)?,
+                None => break,
+            }
+        }
+        Ok(self.over())
+    }
+
+    fn over(&self) -> Option<Ending> {
+        self.happenings.iter().find_map(|happening| match happening {
+            Happening::Over(ending) => Some(*ending),
+            _ => None,
+        })
+    }
+
     /// What ended the session, once everything Fulcrum said by now is read.
     pub(crate) fn ending(&mut self, by: Instant) -> io::Result<Option<Ending>> {
         self.settle(by)?;
-        Ok(self.happenings.iter().find_map(|happening| match happening {
-            Happening::Over(ending) => Some(*ending),
-            _ => None,
-        }))
+        Ok(self.over())
     }
 
     /// Capture into these buffers from now on.

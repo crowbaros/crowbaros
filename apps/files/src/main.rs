@@ -469,7 +469,7 @@ mod tests {
             "item_identity",
             "normalize_path",
             "fs_model::copy_entry",
-            "fs_model::move_entry",
+            "fs_model::Moves",
             "fs_model::rename_entry",
             "delete_permanently",
             "move_to_trash",

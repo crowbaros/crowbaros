@@ -132,6 +132,7 @@ a field or a button has focus.
 | Ctrl+A / Shift+Arrows | Select text on the current PDF page |
 | Ctrl+Shift+C | Copy the current PDF page's text |
 | Ctrl+Shift+S | Open or leave Fill & Sign |
+| Ctrl+Shift+T | Trim a video |
 | Ctrl+Q | Quit |
 
 ## Proofing Lightbox
@@ -254,6 +255,64 @@ Files. Ctrl+Shift+W pins it as wallpaper and Ctrl+Shift+P saves a copy to
 open in Theme Studio. Ctrl+Shift+A offers the playback time in Quote.
 Attach a frame explicitly or select a region with Ctrl+Shift+L.
 
+## Trim a video
+
+Choose **Trim** beside **Media tools** (Ctrl+Shift+T), or **Trim** on the card
+of a finished recording, to cut the start and end off a video. Drag the two
+handles or move them from the keyboard. The picture shows the frame at the
+handle that moved, and the times under the track are to the millisecond.
+
+| Keys in Trim | Action |
+| --- | --- |
+| Tab / Shift+Tab | Move between the track, the handles and the buttons |
+| Left / Right on a handle | Move it by one frame. Hold Shift for one second. |
+| Home / End on a handle | Move it to the start or end, as far as the other handle allows |
+| I / O | Start or end at the frame in view |
+| Space | Play what is kept, again from its start once it has ended |
+| Left / Right elsewhere | Seek five seconds within what is kept. Hold Shift for one second. |
+| , / . | Step one frame |
+| Up / Down / M | Volume and mute |
+| Ctrl+S | Save |
+| Escape | Leave Trim |
+
+**Save** makes `<name>-trimmed.mp4` beside the original. **Replace original**
+moves the original to the Trash once the new file is whole, and gives the new
+file its name, ending in `.mp4`. If another file already has that name, the new
+one keeps `-trimmed` and Viewer says so. Until the new file is whole and
+checked, the folder holds the original alone, also after Cancel, a full disk or
+a crash. An original that changes while Viewer saves is left as it became, and
+nothing is saved.
+
+The new file begins and ends with exactly the frames at the handles, and holds
+nothing of what was cut. It keeps every track of sound with its language, except
+one that Viewer cannot read, as some phones write beside the ordinary one. It has
+no subtitles and no chapters. Trim says which of these a video has. The new file
+has none of the original's title, date or place. A turned video is saved the way it
+is shown. One with an odd width or height gets a black row or column, since H.264
+needs even ones. Ten-bit color stays ten-bit, as HEVC, without the HDR mastering
+details.
+
+Trim works on any video Viewer plays that says how long it is, except an AVI
+that stores its frames out of order. Such a file does not say when they are shown. How long a save
+takes depends on where the video is from. A recording that CrowbarOS encoded on
+the processor is mostly copied. Everything else is encoded again, and so is a
+recording made with an NVIDIA or VAAPI encoder. Viewer shows how much is done
+and, once it can tell, about how long is left. On four processors:
+
+| Length | Copied, 1080p | Copied, 4K | Encoded, 1080p | Encoded, 4K |
+| --- | --- | --- | --- | --- |
+| 1 minute | 4 s | 4 s | 29 s | 55 s |
+| 5 minutes | 14 s | 16 s | 2 min 25 s | 4 min 20 s |
+| 30 minutes | 1 min 20 s | 1 min 36 s | about 15 min | about 26 min |
+
+These are for a moving test picture at 60 frames a second with FFmpeg 6.1. The
+last row's encoding times are six times the five minute ones.
+
+Viewer asks before it drops a trim that is not saved, when you leave Trim, open
+another file or close the window. During a save it asks whether to stop. The
+desktop's lock changes nothing and the save goes on. Turning the machine off
+ends it and leaves the original.
+
 ## Live updates
 
 Viewer watches the open file for saves and replacements with inotify.
@@ -261,7 +320,7 @@ A successful reload keeps the zoom, pan, image rotation and PDF page, moving to
 the last page if the document became shorter. If a reload fails, Viewer
 keeps the last good view and tries again on the next save.
 
-During Markup, Fill & Sign, a comparison, a prompt or another operation, Viewer waits
+During Markup, Trim, Fill & Sign, a comparison, a prompt or another operation, Viewer waits
 to reload. An unsaved signature or text box still holds the current document
 after **Done**. Save a copy and leave Fill & Sign to resume live updates.
 Move to Trash and Undo are unavailable during edits.
