@@ -70,6 +70,12 @@ class VisualWork(unittest.TestCase):
                        dict(clients=[dict(picture, address='0x3')]), dict(clients=[dict(picture, workspace={'id': 1})])]:
             self.assertFalse(work.undisturbed({**snap, **change}, '0x1', 'drawing', '0x2'))
 
+    def test_pointer_baseline_waits_for_late_motion(self):
+        reads = iter([[], ['MouseMove'], ['MouseMove', 'MouseMove'], ['MouseMove', 'MouseMove']])
+        probe = work.settled(lambda: next(reads), [])
+        self.assertEqual([probe() for _ in range(4)], [None, None, None, ['MouseMove', 'MouseMove']])
+        self.assertIsNone(work.settled(lambda: ['MouseMove'], ['MouseMove'])())
+
 
 class ScriptedEdit(unittest.TestCase):
     def setUp(self):

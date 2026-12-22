@@ -60,6 +60,18 @@ def inputs(stub):
     return [line[6:] for line in side.read(stub, 'input.log').splitlines() if line.startswith('input ')]
 
 
+def settled(read, prior):
+    last = None
+
+    def probe():
+        nonlocal last
+        events, before = read(), last
+        last = events
+        return events if events == before and events.count('MouseMove') > prior.count('MouseMove') else None
+
+    return probe
+
+
 def inspect(stub, stage, name, before):
     session = stub.session
     path = session.work / f'visual-work-{name}-{stage}.png'
@@ -91,11 +103,9 @@ def completed(stub, thread, number):
 def exercise(stub, person):
     session = stub.session
     session.qmp.pointer(0.45, 0.5)
-    prior = session.wait('The personal window sees the pointer arrive',
-                         lambda: inputs(stub).count('MouseMove'))
+    prior = inputs(stub)
     session.qmp.pointer(0.55, 0.5)
-    baseline = session.wait('The personal window receives pointer motion',
-                            lambda: (events := inputs(stub)) and events.count('MouseMove') > prior and events)
+    baseline = session.wait('The personal window receives pointer motion', settled(lambda: inputs(stub), prior))
     session.capture('visual-work-01-person')
     sent = side.person(stub, op='send', text=visual_turn.EDIT, cwd='/tmp', instance='fixture')
     session.check('Lever accepts an ordinary edit', sent['reply'] == 'sent')
