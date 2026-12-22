@@ -18,6 +18,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 60 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
@@ -393,6 +394,35 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review delegated work
+
+Run `lab/void/project_gallery.py --reviews` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Inspect the 104 numbered captures in order. Each set of thirteen uses fixed
+records. In Dark and then Light, check the 360 px drawer at default and
+large text, then the 760 px split view and 1024 px window at large text.
+
+1. Read the reason under the failed task and check that its completed
+   sibling still offers an answer. Shift+Tab twice from the composer
+   should outline the failed row including its reason. Enter opens the
+   child with the partial answer and a failure message. Escape should
+   restore focus to the same row. Tab twice and check that “Check this
+   first” appears in the parent draft.
+2. The sixth frame opens a separate scene with evidence expanded.
+   Check the assigned access, text, controls and scrolling space.
+3. In the `@` menu, read the capacity and the tools for each reviewer.
+   Down twice moves from **Reference files** to the command reviewer
+   and then to the file-only reviewer. Check that the rows stay put and
+   the scratch space label and keyboard hint fit in full.
+4. Up and Enter select the command reviewer. The next capture should
+   show “before merging” in the draft with that reviewer still selected.
+   The next scene has no available reviewers. Check the explanation and
+   confirm that **Reference files** remains available.
+5. In the last scene, check that each interrupted task gives its reason
+   above the recovery controls.
+
+The gallery uses no provider and does not switch between real threads.
 
 ### Review project search
 

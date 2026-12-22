@@ -31,6 +31,8 @@ fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     );
     assert_eq!(targets["parent_mode"], "unrestricted", "{targets}");
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    assert_eq!(targets["targets"][0]["capabilities"]["tools"], "files-only");
+    assert_eq!(targets["targets"][0]["capabilities"]["free_hosted"], true);
     assert_eq!(
         targets["targets"][0]["models"],
         json!([{"id":MODEL,"efforts":["high"]}])
@@ -79,10 +81,12 @@ fn opencode_reassignment_loads_the_review_session_and_checks_the_policy_again() 
     next["op"] = json!("research");
     next["reuse_child"] = first["child"].clone();
     next["brief"] = json!("Check the count");
+    next["tools"] = json!("files-only");
     let receipt = call(&mut peer, next);
     assert_eq!(receipt["child"], first["child"], "{receipt}");
     let task = review_ended(&mut peer, &receipt);
     assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["tools"], "files-only");
     assert_eq!(task["child"]["turn"], 2);
     let log = calls(&dir.0);
     for (name, count) in [

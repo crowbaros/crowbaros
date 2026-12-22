@@ -2170,6 +2170,39 @@ from what [Lever supports today](../lever/README.md#review).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **Check effects separately.** The parent can narrow its standing authority
+  for each assignment. Check file visibility, changes to the original or a
+  copy, temporary writes, command execution and network access independently.
+  A harness connection to a Model gives commands no network access. Enforce
+  the boundaries on the process and its descendants through OS isolation and
+  the adapter's verified settings. Keep ordinary thread launches separate.
+  Discovery describes what can be verified. Reject a missing requirement
+  before sending text, including after a restart or change of settings.
+  A file-only reviewer can still take work that requires only reading.
+- **Bind the tools to the child.** The adapter factory reports a
+  [reviewer's capabilities](../lever/README.md#review-tools) for the
+  checked folder. Resolve a named target once, including the tools in
+  the person's selection. Carry that choice through the queue. Record
+  the effective tools with the child in the assignment transaction.
+  A reused child keeps its tools. Older records without a selection
+  retain the adapter's original limits. Recheck the offer and verify
+  the live session separately. Discovery starts no harness.
+- **Isolate Claude Code commands.** The [Claude adapter](../lever/src/claude/sandbox.rs)
+  starts the trusted CLI through Bubblewrap with a read-only working
+  folder, private temporary storage, process and IPC namespaces and
+  a fresh environment. It exposes the CLI's account for session data.
+  The CLI retains its provider connection. Its own Linux sandbox
+  isolates Bash and its descendants, denies network access and hides
+  the account and provider variables. The adapter verifies the live
+  sandbox, settings and exact tool list before releasing a message.
+  It refuses contradictory evidence, including a change during work.
+  The outer process dies with its parent. Scratch files live only
+  for that process. Keep ordinary sessions on their existing launch path.
+- **Coordination carries no authority.** A collaborator can ask the parent
+  for context and engineering decisions. Keep independent reviews fresh.
+  Sharing context never transfers a protected decision, a credential, a share
+  or private reasoning. A parent can replace an automatic choice within the
+  same limits. Preserve a person's explicit instance, Model and effort.
 - **A handoff preserves the owner.** When a parent changes harness, keep
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
@@ -2188,7 +2221,9 @@ from what [Lever supports today](../lever/README.md#review).
   own origin. The person's queued messages go first. A stopped parent
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
-  resume it.
+  resume it. Retry only a known safe operation with bounded backoff.
+  Record the attempt and let Stop cancel it. Distinguish a lost process
+  from work still running or waiting on a decision.
 - **Recover only on the person's decision.** A lost harness or a restart
   holds an unclaimed group. Silence alone leaves a command or request
   active. The [recovery operation](../lever/README.md#recover-tasks)
@@ -2262,6 +2297,8 @@ from what [Lever supports today](../lever/README.md#review).
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working, the last act or partial answer after
   interruption, or a bounded single-line excerpt of a finished answer.
+  A failed task gives the parent a short reason and a next step from
+  Lever’s own vocabulary.
   Keep the child's brief, raw failure and full transcript out of summaries.
   List watches carry none of these excerpts. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
