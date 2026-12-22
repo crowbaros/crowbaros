@@ -124,8 +124,8 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
     }
 }
 
-/// Files' own keys. Every context the root can be in binds Escape, so the keyboard always has a
-/// way out.
+/// Files' own keys. Escape is a way out of every context the root can be in: a binding here, or
+/// the root's key listener while the toolbar or sidebar has the keyboard.
 fn key_bindings(picking: bool) -> Vec<KeyBinding> {
     let mut keys = vec![
         KeyBinding::new("up", MoveUp, Some("FilesBrowser")),

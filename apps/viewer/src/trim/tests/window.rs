@@ -166,10 +166,19 @@ fn the_handles_move_by_the_keyboard_and_show_and_say_their_frame(cx: &mut TestAp
         (value(win, "Trim start"), value(win, "Trim end")),
         ("0:00.000".into(), "0:04.983".into())
     );
-    assert!(
-        tree(win).find(Role::Button, "Save").unwrap().disabled,
-        "nothing is cut yet"
-    );
+    let report = tree(win);
+    for name in ["Trim start", "Trim end", "Playback position"] {
+        report.assert_visible(Role::Slider, name);
+    }
+    for (name, disabled) in [
+        ("Play", false),
+        ("Cancel", false),
+        ("Replace original", true),
+        ("Save", true),
+    ] {
+        assert_eq!(report.assert_visible(Role::Button, name).disabled, disabled, "{name}");
+    }
+    report.assert_visible(Role::Label, "Keeps 0:05.000");
     for (keys, frame, says) in [
         ("right right right", 3, "0:00.050"),
         ("shift-right", 63, "0:01.050"),
@@ -197,7 +206,10 @@ fn the_handles_move_by_the_keyboard_and_show_and_say_their_frame(cx: &mut TestAp
         shows(&view, win, frame);
         assert_eq!(value(win, "Trim end"), says, "{keys}");
     }
-    assert!(!tree(win).find(Role::Button, "Save").unwrap().disabled);
+    let report = tree(win);
+    assert!(!report.assert_visible(Role::Button, "Save").disabled);
+    assert!(!report.assert_visible(Role::Button, "Replace original").disabled);
+    report.assert_visible(Role::Label, "Keeps 0:02.983");
     let start = tree(win).find(Role::Slider, "Trim start").unwrap().id;
     act(win, start, Action::SetValue, Some(ActionData::NumericValue(2000.)));
     settled(&view, win);
@@ -386,7 +398,7 @@ fn a_save_that_fails_at_the_end_stays_whatever_was_asked_meanwhile(cx: &mut Test
     assert_eq!(win.cx.windows().len(), 1, "the window stays to say what failed");
     assert!(
         tree(win)
-            .find(Role::Status, "Could not write this video as an MP4.")
+            .find(Role::Alert, "Could not write this video as an MP4.")
             .is_some()
     );
     assert_eq!(names(&room.videos), ["recording.mp4"]);
@@ -1106,7 +1118,7 @@ fn a_save_that_is_stopped_or_fails_keeps_the_trim_and_its_place(cx: &mut TestApp
         until(&view, win, "the end of it", |view| {
             view.trim.as_ref().unwrap().saving.is_none()
         });
-        assert!(tree(win).find(Role::Status, says).is_some(), "{says}");
+        tree(win).assert_visible(Role::Alert, says);
         assert_eq!(focused(win), button);
         assert_eq!(names(&room.videos), ["recording.mp4"]);
         win.update(|_, cx| {
@@ -1138,8 +1150,9 @@ fn leaving_with_a_trim_that_is_not_saved_asks_first(cx: &mut TestAppContext) {
     ] {
         win.simulate_keystrokes(key);
         let report = tree(win);
-        assert!(report.find(Role::Status, asks).is_some(), "{asks}");
-        assert!(report.find(Role::Button, goes).is_some());
+        report.assert_visible(Role::AlertDialog, asks);
+        report.assert_visible(Role::Button, "Keep editing");
+        report.assert_visible(Role::Button, goes);
         assert_eq!(focused(win), "Keep editing");
         win.simulate_keystrokes("right i shift-left ctrl-s");
         win.simulate_keystrokes("escape");
@@ -1176,7 +1189,7 @@ fn closing_during_a_save_asks_and_stops_it_before_the_window_goes(cx: &mut TestA
     assert!(!win.simulate_close());
     assert!(
         tree(win)
-            .find(Role::Status, "Stop saving this trim and close?")
+            .find(Role::AlertDialog, "Stop saving this trim and close?")
             .is_some()
     );
     win.simulate_keystrokes("escape");

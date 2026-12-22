@@ -385,6 +385,7 @@ fn the_media_panel_distinguishes_preview_times_from_chapter_targets(cx: &mut Tes
         playing.assert_visible(Role::Button, name);
     }
     playing.assert_visible(Role::Status, "0:00:00 / 0:00:03");
+    assert!(!playing.assert_visible(Role::Button, "Trim").disabled);
     playing.assert_visible(Role::Button, "Media tools").click(win);
     let tools = wait(win, |tree| tree.find(Role::Button, "Preview 1 · 0:00:00").is_some());
     for name in [

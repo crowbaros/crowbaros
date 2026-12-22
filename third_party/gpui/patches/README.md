@@ -301,20 +301,6 @@ bus fallback, and render a test window whose controls and commands change.
 The [compositor check](../../../lab/void/README.md) reads Calculator after
 an input op waits for its frame.
 
-### named-inputs
-
-The input state in `gpui-base` publishes its disabled flag on the node
-that carries the text and receives focus. [Monitor](../../../apps/monitor/src/tree_tests.rs)
-checks that the search field becomes disabled while Force Quit is open.
-
-The `aria_label` builder on `TextView` names the document node that carries
-the rendered text runs. Editor uses it for Markdown preview.
-
-The Find panel belongs to `gpui-component`. It supplies the names of its
-fields, buttons and match count at the point where it builds them.
-[Editor](../../../apps/editor/src/tree_tests.rs) exercises the panel with
-keyboard and pointer input, including replacement and no matches.
-
 ### layer-margin
 
 A layer's margins were fixed when its window opened, so the shell could not
@@ -331,3 +317,17 @@ gave to the compositor. The shell says that the sign of the camera is up, and
 that a picture of it was seen, only once the scene that holds it was counted.
 `VisualTestContext::simulate_presentation` runs one turn of a test window's
 frame loop, which nothing else does in a test.
+
+### named-inputs
+
+The input state in `gpui-base` publishes its disabled flag on the node
+that carries the text and receives focus. [Monitor](../../../apps/monitor/src/tree_tests.rs)
+checks that the search field becomes disabled while Force Quit is open.
+
+The `aria_label` builder on `TextView` names the document node that carries
+the rendered text runs. Editor uses it for Markdown preview.
+
+The Find panel belongs to `gpui-component`. It supplies the names of its
+fields, buttons and match count at the point where it builds them.
+[Editor](../../../apps/editor/src/tree_tests.rs) exercises the panel with
+keyboard and pointer input, including replacement and no matches.
