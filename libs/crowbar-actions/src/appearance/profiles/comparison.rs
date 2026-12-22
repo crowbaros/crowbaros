@@ -3,6 +3,7 @@
 use super::{AppearanceProfile, Picture, Prepared, SavedAppearance, StyleField, Summary, ThemeStore};
 use crate::appearance::{Appearance, WallpaperKind};
 use crowbar_theme::{
+    ThemeColors,
     applications::Application,
     personalization::{Accent, Source},
 };
@@ -25,8 +26,10 @@ fn swatches(saved: &SavedAppearance) -> [u32; 5] {
     [colors.canvas, colors.surface, colors.text, colors.accent, colors.focus]
 }
 
-fn wallpaper(name: Option<&str>, fallback: &str, pinned: bool) -> String {
-    let label = name.unwrap_or(fallback);
+fn wallpaper(label: Option<&str>, pinned: bool) -> String {
+    let Some(label) = label else {
+        return if pinned { "Pinned picture" } else { "Current picture" }.into();
+    };
     if pinned {
         format!("Pinned picture · {label} underneath")
     } else {
@@ -34,18 +37,19 @@ fn wallpaper(name: Option<&str>, fallback: &str, pinned: bool) -> String {
     }
 }
 
-impl Preview {
+pub(super) struct Side {
+    preview: Preview,
+    colors: Option<ThemeColors>,
+    theme_picture: bool,
+    picture_changed: bool,
+}
+
+impl Side {
     pub(super) fn desktop(store: &ThemeStore, current: &SavedAppearance) -> Self {
         let active = current.active_without_path();
         let appearance = Appearance::from_saved(current, store);
-        let picture = if appearance.wallpaper_pinned {
-            appearance.background.as_deref()
-        } else if appearance.wallpaper_origin == WallpaperKind::Bundled {
-            appearance.selected_background.as_deref()
-        } else {
-            None
-        };
-        Self {
+        let picture = current.profile_wallpaper();
+        let preview = Preview {
             is_current: true,
             summary: Summary {
                 name: "Current desktop".into(),
@@ -56,40 +60,44 @@ impl Preview {
                 visuals: active.visuals,
             },
             renamed_from: None,
-            wallpaper: if appearance.wallpaper_origin == WallpaperKind::Bundled && picture.is_none() {
-                "Current picture".into()
-            } else {
-                wallpaper(picture, appearance.wallpaper.label(), appearance.wallpaper_pinned)
-            },
+            wallpaper: wallpaper(
+                picture.map(|(preset, file)| file.unwrap_or(preset.label())),
+                appearance.wallpaper_pinned,
+            ),
             appearance: Some(appearance),
             swatches: Some(swatches(current)),
             unavailable: None,
             review: None,
+        };
+        Self {
+            preview,
+            colors: Some(current.colors().clone()),
+            theme_picture: matches!(picture, Some((_, Some(_)))),
+            picture_changed: false,
         }
     }
 
     pub(super) fn profile(store: &ThemeStore, current: &SavedAppearance, profile: &AppearanceProfile) -> Self {
-        let mut preview = Self {
+        let mut preview = Preview {
             summary: Summary::from(profile),
             renamed_from: None,
             is_current: false,
-            wallpaper: profile.wallpaper.map_or_else(
-                || "Current picture".into(),
-                |fallback| {
-                    wallpaper(
-                        profile.background.as_deref(),
-                        fallback.label(),
-                        current.wallpaper_pinned(),
-                    )
-                },
+            wallpaper: wallpaper(
+                profile
+                    .wallpaper
+                    .map(|preset| profile.background.as_deref().unwrap_or(preset.label())),
+                current.wallpaper_pinned(),
             ),
             appearance: None,
             swatches: None,
             unavailable: None,
             review: None,
         };
-        match Prepared::new(store, current, profile) {
-            Err(error) => preview.unavailable = Some(error.message),
+        let (colors, picture_changed) = match Prepared::new(store, current, profile) {
+            Err(error) => {
+                preview.unavailable = Some(error.message);
+                (None, false)
+            }
             Ok(prepared) => {
                 preview.is_current = prepared.is_current;
                 let choice = prepared.plan.choice();
@@ -107,11 +115,47 @@ impl Preview {
                 preview.appearance = Some(appearance);
                 preview.swatches = Some(swatches(choice));
                 preview.review = Some(prepared.review);
+                (Some(choice.colors().clone()), prepared.picture_changed)
             }
+        };
+        Self {
+            preview,
+            colors,
+            theme_picture: profile.background.is_some(),
+            picture_changed,
         }
-        preview
     }
 
+    fn picture_labels(&self, other: &Self) -> (String, String) {
+        let a = &self.preview;
+        let b = &other.preview;
+        if a.wallpaper == b.wallpaper {
+            if (self.theme_picture || other.theme_picture)
+                && (self.theme_picture != other.theme_picture
+                    || a.summary.theme_id != b.summary.theme_id
+                    || a.summary.personal_theme != b.summary.personal_theme)
+            {
+                let source = |side: &Self| {
+                    if side.theme_picture {
+                        format!("{} · {}", side.preview.wallpaper, side.preview.design())
+                    } else {
+                        format!("{} · Built in", side.preview.wallpaper)
+                    }
+                };
+                return (source(self), source(other));
+            }
+            if a.review.is_none() && a.unavailable.is_none() && other.picture_changed {
+                return (
+                    format!("{} · Current", a.wallpaper),
+                    format!("{} · Updated", b.wallpaper),
+                );
+            }
+        }
+        (a.wallpaper.clone(), b.wallpaper.clone())
+    }
+}
+
+impl Preview {
     pub fn design(&self) -> String {
         let info = &self.summary;
         let source = if info.personal_theme { "Personal" } else { "Installed" };
@@ -144,7 +188,11 @@ fn accent(appearance: &Appearance) -> String {
 }
 
 impl Comparison {
-    pub(super) fn new(revision: u64, from: Preview, to: Preview) -> Self {
+    pub(super) fn new(revision: u64, left: Side, right: Side) -> Self {
+        let (before, after) = left.picture_labels(&right);
+        let from = left.preview;
+        let to = right.preview;
+        let desktop = from.review.is_none() && from.unavailable.is_none();
         let mut differences = Vec::new();
         let mut compare = |label: &str, from: String, to: String| {
             if from != to {
@@ -156,6 +204,16 @@ impl Comparison {
             }
         };
         compare("Theme", from.design(), to.design());
+        if left
+            .colors
+            .as_ref()
+            .zip(right.colors.as_ref())
+            .is_some_and(|(a, b)| a != b)
+            && from.summary.theme_id == to.summary.theme_id
+            && from.summary.personal_theme == to.summary.personal_theme
+        {
+            compare("Theme colors", "Current palette".into(), "Updated palette".into());
+        }
         compare("Variant", from.summary.variant.clone(), to.summary.variant.clone());
         for field in StyleField::ALL {
             compare(
@@ -164,7 +222,7 @@ impl Comparison {
                 field.value(to.summary.visuals).into(),
             );
         }
-        compare("Wallpaper", from.wallpaper.clone(), to.wallpaper.clone());
+        compare("Wallpaper", before, after);
         if let (Some(a), Some(b)) = (&from.appearance, &to.appearance) {
             compare("Accent", accent(a), accent(b));
             compare(
@@ -192,6 +250,13 @@ impl Comparison {
                     );
                 }
             }
+        }
+        if desktop && to.review.is_some() && !to.is_current && differences.is_empty() {
+            differences.push(Difference {
+                label: "Theme adjustments".into(),
+                from: "Current desktop".into(),
+                to: to.summary.name.clone(),
+            });
         }
         Self {
             revision,

@@ -160,6 +160,352 @@ fn two_saved_profiles_compare_without_writes_apply_as_reviewed_and_undo_as_one_c
 }
 
 #[test]
+fn a_catalog_change_under_the_same_name_is_visible_before_apply() {
+    for (label, file) in [("Theme colors", "theme.json"), ("Wallpaper", "backgrounds/second.png")] {
+        let fx = fixture("profile-edition");
+        apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+        save(&fx, "Evening");
+        let store = fx.paths.theme_store();
+        let path = store.user_themes_dir().join("fixture").join(file);
+        if file == "theme.json" {
+            let mut theme = store.get_theme("fixture").unwrap();
+            theme.colors.canvas ^= 1;
+            fs::write(path, serde_json::to_vec(&theme).unwrap()).unwrap();
+        } else {
+            fs::write(path, ONE_BLUE_PIXEL_PNG).unwrap();
+        }
+        let before = revision(&fx);
+        let comparison = profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: "Evening".into(),
+            },
+        )
+        .unwrap();
+        assert!(!comparison.to.is_current);
+        assert!(comparison.to.review.is_some());
+        assert!(
+            comparison
+                .differences
+                .iter()
+                .any(|d| d.label == label && d.from != d.to),
+            "{label} missing in {:?}",
+            comparison.differences
+        );
+        assert_eq!(revision(&fx), before);
+        let saved = profiles::apply(
+            &fx.paths,
+            &ProfileApplyArgs {
+                name: "Evening".into(),
+                review: comparison.to.review,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.appearance.revision, comparison.revision + 1);
+        if file == "theme.json" {
+            assert_ne!(saved.revision.choice().colors(), before.choice().colors());
+        } else {
+            assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+        }
+    }
+}
+
+#[test]
+fn profiles_resolve_same_named_artwork_in_their_own_theme() {
+    let fx = fixture("profile-filenames");
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    save(&fx, "Evening");
+    let path = fx.root.join("second.png");
+    fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+    let store = fx.paths.theme_store();
+    let fixture = store.get_theme("fixture").unwrap();
+    store
+        .save_custom_theme("Winter", fixture.colors, fixture.appearance, &[path])
+        .unwrap();
+    apply_theme(&fx.paths, "winter", Some("second.png")).unwrap();
+    save(&fx, "Morning");
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: Some("Evening".into()),
+            to: "Morning".into(),
+        },
+    )
+    .unwrap();
+    assert!(comparison.differences.iter().any(|d| {
+        d.label == "Wallpaper" && d.from.contains("second.png") && d.to.contains("second.png") && d.from != d.to
+    }));
+}
+
+#[test]
+fn two_editions_with_the_same_id_preserve_the_reviewed_palette_and_picture() {
+    let fx = fixture("profile-overlay");
+    let store = fx.paths.theme_store();
+    let installed = Theme::Light.builtin();
+    let name = "hoarfrost.png";
+    fs::write(fx.root.join("art").join(name), ONE_ORANGE_PIXEL_PNG).unwrap();
+    apply_theme(&fx.paths, &installed.id, Some(name)).unwrap();
+    save(&fx, "Installed");
+    let mut copy = installed.clone();
+    copy.colors = crowbar_theme::builtin::nord().colors;
+    let folder = store.user_themes_dir().join(&copy.id);
+    fs::create_dir_all(folder.join("backgrounds")).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&copy).unwrap()).unwrap();
+    fs::write(folder.join("backgrounds").join(name), ONE_BLUE_PIXEL_PNG).unwrap();
+    let personal = store.get_theme(&copy.id).unwrap();
+    apply_theme(&fx.paths, &personal.id, Some(name)).unwrap();
+    save(&fx, "Personal");
+    let catalog = files(&folder);
+    for (target, design, rgba) in [
+        ("Installed", &installed, [200, 100, 10, 255]),
+        ("Personal", &personal, [10, 100, 200, 255]),
+    ] {
+        let comparison = profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: target.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(comparison.to.unavailable, None);
+        assert!(!comparison.to.is_current);
+        assert!(comparison.differences.iter().any(|d| d.label == "Wallpaper"));
+        let saved = profiles::apply(
+            &fx.paths,
+            &ProfileApplyArgs {
+                name: target.into(),
+                review: comparison.to.review,
+            },
+        )
+        .unwrap();
+        assert!(saved.revision.choice().matches_theme(design));
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), rgba);
+        assert_eq!(saved.appearance.selected_background.as_deref(), Some(name));
+        assert_eq!(files(&folder), catalog);
+    }
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[37; 4]).unwrap();
+    let pinned = profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Installed".into(),
+            review: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [37; 4]);
+    let unpinned = follow_theme_wallpaper(&fx.paths, &pinned.revision).unwrap();
+    assert!(unpinned.revision.choice().matches_theme(&installed));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+    assert_eq!(files(&folder), catalog);
+}
+
+#[test]
+fn settings_can_follow_a_restored_installed_theme_beneath_a_personal_copy() {
+    let fx = fixture("profile-installed-pin");
+    let store = fx.paths.theme_store();
+    let personal = store.user_themes_dir().join("fixture");
+    let installed = fx.root.join("system-themes/fixture");
+    fs::rename(&personal, &installed).unwrap();
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let original = store.get_theme("fixture").unwrap();
+    assert!(original.builtin);
+    save(&fx, "Installed");
+    fs::create_dir_all(personal.join("backgrounds")).unwrap();
+    fs::copy(installed.join("theme.json"), personal.join("theme.json")).unwrap();
+    fs::write(personal.join("backgrounds/second.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    assert!(!store.get_theme("fixture").unwrap().builtin);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[84; 4]).unwrap();
+    let applied = profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Installed".into(),
+            review: None,
+        },
+    )
+    .unwrap();
+    let expected = applied.revision;
+    assert!(expected.choice().matches_theme(&original));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [84; 4]);
+    let follow = PhotoEdit::follow(&fx.paths, &expected).unwrap();
+    let PhotoEdit::FollowTheme {
+        theme,
+        background,
+        digest,
+    } = &follow
+    else {
+        panic!("Expected the installed theme picture");
+    };
+    assert_eq!(theme.as_ref(), &original);
+    assert_eq!(
+        preview_background(&fx.paths, theme, background).unwrap().digest,
+        *digest
+    );
+    let (_, preview) = super::super::themes::preview_pixels(&fx.paths, theme, background, Some(*digest)).unwrap();
+    assert_eq!(preview, *digest);
+    let mut draft = expected.preferences().clone();
+    draft.high_contrast = !draft.high_contrast;
+    let saved = save_checked(
+        &fx.paths,
+        &draft,
+        &expected,
+        AppearanceEdits {
+            photo: Some(follow),
+            ..Default::default()
+        },
+        &NoAnimations,
+    )
+    .unwrap();
+    assert_eq!(saved.appearance.high_contrast, draft.high_contrast);
+    assert!(saved.revision.choice().matches_theme(&original));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+}
+
+#[test]
+fn a_pin_keeps_its_picture_while_the_profile_changes_the_wallpaper_to_follow() {
+    let fx = fixture("profile-follow");
+    let choose = |wallpaper| {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                wallpaper: Some(wallpaper),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    apply_theme(&fx.paths, "plain", None).unwrap();
+    choose(Wallpaper::Nightwatch);
+    save(&fx, "Night");
+    choose(Wallpaper::SignalFeather);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[76; 4]).unwrap();
+    let pinned = wallpaper_pixels(&fx);
+    let apply = || {
+        let comparison = profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: "Night".into(),
+            },
+        )
+        .unwrap();
+        assert!(comparison.to.wallpaper.contains("Nightwatch"));
+        assert!(comparison.differences.iter().any(|d| d.label == "Wallpaper"));
+        let saved = profiles::apply(
+            &fx.paths,
+            &ProfileApplyArgs {
+                name: "Night".into(),
+                review: comparison.to.review,
+            },
+        )
+        .unwrap();
+        assert_eq!(wallpaper_pixels(&fx), pinned);
+        assert!(saved.appearance.wallpaper_pinned);
+        assert_eq!(saved.appearance.wallpaper, Wallpaper::Nightwatch);
+        saved
+    };
+    let applied = apply().appearance.revision;
+    run_json(
+        "theme",
+        "undo",
+        json!({"revision":applied,"expected_revision":applied}),
+        &fx.paths,
+    )
+    .unwrap();
+    assert_eq!(get(&fx.paths).unwrap().wallpaper, Wallpaper::SignalFeather);
+    assert_eq!(wallpaper_pixels(&fx), pinned);
+    let restored = follow_theme_wallpaper(&fx.paths, &apply().revision).unwrap();
+    assert!(!restored.appearance.wallpaper_pinned);
+    assert_eq!(restored.appearance.wallpaper, Wallpaper::Nightwatch);
+}
+
+#[test]
+fn a_built_in_wallpaper_under_a_pin_has_one_name_and_stays_built_in_after_follow() {
+    let fx = fixture("profile-preset-pin");
+    let choose = |wallpaper| {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                wallpaper: Some(wallpaper),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    };
+    let compare = |name: &str| {
+        profiles::compare(
+            &fx.paths,
+            &ProfileCompareArgs {
+                from: None,
+                to: name.into(),
+            },
+        )
+        .unwrap()
+    };
+    choose(Wallpaper::Nightwatch);
+    save(&fx, "Night");
+    choose(Wallpaper::SignalFeather);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[66; 4]).unwrap();
+    save(&fx, "Day");
+    let day = compare("Day");
+    assert!(day.to.is_current);
+    assert_eq!(day.from.wallpaper, day.to.wallpaper);
+    assert!(day.differences.is_empty());
+    let night = compare("Night");
+    let saved = profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Night".into(),
+            review: night.to.review,
+        },
+    )
+    .unwrap();
+    assert_eq!(saved.appearance.wallpaper, Wallpaper::Nightwatch);
+    assert_eq!(saved.appearance.background.as_deref(), Some("nightwatch.png"));
+    assert!(saved.appearance.wallpaper_pinned);
+    assert!(compare("Night").differences.is_empty());
+    let restored = follow_theme_wallpaper(&fx.paths, &saved.revision).unwrap();
+    assert_eq!(restored.appearance.wallpaper_origin, WallpaperKind::BuiltIn);
+    assert_eq!(restored.appearance.wallpaper, Wallpaper::Nightwatch);
+}
+
+#[test]
+fn a_missing_desktop_wallpaper_blocks_the_preview_before_an_unrecoverable_apply() {
+    let fx = fixture("profile-missing");
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    save(&fx, "Art");
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            wallpaper: Some(Wallpaper::Nightwatch),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::remove_file(fx.paths.theme_store().wallpaper_path(Wallpaper::Nightwatch)).unwrap();
+    let before = files(&fx.root);
+    let preview = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Art".into(),
+        },
+    )
+    .unwrap();
+    assert!(
+        preview
+            .to
+            .unavailable
+            .as_deref()
+            .is_some_and(|message| message.contains("undo"))
+    );
+    assert!(preview.to.review.is_none());
+    assert_eq!(files(&fx.root), before);
+}
+
+#[test]
 fn a_renamed_theme_keeps_its_identity_but_a_stale_review_or_missing_asset_cannot_apply() {
     let fx = fixture("profile-assets");
     apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();

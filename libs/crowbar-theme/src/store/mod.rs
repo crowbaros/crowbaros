@@ -229,6 +229,15 @@ impl ThemeStore {
         self.installed().remove(id)
     }
 
+    /// Resolve only the requested personal or installed edition of a catalog ID.
+    pub fn theme_at_origin(&self, id: &str, personal: bool) -> Option<Theme> {
+        if personal {
+            self.get_theme(id).filter(|theme| !theme.builtin)
+        } else {
+            self.installed_theme(id)
+        }
+    }
+
     /// List all available themes: embedded built-ins merged with `system_dir` and user
     /// overrides/custom themes in `<config_dir>/themes/<slug>/theme.json`.
     ///

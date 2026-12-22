@@ -94,7 +94,7 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing:id.thing().into(), act:id.act().into(),
         summary:"Apply a saved appearance profile. Pass its review code from profile compare to apply only the reviewed choice.".into(),
-        description:"Keep global locks, pinned pictures, text size, accessibility, app preferences and displays. Use theme undo with the resulting revision to go back.".into(),
+        description:"Keep global locks, pinned pictures, text size, accessibility, app preferences and displays. Only use theme undo if applying the profile created a new revision. Undo that revision.".into(),
         mutates:true, needs_root:false,
         input_schema:json!({
             "type":"object","additionalProperties":false,"required":["name"],

@@ -138,6 +138,40 @@ fn store_profile(paths: &AppearancePaths, name: &str) {
 }
 
 #[gpui::test]
+fn a_pinned_picture_shows_the_descriptive_wallpaper_to_follow(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    appearance::apply_theme(&paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+    store_profile(&paths, "Day");
+    appearance::reset(&paths).unwrap();
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[42; 4]).unwrap();
+    let pinned = appearance::get(&paths).unwrap();
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+    resize(cx, 980., 720.);
+    keypress(cx, "ctrl-p");
+    visible(
+        cx,
+        Role::Group,
+        "Wallpaper · Pinned picture · Signal Feather underneath → Pinned picture · Hoarfrost underneath",
+    );
+    keypress(cx, "ctrl-enter");
+    focused(cx, Role::Button, "Undo");
+    let applied = appearance::get(&paths).unwrap();
+    assert!(applied.wallpaper_pinned);
+    assert_eq!(applied.wallpaper_revision, pinned.wallpaper_revision);
+    assert_eq!(applied.background.as_deref(), Some("hoarfrost.png"));
+    keypress(cx, "escape");
+    keypress(cx, "ctrl-alt-w");
+    keypress(cx, "ctrl-s");
+    let released = appearance::get(&paths).unwrap();
+    assert!(!released.wallpaper_pinned);
+    assert_eq!(released.selected_background.as_deref(), Some("hoarfrost.png"));
+}
+
+#[gpui::test]
 fn theme_renames_missing_assets_and_stale_reviews_are_visible_before_a_retry(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = fake_backends(&root);
@@ -163,6 +197,7 @@ fn theme_renames_missing_assets_and_stale_reviews_are_visible_before_a_retry(cx:
     click_control(cx, Role::Button, "Apply Harbor lights");
     let report = assert_window_tree(cx);
     assert!(report.find(Role::Button, "Apply Harbor lights").unwrap().disabled);
+    visible(cx, Role::Heading, "Comparison incomplete");
     assert!(
         report
             .controls
@@ -183,6 +218,65 @@ fn theme_renames_missing_assets_and_stale_reviews_are_visible_before_a_retry(cx:
     assert_eq!(store.display_appearance().unwrap().theme_id(), "harbor");
     click_control(cx, Role::Button, "Undo");
     assert_eq!(store.display_appearance().unwrap().theme_id(), baseline.theme_id());
+    click_control(cx, Role::Button, "Cancel");
+    focused(cx, Role::Button, "Profiles");
+}
+
+#[gpui::test]
+fn the_last_difference_keeps_profile_actions_and_feedback_in_reach(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    add_harbor(&paths);
+    appearance::apply_theme(&paths, "harbor", Some("harbor-east.png")).unwrap();
+    store_profile(&paths, "Coast");
+    appearance::reset(&paths).unwrap();
+    let original = appearance::get(&paths).unwrap();
+    cx.update(crate::bind_settings_keys);
+    cx.update(bind_text_input_keys);
+    let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+    resize(cx, 340., 308.);
+    keypress(cx, "ctrl-p");
+    focused(cx, Role::TextInput, "Profile name");
+    let scroll_to_end = |cx: &mut VisualTestContext| {
+        for _ in 0..12 {
+            keypress(cx, "shift-pagedown");
+        }
+        cx.update(|_, cx| {
+            let scroll = &view.read(cx).pages.appearance.scroll;
+            assert!(scroll.offset().y < gpui::px(0.));
+            assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+        });
+    };
+    scroll_to_end(cx);
+    visible(cx, Role::Button, "Apply Coast");
+    visible(cx, Role::Button, "Cancel");
+    visible(cx, Role::Button, "Refresh profiles");
+    click_control(cx, Role::Button, "Apply Coast");
+    assert_eq!(appearance::get(&paths).unwrap().theme_id, "harbor");
+    scroll_to_end(cx);
+    visible(cx, Role::Button, "Undo");
+    visible(cx, Role::Button, "Done");
+    visible(cx, Role::Status, "Applied “Coast”.");
+    click_control(cx, Role::Button, "Undo");
+    assert_eq!(appearance::get(&paths).unwrap().theme_id, original.theme_id);
+    scroll_to_end(cx);
+    let tree = assert_window_tree(cx);
+    let feedback = tree
+        .controls
+        .iter()
+        .find(|item| item.role == Role::Status && item.name.starts_with("Restored the previous desktop."))
+        .expect("missing Undo feedback");
+    visible(cx, Role::Status, &feedback.name);
+    resize(cx, 213., 133.);
+    scroll_to_end(cx);
+    visible(cx, Role::Button, "Apply Coast");
+    visible(cx, Role::Button, "Cancel");
+    click_control(cx, Role::Button, "Apply Coast");
+    focused(cx, Role::Button, "Undo");
+    scroll_to_end(cx);
+    click_control(cx, Role::Button, "Undo");
+    focused(cx, Role::Button, "Apply Coast");
+    assert_eq!(appearance::get(&paths).unwrap().theme_id, original.theme_id);
     click_control(cx, Role::Button, "Cancel");
     focused(cx, Role::Button, "Profiles");
 }

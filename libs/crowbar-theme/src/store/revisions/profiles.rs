@@ -77,16 +77,7 @@ impl AppearanceProfile {
     }
 
     fn capture(name: String, saved: &SavedAppearance) -> Self {
-        let separate = saved.wallpaper_info().is_some_and(|info| {
-            info.origin == wallpaper::Origin::Bundled && saved.background.revision.as_ref() != Some(&info.revision)
-        });
-        let background = saved.background().filter(|&name| {
-            !separate
-                && saved.wallpaper_info().is_some()
-                && (saved.background.revision.is_some()
-                    || name != saved.artwork.wallpaper.background_filename()
-                    || !saved.matches_theme(&saved.preferences().theme.builtin()))
-        });
+        let artwork = saved.profile_wallpaper();
         Self {
             name,
             theme_id: saved.theme_id().to_owned(),
@@ -98,8 +89,8 @@ impl AppearanceProfile {
             fonts: saved.typography().adjustment,
             icons: saved.icons().adjustment,
             cursor: saved.cursor().adjustment,
-            background: background.map(str::to_owned),
-            wallpaper: (!separate).then_some(saved.artwork.wallpaper),
+            background: artwork.and_then(|(_, file)| file.map(str::to_owned)),
+            wallpaper: artwork.map(|(wallpaper, _)| wallpaper),
         }
     }
 
@@ -110,8 +101,8 @@ impl AppearanceProfile {
     /// Resolve a catalog ID and origin against the current edition and the person's current preferences.
     pub fn plan(&self, store: &ThemeStore, current: &SavedAppearance) -> io::Result<ProfilePlan> {
         let theme = store
-            .get_theme(&self.theme_id)
-            .filter(|theme| theme.builtin != self.personal_theme && theme.appearance == self.tone)
+            .theme_at_origin(&self.theme_id, self.personal_theme)
+            .filter(|theme| theme.appearance == self.tone)
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::NotFound,
@@ -153,20 +144,16 @@ impl AppearanceProfile {
         choices.validate()?;
         let switched = !next.same_design(current);
         next.resolve_apps(store, &Default::default(), |_| switched)?;
-        if !current.wallpaper_pinned()
-            && let Some(wallpaper) = self.wallpaper
-        {
-            next.artwork.picture = None;
+        if let Some(wallpaper) = self.wallpaper {
+            if !current.wallpaper_pinned() {
+                next.artwork.picture = None;
+            }
             next.artwork.wallpaper = wallpaper;
         }
         next.background = CatalogBackground {
             filename: self.background.clone().or_else(|| {
-                next.matches_theme(&next.preferences().theme.builtin()).then(|| {
-                    self.wallpaper
-                        .unwrap_or(next.artwork.wallpaper)
-                        .background_filename()
-                        .to_owned()
-                })
+                next.matches_theme(&next.preferences().theme.builtin())
+                    .then(|| next.artwork.wallpaper.background_filename().to_owned())
             }),
             revision: None,
         };

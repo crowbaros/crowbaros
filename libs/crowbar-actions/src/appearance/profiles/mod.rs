@@ -6,6 +6,7 @@ use super::{
     AppearancePaths, SaveResult, history, pictures, projection::Projection, revision, store, themes::Background,
 };
 use crate::ActionError;
+use comparison::Side;
 pub use comparison::{Comparison, Difference, Preview};
 use crowbar_theme::{
     ThemeStore,
@@ -214,6 +215,7 @@ struct Prepared {
     picture: Picture,
     review: String,
     is_current: bool,
+    picture_changed: bool,
 }
 
 impl Prepared {
@@ -223,6 +225,13 @@ impl Prepared {
             _ => revision::store_error(error),
         })?;
         let picture = Picture::prepare(store, &plan, profile)?;
+        if current.wallpaper_info().is_none()
+            && !history::builtin_available(&store.wallpaper_path(current.preferences().wallpaper))
+        {
+            return Err(ActionError::unavailable(
+                "Restore the current wallpaper first so you can undo this change.",
+            ));
+        }
         let data = serde_json::to_vec(&(
             profile,
             plan.choice(),
@@ -231,16 +240,17 @@ impl Prepared {
         ))
         .map_err(|_| ActionError::internal("Cannot identify the reviewed profile."))?;
         let choice = plan.choice();
-        let is_current = choice.same_design(current)
-            && choice.personalization() == current.personalization()
-            && choice.background() == current.background()
-            && choice.preferences().wallpaper == current.preferences().wallpaper
-            && picture.unchanged(store, current);
+        let picture_changed = choice.background() != current.background()
+            || choice.preferences().wallpaper != current.preferences().wallpaper
+            || !picture.unchanged(store, current);
+        let is_current =
+            choice.same_design(current) && choice.personalization() == current.personalization() && !picture_changed;
         Ok(Self {
             plan,
             picture,
             review: format!("{:x}", Sha256::digest(data)),
             is_current,
+            picture_changed,
         })
     }
 }
@@ -251,10 +261,10 @@ pub fn compare(paths: &AppearancePaths, args: &ProfileCompareArgs) -> Result<Com
     let current = store.display_appearance().map_err(revision::store_error)?;
     let profiles = store.appearance_profiles().map_err(revision::store_error)?;
     let from = match &args.from {
-        Some(name) => Preview::profile(&store, &current, find(&profiles, name)?),
-        None => Preview::desktop(&store, &current),
+        Some(name) => Side::profile(&store, &current, find(&profiles, name)?),
+        None => Side::desktop(&store, &current),
     };
-    let to = Preview::profile(&store, &current, find(&profiles, &args.to)?);
+    let to = Side::profile(&store, &current, find(&profiles, &args.to)?);
     Ok(Comparison::new(current.revision(), from, to))
 }
 
@@ -270,13 +280,6 @@ pub fn apply(paths: &AppearancePaths, args: &ProfileApplyArgs) -> Result<SaveRes
     if args.review.as_ref().is_some_and(|code| *code != prepared.review) {
         return Err(ActionError::conflict(
             "The profile, desktop or theme changed. Compare again before applying.",
-        ));
-    }
-    if current.wallpaper_info().is_none()
-        && !history::builtin_available(&store.wallpaper_path(current.preferences().wallpaper))
-    {
-        return Err(ActionError::unavailable(
-            "Restore the current wallpaper first so you can undo this change.",
         ));
     }
     let mut lock = revision::lock_at(paths, Some(current.revision()))?;

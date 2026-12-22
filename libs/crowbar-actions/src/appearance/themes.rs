@@ -183,12 +183,9 @@ fn prepare_follow(
     {
         return Ok(None);
     }
-    let theme = store
-        .get_theme(saved.theme_id())
-        .filter(|design| saved.matches_theme(design))
-        .ok_or_else(|| {
-            ActionError::conflict("The active design changed. Choose a theme before releasing the picture.")
-        })?;
+    let theme = saved.selected_theme(&store).ok_or_else(|| {
+        ActionError::conflict("The active design changed. Choose a theme before releasing the picture.")
+    })?;
     let Some(name) = saved
         .background()
         .or_else(|| theme.backgrounds.first().map(String::as_str))
@@ -229,7 +226,7 @@ pub(super) fn preview_pixels(
     digest: Option<[u8; 32]>,
 ) -> Result<(Vec<u8>, [u8; 32]), ActionError> {
     let store = paths.theme_store();
-    if !editor::explicit_preset(theme) && store.get_theme(&theme.id).as_ref() != Some(theme) {
+    if !editor::previewable(&store, theme) {
         return Err(ActionError::conflict("This theme changed. Review it again."));
     }
     let background = Background::stage(&store, theme, name.to_owned())?;
@@ -438,7 +435,12 @@ impl PreparedTheme {
             fields: vec![field],
             latest: Box::new(current.clone()),
         };
-        if store.get_theme(&self.theme.id).as_ref() != Some(&self.theme) {
+        let edition = if self.selection == Selection::Wallpaper && current.choice().wallpaper_pinned() {
+            current.choice().selected_theme(&store)
+        } else {
+            store.get_theme(&self.theme.id)
+        };
+        if edition.as_ref() != Some(&self.theme) {
             return Err(conflict(AppearanceField::Theme));
         }
         let background = self.background.as_ref();

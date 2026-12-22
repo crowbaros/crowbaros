@@ -517,6 +517,10 @@ in Appearance without editing the profile or its theme.
 A profile includes the theme and variant, style, theme wallpaper, accent,
 fonts, icons and cursor. Text size, Studio Mode, accessibility, locks,
 pinned pictures, app choices and display settings stay independent.
+If you kept a picture from a different theme, saving a profile leaves
+that picture out. Applying the profile keeps your current picture.
+With a photo pinned, a profile can change the wallpaper underneath.
+Choose **Unpin** to preview it and **Save changes** to release the pin.
 Settings shows a renamed theme under its current name. If a required
 theme or picture is unavailable, restore it and press **F5** to check
 again. The [profile commands](../../libs/crowbar-actions/README.md#appearance-profiles)

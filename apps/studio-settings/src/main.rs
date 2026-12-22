@@ -912,6 +912,13 @@ impl Render for Settings {
                     .when(framed && !compact, |d| d.pt(px(vertical_inset - 4.))),
             )
             .child(scroll::bar(handle, content_palette));
+        let viewport = if self.page == PageId::Appearance {
+            self.pages
+                .appearance
+                .profile_frame(viewport, content_palette, inset, window, cx)
+        } else {
+            viewport
+        };
 
         let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)

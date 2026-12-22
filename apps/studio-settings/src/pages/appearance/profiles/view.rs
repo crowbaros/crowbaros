@@ -4,6 +4,7 @@ use super::super::{Hint, Tools, catalog::picture_label, status};
 use super::{AppearancePage, Browser, Command, Comparison, Palette, ProfileCompareArgs};
 use crate::{
     ApplyProfile, Settings,
+    layout::Layout,
     pages::{
         SettingsPage,
         choices::Rows,
@@ -164,10 +165,20 @@ fn sample(side: &Preview, selector: Div, target: bool, p: Palette) -> Div {
     })
 }
 
+fn artwork(side: &Preview, label: &str) -> String {
+    if side.summary.personal_theme {
+        return label.to_owned();
+    }
+    let Some(name) = side.appearance.as_ref().and_then(|a| a.background.as_deref()) else {
+        return picture_label(true, label);
+    };
+    label.replacen(name, &picture_label(true, name), 1)
+}
+
 fn difference_labels(comparison: &Comparison, change: &Difference) -> (String, String) {
     if change.label == "Wallpaper" {
-        let from = picture_label(!comparison.from.summary.personal_theme, &change.from);
-        let to = picture_label(!comparison.to.summary.personal_theme, &change.to);
+        let from = artwork(&comparison.from, &change.from);
+        let to = artwork(&comparison.to, &change.to);
         if from != to {
             return (from, to);
         }
@@ -178,7 +189,7 @@ fn difference_labels(comparison: &Comparison, change: &Difference) -> (String, S
 fn differences(comparison: &Comparison, stacked: bool, p: Palette) -> Div {
     let changes = &comparison.differences;
     let title = match changes.len() {
-        0 if comparison.from.unavailable.is_some() || comparison.to.unavailable.is_some() => {
+        _ if comparison.from.unavailable.is_some() || comparison.to.unavailable.is_some() => {
             "Comparison incomplete".into()
         }
         0 => "No differences".into(),
@@ -231,16 +242,22 @@ fn differences(comparison: &Comparison, stacked: bool, p: Palette) -> Div {
 }
 
 impl Browser {
-    fn heading(&self, tools: &Tools<'_, '_>, busy: bool) -> Div {
+    fn actions(&self, tools: &Tools<'_, '_>, busy: bool) -> Div {
         let Tools { palette: p, window, cx } = *tools;
         let compact = tools.width() < p.text_size().grow(490.);
+        let icons = tools.width() < p.text_size().grow(278.) || Layout::short(window);
         let show_undo = self.undo_revision.is_some();
         let enable_apply = self.can_apply() && !busy;
+        let back = if show_undo { "Done" } else { "Cancel" };
         let cancel = tools
             .link(
                 "profiles-cancel",
                 &self.cancel,
-                if show_undo { "Done" } else { "Cancel" },
+                if icons {
+                    ButtonLabel::icon(Icon::Close, back)
+                } else {
+                    back.into()
+                },
                 !busy,
                 |this, w, cx| {
                     if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
@@ -249,6 +266,11 @@ impl Browser {
                 },
             )
             .aria_keyshortcuts("Escape")
+            .when(icons, |b| {
+                b.w(px(28.))
+                    .px_0()
+                    .tooltip(move |_, cx| cx.new(|_| Hint(back.into(), p)).into())
+            })
             .aria_description("Return to Appearance. Escape");
         let refresh = tools
             .link(
@@ -268,11 +290,13 @@ impl Browser {
             .aria_keyshortcuts("F5")
             .aria_description("Reload saved profiles. F5")
             .tooltip(move |_, cx| cx.new(|_| Hint("Refresh profiles · F5".into(), p)).into());
-        let actions = div()
+        div()
             .flex()
             .items_center()
             .gap_2()
-            .flex_wrap()
+            .flex_none()
+            .when(compact, Styled::gap_1)
+            .child(refresh)
             .child(cancel)
             .when(show_undo, |d| {
                 d.child(
@@ -280,7 +304,11 @@ impl Browser {
                         .link(
                             "profiles-undo",
                             &self.undo,
-                            "Undo",
+                            if icons {
+                                ButtonLabel::icon(Icon::Undo, "Undo")
+                            } else {
+                                "Undo".into()
+                            },
                             !busy && self.loading.is_none(),
                             |this, w, cx| {
                                 if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
@@ -290,6 +318,11 @@ impl Browser {
                         )
                         .aria_keyshortcuts("Control+Z")
                         .aria_description("Restore your previous desktop. Ctrl Z")
+                        .when(icons, |b| {
+                            b.w(px(28.))
+                                .px_0()
+                                .tooltip(move |_, cx| cx.new(|_| Hint("Undo · Ctrl+Z".into(), p)).into())
+                        })
                         .when(!compact, |b| b.gap_2().child(keycap("Ctrl+Z", p))),
                 )
             })
@@ -299,7 +332,11 @@ impl Browser {
                     PageAction {
                         id: "profiles-apply".into(),
                         focus: &self.apply,
-                        label: "Apply profile".into(),
+                        label: if icons {
+                            ButtonLabel::icon(Icon::Check, "Apply profile")
+                        } else {
+                            "Apply profile".into()
+                        },
                         p,
                         primary: true,
                         enabled: enable_apply,
@@ -319,33 +356,24 @@ impl Browser {
                 .rounded(px(8.))
                 .whitespace_nowrap()
                 .when(compact, |b| crate::layout::small(p, b))
+                .when(icons, |b| {
+                    b.w(px(28.))
+                        .px_0()
+                        .tooltip(move |_, cx| cx.new(|_| Hint("Apply profile".into(), p)).into())
+                })
                 .when(self.apply.is_focused(window), |b| focus_ring(b, p))
                 .map(fresh_click);
-                d.child(crate::scroll::target(button, self.apply.is_focused(window)))
-            });
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .flex_wrap()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("profiles-heading")
-                            .role(Role::Heading)
-                            .aria_label("Appearance profiles")
-                            .text_size(p.interface.px(18.))
-                            .font_weight(p.interface.emphasis())
-                            .child("Profiles"),
-                    )
-                    .child(refresh),
-            )
-            .child(actions)
+                d.child(button)
+            })
+    }
+
+    fn fixed_form(tools: &Tools<'_, '_>) -> bool {
+        let threshold = if tools.width() < tools.palette.text_size().grow(290.) {
+            340.
+        } else {
+            250.
+        };
+        Layout::height(tools.window) >= tools.palette.text_size().grow(threshold)
     }
 
     fn naming(&self, tools: &Tools<'_, '_>, busy: bool) -> Div {
@@ -379,6 +407,7 @@ impl Browser {
         .when(self.save.is_focused(window), |button| focus_ring(button, p))
         .map(fresh_click);
         let stacked = tools.width() < p.text_size().grow(290.);
+        let scroll = !Self::fixed_form(tools);
         div()
             .flex()
             .items_center()
@@ -386,9 +415,74 @@ impl Browser {
             .when(stacked, |d| d.flex_col().items_start())
             .child(crate::scroll::target(
                 input.when(stacked, |i| i.w_full().flex_none()),
-                self.name.focus_handle(cx).is_focused(window),
+                scroll && self.name.focus_handle(cx).is_focused(window),
             ))
-            .child(crate::scroll::target(button, self.save.is_focused(window)))
+            .child(crate::scroll::target(button, scroll && self.save.is_focused(window)))
+    }
+
+    fn form(&self, page: &AppearancePage, tools: &Tools<'_, '_>) -> Div {
+        let p = tools.palette;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .flex_none()
+            .child(
+                div()
+                    .id("profiles-heading")
+                    .role(Role::Heading)
+                    .aria_label("Appearance profiles")
+                    .text_size(p.interface.px(18.))
+                    .font_weight(p.interface.emphasis())
+                    .child("Profiles"),
+            )
+            .child(
+                status(
+                    p,
+                    "profile-current",
+                    format!("Save the current desktop · {}", page.state.saved_name()),
+                    p.muted,
+                )
+                .truncate(),
+            )
+            .child(self.naming(tools, page.state.in_flight()))
+    }
+
+    fn footer(&self, tools: &Tools<'_, '_>, busy: bool) -> Div {
+        let p = tools.palette;
+        let message = if busy {
+            "Saving…"
+        } else if self.loading.is_some() {
+            "Checking profiles…"
+        } else if let Some(note) = &self.notice {
+            note.as_str()
+        } else if self.count() == 0 {
+            "No profiles yet. Name your current desktop to save it here."
+        } else if self.comparison.as_ref().is_some_and(|c| c.to.is_current) {
+            "This profile matches your desktop."
+        } else {
+            "Compare profiles before applying one."
+        };
+        let stacked = !Layout::short(tools.window) && tools.width() < p.text_size().grow(570.);
+        let caption = gpui::SharedString::from(message.to_owned());
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .bg(rgb(p.surface))
+            .py_2()
+            .when(Layout::fit(tools.window) == Layout::Compact, |d| d.py_1().gap_1())
+            .when(stacked, |d| d.flex_col().items_end())
+            .child(
+                status(p, "profiles-notice", message, p.text)
+                    .text_size(p.interface.px(13.))
+                    .when(stacked, Styled::w_full)
+                    .when(!stacked, Styled::flex_1)
+                    .truncate()
+                    .tooltip(move |_, cx| cx.new(|_| Hint(caption.clone(), p)).into()),
+            )
+            .child(self.actions(tools, busy))
     }
 
     pub(in crate::pages::appearance) fn render(&self, page: &AppearancePage, tools: Tools<'_, '_>) -> Div {
@@ -406,20 +500,7 @@ impl Browser {
                 cx,
             )
             .within(&page.scroll, &self.reader);
-        let message = if busy {
-            "Saving…"
-        } else if self.loading.is_some() {
-            "Checking profiles…"
-        } else if let Some(note) = &self.notice {
-            note.as_str()
-        } else if self.count() == 0 {
-            "No profiles yet. Name your current desktop to save it here."
-        } else if self.comparison.as_ref().is_some_and(|c| c.to.is_current) {
-            "This profile matches your desktop."
-        } else {
-            "Compare the choices below. Your desktop stays the same until you apply a profile."
-        };
-        let content = div()
+        let comparison = div()
             .id("profile-comparison")
             .track_focus(&self.reader)
             .role(Role::Group)
@@ -429,21 +510,7 @@ impl Browser {
             .flex_col()
             .gap_3()
             .flex_shrink_0()
-            .child(self.heading(&tools, busy))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(status(
-                        p,
-                        "profile-current",
-                        format!("Save the current desktop · {}", page.state.saved_name()),
-                        p.muted,
-                    ))
-                    .child(self.naming(&tools, busy)),
-            )
-            .child(status(p, "profiles-notice", message, p.text).text_size(p.interface.px(13.)))
+            .when(!Self::fixed_form(&tools), |d| d.child(self.form(page, &tools)))
             .when_some(self.comparison.as_ref(), |d, comparison| {
                 let (left, right) = compare_selectors(self, &rows, comparison);
                 d.child(
@@ -477,7 +544,27 @@ impl Browser {
                         .child(shortcut("Shift+PgDn", "Scroll", p)),
                 )
             });
+        div().child(comparison)
+    }
+}
+
+impl AppearancePage {
+    pub(crate) fn profile_frame(
+        &self,
+        viewport: Div,
+        p: Palette,
+        inset: f32,
+        window: &Window,
+        cx: &Context<Settings>,
+    ) -> Div {
+        let Some(browser) = &self.profiles else { return viewport };
+        let tools = Tools { palette: p, window, cx };
         div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .font(p.interface.font())
             .key_context("AppearanceProfiles")
             .on_action(cx.listener(|this, _: &ApplyProfile, w, cx| apply(this, w, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
@@ -490,7 +577,11 @@ impl Browser {
                     cx.notify();
                 }
             }))
-            .child(content)
+            .when(Browser::fixed_form(&tools), |d| {
+                d.child(browser.form(self, &tools).px(px(inset)).pt_2())
+            })
+            .child(viewport)
+            .child(browser.footer(&tools, self.state.in_flight()).px(px(inset)))
     }
 }
 
