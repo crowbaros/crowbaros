@@ -7,8 +7,8 @@ use crowbar_ui::{
 use crowbaros_software::transactions::{Operation, PACKAGES_VENDOR_APPS_LINK};
 use crowbaros_software::{Filter, Package, installed};
 use gpui::{
-    Bounds, Context, Entity, Focusable, KeyBinding, ScrollStrategy, Subscription, UniformListScrollHandle, Window,
-    WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size, uniform_list,
+    App, Bounds, Context, Entity, Focusable, KeyBinding, Role, ScrollStrategy, Subscription, UniformListScrollHandle,
+    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_component::{
     Root,
@@ -45,6 +45,15 @@ struct Packages {
 
 impl Packages {
     fn new(open_on: Opening, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut app = Self::empty(w, cx);
+        app.load(cx);
+        if open_on == Opening::VendorApps {
+            app.vendor_apps(w, cx);
+        }
+        app
+    }
+
+    fn empty(w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Packages");
         let (_, palette) = watch_component_theme(cx, |this, _, palette, cx| {
             this.palette = palette;
@@ -57,7 +66,7 @@ impl Packages {
             }
         });
         input.read(cx).focus_handle(cx).focus(w, cx);
-        let mut app = Self {
+        Self {
             workflow: Workflow::new(w, cx),
             inventory: Inventory::Loading,
             filter: Filter::All,
@@ -68,12 +77,7 @@ impl Packages {
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _input: subscription,
-        };
-        app.load(cx);
-        if open_on == Opening::VendorApps {
-            app.vendor_apps(w, cx);
         }
-        app
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -125,12 +129,12 @@ impl Packages {
         } else {
             ButtonVariant::Secondary
         };
-        let handle = self.controls.handle(action, cx);
         let entity = cx.weak_entity();
         let enabled = action != Control::Refresh || !matches!(self.inventory, Inventory::Loading);
+        let handle = enabled.then(|| self.controls.handle(action, cx));
         action_button(
             label,
-            &handle,
+            handle.as_ref(),
             label,
             self.palette,
             w,
@@ -147,7 +151,28 @@ impl Packages {
                 });
             },
         )
+        .when(matches!(action, Control::Filter(_)), |button| {
+            button.aria_selected(action == Control::Filter(self.filter))
+        })
     }
+}
+
+fn text(id: impl Into<gpui::ElementId>, role: Role, value: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    let value = value.into();
+    div()
+        .id(id)
+        .when(!value.trim().is_empty(), |d| d.role(role).aria_label(value.clone()))
+        .child(value)
+}
+
+fn diagnostic(value: &str) -> String {
+    value
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.contains("://"))
+        .unwrap_or("Package operation failed.")
+        .to_owned()
 }
 
 impl Render for Packages {
@@ -185,7 +210,19 @@ impl Render for Packages {
                         let package = &packages[app.visible[i]];
                         let target = package.name.clone();
                         let reason = if package.manual { "Manual" } else { "Dependency" };
+                        let mut name = format!(
+                            "{} {} · {} · {reason}",
+                            package.name, package.version, package.description
+                        );
+                        if package.state != "Installed" {
+                            name.push_str(" · ");
+                            name.push_str(package.state);
+                        }
+                        let remove = format!("Remove {target}…");
                         div()
+                            .id(("installed", app.visible[i]))
+                            .role(Role::Group)
+                            .aria_label(name)
                             .w_full()
                             .h(p.grow(64.))
                             .px(px(16.))
@@ -224,14 +261,17 @@ impl Render for Packages {
                                     .child(reason)
                                     .when(package.state != "Installed", |d| d.child(div().child(package.state))),
                             )
-                            .child(app.workflow_button(
-                                format!("remove-{target}"),
-                                "Remove…",
-                                true,
-                                w,
-                                cx,
-                                move |app, _, cx| app.preview(Operation::Remove(target.clone()), cx),
-                            ))
+                            .child(
+                                app.workflow_button(
+                                    format!("remove-{target}"),
+                                    "Remove…",
+                                    true,
+                                    w,
+                                    cx,
+                                    move |app, _, cx| app.preview(Operation::Remove(target.clone()), cx),
+                                )
+                                .aria_label(remove),
+                            )
                     })
                     .collect::<Vec<_>>()
             })
@@ -275,14 +315,22 @@ impl Render for Packages {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_size(p.interface.px(20.)).child("Installed packages"))
+                            .child(
+                                text("installed-title", Role::Heading, "Installed packages")
+                                    .text_size(p.interface.px(20.)),
+                            )
                             .child(self.control(Control::Refresh, w, cx)),
                     )
-                    .child(crowbar_ui::component_input(&self.input, w, cx))
+                    .child(crowbar_ui::component_input(&self.input, w, cx).aria_label("Filter installed packages"))
                     .child(div().flex().gap(px(8.)).children(filters)),
             )
             .child(
                 div()
+                    .id("inventory-status")
+                    .map(|d| match &self.inventory {
+                        Inventory::Error(_) => d.role(Role::Alert).aria_label(diagnostic(&summary)),
+                        _ => d.role(Role::Status).aria_label(summary.clone()),
+                    })
                     .px(px(16.))
                     .pb(px(8.))
                     .text_size(p.interface.px(14.))
@@ -309,6 +357,15 @@ fn opening(args: &[String]) -> Opening {
     }
 }
 
+fn init(cx: &mut App) {
+    bootstrap_component_app(cx);
+    cx.bind_keys([
+        KeyBinding::new("ctrl-l", Find, Some("Packages")),
+        KeyBinding::new("ctrl-q", Quit, Some("Packages")),
+        KeyBinding::new("tab", Tab, Some("Packages")),
+        KeyBinding::new("shift-tab", BackTab, Some("Packages")),
+    ]);
+}
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version") {
@@ -323,13 +380,7 @@ fn main() -> std::process::ExitCode {
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
         .run(crowbar_ui::with_user_theme(move |cx| {
-            bootstrap_component_app(cx);
-            cx.bind_keys([
-                KeyBinding::new("ctrl-l", Find, Some("Packages")),
-                KeyBinding::new("ctrl-q", Quit, Some("Packages")),
-                KeyBinding::new("tab", Tab, Some("Packages")),
-                KeyBinding::new("shift-tab", BackTab, Some("Packages")),
-            ]);
+            init(cx);
             let bounds = Bounds::centered(None, size(px(760.), px(580.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
             cx.open_window(

@@ -69,6 +69,7 @@ exercises the separate path through the accessibility bus and Lever's bridge.
 | --- | --- |
 | [Calculator](../../apps/calc/src/tree_tests.rs) | Every mode and keypad, word width, expression, result, bases, history and an invalid calculation |
 | [Monitor](../../apps/monitor/src/tree_tests.rs) | Overview charts, process search, sort, selection, stale samples, Force Quit confirmation, service actions, storage and errors |
+| [Packages](../../apps/software/src/workflow/tree_tests.rs) | Installed filters, repository and vendor search, details, update and removal previews, transaction progress, errors and retry |
 
 ## Settings navigation
 

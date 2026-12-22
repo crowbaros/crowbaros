@@ -1964,6 +1964,7 @@ dependencies = [
  "crowbar-ipc",
  "crowbar-ui",
  "crowbar-vendor-apps",
+ "crowbaros-software",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
