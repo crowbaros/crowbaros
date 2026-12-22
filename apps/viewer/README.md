@@ -293,7 +293,17 @@ details.
 Trim works on any video Viewer plays that says how long it is. How long a save
 takes depends on where the video is from. A recording that CrowbarOS encoded on
 the processor is mostly copied. Everything else is encoded again, and so is a
-recording made with an NVIDIA or VAAPI encoder. COSTS
+recording made with an NVIDIA or VAAPI encoder. Viewer shows how much is done
+and, once it can tell, about how long is left. On four processors:
+
+| Length | Copied, 1080p | Copied, 4K | Encoded, 1080p | Encoded, 4K |
+| --- | --- | --- | --- | --- |
+| 1 minute | 3 s | 3 s | 41 s | 1 min 16 s |
+| 5 minutes | 14 s | 16 s | up to 5 min | 5 min |
+| 30 minutes | 1 min 20 s | 1 min 36 s | about 30 min | about 30 min |
+
+These are for a moving test picture at 60 frames a second with FFmpeg 6.1. The
+last row's encoding times are six times the five minute ones.
 
 Viewer asks before it drops a trim that is not saved, when you leave Trim, open
 another file or close the window. During a save it asks whether to stop. The

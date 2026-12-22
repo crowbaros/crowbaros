@@ -96,6 +96,17 @@ fn launch(presentation: &Presentation, mut command: Command) -> Result<(), Actio
         }
         Presentation::Jump(_) => return Err(invalid("Jump needs an existing Viewer window.")),
     }
+    start(command)
+}
+
+/// Opens the video at `path` in a new Viewer window with Trim on. `command` runs Viewer.
+pub fn trim(mut command: Command, path: &Path) -> Result<(), ActionError> {
+    command.arg(TRIM).arg(path);
+    start(command)
+}
+
+/// Starts Viewer in a window that outlives the caller's request.
+fn start(mut command: Command) -> Result<(), ActionError> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

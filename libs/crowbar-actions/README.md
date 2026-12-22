@@ -876,7 +876,8 @@ small PNGs spread across a video, with its length, for a program that shows or
 hands on the file. The launcher service uses it for the shell's
 [recording card](../../apps/shell/README.md#screen-recording).
 [`crowbar_actions::ffmpeg`](src/ffmpeg.rs) holds the command lines Viewer reads
-media with.
+media with, and [`ffmpeg::trim`](src/ffmpeg/trim.rs) those it writes a
+[trimmed video](../../docs/architecture.md#trim) with.
 
 Existing entries, including symlinks, stay untouched. Pages start at 1.
 The default is 144 dpi and the range is 36 to 432. A region is

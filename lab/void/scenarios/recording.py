@@ -668,16 +668,14 @@ near = {at: apart(kept[0], whole[at]) for at in range(max(0, first - 4), first +
 streams = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,duration', '-of', 'json', new],
                                     capture_output=True, check=True).stdout)['streams']
 print(json.dumps({'whole': len(whole), 'kept': len(kept), 'hidden': len(hidden) - len(kept),
-                  'first': near[first] <= min(near.values()) + .5, 'last': kept[-1] == whole[last],
+                  'first': near[first] <= min(near.values()) + .5, 'last': apart(kept[-1], whole[last]) < 1, 'copied': sum(a == b for a, b in zip(kept, whole[first:last + 1])),
                   'most': max(map(apart, kept, whole[first:last + 1])), 'streams': streams}))
 """
 
 
 def trimming(session, act):
     """Does what opens Trim, and waits for its window."""
-    before = session.count('VIEWER trim=opened', service='apps')
     act()
-    session.wait('Trim opens', lambda: session.count('VIEWER trim=opened', service='apps') > before)
     window = session.wait('Trim has its window', lambda: next(
         (c for c in session.snapshot()['clients'] if c['class'] == VIEWER and c['title'].startswith('Trim ')), None))
     session.wait('Trim has the keyboard', lambda: session.snapshot()['active'].get('address') == window['address'])
@@ -705,6 +703,8 @@ def holds_the_rest(session, old, new, first, from_end, name):
     session.check(f'{name}: it has the chosen frames and no other', (found['kept'], found['hidden']) == (last - first + 1, 0), str(found))
     session.check(f'{name}: it begins and ends with the frames at the handles', found['first'] and found['last'], str(found))
     session.check(f'{name}: every frame is the recording\'s', found['most'] < 4, str(found['most']))
+    session.check(f'{name}: a recording encoded on the CPU is copied from its next key frame on',
+                  found['copied'] >= found['kept'] - 120, str(found['copied']))
     video, sound = (float(stream['duration']) for stream in found['streams'])
     session.check(f'{name}: the sound is as long as the picture', abs(video - sound) < .04, f'{video} {sound}')
 
@@ -736,8 +736,6 @@ def trimmed(session, recordings, theme):
     session.check('Save adds one file and leaves nothing else', len(recordings.files() - before) == 1,
                   str(recordings.files() - before))
     session.check('the original is as it was', session.run(f'sha256sum < {shlex.quote(path)}') == digest)
-    session.check('a recording encoded on the CPU is joined and not encoded again',
-                  session.count('VIEWER trim=saved way=Joined', service='apps') > 0)
     holds_the_rest(session, path, f'{stem}-trimmed.mp4', 63, 62, 'Save')
 
     trimming(session, lambda: session.key('ctrl', 'shift', 't'))

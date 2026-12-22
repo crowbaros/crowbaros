@@ -271,7 +271,7 @@ fn handle(
             let off = f32::from(event.position.x - track.origin.x) - place * f32::from(track.size.width);
             trim.dragging = Some(Grip::Edge(edge, off));
             trim.focus.handle(name, cx).focus(w, cx);
-            super::show(view, Some(edge));
+            super::show(view, edge);
             cx.notify();
         }),
     )

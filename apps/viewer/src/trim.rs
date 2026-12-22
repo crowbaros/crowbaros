@@ -173,7 +173,7 @@ fn read_next(view: &mut Viewer, cx: &mut Context<Viewer>) {
                     view.report(format!("Could not trim this video. {error}"), cx);
                 }
             } else if trim.range.is_known() {
-                show(view, Some(reading.edge));
+                show(view, reading.edge);
             }
             read_next(view, cx);
             cx.notify();
@@ -183,7 +183,7 @@ fn read_next(view: &mut Viewer, cx: &mut Context<Viewer>) {
 }
 
 /// Keeps playback to what is kept, and shows the frame at `edge`.
-fn show(view: &mut Viewer, edge: Option<Edge>) {
+fn show(view: &mut Viewer, edge: Edge) {
     let Some(trim) = &view.trim else { return };
     let (first, last) = (trim.range.frame(Edge::Start), trim.range.frame(Edge::End));
     let Some(Document::Media(media)) = &mut view.document else {
@@ -191,9 +191,8 @@ fn show(view: &mut Viewer, edge: Option<Edge>) {
     };
     media.keep_to(Some((first, last)));
     let frame = match edge {
-        Some(Edge::Start) => first,
-        Some(Edge::End) => last,
-        None => return,
+        Edge::Start => first,
+        Edge::End => last,
     };
     let _ = media.control(Control::Pause(true));
     let _ = media.control(Control::Show(frame.start, frame.end.saturating_sub(frame.start)));
@@ -205,7 +204,7 @@ fn go(view: &mut Viewer, edge: Edge, to: Move, cx: &mut Context<Viewer>) {
     };
     trim.error = None;
     if trim.range.go(edge, to) {
-        show(view, Some(edge));
+        show(view, edge);
     } else {
         read_next(view, cx);
     }
