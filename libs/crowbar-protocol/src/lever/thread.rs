@@ -321,6 +321,8 @@ pub struct TaskHistory {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<String>,
     #[serde(default, skip_serializing_if = "ProjectStart::is_empty")]
     pub start: ProjectStart,
     pub id: String,
@@ -334,6 +336,25 @@ pub struct ProjectSummary {
     pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub folder_identities: BTreeMap<String, DirectoryIdentity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectArchivePreview {
+    pub project: String,
+    pub name: String,
+    pub primary: String,
+    pub revision: String,
+    pub threads: usize,
+    pub attached: usize,
+    pub working: usize,
+    pub requests: usize,
+    pub queued: usize,
+    pub waits: usize,
+    pub schedules: usize,
+    pub actions: usize,
+    pub reports: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -513,6 +534,8 @@ pub struct ThreadSummary {
     pub side: Option<Box<SideOrigin>>,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub finished: bool,
     pub thread: String,
     #[serde(default)]
     pub title: String,

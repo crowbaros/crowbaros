@@ -2713,6 +2713,7 @@ fn project_preferences_are_keyboard_accessible_and_retain_the_selected_folder(cx
             view.projects.replace(Ok(["first", "second"]
                 .into_iter()
                 .map(|id| ProjectSummary {
+                    archive: None,
                     id: id.into(),
                     name: "Book".into(),
                     primary: format!("/projects/{id}/Book"),

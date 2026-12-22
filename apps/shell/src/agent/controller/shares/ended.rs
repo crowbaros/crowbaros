@@ -93,7 +93,7 @@ impl Shares {
                 AgentEvent::Threads { threads, .. } | AgentEvent::ThreadChanges { threads, .. } => threads
                     .iter()
                     .find(|t| t.thread == thread)
-                    .is_some_and(|updated| updated.cwd != row.cwd || updated.project != row.project),
+                    .is_some_and(|updated| updated.archived || updated.cwd != row.cwd || updated.project != row.project),
                 AgentEvent::Projects(hidden, projects, _) => row.project.as_ref().is_some_and(|id| {
                     let previous = saved.recoverable(id).and_then(|p| p.folder_identity(&row.cwd));
                     let current = projects
@@ -101,7 +101,7 @@ impl Shares {
                         .chain(hidden)
                         .find(|p| p.id == *id)
                         .and_then(|p| p.folder_identity(&row.cwd));
-                    previous.is_some() && previous != current
+                    hidden.iter().any(|p| p.id == *id && p.archive.is_some()) || previous.is_some() && previous != current
                 }),
                 _ => false,
             };

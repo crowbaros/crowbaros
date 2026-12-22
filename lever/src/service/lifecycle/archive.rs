@@ -1,0 +1,196 @@
+use super::{Broadcast, ErrorCode, Log, RequestOutcome, Service, WireEvent, WireReply, error_outcome};
+use crate::project::ProjectError;
+use crate::service::projects::saved;
+use crate::service::wire::error_outcome_for_request;
+use crate::store::ArchiveScope;
+use crowbar_protocol::lever::ProjectArchivePreview;
+use sha2::{Digest, Sha256};
+
+struct Review {
+    scope: ArchiveScope,
+    scripts: Vec<String>,
+    preview: ProjectArchivePreview,
+}
+
+fn failed(error: ProjectError, request: Option<&str>) -> RequestOutcome {
+    let code = if matches!(error, ProjectError::Storage(_)) {
+        ErrorCode::StorageError
+    } else {
+        ErrorCode::ProjectError
+    };
+    match request {
+        Some(key) => error_outcome_for_request(code, error.message(), key),
+        None => error_outcome(code, error.message()),
+    }
+}
+
+fn archived_thread(thread: String, archived: bool) -> Broadcast {
+    Broadcast {
+        thread_id: thread.clone(),
+        message: WireEvent::Archived { thread, archived }.into(),
+    }
+}
+
+impl Service {
+    fn archive_review(&self, project: &str) -> Result<Review, ProjectError> {
+        let record = self.recorded();
+        let scope = record.archive_scope(project)?;
+        if self.pending_copy_key(project).is_some()
+            || self.launching_in_project(project)
+            || self.checking_project_action(project)
+            || self.changing_project(&scope)
+            || scope.threads.iter().any(|thread| {
+                let id = &thread.id;
+                self.session_change_pending(id)
+                    || record.end_unsaved(id)
+                    || record.stop_pending(Some(id))
+                    || self.turns.has_pending_steer(id)
+                    || self.pending_discovery_send(id)
+                    || self.setup_pending(id)
+                    || self.untracked_project_action(id)
+            })
+        {
+            return Err(ProjectError::Invalid(
+                "A message, setup or project change is still in progress. Wait for it to finish and review again."
+                    .into(),
+            ));
+        }
+        let scripts = self.pending_actions.project_scripts(&scope);
+        let mut preview = ProjectArchivePreview {
+            project: project.into(),
+            name: scope.project.name.clone(),
+            primary: scope.project.primary.clone(),
+            actions: scripts.len(),
+            ..Default::default()
+        };
+        let mut live = Vec::new();
+        for thread in &scope.threads {
+            let requests = record.pending_requests(&thread.id);
+            let working = thread.working || self.has_work_to_stop(&thread.id);
+            preview.threads += usize::from(thread.member);
+            preview.attached += usize::from(!thread.member);
+            preview.working += usize::from(working);
+            preview.requests += requests.len() + thread.asks.len();
+            preview.queued += thread.queued.len();
+            preview.reports += thread.reports.len();
+            for wait in &thread.waits {
+                if wait.kind == "time" {
+                    preview.schedules += 1;
+                } else {
+                    preview.waits += 1;
+                }
+            }
+            live.push((working, requests));
+        }
+        let bytes = serde_json::to_vec(&(&scope, &scripts, live))
+            .map_err(|_| ProjectError::Storage("Could not check the project’s work.".into()))?;
+        preview.revision = format!("{:x}", Sha256::digest(bytes));
+        Ok(Review {
+            scope,
+            scripts,
+            preview,
+        })
+    }
+
+    pub(in crate::service) fn preview_project_archive(&self, project: &str, request: Option<String>) -> RequestOutcome {
+        let mut preview = match self.archive_review(project) {
+            Ok(review) => review.preview,
+            Err(error) => return failed(error, request.as_deref()),
+        };
+        preview.request = request;
+        RequestOutcome {
+            reply: Some(WireReply::ProjectArchivePreview(Box::new(preview)).into()),
+            ..Default::default()
+        }
+    }
+
+    pub(in crate::service) fn archive_project(
+        &mut self,
+        project: &str,
+        revision: &str,
+        request: Option<String>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let review = match self.archive_review(project) {
+            Ok(review) if review.preview.revision == revision => review,
+            Ok(_) => {
+                return failed(
+                    ProjectError::Invalid("Work in this project changed. Review it again before archiving.".into()),
+                    request.as_deref(),
+                );
+            }
+            Err(error) => return failed(error, request.as_deref()),
+        };
+        let stop = match self.record().archive_project(&review.scope) {
+            Ok(stop) => stop,
+            Err(error) => return failed(error, request.as_deref()),
+        };
+        let mut events = self.moved_waits(&stop.held);
+        for (thread, dropped) in stop.dropped {
+            events.extend(self.announce_dropped(&thread, dropped));
+        }
+        for script in review.scripts {
+            self.pending_actions.cancel_script(&script);
+        }
+        for thread in review.scope.threads {
+            let id = &thread.id;
+            self.cancel_saved_starts(Some(id), None);
+            self.cancel_launches(Some(id), None);
+            self.stop_project_actions(Some(id), None);
+            events.extend(self.stop_attached(std::slice::from_ref(id), log));
+            if thread.member {
+                self.flush_pending_session_reset(id);
+                events.extend(self.end_title_runs_for(id, log));
+                self.waits.drop_thread(id);
+                self.cancel_thread_captures(id, "This project was archived.");
+                self.cleanup_thread_shares(id);
+                let ended = self.end_thread_processes(id, "on project archive", log);
+                events.extend(ended.broadcasts);
+                self.reply_later_all(ended.replies);
+                events.push(archived_thread(thread.id, true));
+            }
+        }
+        self.flush_retired_allowances();
+        self.project_archive_saved(project, Some(stop.archive), request, events)
+    }
+
+    pub(in crate::service) fn restore_project(
+        &mut self,
+        project: &str,
+        archive: &str,
+        request: Option<String>,
+    ) -> RequestOutcome {
+        let restored = match self.record().restore_project(project, archive) {
+            Ok(threads) => threads,
+            Err(error) => return failed(error, request.as_deref()),
+        };
+        let events = restored.into_iter().map(|id| archived_thread(id, false)).collect();
+        self.project_archive_saved(project, None, request, events)
+    }
+
+    fn project_archive_saved(
+        &self,
+        project: &str,
+        archive: Option<String>,
+        request: Option<String>,
+        mut events: Vec<Broadcast>,
+    ) -> RequestOutcome {
+        let mut outcome = match self.recorded().projects() {
+            Ok(catalog) => RequestOutcome {
+                reply: Some(
+                    WireReply::ProjectArchived {
+                        project: project.into(),
+                        archive,
+                        request,
+                    }
+                    .into(),
+                ),
+                ..saved(None, catalog)
+            },
+            Err(error) => failed(error, request.as_deref()),
+        };
+        events.append(&mut outcome.broadcasts);
+        outcome.broadcasts = events;
+        outcome
+    }
+}

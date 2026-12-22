@@ -83,7 +83,7 @@ fn moving_an_idle_thread_changes_discovery_and_hands_off_the_next_turn_without_m
     h.svc.shutdown(&mut h.log).unwrap();
 }
 
-fn surface(svc: &mut Service, log: &mut Log, request: Value) -> Value {
+pub(super) fn surface(svc: &mut Service, log: &mut Log, request: Value) -> Value {
     svc.handle_request(1, false, false, &request, log)
         .reply
         .unwrap_or_else(|| project_reply(svc, log, 1))
@@ -410,7 +410,7 @@ fn a_delegated_or_promoted_child_thread_keeps_the_folder_it_was_given() {
 }
 
 impl History {
-    fn attach_side(&self, child: &str, parent: &str) {
+    pub(super) fn attach_side(&self, child: &str, parent: &str) {
         self.db
             .execute(
                 "INSERT INTO thread_sides (child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)

@@ -853,6 +853,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            finished: false,
             copy: None,
             side: None,
             order: None,
@@ -1030,6 +1031,7 @@ mod tests {
         let mut work = thread("Fix the drawer flicker", "/home/crowbar/Code/crowbaros/apps");
         work.project = Some("p-1".into());
         let project = ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1106,6 +1108,7 @@ mod tests {
             "/work/archive/Folders/Manuscript",
         ]
         .map(|path| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1125,6 +1128,7 @@ mod tests {
     fn long_duplicate_project_names_still_differ_at_the_start_of_a_folded_row() {
         let name = "Manuscript with a long name and several chapters";
         let saved = ["early", "late"].map(|folder| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),
@@ -1151,6 +1155,7 @@ mod tests {
         terminal.project_choices = vec!["p-1".into(), "p-2".into()];
         assert!(row(&terminal).name().contains(", choose project, "));
         let projects = ["p-1", "p-2"].map(|id| ProjectSummary {
+            archive: None,
             start: Default::default(),
             pinned: false,
             icon: Default::default(),

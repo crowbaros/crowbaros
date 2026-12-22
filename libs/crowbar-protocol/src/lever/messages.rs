@@ -322,6 +322,11 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         archived: Option<bool>,
     },
+    FinishThread {
+        thread: String,
+        turns: u64,
+        finished: bool,
+    },
     Delete {
         thread: String,
     },
@@ -356,6 +361,23 @@ pub enum ClientRequest {
     UpdateProject(super::UpdateProject),
     RemoveProject {
         project: String,
+    },
+    PreviewProjectArchive {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    ArchiveProject {
+        project: String,
+        revision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
+    },
+    RestoreProject {
+        project: String,
+        archive: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     RunProjectScript(super::RunProjectScript),
     CancelProjectScript(super::CancelProjectScript),
@@ -706,6 +728,19 @@ pub enum Reply {
         thread: String,
         #[serde(default = "default_true")]
         archived: bool,
+    },
+    ThreadFinished {
+        thread: String,
+        turns: u64,
+        finished: bool,
+    },
+    ProjectArchivePreview(Box<super::ProjectArchivePreview>),
+    ProjectArchived {
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        archive: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
     Deleted {
         thread: String,

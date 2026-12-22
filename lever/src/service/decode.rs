@@ -254,6 +254,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::AnswerShare { .. }
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
+        | ClientRequest::FinishThread { .. }
         | ClientRequest::Delete { .. }
         | ClientRequest::Rename { .. }
         | ClientRequest::RegenerateTitle { .. }
@@ -263,6 +264,9 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
         | ClientRequest::RemoveProject { .. }
+        | ClientRequest::PreviewProjectArchive { .. }
+        | ClientRequest::ArchiveProject { .. }
+        | ClientRequest::RestoreProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -853,6 +857,17 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             thread: listed_thread(value)?,
             archived: value.get("archived").and_then(Value::as_bool),
         },
+        "finish-thread" => {
+            let thread = listed_thread(value)?;
+            let (Some(turns), Some(finished)) = (value["turns"].as_u64(), value["finished"].as_bool()) else {
+                return refused("Check the thread’s turn count and finished state.");
+            };
+            ClientRequest::FinishThread {
+                thread,
+                turns,
+                finished,
+            }
+        }
         "delete" => ClientRequest::Delete {
             thread: listed_thread(value)?,
         },
@@ -923,6 +938,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "projects"
         | "open-project"
         | "remove-project"
+        | "preview-project-archive"
+        | "archive-project"
+        | "restore-project"
         | "add-project-folder"
         | "choose-project"
         | "move-to-project"

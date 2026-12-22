@@ -212,7 +212,9 @@ impl Service {
                 }
                 outcome
             }
-            "rename" | "regenerate-title" | "mark-unread" | "seen" | "transcript" => refused_for_thread(outcome, value),
+            "rename" | "regenerate-title" | "mark-unread" | "seen" | "transcript" | "finish-thread" => {
+                refused_for_thread(outcome, value)
+            }
             _ => outcome,
         }
     }
@@ -312,6 +314,10 @@ impl Service {
             ClientRequest::ListProjects(_)
                 | ClientRequest::UpdateProject(_)
                 | ClientRequest::RemoveProject { .. }
+                | ClientRequest::FinishThread { .. }
+                | ClientRequest::PreviewProjectArchive { .. }
+                | ClientRequest::ArchiveProject { .. }
+                | ClientRequest::RestoreProject { .. }
                 | ClientRequest::RunProjectScript(_)
                 | ClientRequest::CancelProjectScript(_)
                 | ClientRequest::ChooseForkCopy(_)
@@ -432,6 +438,11 @@ impl Service {
             ClientRequest::Watch => self.handle_watch(),
             ClientRequest::Status => self.handle_status(is_person),
             ClientRequest::List { watch, archived } => self.handle_list(watch, archived, !is_person && !from_thread),
+            ClientRequest::FinishThread {
+                thread,
+                turns,
+                finished,
+            } => self.handle_finish_thread(&thread, turns, finished),
             ClientRequest::Archive { thread, .. } => self.handle_lifecycle(
                 peer_id,
                 &thread,
@@ -509,6 +520,19 @@ impl Service {
             } => self.handle_make_project(peer_id, thread, name, place, path, log),
             ClientRequest::ListProjects(query) => self.person_list_projects(peer_id, query),
             ClientRequest::RemoveProject { project } => self.remove_project(&project),
+            ClientRequest::PreviewProjectArchive { project, request } => {
+                self.preview_project_archive(&project, request)
+            }
+            ClientRequest::ArchiveProject {
+                project,
+                revision,
+                request,
+            } => self.archive_project(&project, &revision, request, log),
+            ClientRequest::RestoreProject {
+                project,
+                archive,
+                request,
+            } => self.restore_project(&project, &archive, request),
             ClientRequest::UpdateProject(change) => self.person_update_project(peer_id, change),
             ClientRequest::RunProjectScript(request) => self.person_run_project_script(peer_id, request),
             ClientRequest::CancelProjectScript(request) => self.cancel_project_script(&request.run_id),

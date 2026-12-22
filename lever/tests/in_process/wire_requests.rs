@@ -56,6 +56,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::AnswerShare { .. }
         | ClientRequest::Unqueue { .. }
         | ClientRequest::Archive { .. }
+        | ClientRequest::FinishThread { .. }
         | ClientRequest::Delete { .. }
         | ClientRequest::Rename { .. }
         | ClientRequest::RegenerateTitle { .. }
@@ -65,6 +66,9 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::ListProjects(_)
         | ClientRequest::UpdateProject(_)
         | ClientRequest::RemoveProject { .. }
+        | ClientRequest::PreviewProjectArchive { .. }
+        | ClientRequest::ArchiveProject { .. }
+        | ClientRequest::RestoreProject { .. }
         | ClientRequest::RunProjectScript(_)
         | ClientRequest::CancelProjectScript(_)
         | ClientRequest::Projects { .. }
@@ -322,6 +326,11 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             thread: thread(),
             archived: None,
         },
+        ClientRequest::FinishThread {
+            thread: thread(),
+            turns: 1,
+            finished: true,
+        },
         ClientRequest::Delete { thread: thread() },
         ClientRequest::Rename {
             thread: thread(),
@@ -345,6 +354,20 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         }),
         ClientRequest::RemoveProject {
             project: "p-book".into(),
+        },
+        ClientRequest::PreviewProjectArchive {
+            project: "p-book".into(),
+            request: None,
+        },
+        ClientRequest::ArchiveProject {
+            project: "p-book".into(),
+            revision: "one".into(),
+            request: None,
+        },
+        ClientRequest::RestoreProject {
+            project: "p-book".into(),
+            archive: "one".into(),
+            request: None,
         },
         ClientRequest::UpdateProject(crowbar_protocol::lever::UpdateProject {
             project: "p-book".into(),

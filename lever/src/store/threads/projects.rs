@@ -1,4 +1,5 @@
 mod actions;
+mod archive;
 mod copies;
 mod moves;
 
@@ -28,7 +29,7 @@ fn read_start(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectStart> {
 fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), ProjectError> {
     conn.prepare_cached(
         "SELECT f.path,p.default_instance,p.default_model,p.default_effort,p.default_mode FROM project_folders f
-         JOIN projects p ON p.id=f.project WHERE f.project=?1 AND f.main=1",
+         JOIN projects p ON p.id=f.project WHERE f.project=?1 AND f.main=1 AND p.archive_id IS NULL",
     )?
     .query_row([id], |row| Ok((row.get(0)?, read_start(row)?)))
     .optional()?
@@ -38,7 +39,7 @@ fn project_start(conn: &Connection, id: &str) -> Result<(String, ProjectStart), 
 fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSummary>, ProjectError> {
     let mut query = conn.prepare(
         "SELECT p.id,p.name,f.path,f.main,f.identity,p.pinned,p.icon,
-                p.default_instance,p.default_model,p.default_effort,p.default_mode
+                p.default_instance,p.default_model,p.default_effort,p.default_mode,p.archive_id
          FROM projects p JOIN project_folders f ON f.project=p.id
          WHERE ?1 IS NULL OR (p.visibility='visible')=?1
          ORDER BY p.rowid,f.main DESC,f.rowid",
@@ -51,6 +52,7 @@ fn projects(conn: &Connection, visible: Option<bool>) -> Result<Vec<ProjectSumma
         let identity = DirectoryIdentity(row.get(4)?);
         if row.get::<_, bool>(3)? {
             list.push(ProjectSummary {
+                archive: row.get("archive_id")?,
                 start: read_start(row)?,
                 id,
                 name: row.get(1)?,
@@ -141,6 +143,19 @@ fn visible_project(conn: &Connection, id: &str) -> Result<bool, ProjectError> {
         [id],
         |row| row.get(0),
     )?)
+}
+
+fn require_unarchived(conn: &Connection, id: &str) -> Result<(), ProjectError> {
+    if conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND archive_id IS NOT NULL)",
+        [id],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Err(ProjectError::Invalid(
+            "Restore this project from Archived before changing it.".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn saved_working_folders(conn: &Connection) -> Result<BTreeSet<String>, ProjectError> {
@@ -477,7 +492,7 @@ impl Store {
     ) -> Result<LaunchProject, ProjectError> {
         let mut query = self.conn.prepare_cached(
             "SELECT p.id,p.name,f.path,f.identity,p.default_instance,p.default_model,p.default_effort,
-                    p.default_mode,p.default_workspace,p.visibility='visible' OR p.id IS ?3
+                    p.default_mode,p.default_workspace,p.archive_id IS NULL AND (p.visibility='visible' OR p.id IS ?3)
              FROM projects p JOIN project_folders f ON p.id=f.project
              WHERE ((p.id=?1 OR (p.name=?1 AND NOT EXISTS(SELECT 1 FROM projects WHERE id=?1)))
                     AND ((?2 IS NULL AND f.main=1) OR f.path=?2)) OR (?1 IS NULL AND f.path=?2) LIMIT 2",
@@ -563,6 +578,7 @@ impl Store {
             None
         };
         let id = register(&tx, folder, project.or(restore.as_deref()))?;
+        require_unarchived(&tx, &id)?;
         tx.execute(
             "UPDATE project_folders SET missing=0 WHERE project=?1 AND path=?2",
             params![id, folder.path],
@@ -611,6 +627,7 @@ impl Store {
             (None, Some(owners.join(",")), "matched")
         } else {
             let project = register(&tx, &destination.folder, None)?;
+            require_unarchived(&tx, &project)?;
             if !agent {
                 tx.execute("UPDATE projects SET visibility='visible' WHERE id=?1", [&project])?;
             }
@@ -687,6 +704,7 @@ impl Store {
             changed |= tx.execute(
                 "UPDATE threads SET project_id=?1,project_choices=?2,project_state='matched'
                  WHERE cwd=?3 AND project_state='pending'
+                 AND NOT EXISTS (SELECT 1 FROM projects WHERE id=threads.project_id AND archive_id IS NOT NULL)
                  AND (?1 IS NULL OR ?1 IN (SELECT id FROM projects WHERE visibility='visible'))
                  AND (project_id IS NULL OR project_id=?1
                  OR instr(',' || ?2 || ',', ',' || project_id || ',')>0)

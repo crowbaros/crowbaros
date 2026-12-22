@@ -495,7 +495,6 @@ impl AgentController {
         {
             message.push_str(" Press Ctrl+Shift+P and choose Recover folder.");
         }
-        // Wait for Lever's `Lifecycle` confirmation before dropping drafts/shares (archive/delete may be refused).
         if let AgentEvent::ThreadUpdated {
             thread, cwd: Some(_), ..
         } = &event
@@ -511,9 +510,9 @@ impl AgentController {
         ) {
             self.fetches.forget_review_targets();
         }
-        if let AgentEvent::Lifecycle { thread, .. } = &event {
+        if let AgentEvent::Lifecycle { thread, deleted, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
-            self.forget_ended_thread(thread, &mut effects);
+            self.forget_ended_thread(thread, *deleted, &mut effects);
         }
         let is_sent = matches!(
             event,
@@ -1823,8 +1822,7 @@ impl AgentController {
         true
     }
 
-    fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
-        self.in_hand.forget_place(thread);
+    fn forget_ended_thread(&mut self, thread: &str, deleted: bool, effects: &mut Vec<AgentEffect>) {
         let ended = super::Selection::Thread(thread.into());
         self.in_hand.history.last.retain(|_, row| *row != ended);
         if self.in_hand.history.selected.as_ref() == Some(&ended) {
@@ -1833,13 +1831,16 @@ impl AgentController {
         self.forget_quote_window(thread);
         self.composer.forget_quote(thread);
         self.asks.forget_thread(thread);
-        self.composer.drafts.remove(thread);
-        self.composer.ignored.remove(thread);
-        self.composer.rechecks.remove(thread);
-        self.composer.quotes.remove(thread);
-        self.composer.attached_images.remove(thread);
-        self.composer.attached_documents.remove(thread);
-        self.composer.delegates.remove(thread);
+        if deleted {
+            self.in_hand.forget_place(thread);
+            self.composer.drafts.remove(thread);
+            self.composer.ignored.remove(thread);
+            self.composer.rechecks.remove(thread);
+            self.composer.quotes.remove(thread);
+            self.composer.attached_images.remove(thread);
+            self.composer.attached_documents.remove(thread);
+            self.composer.delegates.remove(thread);
+        }
         if self.composer.sticky_quote_target.as_deref() == Some(thread) {
             self.composer.sticky_quote_target = None;
         }

@@ -1,3 +1,4 @@
+mod archive;
 mod moves;
 mod search;
 

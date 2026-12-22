@@ -541,6 +541,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let _ = ctrl.handle_event(AgentEvent::Threads {
         threads: vec![
             ThreadSummary {
+                finished: false,
                 copy: None,
                 side: None,
                 order: None,
@@ -571,6 +572,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
                 titling: false,
             },
             ThreadSummary {
+                finished: false,
                 copy: None,
                 side: None,
                 order: None,
@@ -6083,6 +6085,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
 
 fn listed_thread(id: &str, title: &str, cwd: &str) -> ThreadSummary {
     ThreadSummary {
+        finished: false,
         copy: None,
         side: None,
         order: None,
@@ -6362,7 +6365,7 @@ fn a_row_delete_or_archive_lever_refuses_keeps_the_threads_draft_and_shares() {
 }
 
 #[test]
-fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
+fn archive_keeps_the_draft_delete_drops_it_and_both_revoke_the_share() {
     let mut ctrl = controller_with_a_draft_behind();
     let _ = act(&mut ctrl, ThreadAction::ArchiveThread("t-1".into()));
     let effects = ctrl.handle_event(AgentEvent::Lifecycle {
@@ -6371,7 +6374,7 @@ fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
         warning: None,
         announced: false,
     });
-    assert_eq!(ctrl.draft_for("t-1"), None);
+    assert_eq!(ctrl.draft_for("t-1"), Some("keep me"));
     assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
     assert_eq!(ctrl.state().thread(), Some("t-2"));
 
@@ -6384,6 +6387,27 @@ fn a_thread_lever_ends_keeps_no_draft_and_no_share() {
     });
     assert_eq!(ctrl.draft_for("t-1"), None);
     assert!(revokes_all_of(&effects, "t-1"), "{effects:?}");
+}
+
+#[test]
+fn archive_restore_from_either_wire_path_changes_visibility_without_reopening_or_revoking_again() {
+    use crowbar_protocol::lever::{Event, Reply};
+    for announced in [false, true] {
+        let mut ctrl = controller_with_a_draft_behind();
+        ctrl.handle_event(AgentEvent::Lifecycle {
+            thread: "t-1".into(), deleted: false, warning: None, announced,
+        });
+        let restored = if announced {
+            super::wire::agent_event_of_event(Event::Archived { thread: "t-1".into(), archived: false })
+        } else {
+            super::wire::agent_event_of_reply(Reply::Archived { thread: "t-1".into(), archived: false })
+        };
+        let effects = ctrl.handle_event(restored.unwrap());
+        assert!(ctrl.state().threads().iter().any(|t| t.thread == "t-1" && !t.archived));
+        assert_eq!(ctrl.state().thread(), Some("t-2"));
+        assert!(!revokes_all_of(&effects, "t-1"));
+        assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    }
 }
 
 #[test]

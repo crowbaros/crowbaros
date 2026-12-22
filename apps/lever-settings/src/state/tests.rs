@@ -2787,6 +2787,7 @@ fn add_wizard_defaults_and_accent_match_each_harness_kind() {
 
 fn book(id: &str) -> crowbar_protocol::lever::ProjectSummary {
     crowbar_protocol::lever::ProjectSummary {
+        archive: None,
         id: id.into(),
         name: "Book".into(),
         primary: format!("/work/{id}/Book"),

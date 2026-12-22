@@ -59,6 +59,7 @@ const IMAGE_PROJECT: &str = "/projects/tide/release";
 
 pub(crate) fn sample_project() -> ProjectSummary {
     ProjectSummary {
+        archive: None,
         id: "release".into(),
         name: "Tide release".into(),
         primary: IMAGE_PROJECT.into(),

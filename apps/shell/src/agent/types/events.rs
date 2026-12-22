@@ -135,6 +135,22 @@ pub(crate) enum AgentEvent {
         /// Lever told every watcher, rather than answering this drawer.
         announced: bool,
     },
+    ThreadRestored(String),
+    ThreadFinished {
+        thread: String,
+        turns: u64,
+        finished: bool,
+    },
+    ProjectArchivePreview(Box<crowbar_protocol::lever::ProjectArchivePreview>),
+    ProjectArchived {
+        project: String,
+        archive: Option<String>,
+        request: Option<String>,
+    },
+    ProjectUpdated {
+        project: String,
+        revision: String,
+    },
     Connected {
         status: StatusInfo,
         resumed: Option<Box<ResumedThread>>,
@@ -526,6 +542,11 @@ pub(crate) enum AgentCommand {
     },
     OpenRequest(RequestLink),
     RemoveProject(String),
+    PreviewProjectArchive { project: String, request: String },
+    ArchiveProject { project: String, revision: String, request: String },
+    RestoreProject { project: String, archive: String, request: String },
+    FinishThread { thread: String, turns: u64, finished: bool },
+    RestoreThread(String),
     UpdateProject(crowbar_protocol::lever::UpdateProject),
     RememberThread(ThreadSource),
     Select {

@@ -354,6 +354,11 @@ impl Store {
                 ],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
+        if origin.is_none() {
+            self.conn
+                .execute("UPDATE threads SET finished=0 WHERE id=?1 AND finished=1", [thread_id])
+                .map_err(|e| format!("Could not reactivate the thread. {e}"))?;
+        }
         self.conn
             .execute(
                 "UPDATE threads SET session_instance = harness_instance \

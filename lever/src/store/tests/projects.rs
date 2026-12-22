@@ -24,6 +24,109 @@ fn folder(path: &Path) -> Folder {
 }
 
 #[test]
+fn a_v49_store_keeps_project_settings_copies_and_notes_across_archive_and_restore() {
+    let store = store_in_temp("project-archive");
+    let path = store.path().to_owned();
+    sides::project(&store);
+    sides::save_copy_and_actions(&store);
+    store.finish_turn("worker", 1, &TurnState::Done, None, 10).unwrap();
+    store.insert_note("worker", 1, "{}", "Only note", true, 11).unwrap();
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO project_folders(project,path,identity,main)
+            VALUES ('p-notes','/work/Notes','notes',1), ('p-book','/work/Book','book',1);
+         UPDATE projects SET pinned=1,icon='pencil',default_model='example' WHERE id='p-notes';
+         UPDATE projects SET visibility='removed' WHERE id='p-book';
+         DROP TRIGGER thread_list_change;
+         ALTER TABLE projects DROP COLUMN archive_id;
+         ALTER TABLE projects DROP COLUMN archive_epoch;
+         ALTER TABLE threads DROP COLUMN project_archive;
+         ALTER TABLE threads DROP COLUMN finished;
+         UPDATE meta SET value='49' WHERE key='schema_version';",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 12).unwrap();
+    let original = store.projects().unwrap();
+    assert_eq!(original.len(), 1);
+    assert_eq!(store.hidden_projects().unwrap()[0].archive, None);
+    assert!(store.list_threads().unwrap().iter().all(|t| !t.finished && !t.archived));
+    assert!(store.finish_thread("worker", 1, true).unwrap());
+    let scope = store.archive_scope("p-notes").unwrap();
+    let archive = store.archive_project(&scope, 13).unwrap().archive;
+    assert!(store.projects().unwrap().is_empty());
+    assert!(store.is_thread_archived("worker").unwrap());
+    assert!(store.archive_scope("p-notes").is_err());
+    store.close().unwrap();
+    let store = Store::open(&path, 14).unwrap();
+    assert_eq!(store.restore_project("p-notes", &archive).unwrap(), ["worker"]);
+    assert!(store.archive_project(&scope, 15).is_err());
+    assert_eq!(store.projects().unwrap(), original);
+    assert!(
+        store
+            .list_threads()
+            .unwrap()
+            .iter()
+            .any(|t| t.id == "worker" && t.finished && !t.archived)
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT plain_text FROM notes WHERE thread_id='worker'", [], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap(),
+        "Only note"
+    );
+    sides::check_copy_and_actions(&store);
+}
+
+#[test]
+fn project_restore_inverts_exactly_its_own_membership_for_every_prior_archive_and_finish_combination() {
+    let store = store_in_temp("archive-subsets");
+    store.conn.execute_batch(
+        "INSERT INTO projects(id,name) VALUES ('p-one','One'),('p-two','Two');
+         INSERT INTO project_folders(project,path,identity,main) VALUES ('p-one','/one','one',1),('p-two','/two','two',1);
+         INSERT INTO threads(id,project_id,project_state,title,cwd,created_at,updated_at)
+            VALUES ('a','p-one','chosen','A','/one',1,1),('b','p-one','matched','B','/one',2,2),
+                   ('c','p-two','chosen','C','/two',3,3);",
+    ).unwrap();
+    for mask in 0..64 {
+        for (index, thread) in ["a", "b", "c"].into_iter().enumerate() {
+            store
+                .conn
+                .execute(
+                    "UPDATE threads SET archived=?2,finished=?3 WHERE id=?1",
+                    rusqlite::params![thread, (mask >> index) & 1, (mask >> (index + 3)) & 1],
+                )
+                .unwrap();
+        }
+        let snapshot = || {
+            store
+                .list_threads()
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.id, t.archived, t.finished, t.project))
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot();
+        let scope = store.archive_scope("p-one").unwrap();
+        let stop = store.archive_project(&scope, 20).unwrap();
+        let mut archived = before.clone();
+        for (_, hidden, _, owner) in &mut archived {
+            *hidden |= owner.as_deref() == Some("p-one");
+        }
+        assert_eq!(snapshot(), archived);
+        assert!(store.restore_project("p-two", &stop.archive).is_err());
+        assert!(store.restore_project("p-one", "old").is_err());
+        assert_eq!(snapshot(), archived);
+        store.restore_project("p-one", &stop.archive).unwrap();
+        assert_eq!(snapshot(), before);
+    }
+}
+
+#[test]
 fn a_v38_store_gains_project_icons_and_keeps_pins_actions_moves_and_sides() {
     use super::sides;
     use crowbar_protocol::lever::{ProjectIcon, UpdateProject};

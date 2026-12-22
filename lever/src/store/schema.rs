@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 49;
+pub(super) const SCHEMA_VERSION: u32 = 50;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -649,6 +649,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         "visibility",
         "TEXT NOT NULL DEFAULT 'visible' CHECK(visibility IN ('visible','missing','removed'))",
     )?;
+    ensure_column(&migration, "projects", "archive_id", "TEXT")?;
+    ensure_column(&migration, "projects", "archive_epoch", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(&migration, "threads", "project_archive", "TEXT")?;
+    ensure_column(
+        &migration,
+        "threads",
+        "finished",
+        "INTEGER NOT NULL DEFAULT 0 CHECK(finished IN (0,1))",
+    )?;
     ensure_column(
         &migration,
         "project_folders",
@@ -936,10 +945,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          BEGIN
              INSERT INTO changed_recoveries VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
          END;
-         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
+         CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd, archived, finished ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
            OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
-           OR NEW.cwd IS NOT OLD.cwd
+           OR NEW.cwd IS NOT OLD.cwd OR NEW.archived IS NOT OLD.archived OR NEW.finished IS NOT OLD.finished
          BEGIN
              INSERT OR IGNORE INTO changed_threads VALUES (NEW.id);
          END;

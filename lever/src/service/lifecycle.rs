@@ -1,9 +1,12 @@
 //! Thread archive and delete lifecycle handlers.
 
+mod archive;
+
 use super::decode::ThreadEnd;
 use super::turns::{DeleteTarget, PendingDelete};
 use super::wire::{
-    Broadcast, Effects, PeerReply, RequestOutcome, error_outcome, error_reply, refusal_about, store_failed,
+    Broadcast, Effects, PeerReply, RequestOutcome, ThreadChange, error_outcome, error_reply, refusal_about,
+    store_failed, thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::log::{Event, Log};
@@ -32,6 +35,49 @@ fn review_cleanup_warning(previous: Option<&str>) -> String {
 }
 
 impl Service {
+    pub(super) fn handle_finish_thread(&mut self, thread: &str, turns: u64, finished: bool) -> RequestOutcome {
+        let record = self.recorded();
+        let children = match record.attached_children(thread, None) {
+            Ok(children) => children,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
+        for id in std::iter::once(thread).chain(children.iter().map(String::as_str)) {
+            if self.has_work_to_stop(id)
+                || self.thread_busy(id)
+                || self.waiting_on_person(id)
+                || self.checking_automatic_start(id)
+                || self.checking_thread_send(id)
+                || self.pending_discovery_send(id)
+                || self.project_action_before_start(id)
+                || self.untracked_project_action(id)
+                || record.holds_work(id)
+                || record.end_unsaved(id)
+                || record.stop_pending(Some(id))
+            {
+                return error_outcome(
+                    ErrorCode::Working,
+                    "Wait for this thread and its attached work to finish first.",
+                );
+            }
+        }
+        match self.record().finish_thread(thread, turns, finished) {
+            Ok(true) => RequestOutcome {
+                reply: Some(
+                    WireReply::ThreadFinished {
+                        thread: thread.into(),
+                        turns,
+                        finished,
+                    }
+                    .into(),
+                ),
+                broadcasts: vec![thread_updated(thread, ThreadChange::default())],
+                subscribe: None,
+            },
+            Ok(false) => error_outcome(ErrorCode::Refused, "This thread changed. Check it again in Threads."),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
+        }
+    }
+
     pub(super) fn handle_lifecycle(
         &mut self,
         peer_id: u64,
@@ -46,6 +92,11 @@ impl Service {
         };
         if self.turns.deleting(thread) {
             return error_outcome(ErrorCode::Working, "This thread is being deleted.");
+        }
+        match self.recorded().in_archived_project(thread) {
+            Ok(true) => return error_outcome(ErrorCode::Refused, "Restore the project before changing this thread."),
+            Ok(false) => {}
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         }
         let archive = match end {
             ThreadEnd::Archive { archived: None } => Some(true),
