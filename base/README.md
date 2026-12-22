@@ -800,10 +800,11 @@ for the person's programs, such as
 refuses a caller in a thread's control group.
 
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
-serves the recorder alone. The service draws each one as NV12 and FFmpeg
-encodes H.264 High in BT.709 at a constant 60 frames a second, at most
-3840x2160. It tries NVENC when NVIDIA's driver is loaded, then VA-API on each
-render node, then x264 on the CPU, and takes the first that starts. When
+serves the recorder alone. The video is H.264 High in BT.709 at a constant
+60 frames a second, at most 3840x2160. On an NVIDIA GPU a picture stays in the
+GPU's memory from Fulcrum to NVENC, and FFmpeg only writes the file. On any
+other, the service gives FFmpeg each picture as NV12, to encode with VA-API or
+with x264 on the CPU. The first way that starts is used. When
 nothing on the screen changes, the last picture is repeated. An encoder that
 falls behind loses pictures, never time. A window that changes size is fitted
 inside the size it started at, with black around it. The log gives the
