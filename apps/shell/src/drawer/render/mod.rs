@@ -504,8 +504,7 @@ impl Render for AgentSurface {
             cx.defer_in(window, move |this, w, cx| {
                 if previous.is_focused(w) {
                     if interrupted {
-                        w.focus(&this.focus, cx);
-                        this.scroll.interrupted_private_input = true;
+                        this.interrupt_private_input(w, cx);
                     } else if let Some(focus) = this.decision_focus() {
                         w.focus(&focus.heading, cx);
                     } else {

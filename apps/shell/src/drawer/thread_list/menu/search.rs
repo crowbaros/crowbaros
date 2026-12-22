@@ -116,11 +116,13 @@ impl SearchFocus {
     }
 
     fn resolve(&self, view: &AgentSurface, cx: &App) -> Option<FocusHandle> {
+        let state = view.model.read(cx).agent.state();
         let current = |saved: &agent::PendingAskSnapshot| {
             view.decision_focus().filter(|focus| {
-                view.reachable
+                state.configured()
+                    && state.connected()
                     && focus.shown.same_request(saved)
-                    && view.model.read(cx).agent.state().request_waits(&saved.link)
+                    && state.request_waits(&saved.link)
             })
         };
         match self {
@@ -422,8 +424,7 @@ impl AgentSurface {
             } else if let Some(handle) = search.previous.resolve(self, cx).filter(|h| h.is_rendered(w)) {
                 w.focus(&handle, cx);
             } else if matches!(search.previous, SearchFocus::Private(..)) {
-                w.focus(&self.focus, cx);
-                self.scroll.interrupted_private_input = true;
+                self.interrupt_private_input(w, cx);
             } else {
                 self.focus_composer(w, cx);
             }
