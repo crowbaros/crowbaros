@@ -1573,6 +1573,11 @@ fn a_single_write_as_a_normally_quiet_listing_starts_reveals_the_first_message()
 }
 
 #[test]
+fn recreating_the_log_at_startup_is_still_one_write_for_a_quiet_session() {
+    check_first_write_at_startup(ListingStartup::RecreatesLog, false);
+}
+
+#[test]
 fn listing_startup_without_a_message_stops_while_an_older_export_stalls() {
     for startup in [
         ListingStartup::Writes,
@@ -1586,6 +1591,7 @@ fn listing_startup_without_a_message_stops_while_an_older_export_stalls() {
 enum ListingStartup {
     Writes,
     WritesAfterRecheck,
+    RecreatesLog,
     Quiet,
 }
 
@@ -1615,6 +1621,7 @@ fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
         started
     };
     let recheck = matches!(startup, ListingStartup::WritesAfterRecheck);
+    let recreate = matches!(startup, ListingStartup::RecreatesLog);
     let mut current = wait_for_attempt(&held, 2);
     if recheck {
         append_wal(&wal, b"write during export");
@@ -1636,6 +1643,9 @@ fn check_first_write_at_startup(startup: ListingStartup, message: bool) {
     let mut client = handshake(&lever.person);
     let listings = dir.0.join("listings");
     let before = count_lines(&listings);
+    if recreate {
+        fs::remove_file(&wal).unwrap();
+    }
     if message {
         append_wal(&wal, b"first message");
     }
