@@ -22,6 +22,16 @@ use crate::{
 };
 
 impl State {
+    /// When a session may take its next frame. A thread's waits one refresh of
+    /// the display. The recorder keeps its own time, so its frame waits for
+    /// nothing but a change, and a video misses no refresh.
+    fn capture_due(&self, owner: CaptureOwner, source: CaptureSourceKind, last: Instant) -> Option<Instant> {
+        match owner {
+            CaptureOwner::Thread(_) => Some(last + self.capture_pacing_interval(source)),
+            CaptureOwner::Recorder => None,
+        }
+    }
+
     fn capture_pacing_interval(&self, source: CaptureSourceKind) -> Duration {
         let refresh_mhz = match source {
             CaptureSourceKind::Output(number) | CaptureSourceKind::Region(number, _) => self
@@ -219,7 +229,7 @@ impl State {
         if has_captured_first {
             let changed = self.capture_changed(session_id, source, &scene);
             let now = Instant::now();
-            let due = last_capture_at.map(|t| t + self.capture_pacing_interval(source));
+            let due = last_capture_at.and_then(|last| self.capture_due(owner, source, last));
             if !changed || due.is_some_and(|d| now < d) {
                 let arm_deadline = if changed { due } else { None };
                 let plan = self

@@ -798,6 +798,35 @@ fn a_region_must_have_a_size_and_a_corner_on_or_after_its_displays() {
 }
 
 #[test]
+fn a_recording_has_a_change_as_soon_as_it_shows_whatever_the_last_frame_took() {
+    let compositor = Compositor::start_with(own_uid(), own_uid(), |state| {
+        state.add_output(DISPLAY, OUTPUT_SIZE, 500);
+        state.set_backend(Headless::default());
+    });
+    let mut app = compositor.app();
+    let window = app.open_toplevel("app", "test.app", (400, 300), APP).unwrap();
+    app.roundtrip().unwrap();
+    let mut recorder = compositor.recorder();
+    let mut session = recorder.wayland.open_display_session(DISPLAY).unwrap();
+    let mut waiting = frame_waits(&mut recorder, &mut session);
+    for colour in [COVER, DRAWER, APP] {
+        let changed = Instant::now();
+        app.redraw(&window, (400, 300), colour).unwrap();
+        app.roundtrip().unwrap();
+        recorder
+            .hear_until(&[&session], &[&waiting], |one| matches!(one, Heard::Ready(_)))
+            .unwrap();
+        assert!(
+            changed.elapsed() < Duration::from_secs(1),
+            "a frame waited {:?} on a display that refreshes every two seconds",
+            changed.elapsed()
+        );
+        recorder.done_with(&waiting).unwrap();
+        waiting = recorder.ask_for_frame(&mut session).unwrap();
+    }
+}
+
+#[test]
 fn a_region_is_drawn_again_only_for_a_change_inside_it() {
     let compositor = Compositor::start();
     let mut app = compositor.app();
