@@ -77,6 +77,7 @@ impl State {
         }
         if self.locked() {
             self.stop_recorder_sessions();
+            self.hold_lock_screen();
         }
     }
 

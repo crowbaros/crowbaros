@@ -160,11 +160,9 @@ impl State {
         let mut elements = Vec::new();
         // When locked, render only the lock screen (or blank if none, see `lock.rs`).
         if self.locked() {
-            for layer in self
-                .layers
-                .iter()
-                .filter(|layer| layer.output == number && layer.mapped && self.is_lock_screen(layer.surface))
-            {
+            for layer in self.layers.iter().filter(|layer| {
+                layer.output == number && layer.mapped && self.is_lock_screen(layer.surface) && !self.lock.screen_held()
+            }) {
                 self.push_placed_tree(
                     layer.surface,
                     self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),

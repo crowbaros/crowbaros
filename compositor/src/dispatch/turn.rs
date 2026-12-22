@@ -86,6 +86,7 @@ impl State {
                     }
                 }
                 TimerKey::LockShown(id) => self.answer_lock_anyway(id),
+                TimerKey::LockScreenHeld => self.show_lock_screen(),
                 TimerKey::CaptureOutline(id) => self.capture_outline_expired(id),
                 TimerKey::AgentInputWait(id) => self.agent_input_wait_timeout(id),
                 TimerKey::AgentInputPace(id) => self.agent_input_pace_tick(id),

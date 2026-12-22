@@ -145,7 +145,8 @@ impl State {
             && held(&SHIFT)
             && !held(&CTRL)
             && !held(&ALT);
-        let record = key == KEY_PRINT && held(&SUPER) && !held(&SHIFT) && !held(&CTRL) && !held(&ALT);
+        let recording = key == KEY_PRINT && held(&SUPER) && !held(&CTRL) && !held(&ALT);
+        let menu = recording && held(&SHIFT);
         if pressed
             && (edit_last
                 || key == KEY_PRINT
@@ -155,7 +156,9 @@ impl State {
             if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
                 self.control_event(if edit_last {
                     "edit_last_screenshot"
-                } else if record {
+                } else if menu {
+                    "recording_menu"
+                } else if recording {
                     "record_screen"
                 } else {
                     "screenshot"
@@ -278,6 +281,7 @@ impl State {
     /// | Super+M | Minimizes the window with the keyboard |
     /// | Super+L | The summon gesture: tells the shell (see `agent.rs`) |
     /// | Super+Print | Asks the shell to start or stop a screen recording (see `handle_key_from`) |
+    /// | Super+Shift+Print | Asks the shell for the menu of the recording that runs |
     /// | Super+Enter | Asks the shell to open the person's default terminal |
     /// | Super+Shift+Enter | Asks the shell for a new window of the person's default browser |
     /// | Super+Q | Quotes the focused window's selection or clipboard into the Agent's surface |

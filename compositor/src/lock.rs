@@ -10,7 +10,10 @@
 //! it is on; every other display is blank. Input goes to the lock screen
 //! alone: nothing else can be under the pointer or have the keyboard, and no
 //! chord of the compositor's acts. The person's recorder is told, and each of
-//! its sessions stops, before `lock` returns.
+//! its sessions stops, before `lock` returns. The recorder lets go of the
+//! microphone and then ends those sessions, and the displays stay blank until
+//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`]: a lock screen that shows says
+//! that nothing listens.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock
@@ -45,7 +48,33 @@ pub const LOCKED_BACKGROUND: u32 = 0xff03_0b13;
 /// does not hold it longer.
 pub const LOCK_SHOWN_WITHIN: Duration = Duration::from_secs(1);
 
+/// The longest the lock screen waits for the recorder to end the sessions the
+/// lock stopped.
+pub const LOCK_SCREEN_HELD_WITHIN: Duration = Duration::from_millis(300);
+
 impl State {
+    /// Keeps the displays blank while the recorder holds a session.
+    pub(crate) fn hold_lock_screen(&mut self) {
+        if self.locked() && !self.lock.screen_held() && self.captures.recorder_holds_session() {
+            let timer = self.set_timer(Instant::now() + LOCK_SCREEN_HELD_WITHIN, TimerKey::LockScreenHeld);
+            self.lock.hold_screen(timer);
+        }
+    }
+
+    /// Shows the lock screen once the recorder holds no session.
+    pub(crate) fn recorder_let_go(&mut self) {
+        if self.lock.screen_held() && !self.captures.recorder_holds_session() {
+            self.show_lock_screen();
+        }
+    }
+
+    pub(crate) fn show_lock_screen(&mut self) {
+        if let Some(timer) = self.lock.show_screen() {
+            self.cancel_timer(timer);
+            self.queue_redraw_all();
+        }
+    }
+
     /// Offers a private display connection after eligible idle time.
     /// The lock and power deadlines continue independently.
     pub fn offer_idle_art(&mut self, socket: PathBuf, after: Duration) {
@@ -156,6 +185,7 @@ impl State {
             return;
         }
         log::info!("session unlocked");
+        self.show_lock_screen();
         self.lock.release();
         self.recorder_lock_changed();
         self.agent_input_on_unlock();

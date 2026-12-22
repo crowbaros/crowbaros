@@ -10,7 +10,7 @@ use crowbar_compositor::{
     InputSource,
     agent::{AGENT_APP_ID, AGENT_NAMESPACE, ASK_NAMESPACE, MARK_NAMESPACE},
     backend::headless::Headless,
-    lock::LOCK_NAMESPACE,
+    lock::{LOCK_NAMESPACE, LOCK_SCREEN_HELD_WITHIN},
 };
 use crowbar_probe::{Client, LayerRequest, LayerWindow, Toplevel};
 use fulcrum_sys::{
@@ -63,6 +63,7 @@ const KEY_PRINT: u32 = 99;
 const RECORDING_MARK: &str = "crowbaros-recording-mark";
 const RECORDING_FLOATING_MARK: &str = "crowbaros-recording-floating-mark";
 const RECORDING_COUNTDOWN: &str = "crowbaros-recording-countdown";
+const RECORDING_MENU: &str = "crowbaros-recording-menu";
 const NOTIFICATIONS: &str = "crowbaros-notifications";
 const PICKER: &str = "crowbaros-capture";
 const RESULT_CARD: &str = "crowbaros-capture-notice";
@@ -306,6 +307,7 @@ fn a_recording_holds_the_display_less_each_layer_left_out_by_name_and_its_popups
         (ASK_NAMESPACE, layer::OVERLAY),
         ("crowbaros-ask-card", layer::OVERLAY),
         (RECORDING_MARK, layer::TOP),
+        (RECORDING_MENU, layer::OVERLAY),
     ] {
         if kind == layer::TOP {
             fullscreen(&mut app, &window, false);
@@ -1016,14 +1018,20 @@ fn an_open_recording_holds_off_the_idle_art() {
 }
 
 #[test]
-fn super_print_alone_records_and_every_other_print_chord_is_as_it_was() {
+fn super_print_records_with_shift_it_opens_the_menu_and_no_other_print_chord_does_either() {
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
     let (meta, shift, ctrl, alt) = (KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_LEFTCTRL, KEY_LEFTALT);
     let named = |control: &mut Control| {
         let mut events = Vec::new();
         while let Some(message) = control.frame_within(Duration::from_millis(100)) {
-            for name in ["record_screen", "edit_last_screenshot", "screenshot", "launcher"] {
+            for name in [
+                "record_screen",
+                "recording_menu",
+                "edit_last_screenshot",
+                "screenshot",
+                "launcher",
+            ] {
                 if message == format!(r#"{{"event":"{name}"}}"#) {
                     events.push(name);
                 }
@@ -1036,7 +1044,7 @@ fn super_print_alone_records_and_every_other_print_chord_is_as_it_was() {
         (&[KEY_PRINT][..], "screenshot"),
         (&[shift, KEY_PRINT][..], "edit_last_screenshot"),
         (&[meta, shift, 18][..], "edit_last_screenshot"),
-        (&[meta, shift, KEY_PRINT][..], "screenshot"),
+        (&[meta, shift, KEY_PRINT][..], "recording_menu"),
         (&[meta, ctrl, KEY_PRINT][..], "screenshot"),
         (&[meta, alt, KEY_PRINT][..], "screenshot"),
     ] {
@@ -1055,7 +1063,66 @@ fn super_print_alone_records_and_every_other_print_chord_is_as_it_was() {
     );
     compositor.with(|state| state.lock("test"));
     compositor.chord(&[meta, KEY_PRINT]);
+    compositor.chord(&[meta, shift, KEY_PRINT]);
     assert_eq!(named(&mut control), Vec::<&str>::new(), "the locked desktop records");
+}
+
+const LOCK_SCREEN: u32 = 0xff40_40c0;
+
+/// A lock screen shows as soon as the recorder ends its sessions, or goes, and
+/// shortly even if it does neither. The displays are blank until then.
+#[test]
+fn the_lock_screen_waits_for_the_recorder_to_let_go_and_not_for_long() {
+    enum Then {
+        Closes,
+        Leaves,
+        Stays,
+    }
+    for then in [Then::Closes, Then::Leaves, Then::Stays] {
+        let compositor = Compositor::start();
+        let mut app = compositor.app();
+        app.open_toplevel("app", "test.app", (300, 200), APP).unwrap();
+        let mut shell = compositor.shell();
+        let mut recorder = compositor.recorder();
+        let sessions = [
+            recorder.wayland.open_display_session(DISPLAY).unwrap(),
+            recorder.open_region(DISPLAY, REGION, 0).unwrap(),
+        ];
+        let locked = Instant::now();
+        compositor.with(|state| state.lock("test"));
+        layer(
+            &mut shell,
+            LOCK_NAMESPACE,
+            layer::OVERLAY,
+            EVERYWHERE,
+            (0, 0),
+            LOCK_SCREEN,
+        );
+        assert!(!shows(&compositor, APP));
+        let held = |shown: bool| shown && locked.elapsed() < LOCK_SCREEN_HELD_WITHIN;
+        assert!(!held(shows(&compositor, LOCK_SCREEN)));
+        let mut kept = Some(recorder);
+        match then {
+            Then::Closes => {
+                let recorder = kept.as_mut().unwrap();
+                recorder.wayland.close_session(&sessions[0]).unwrap();
+                recorder.wayland.roundtrip().unwrap();
+                assert!(!held(shows(&compositor, LOCK_SCREEN)), "one session is still held");
+                recorder.wayland.close_session(&sessions[1]).unwrap();
+                recorder.wayland.roundtrip().unwrap();
+            }
+            Then::Leaves => kept = None,
+            Then::Stays => {}
+        }
+        while !shows(&compositor, LOCK_SCREEN) {
+            assert!(locked.elapsed() < Duration::from_secs(5), "the lock screen never shows");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if matches!(then, Then::Stays) {
+            assert!(locked.elapsed() >= LOCK_SCREEN_HELD_WITHIN);
+        }
+        drop(kept);
+    }
 }
 
 #[test]

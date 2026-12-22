@@ -218,6 +218,13 @@ impl Captures {
             .collect()
     }
 
+    /// Whether the recorder still holds a session, stopped or not.
+    pub(crate) fn recorder_holds_session(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.owner == CaptureOwner::Recorder && s.session_alive)
+    }
+
     pub(crate) fn has_active_window_session(&self, surface: SurfaceId) -> bool {
         self.sessions
             .values()

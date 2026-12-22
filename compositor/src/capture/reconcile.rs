@@ -336,6 +336,7 @@ impl State {
         {
             self.queue_redraw_all();
         }
+        self.recorder_let_go();
     }
 
     pub(crate) fn forget_capture_frame(&mut self, frame_id: CaptureFrameId) {

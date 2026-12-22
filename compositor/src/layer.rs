@@ -556,7 +556,7 @@ mod tests {
         lock::LOCK_NAMESPACE,
         model::layer::{
             LAUNCHER_NAMESPACE, NOTIFICATIONS_NAMESPACE, RECORDING_COUNTDOWN_NAMESPACE,
-            RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE,
+            RECORDING_FLOATING_MARK_NAMESPACE, RECORDING_MARK_NAMESPACE, RECORDING_MENU_NAMESPACE,
         },
     };
 
@@ -580,6 +580,7 @@ mod tests {
             ("recording_countdown", RECORDING_COUNTDOWN_NAMESPACE),
             ("recording_floating_mark", RECORDING_FLOATING_MARK_NAMESPACE),
             ("recording_mark", RECORDING_MARK_NAMESPACE),
+            ("recording_menu", RECORDING_MENU_NAMESPACE),
             ("quote", QUOTE_NAMESPACE),
             ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]
