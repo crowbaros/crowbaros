@@ -1117,6 +1117,40 @@ fn writes_during_confirmation_after_reconciliation_cannot_strand_an_interrupted_
 }
 
 #[test]
+fn a_new_session_during_the_listing_for_a_retry_appears_before_the_retry_ends() {
+    let dir = TempDir::new();
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let snapshot = json!([session("old", 1)]);
+    let (lever, mut watcher, mut older) = watch_through_reconciliation(&dir.0, true);
+    let mut client = handshake(&lever.person);
+    older.write_all(b"invalid").unwrap();
+    drop(older);
+    let failure = hold_listing_reply(&data, &snapshot);
+    replace_with_fifo(&data);
+    write_during_request(&wal, &mut client);
+    drop(failure);
+
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_secs(1));
+    let listed = hold_listing_reply(&data, &snapshot);
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    write_sessions_file(&data, &json!([session("old", 1), session("new", 2)]));
+    fs::write(&wal, b"new session").unwrap();
+    assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
+    drop(listed);
+    let mut retry = wait_for_attempt(&dir.0.join("export-ses_old.json"), 2);
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let id = expect_arrival(&mut watcher, "new", None);
+    let rows = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(rows["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["threads"][0]["thread"], id);
+    retry.write_all(NONEMPTY).unwrap();
+    drop(retry);
+    expect_arrival(&mut watcher, "old", None);
+}
+
+#[test]
 fn a_new_session_during_the_retry_of_a_stalled_export_gets_a_fresh_listing() {
     let dir = TempDir::new();
     let wal = dir.0.join("opencode.db-wal");

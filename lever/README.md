@@ -1784,10 +1784,12 @@ ACP today:
     extra check cannot trigger another one.
 
     Once the delayed pass has started, a write during a regular export
-    can also bring a fresh list of sessions. That covers an export that
-    fails, keeps running in the background or retries after a timeout.
-    Asking for this list does not renew the export retries. An export
-    already running when the pass starts cannot keep asking for lists.
+    or the listing that started it can bring a fresh list of sessions.
+    That covers an export that fails, keeps running in the background or
+    retries after a timeout. If Lever cannot read or save the result in
+    its own database, it keeps the database retry delay. Asking for this
+    list does not renew the export retries. An export already running
+    when the pass starts cannot keep asking for lists.
 
     OpenCode can write once just by starting a listing. It can even
     recreate the log. Lever treats this as a repeat only if the database

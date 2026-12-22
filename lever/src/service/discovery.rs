@@ -643,19 +643,23 @@ impl Service {
             self.discovery_writes_done(instance_id, write_failed);
         }
         let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
-        if found.more
-            && !write_failed
+        if !write_failed
             && !applied.read_failed
             && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
         {
-            let next =
-                if settled && (found.repeated_confirmation || found.verification.is_some_and(|check| check.relisted)) {
+            d.schedule
+                .follow_export(found.export_write_since, found.listing_write_since);
+            if found.more {
+                let next = if settled
+                    && (found.repeated_confirmation || found.verification.is_some_and(|check| check.relisted))
+                {
                     Instant::now()
                 } else {
                     Instant::now() + d.debounce
                 };
-            d.schedule.continue_classification(next, fingerprint, settled);
-            return applied.effects;
+                d.schedule.continue_classification(next, fingerprint, settled);
+                return applied.effects;
+            }
         }
         self.discovery.pass_finished(
             instance_id,

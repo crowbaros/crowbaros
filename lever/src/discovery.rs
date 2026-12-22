@@ -548,13 +548,6 @@ impl DiscoverySchedule {
             .as_ref()
             .is_some_and(|check| check.covered && self.missed < Some(check.at));
         let expected = usize::from(!quiet || found.repeated_startup);
-        if let Some(start) = found.export_write_since
-            && matches!(self.reconciliation, Reconciliation::Done { .. })
-            && self.unchanged_followups >= MAX_UNCHANGED_FOLLOWUPS
-            && self.busy_writes[0] >= Some(start)
-        {
-            self.request_followup(start);
-        }
         let during_listing = found
             .listing_write_since
             .is_some_and(|since| self.busy_writes[0] >= Some(since));
@@ -582,6 +575,16 @@ impl DiscoverySchedule {
                 }
             }
             found.changed_after = true;
+        }
+    }
+
+    pub(crate) fn follow_export(&mut self, export: Option<Instant>, listing: Option<Instant>) {
+        if let Some(start) = export
+            && matches!(self.reconciliation, Reconciliation::Done { .. })
+            && self.unchanged_followups >= MAX_UNCHANGED_FOLLOWUPS
+            && self.busy_writes[0] >= Some(listing.unwrap_or(start).min(start))
+        {
+            self.request_followup(start);
         }
     }
 
@@ -1305,8 +1308,8 @@ mod tests {
     }
 
     #[test]
-    fn a_write_during_an_export_can_repeat_its_listing_without_renewing_rechecks() {
-        for exporting in [false, true] {
+    fn a_write_during_a_regular_export_or_its_listing_can_repeat_the_list_without_renewing_rechecks() {
+        for (exporting, listing) in [(false, false), (false, true), (true, false), (true, true)] {
             for before in [0, 1, 2] {
                 for during in [0, 1, 2, usize::MAX] {
                     let (mut s, mut at) = schedule();
@@ -1319,10 +1322,7 @@ mod tests {
                     for _ in 0..MAX_UNCHANGED_FOLLOWUPS + 2 {
                         assert!(s.take_due(at));
                         s.store_changed(at, true);
-                        s.observe_handoff(&mut Classified {
-                            export_write_since: exporting.then_some(at),
-                            ..Classified::default()
-                        });
+                        s.follow_export(exporting.then_some(at), None);
                         s.pass_finished(at, end);
                         at += s.debounce;
                     }
@@ -1334,20 +1334,13 @@ mod tests {
                     s.store_events(at, true, before);
                     let started = at + Duration::from_millis(1);
                     s.store_events(started, true, during);
-                    s.observe_handoff(&mut Classified {
-                        export_write_since: exporting.then_some(started),
-                        pending: true,
-                        ..Classified::default()
-                    });
+                    s.follow_export(exporting.then_some(started), listing.then_some(at));
                     s.pass_finished(started, end);
-                    let retry = exporting && during > 0;
+                    let retry = exporting && (during > 0 || listing && before > 0);
                     assert_eq!(s.take_due(started), retry);
                     if retry {
                         s.store_changed(started, true);
-                        s.observe_handoff(&mut Classified {
-                            pending: true,
-                            ..Classified::default()
-                        });
+                        s.follow_export(None, Some(started));
                         s.pass_finished(started, end);
                     }
                     assert_eq!(s.wait(started), None);
