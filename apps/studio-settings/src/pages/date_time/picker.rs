@@ -4,7 +4,7 @@ use crate::date_time::time_at;
 use crate::layout::{self, Layout};
 use crate::pages::choices::{activate, control, stacked};
 use crate::pages::common::{reveal_group, tab_focus};
-use crate::{Settings, theme::Palette};
+use crate::{Settings, scroll, theme::Palette};
 use crowbar_actions::time_zone::{MAX_SEARCH_CHARS, Zone, search};
 use crowbar_ui::compact::{search_field, signal};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, TextInput, TextInputEvent, TextInputStyle};
@@ -68,10 +68,6 @@ impl Picker {
         }
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        self.open
-    }
-
     fn highlighted(&self) -> Option<&str> {
         self.found.get(self.highlight).map(String::as_str)
     }
@@ -90,7 +86,8 @@ impl Picker {
             .iter()
             .position(|zone| Some(zone.zone.as_str()) == current)
             .unwrap_or(0);
-        self.scroll.scroll_to_item(self.highlight, ScrollStrategy::Center);
+        let below = (self.highlight + ROWS / 2).min(self.found.len().saturating_sub(1));
+        self.scroll.scroll_to_item(below, ScrollStrategy::Nearest);
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -215,6 +212,7 @@ impl Picker {
                 .id("time-zones")
                 .role(Role::ListBox)
                 .aria_label("Time zones")
+                .relative()
                 .h(p.grow(ROW) * rows.min(self.found.len()) as f32)
                 .child(
                     uniform_list("time-zone-rows", shown.len(), move |range, _, _| {
@@ -225,6 +223,11 @@ impl Picker {
                     .track_scroll(&self.scroll)
                     .size_full(),
                 )
+                .child(scroll::bar_named(
+                    "time-zone-scroll",
+                    &self.scroll.0.borrow().base_handle,
+                    p,
+                ))
                 .into_any_element()
         };
         let search_and_list = div()
@@ -304,7 +307,8 @@ impl Row {
             .aria_selected(self.current)
             .w_full()
             .h(p.grow(ROW))
-            .px(px(9.))
+            .pl(px(9.))
+            .pr(px(20.))
             .flex()
             .items_center()
             .gap(px(8.))

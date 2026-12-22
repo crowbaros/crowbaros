@@ -3,7 +3,6 @@ import json
 import shlex
 import time
 
-from desktop_session import frames_differ
 from scenarios import notifications
 
 # The bar's middle, where the clock is drawn on the guest's display.
@@ -19,6 +18,10 @@ def crowbar(session, *args):
     person, home = session.person()
     return shlex.join(['chpst', '-u', f'{person}:{person}', 'env', '-i', f'HOME={home}',
                        'PATH=/usr/local/bin:/usr/bin:/bin', 'crowbar', *args])
+
+
+def clock(session):
+    return json.loads(session.run(crowbar(session, 'clock', 'status', '--json')))
 
 
 def root_helper_log(session):
@@ -47,9 +50,11 @@ def choose(session, name, search, wanted):
     session.capture(f'date-time-{name}-3-search')
     before = clock_drawn(session, f'date-time-{name}-4-before')
     session.key('ret')
+    chosen = time.monotonic()
     session.wait(f'the zone becomes {wanted}', lambda: zone(session) == wanted)
     session.wait('the bar shows the new zone with no restart',
-                 lambda: frames_differ(before, clock_drawn(session, f'date-time-{name}-5-after')), timeout=75)
+                 lambda: before != clock_drawn(session, f'date-time-{name}-5-after'), timeout=75)
+    session.log(f'the bar followed {wanted} in {time.monotonic() - chosen:.1f} s')
     session.capture(f'date-time-{name}-6-page')
 
 
@@ -72,14 +77,12 @@ def resume_hook(session):
     session.run('/etc/zzz.d/resume/50-crowbar-clock')
     session.wait('chrony starts again after the resume hook',
                  lambda: session.run('cat /var/service/chronyd/supervise/pid').strip() not in ('', pid))
-    session.wait('chrony answers again',
-                 lambda: 'synced' in json.loads(session.run(crowbar(session, 'clock', 'status', '--json'))))
+    session.wait('chrony syncs again', lambda: clock(session)['synced'], timeout=90)
 
 
 def date_time(session):
     session.check('the image starts at UTC', zone(session) == 'UTC')
-    status = json.loads(session.run(crowbar(session, 'clock', 'status', '--json')))
-    session.record('chrony synced the clock', status['synced'], json.dumps(status))
+    session.wait('chrony syncs the clock', lambda: clock(session)['synced'], timeout=90)
     asks = root_helper_log(session).count('op=act:time-zone.set')
     choose(session, 'dark', 'sweden', 'Europe/Stockholm')
     log = root_helper_log(session)

@@ -610,10 +610,10 @@ pub const TIME_ZONE_PICKER: SettingsPageEntry = SettingsPageEntry {
     app: SettingsApp::StudioSettings,
     slug: "time-zone",
     title: "Time Zone",
-    breadcrumb: "Studio Settings › Date & Time › Time Zone",
+    breadcrumb: "Studio Settings › Date & Time",
     uri: "crowbar-studio-settings://time-zone",
     icon: "clock",
-    summary: "Choose the zone every clock shows",
+    summary: "Choose by city or country",
     keywords: &["timezone", "time zone", "zone", "travel", "city", "clock"],
 };
 

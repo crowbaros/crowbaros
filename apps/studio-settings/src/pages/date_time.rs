@@ -305,26 +305,18 @@ impl SettingsPage for DateTimePage {
         );
         let zones = self.zones.as_deref().unwrap_or_default();
         let enabled = self.state.can_refresh() && !zones.is_empty();
-        page.child(
-            card(p)
-                .p_2()
-                .gap(px(2.))
-                .child(self.picker.render(
-                    Choice {
-                        value,
-                        zones,
-                        current: clock.zone.zone.as_deref(),
-                        now,
-                        enabled,
-                    },
-                    p,
-                    window,
-                    cx,
-                ))
-                .when(!self.picker.is_open(), |d| {
-                    d.child(note("The clock keeps running. Only the time it shows changes.", p))
-                }),
-        )
+        page.child(card(p).p_2().gap(px(2.)).child(self.picker.render(
+            Choice {
+                value,
+                zones,
+                current: clock.zone.zone.as_deref(),
+                now,
+                enabled,
+            },
+            p,
+            window,
+            cx,
+        )))
         .child(card(p).p_2().child(Self::sync_row(clock, now, p, window)))
     }
 }

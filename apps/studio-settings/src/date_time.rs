@@ -51,8 +51,7 @@ impl ClockBackend for SystemClockBackend {
 /// The time on clocks `utc_offset_minutes` ahead of UTC.
 pub(crate) fn time_at(now: i64, utc_offset_minutes: i32) -> String {
     chrono::DateTime::from_timestamp(now + i64::from(utc_offset_minutes) * 60, 0)
-        .map(|at| at.format("%H:%M").to_string())
-        .unwrap_or_default()
+        .map_or_else(String::new, |at| at.format("%H:%M").to_string())
 }
 
 /// How long ago `then` was, in the largest unit that fits.
