@@ -151,6 +151,8 @@ struct Design {
 struct CatalogBackground {
     filename: Option<String>,
     revision: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    bundled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,6 +184,10 @@ impl Design {
 }
 
 impl CatalogBackground {
+    fn is_bundled(&self) -> bool {
+        self.bundled || self.revision.is_some()
+    }
+
     fn validate(&self) -> io::Result<()> {
         if self
             .filename
@@ -236,9 +242,13 @@ impl SavedAppearance {
             },
             remembered: Vec::new(),
             personalization: Personalization::default(),
-            background: CatalogBackground {
-                filename: active.background,
-                revision: active.background_revision,
+            background: {
+                let bundled = active.background_revision.is_some();
+                CatalogBackground {
+                    filename: active.background,
+                    revision: active.background_revision,
+                    bundled,
+                }
             },
             artwork: Artwork {
                 wallpaper: prefs.wallpaper,
@@ -363,6 +373,10 @@ impl SavedAppearance {
         self.background.filename.as_deref()
     }
 
+    pub fn has_bundled_background(&self) -> bool {
+        self.background.is_bundled()
+    }
+
     /// The fallback and catalog file a profile can restore, or none for artwork kept from a different design.
     pub fn profile_wallpaper(&self) -> Option<(Wallpaper, Option<&str>)> {
         if self.wallpaper_info().is_some_and(|info| {
@@ -373,7 +387,7 @@ impl SavedAppearance {
         let wallpaper = self.artwork.wallpaper;
         let file = self.background().filter(|&name| {
             self.wallpaper_info().is_some()
-                && (self.background.revision.is_some()
+                && (self.background.is_bundled()
                     || name != wallpaper.background_filename()
                     || !self.matches_theme(&self.preferences().theme.builtin()))
         });
@@ -857,6 +871,7 @@ impl AppearanceLock {
         next.background = CatalogBackground {
             filename: Some(name.to_owned()),
             revision: Some(info.revision),
+            bundled: true,
         };
         if let Some(choice) = Wallpaper::of_background(name) {
             next.artwork.wallpaper = choice;

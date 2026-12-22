@@ -431,6 +431,7 @@ impl Before {
             next.background = CatalogBackground {
                 filename: Some(next.artwork.wallpaper.background_filename().to_owned()),
                 revision: None,
+                bundled: false,
             };
         }
         Ok(next)

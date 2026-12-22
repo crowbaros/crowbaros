@@ -157,6 +157,7 @@ impl AppearanceProfile {
         let keeps_catalog_origin = current.wallpaper_pinned()
             && !switched
             && self.background.is_some()
+            && current.background.is_bundled()
             && self.background.as_deref() == current.background();
         if (self.wallpaper.is_some() || switched) && !keeps_catalog_origin {
             next.background = CatalogBackground {
@@ -165,6 +166,7 @@ impl AppearanceProfile {
                         .then(|| next.artwork.wallpaper.background_filename().to_owned())
                 }),
                 revision: None,
+                bundled: current.wallpaper_pinned() && self.background.is_some(),
             };
         }
         Ok(ProfilePlan {

@@ -179,7 +179,7 @@ fn prepare_follow(
     let store = paths.theme_store();
     if expected.uses_builtin_theme()
         && saved.background() == Some(expected.preferences().wallpaper.background_filename())
-        && saved.active(&store).background_revision.is_none()
+        && !saved.has_bundled_background()
     {
         return Ok(None);
     }

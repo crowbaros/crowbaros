@@ -850,6 +850,38 @@ fn pinned_profiles_distinguish_builtin_and_bundled_wallpaper_sources() {
     .unwrap();
     assert!(bundled.to.is_current, "{bundled:?}");
     assert!(bundled.differences.is_empty(), "{bundled:?}");
+
+    let fx = fixture("profile-pinned-built-in-to-bundled");
+    apply_theme(&fx.paths, "nullkeel-dark", Some("signal-feather.png")).unwrap();
+    save(&fx, "Bundled");
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            wallpaper: Some(Wallpaper::SignalFeather),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[66; 4]).unwrap();
+    let bundled = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Bundled".into(),
+        },
+    )
+    .unwrap();
+    assert!(!bundled.to.is_current, "{bundled:?}");
+    let applied = profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Bundled".into(),
+            review: bundled.to.review,
+        },
+    )
+    .unwrap();
+    let restored = follow_theme_wallpaper(&fx.paths, &applied.revision).unwrap();
+    assert_eq!(restored.appearance.wallpaper_origin, WallpaperKind::Bundled);
 }
 
 #[test]
