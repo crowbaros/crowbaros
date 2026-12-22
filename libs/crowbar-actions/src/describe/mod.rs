@@ -18,6 +18,7 @@ mod system;
 mod tests;
 mod theme;
 mod time_zone;
+mod time_format;
 mod transfer;
 mod typography;
 mod vendor_apps;
@@ -142,11 +143,13 @@ pub enum ActionId {
     TimeZoneList,
     TimeZoneSet,
     ClockStatus,
+    TimeFormatGet,
+    TimeFormatSet,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 101;
+    pub const COUNT: usize = 103;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -251,6 +254,8 @@ impl ActionId {
         Self::TimeZoneList,
         Self::TimeZoneSet,
         Self::ClockStatus,
+        Self::TimeFormatGet,
+        Self::TimeFormatSet,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -357,6 +362,8 @@ impl ActionId {
             Self::TimeZoneList => 98,
             Self::TimeZoneSet => 99,
             Self::ClockStatus => 100,
+            Self::TimeFormatGet => 101,
+            Self::TimeFormatSet => 102,
         }
     }
 
@@ -390,6 +397,7 @@ impl ActionId {
             Self::TimeZoneGet | Self::TimeZoneList | Self::TimeZoneSet => "time-zone",
             Self::ClockStatus => "clock",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
+            Self::TimeFormatGet | Self::TimeFormatSet => "time-format",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
             Self::SoftwareSearch
@@ -511,8 +519,8 @@ impl ActionId {
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
-            Self::IdleArtGet => "get",
-            Self::IdleArtSet => "set",
+            Self::IdleArtGet | Self::TimeFormatGet => "get",
+            Self::IdleArtSet | Self::TimeFormatSet => "set",
             Self::IdleArtDisable => "disable",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
@@ -593,6 +601,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SpellingSet => spelling::set(id),
         ActionId::SpellingAdd => spelling::add(id),
         ActionId::SpellingRemove => spelling::remove(id),
+        ActionId::TimeFormatGet => time_format::get(id),
+        ActionId::TimeFormatSet => time_format::set(id),
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
         ActionId::DisplaysList => displays::describe(id, displays::Action::List),

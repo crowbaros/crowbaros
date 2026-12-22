@@ -35,6 +35,7 @@ pub mod software;
 pub mod spelling;
 pub mod theme;
 pub mod time_zone;
+pub mod time_format;
 pub mod transfer;
 pub mod vendor_apps;
 pub mod viewer;

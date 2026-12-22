@@ -96,6 +96,9 @@ conventions:
    - [Spelling](#spelling) needs no root. `spelling get` reads the
      preference. `spelling set`, `spelling add` and `spelling remove`
      save an explicit choice.
+   - [Time format](#time-format) needs no root. `time-format get` reads
+     whether times show in 12-hour or 24-hour. `time-format set` saves
+     the choice.
    - Power actions:
      - `power get` (`mutates: false`, `needs_root: false`) — reads idle screen
        lock and suspend timers live from Fulcrum's settings bridge when
@@ -524,6 +527,36 @@ takes a fresh snapshot on reconnect. Editor subscribes directly. The
 [launcher](../../base/launcher/README.md#spelling) subscribes for the
 separate shell account and sends only the switch and needed vocabulary.
 Drafts, routine checks and temporary ignores stay in the field's process.
+
+## Time format
+
+```sh
+crowbar time-format get
+crowbar time-format set 24-hour
+```
+
+For JSON input, `get` takes `{}` and `set` takes `{"format":"24-hour"}`.
+Both return `format`, which is `12-hour` until the person chooses.
+
+`time_format::clock` writes a time of day in the
+[designed style](../../DESIGN.md#times), and `clock_with_seconds` adds the
+seconds. Every app formats a time a person reads with one of them. Trash
+records, capture names, logs, the times this command prints and the time
+`appearance history --at` reads keep their fixed forms.
+
+The person's `$XDG_CONFIG_HOME/crowbaros/time-format.json` holds the choice
+in schema 1. The file is private (0600). `set` locks `time-format.lock`
+and replaces the file atomically. A file it cannot read is reported and
+left intact.
+
+To read, save and follow the choice, call `time_format::get`,
+`time_format::set` and `TimeFormatWatcher::spawn_with`. The watcher
+delivers the first choice before it returns, then each change and each
+failure to read. `TimeFormatWatcher::for_user` delivers only choices it
+could read, which suits an app that shows times. The
+[UI toolkit](../crowbar-ui/README.md#time-format) redraws the app's
+windows. The [launcher](../../base/launcher/README.md#time-format)
+subscribes for the shell.
 
 ## Input and power files and Fulcrum's settings bridge
 
