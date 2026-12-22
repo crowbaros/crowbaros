@@ -63,6 +63,29 @@ impl State {
         }
     }
 
+    /// Follows the shares for what is recorded for threads. The recorder is told
+    /// why a recording ended before its sessions stop, so this comes before
+    /// anything else that would stop one.
+    pub(super) fn reconcile_thread_recordings(&mut self) {
+        for recording in self.settle_thread_recordings() {
+            for session in self.captures.sessions_of_recording(recording) {
+                self.stop_capture_session(session);
+            }
+        }
+    }
+
+    /// Follows the shares before a session of a thread's recording is looked
+    /// at, since what is wrong with it may be that its recording is over.
+    pub(super) fn settle_recording_of(&mut self, session: CaptureSessionId) {
+        if self
+            .captures
+            .session(session)
+            .is_some_and(|session| matches!(session.owner, CaptureOwner::ThreadRecording(_)))
+        {
+            self.reconcile_thread_recordings();
+        }
+    }
+
     /// Whether the recorder still holds a session, stopped or not.
     pub(crate) fn recorder_holds_session(&self) -> bool {
         self.captures.recorder_holds_session()
@@ -106,6 +129,7 @@ impl State {
     }
 
     pub(super) fn reconcile_capture_topology(&mut self) {
+        self.reconcile_thread_recordings();
         if self.captures.is_idle() && self.wlr_toplevels.is_empty() {
             self.captures.clear_reconcile_fingerprint();
             return;
@@ -171,6 +195,7 @@ impl State {
                 .thread_id_for_socket(socket)
                 .is_some_and(|thread| self.thread_can_see_meta(thread, meta)),
             CaptureOwner::Recorder => true,
+            CaptureOwner::ThreadRecording(_) => false,
         }
     }
 
@@ -361,6 +386,7 @@ impl State {
 
     /// Cleans up all capture and foreign toplevel state held by `client_id`.
     pub(crate) fn forget_client_captures(&mut self, client_id: ClientId) {
+        self.shares.recordings_mut().client_gone(client_id);
         let windows = self.captures.active_window_sessions_of(client_id);
         let (timers, redraw_sources) = self.captures.forget_client(client_id);
         for timer in timers {

@@ -24,6 +24,7 @@ use crate::{
     State,
     client::{ObjectKind, ProtocolError},
     geometry::Rect,
+    identity::CaptureOwner,
     limits::{CLIENT_CAPTURE_SESSIONS, CLIENT_CAPTURE_SOURCES, CLIENT_TOPLEVEL_LISTS},
     model::{
         capture::{CaptureFrame, CaptureSession, CaptureSource, CaptureSourceKind, CursorSession, ForeignToplevelList},
@@ -139,7 +140,13 @@ impl State {
                         });
                     }
                 };
-                self.create_capture_source(client_id, object, source, CaptureSourceKind::Output(output_number))
+                self.create_capture_source(
+                    client_id,
+                    object,
+                    source,
+                    CaptureSourceKind::Output(output_number),
+                    None,
+                )
             }
             ext_output_image_capture_source_manager_v1::Request::Destroy => Ok(()),
         }
@@ -171,7 +178,7 @@ impl State {
                     }
                 };
                 let kind = self.captures.toplevel_handle_source_kind(handle_id);
-                self.create_capture_source(client_id, object, source, kind)
+                self.create_capture_source(client_id, object, source, kind, None)
             }
             ext_foreign_toplevel_image_capture_source_manager_v1::Request::Destroy => Ok(()),
         }
@@ -183,6 +190,7 @@ impl State {
         object: u32,
         new_id: NewId,
         kind: CaptureSourceKind,
+        recording: Option<u64>,
     ) -> Result<(), ProtocolError> {
         if self.captures.source_count_for(client_id) >= CLIENT_CAPTURE_SOURCES {
             return Err(ProtocolError {
@@ -205,6 +213,7 @@ impl State {
             CaptureSource {
                 client: client_id,
                 kind,
+                recording,
             },
         );
         Ok(())
@@ -270,6 +279,11 @@ impl State {
                         message: "capture session requires a thread's socket or the recorder's".into(),
                     });
                 };
+                let recording = self.captures.source_recording(source_id);
+                if recording.is_some() {
+                    self.reconcile_thread_recordings();
+                }
+                let owner = recording.map_or(owner, CaptureOwner::ThreadRecording);
                 let paint_cursors = (options & ext_image_copy_capture_manager_v1::options::PAINT_CURSORS) != 0;
                 let session_id = self.next_resource();
                 let client = self.dispatching_client(client_id);
@@ -306,6 +320,9 @@ impl State {
                     },
                 );
                 self.captures.request_reconcile();
+                if matches!(owner, CaptureOwner::ThreadRecording(_)) && !stopped {
+                    self.queue_redraw_all();
+                }
                 if let Some((w, h)) = initial_size {
                     if let CaptureSourceKind::Window(surface) = source_kind {
                         self.activate_offscreen_window(surface);

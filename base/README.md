@@ -850,13 +850,23 @@ the LocalSend engine.
 runit starts [`crowbar-recorder`](recorder/) through
 [`desktop/recorder-run`](desktop/recorder-run), as the person in the apps'
 environment, as it starts Transfer. It records one display, window or region at
-a time, with desktop sound and the microphone where they are wanted, to
+a time, with desktop sound, the microphone and the camera where they are
+wanted, to
 `~/Videos/Recordings`. It listens on
 `/run/crowbar-recorder/surface` for the shell and on
 [`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
 for the person's programs, such as
 [`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
-refuses every caller in Lever's control group.
+refuses every caller in a thread's control group. From Lever it takes a
+recording [for a thread](../docs/architecture.md#recording-for-a-thread),
+which it makes only as Fulcrum grants it, for ten minutes at most, into
+`recordings/` in that thread's folder of `--thread-files`
+(`~/.local/state/crowbaros/threads`), where Lever deletes it with the thread.
+Such a recording cannot be paused, and its microphone is the one Fulcrum
+named: if PipeWire has none with that serial, name and description, nothing is
+recorded. No notification says that it was saved, since its thread shows it.
+The recorder names its file as it begins. A start by the person ends it: the
+recorder saves it, for up to ten seconds, and then starts theirs.
 
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
 serves the recorder alone. The folder belongs to the group `crowbar-recorder`,
@@ -899,6 +909,22 @@ chooses again, so there is none only once it has named none for half a second.
 Each is opened once the recording has started, since nothing shows it before. A
 recording that was never to have sound has no sound track, or a silent one if the
 recorder was interrupted.
+
+A camera is read through an `ffmpeg` of its own from its node in `/dev`. The
+nodes belong to the group `video`, which no login has and `recorder-run` gives
+the service, so no other program of the person's can open one. The group keeps
+the camera's nodes from those programs, and nothing more: one that may trace the
+recorder or its `ffmpeg`, as programs of one account may trace each other, could
+read the frames there. The frames come from `ffmpeg` on a socket, since a pipe
+could be opened through `/proc` with no tracing. The recorder lists what
+`/sys/class/video4linux` and udev call a camera and opens none to do so. It asks
+for compressed frames of 1280 by 720 at 30 a second, and of a camera that has
+none for plain ones near 640 by 480. A camera that MIPI and not USB connects
+gives frames only through `libcamera`, which the recorder does not use. A camera
+with no serial number counts as another one each time it is plugged in. One that
+another program has, that ends, or that gives nothing for three seconds, or for
+eight when it is opened, is lost. A notification says which, and the recording
+goes on. It is not tried again unasked.
 
 A recording ends when it is stopped, the desktop locks, its window closes, its
 display goes away, the disk runs low or something fails. The frames still owed

@@ -37,6 +37,7 @@ const NOT_MOVED: &str = "Could not move to Trash";
 enum Action {
     Open,
     Copy,
+    Trim,
     Ask,
     Delete,
 }
@@ -95,7 +96,9 @@ impl Host for RecordingCard {
 
 fn ending(ending: Ending) -> &'static str {
     match ending {
-        Ending::Stopped => "Recording saved",
+        Ending::Stopped | Ending::PersonStopped | Ending::TimeLimit | Ending::ShareEnded | Ending::TurnEnded => {
+            "Recording saved"
+        }
         Ending::Locked => "Desktop locked",
         Ending::WindowClosed => "Window closed",
         Ending::DisplayRemoved => "Display removed",
@@ -218,6 +221,7 @@ impl RecordingCard {
         let (doing, failed) = match action {
             Action::Open => ("Opening…", "Open failed"),
             Action::Copy => ("Copying…", "Copy failed"),
+            Action::Trim => ("Opening…", "Trim failed"),
             Action::Ask => ("Opening…", "Quote unavailable"),
             Action::Delete => (MOVING, NOT_MOVED),
         };
@@ -225,6 +229,7 @@ impl RecordingCard {
             let name = name(&saved);
             let result = match action {
                 Action::Open => launcher.open_file(Path::new(&saved.path)).map(|()| Outcome::Opened),
+                Action::Trim => launcher.trim_recording(&name).map(|()| Outcome::Opened),
                 Action::Copy => launcher
                     .recording_is_missing(&name)
                     .map(|missing| if missing { Outcome::Gone } else { Outcome::Found }),
@@ -343,6 +348,7 @@ impl Render for RecordingCard {
             vec![
                 Button::new("Open", |s: &mut Self, w, cx| s.perform(Action::Open, w, cx)),
                 Button::new("Copy", |s, w, cx| s.perform(Action::Copy, w, cx)),
+                Button::new("Trim", |s, w, cx| s.perform(Action::Trim, w, cx)),
                 Button::new("Ask", |s, w, cx| s.perform(Action::Ask, w, cx)),
                 Button::new("Delete", |s, w, cx| s.perform(Action::Delete, w, cx)),
             ]

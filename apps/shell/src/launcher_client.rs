@@ -282,6 +282,12 @@ impl LauncherClient {
         })
     }
 
+    /// Where the launcher service listens.
+    pub(crate) fn socket(&self) -> PathBuf {
+        let own = self.socket.clone();
+        own.unwrap_or_else(crowbar_actions::apps::default_launcher_socket_path)
+    }
+
     pub(crate) fn pick_files_for_draft(&self, reference: bool) -> Result<Vec<PathBuf>> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(

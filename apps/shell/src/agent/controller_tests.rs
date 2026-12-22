@@ -1333,6 +1333,7 @@ fn clipboard_share_controls_bind_new_threads_attach_once_and_revoke_in_one_click
         target: None,
         scope: ShareScope::Allowance,
         token: None,
+        for_recording: false,
     })));
     assert_eq!(
         ctrl.current_clipboard_share(),
@@ -1472,6 +1473,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 kind: "selection".into(),
                 target: None,
                 label: None,
+                hears: None,
+                desktop_sound: false,
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -1501,13 +1504,13 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
-            grant: Some(g),
+            grants,
             thread,
             request,
             answer,
-        } if g.thread == "t-clip"
-            && g.kind == ShareKind::Clipboard
-            && g.scope == ShareScope::Allowance
+        } if grants.len() == 1 && grants[0].thread == "t-clip"
+            && grants[0].kind == ShareKind::Clipboard
+            && grants[0].scope == ShareScope::Allowance
             && thread == "t-clip"
             && request == "sh-1"
             && answer == "allowance"
@@ -1531,11 +1534,11 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     assert!(no_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
-            grant: None,
+            grants,
             request,
             answer,
             ..
-        } if request == "sh-1" && answer == "no"
+        } if grants.is_empty() && request == "sh-1" && answer == "no"
     )));
 
     let _ = ctrl.handle_event(AgentEvent::ShareRequest {
@@ -1546,6 +1549,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "clipboard".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1575,6 +1580,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "clipboard".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1648,6 +1655,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "clipboard".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1662,6 +1671,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "selection".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1727,6 +1738,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "selection".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Answered,
             answer: Some("allowance".into()),
             sending: None,
@@ -1743,6 +1756,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             kind: "clipboard".into(),
             target: None,
             label: None,
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -1783,6 +1798,8 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
                 kind: "clipboard".into(),
                 target: None,
                 label: None,
+                hears: None,
+                desktop_sound: false,
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -2000,6 +2017,7 @@ fn visual_share_pins_window_id_ignores_focus_changes_switches_targets_auto_clear
         target: Some("Virtual-1".into()),
         scope: ShareScope::Allowance,
         token: None,
+        for_recording: false,
     })));
     assert_eq!(
         ctrl.current_visual_share(),
@@ -2085,6 +2103,8 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
                     kind: "window".into(),
                     target: Some("0x2".into()),
                     label: Some("Editor — notes.md".into()),
+                    hears: None,
+                    desktop_sound: false,
                     state: RequestState::Waiting,
                     answer: None,
                     sending: None,
@@ -2095,6 +2115,8 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
                     kind: "display".into(),
                     target: Some("Virtual-1".into()),
                     label: Some("Virtual-1".into()),
+                    hears: None,
+                    desktop_sound: false,
                     state: RequestState::Waiting,
                     answer: None,
                     sending: None,
@@ -2135,14 +2157,14 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     assert!(win_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
-            grant: Some(g),
+            grants,
             thread,
             request,
             answer,
-        } if g.thread == "t-cap"
-            && g.kind == ShareKind::Window
-            && g.target.as_deref() == Some("0x2")
-            && g.scope == ShareScope::Allowance
+        } if grants.len() == 1 && grants[0].thread == "t-cap"
+            && grants[0].kind == ShareKind::Window
+            && grants[0].target.as_deref() == Some("0x2")
+            && grants[0].scope == ShareScope::Allowance
             && thread == "t-cap"
             && request == "sh-win"
             && answer == "allowance"
@@ -2155,15 +2177,15 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     assert!(disp_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
-            grant: Some(g),
+            grants,
             thread,
             request,
             answer,
-        } if g.thread == "t-cap"
-            && g.kind == ShareKind::Display
-            && g.target.as_deref() == Some("Virtual-1")
-            && g.scope == ShareScope::Once
-            && g.token.as_deref() == Some("sh-disp")
+        } if grants.len() == 1 && grants[0].thread == "t-cap"
+            && grants[0].kind == ShareKind::Display
+            && grants[0].target.as_deref() == Some("Virtual-1")
+            && grants[0].scope == ShareScope::Once
+            && grants[0].token.as_deref() == Some("sh-disp")
             && thread == "t-cap"
             && request == "sh-disp"
             && answer == "once"
@@ -2179,6 +2201,8 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
         kind: "window".into(),
         target: Some(target.into()),
         label: Some("Calc".into()),
+        hears: None,
+        desktop_sound: false,
         state: RequestState::Waiting,
         answer: None,
         sending: None,
@@ -2551,6 +2575,8 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
                 kind: "window".into(),
                 target: Some("0x2".into()),
                 label: Some("Editor — notes.md".into()),
+                hears: None,
+                desktop_sound: false,
                 state: RequestState::Waiting,
                 answer: None,
                 sending: None,
@@ -2933,6 +2959,8 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
             kind: "use_window".into(),
             target: Some("0x3".into()),
             label: Some("Terminal — ~/Code/crowbaros".into()),
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,
@@ -2959,15 +2987,15 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
     assert!(ans_effects.iter().any(|e| matches!(
         e,
         AgentEffect::AnswerShareWithGrant {
-            grant: Some(g),
+            grants,
             thread,
             request,
             answer,
-        } if g.thread == "t-use"
-            && g.kind == ShareKind::UseWindow
-            && g.target.as_deref() == Some("0x3")
-            && g.scope == ShareScope::Once
-            && g.token.as_deref() == Some("sh-use-card")
+        } if grants.len() == 1 && grants[0].thread == "t-use"
+            && grants[0].kind == ShareKind::UseWindow
+            && grants[0].target.as_deref() == Some("0x3")
+            && grants[0].scope == ShareScope::Once
+            && grants[0].token.as_deref() == Some("sh-use-card")
             && thread == "t-use"
             && request == "sh-use-card"
             && answer == "once"
@@ -5639,6 +5667,8 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             kind: "window".into(),
             target: Some("0x2".into()),
             label: Some("Editor".into()),
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,

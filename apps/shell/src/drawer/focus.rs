@@ -61,6 +61,14 @@ pub(super) fn activate_once(
         }))
 }
 
+pub(super) struct ReviewFocus {
+    pub(super) parent: String,
+    pub(super) child: String,
+    pub(super) control: String,
+    pub(super) handle: FocusHandle,
+    pub(super) pending: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct StopControl {
     thread: Option<String>,

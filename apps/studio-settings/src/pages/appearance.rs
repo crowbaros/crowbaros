@@ -12,6 +12,7 @@ mod icons;
 mod inspector;
 pub(crate) use inspector::Section;
 mod pictures;
+mod profiles;
 mod styles;
 mod switches;
 mod typography;
@@ -1098,6 +1099,8 @@ pub(crate) struct AppearancePage {
     live: appearance::LivePreview,
     gallery: gallery::Gallery,
     history: Option<history::Browser>,
+    profiles: Option<profiles::Browser>,
+    profile_focus: FocusHandle,
     inspector: inspector::Inspector,
     settings_bridge: Arc<dyn FulcrumBridge>,
     pictures: pictures::Pictures,
@@ -1145,6 +1148,8 @@ impl AppearancePage {
             gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
             history: None,
+            profiles: None,
+            profile_focus: tab_focus(cx),
             inspector: inspector::Inspector::new(start_app, window, cx),
             settings_bridge,
             pictures: pictures::Pictures::default(),
@@ -1164,15 +1169,75 @@ impl AppearancePage {
         self.history.is_some()
     }
 
-    pub(crate) fn leave_history(&mut self, cx: &mut Context<Settings>) {
-        if self.browsing_history() {
+    pub(crate) fn browsing_library(&self) -> bool {
+        self.browsing_history() || self.browsing_profiles()
+    }
+
+    pub(crate) fn leave_library(&mut self, cx: &mut Context<Settings>) {
+        if self.browsing_library() {
             self.on_leave(cx);
             self.scroll.set_offset(Default::default());
         }
     }
 
+    pub(crate) fn browsing_profiles(&self) -> bool {
+        self.profiles.is_some()
+    }
+
+    pub(crate) fn toggle_profiles(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() || self.browsing_history() {
+            return;
+        }
+        if self.browsing_profiles() {
+            self.leave_library(cx);
+            window.focus(&self.profile_focus, cx);
+            log::info!("STUDIO event=profiles-closed");
+        } else if self.state.has_unsaved_edits() || self.state.trial.is_some() {
+            self.state.status = "Save or undo your draft before opening profiles.".into();
+        } else if !self.state.load_error {
+            self.inspector.choices.hide();
+            self.pause_preview();
+            self.scroll.set_offset(Default::default());
+            self.profiles = Some(profiles::Browser::open(self.state.paths.clone(), window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn undo_profile(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        self.profile_command(profiles::Command::Undo, window, cx);
+    }
+
+    fn profile_command(&mut self, command: profiles::Command, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() || self.close_choices(window, cx) {
+            return;
+        }
+        let Some(edit) = self.profiles.as_ref().and_then(|browser| browser.request(command, cx)) else {
+            return;
+        };
+        self.state.busy = true;
+        let paths = self.state.paths.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = edit.write(&paths);
+            (result, AppearanceState::load(paths))
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, loaded) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                page.adopt_after_write(loaded);
+                if let Some(browser) = &mut page.profiles {
+                    browser.finished(result, page.state.paths.clone(), cx);
+                }
+                page.check_store(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.state.in_flight() {
+        if self.state.in_flight() || self.browsing_profiles() {
             return;
         }
         if self.history.is_some() {
@@ -1193,7 +1258,7 @@ impl AppearancePage {
         }
         let Some(history) = &mut self.history else { return };
         if matches!(command, history::Command::Back) {
-            self.leave_history(cx);
+            self.leave_library(cx);
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
             return;
@@ -1209,6 +1274,25 @@ impl AppearancePage {
         }
     }
 
+    fn adopt_after_write(&mut self, mut loaded: AppearanceState) {
+        loaded.verify_store = self.state.verify_store;
+        let newer = self.state.external.as_ref().is_some_and(|seen| {
+            loaded
+                .latest_revision()
+                .is_some_and(|latest| seen.choice().revision() > latest.choice().revision())
+        });
+        if newer {
+            self.state.busy = false;
+            if let Some(current) = self.state.external.take() {
+                self.state.adopt(current);
+            }
+        } else {
+            self.state = loaded;
+        }
+        self.gallery.reset();
+        self.pictures.invalidate();
+    }
+
     fn write_history(&mut self, request: history::Reviewed, cx: &mut Context<Settings>) {
         self.state.busy = true;
         let paths = self.state.paths.clone();
@@ -1217,25 +1301,10 @@ impl AppearancePage {
             (result, AppearanceState::load(paths))
         });
         cx.spawn(async move |this, cx| {
-            let (result, mut loaded) = task.await;
+            let (result, loaded) = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
-                loaded.verify_store = page.state.verify_store;
-                let newer = page.state.external.as_ref().is_some_and(|seen| {
-                    loaded
-                        .latest_revision()
-                        .is_some_and(|latest| seen.choice().revision() > latest.choice().revision())
-                });
-                if newer {
-                    page.state.busy = false;
-                    if let Some(current) = page.state.external.take() {
-                        page.state.adopt(current);
-                    }
-                } else {
-                    page.state = loaded;
-                }
-                page.gallery.reset();
-                page.pictures.invalidate();
+                page.adopt_after_write(loaded);
                 let saved = result.is_ok().then_some(request);
                 page.state.status = result.unwrap_or_else(|error| error.message);
                 if let Some(history) = &mut page.history {
@@ -1354,7 +1423,7 @@ impl AppearancePage {
                     return;
                 }
                 if this.page != crate::pages::PageId::Appearance
-                    || this.pages.appearance.browsing_history()
+                    || this.pages.appearance.browsing_library()
                     || this.pages.any_save_busy()
                     || this.close_guard.confirming_close
                     || this.pages.has_unsaved_edits()
@@ -1441,7 +1510,7 @@ impl AppearancePage {
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
         self.check_store(cx);
-        self.notify_history(previous);
+        self.notify_browsers(previous);
     }
 
     fn check_store(&mut self, cx: &mut Context<Settings>) {
@@ -1459,7 +1528,7 @@ impl AppearancePage {
                 page.state.finish_store_check(result);
                 page.pictures.invalidate();
                 page.check_store(cx);
-                page.notify_history(previous);
+                page.notify_browsers(previous);
                 cx.notify();
             });
         })
@@ -1470,8 +1539,11 @@ impl AppearancePage {
         self.state.latest_revision().map(|entry| entry.choice().revision())
     }
 
-    fn notify_history(&mut self, previous: Option<u64>) {
+    fn notify_browsers(&mut self, previous: Option<u64>) {
         let changed = self.state.load_error || self.revision_number() != previous;
+        if changed && let Some(browser) = &mut self.profiles {
+            browser.observe();
+        }
         if let Some(history) = &mut self.history {
             if changed {
                 self.state.status.clear();
@@ -1518,7 +1590,7 @@ impl AppearancePage {
     }
 
     pub(crate) fn needs_footer(&self) -> bool {
-        self.history.is_some() || self.state.needs_footer()
+        !self.browsing_profiles() && (self.history.is_some() || self.state.needs_footer())
     }
 }
 
@@ -1527,12 +1599,19 @@ impl SettingsPage for AppearancePage {
         self.pause_preview();
         self.inspector.accents.clear(&mut self.state);
         self.inspector.choices.hide();
+        self.profiles = None;
         if let Some(history) = self.history.take() {
             history.close(cx);
         }
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if self.browsing_profiles() {
+            if !self.close_choices(window, cx) {
+                self.toggle_profiles(window, cx);
+            }
+            return true;
+        }
         if let Some(history) = &self.history {
             self.history_command(history.escape(), window, cx);
             return true;
@@ -1549,6 +1628,10 @@ impl SettingsPage for AppearancePage {
     }
 
     fn prepare_render(&mut self, p: Palette, window: &mut Window, _: &FocusHandle, cx: &mut Context<Settings>) {
+        if self.browsing_profiles() {
+            self.inspector.choices.prepare(window);
+            return;
+        }
         if self.inspector.showing_details() && self.history.is_none() {
             self.inspector.accents.prepare(&mut self.state, p, window, cx);
         } else {
@@ -1565,6 +1648,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        if let Some(profiles) = &mut self.profiles {
+            self.inspector.choices.hide();
+            profiles.load(self.state.paths.clone(), cx);
+            return true;
+        }
         if let Some(history) = &mut self.history {
             return !self.state.in_flight() && history.reload(self.state.paths.clone(), cx);
         }
@@ -1648,7 +1736,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
-        if !self.browsing_history() && self.state.undo() {
+        if !self.browsing_library() && self.state.undo() {
             self.inspector.accents.clear(&mut self.state);
             self.live.cancel();
             self.state.desktop_preview = false;
@@ -1677,7 +1765,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn can_primary(&self) -> bool {
-        !self.browsing_history() && self.state.can_save() && self.inspector.accents.can_save()
+        !self.browsing_library() && self.state.can_save() && self.inspector.accents.can_save()
     }
 
     fn can_refresh(&self) -> bool {
@@ -1707,7 +1795,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn error(&self) -> Option<String> {
-        if self.browsing_history() {
+        if self.browsing_library() {
             return None;
         }
         self.state.error.clone()
@@ -1719,6 +1807,9 @@ impl SettingsPage for AppearancePage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        if let Some(profiles) = &self.profiles {
+            return profiles.render(self, Tools { palette: p, window, cx });
+        }
         if let Some(history) = &self.history {
             return history.render(self.state.busy, p, window, cx);
         }

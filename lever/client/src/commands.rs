@@ -1098,6 +1098,7 @@ pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &
                 instance: request.instance,
                 model: request.model,
                 effort: request.effort,
+                tools: request.tools,
                 brief: request.brief,
                 done_when: request.done_when,
                 stop_when: request.stop_when,
@@ -1146,6 +1147,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
         parent_mode,
         delegation,
         required_access,
+        capacity,
         targets,
     } = reply
     else {
@@ -1161,6 +1163,9 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
     if let Some(when) = delegation {
         println!("Delegation · {}", when.label());
     }
+    if let Some(capacity) = capacity {
+        println!("{} of {} places free", capacity.available, capacity.limit);
+    }
     if targets.is_empty() {
         println!("No harness instances are configured.");
     }
@@ -1171,6 +1176,9 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
             plain(&target.name),
             target.status.label()
         );
+        if let Some(access) = target.capabilities {
+            println!("  {} · {}", access.tools.id(), access.description());
+        }
         for model in target.models {
             let efforts = match model.efforts {
                 None => "effort unknown".into(),

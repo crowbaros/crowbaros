@@ -188,8 +188,8 @@ fn choosing_a_share_keeps_the_readers_place_and_the_answer_in_its_own_thread() {
     assert!(matches!(ctrl.pending_ask().unwrap().kind, PendingAskKind::Share { .. }));
     let effects = ctrl.handle_intent(AgentIntent::AnswerWaiting(2));
     assert!(effects.iter().any(|effect| matches!(effect,
-        AgentEffect::AnswerShareWithGrant { grant: None, thread, request, answer }
-            if thread == "second" && request == "same" && answer == "no"
+        AgentEffect::AnswerShareWithGrant { grants, thread, request, answer }
+            if grants.is_empty() && thread == "second" && request == "same" && answer == "no"
     )));
     assert!(!has_command(&effects, |cmd| matches!(
         cmd,
@@ -383,13 +383,14 @@ fn a_late_decision_cannot_grant_access_while_its_thread_is_stopping() {
                 }
                 let grants = |effects: &[AgentEffect]| {
                     effects.iter().any(|effect| {
-                        matches!(
+                        let answers = matches!(
                             effect,
-                            AgentEffect::AnswerShareWithGrant { grant: Some(_), .. }
-                                | AgentEffect::SendLeverCommand(
-                                    AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }
-                                )
-                        )
+                            AgentEffect::SendLeverCommand(
+                                AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. }
+                            )
+                        );
+                        answers
+                            || matches!(effect, AgentEffect::AnswerShareWithGrant { grants, .. } if !grants.is_empty())
                     })
                 };
                 assert!(!grants(&ctrl.handle_intent(answer.clone())), "{stop:?} {answer:?}");
@@ -662,6 +663,7 @@ fn selecting_a_delegate_without_words_starts_a_draft_before_a_question_arrives()
     ctrl.handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickDelegate {
         prefix: String::new(),
         delegate: crowbar_protocol::lever::TurnDelegate {
+            tools: None,
             instance: "codex".into(),
             name: "Codex".into(),
             model: "test-model".into(),
@@ -1234,4 +1236,85 @@ fn a_new_turn_keeps_the_highlight_on_archive_and_makes_stop_available() {
         |cmd| matches!(cmd, AgentCommand::Lifecycle { thread, delete: false } if thread == "t-1")
     ));
     assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Stop { .. })));
+}
+
+#[test]
+fn a_recordings_card_shares_what_it_names_together_and_takes_back_what_was_for_once() {
+    use crate::compositor::{ShareKind, ShareScope};
+    let window = (ShareKind::Window, Some("0x2".to_string()));
+    let display = (ShareKind::Display, Some("DP-1".to_string()));
+    let sound = (ShareKind::DesktopSound, None);
+    let cards = [
+        ("record_window", "0x2", false, vec![window.clone()]),
+        ("record_window", "0x2", true, vec![window, sound.clone()]),
+        ("record_display", "DP-1", true, vec![display, sound.clone()]),
+        ("record_sound", "0x2", true, vec![sound]),
+        ("window", "0x2", true, vec![(ShareKind::Window, Some("0x2".into()))]),
+    ];
+    for (kind, target, desktop_sound, shares) in cards {
+        for (answer, scope) in [
+            ("once", Some(ShareScope::Once)),
+            ("allowance", Some(ShareScope::Allowance)),
+            ("no", None),
+        ] {
+            let at = format!("{kind}, sound {desktop_sound}, {answer}");
+            let mut ctrl = connected_controller();
+            let card = |state: &str| {
+                crate::agent::wire::parse_agent_event(&serde_json::json!({
+                    "event": "share-request", "thread": "t-1", "turn": 1, "request": "sh-1", "kind": kind,
+                    "target": target, "label": "Files", "desktop_sound": desktop_sound, "state": state,
+                    "answer": (state == "answered").then_some(answer),
+                }))
+                .unwrap()
+            };
+            let resumed = serde_json::json!({
+                "reply": "resumed", "thread": "t-1", "title": "T", "working": true,
+                "turns": [{ "turn": 1, "state": "working", "message": "Record it" }],
+            });
+            ctrl.handle_intent(AgentIntent::DrawerOpened);
+            ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+            ctrl.handle_event(crate::agent::wire::parse_agent_event(&resumed).unwrap());
+            ctrl.handle_event(card("waiting"));
+            let effects = ctrl.handle_intent(AgentIntent::AnswerShare {
+                request: "sh-1".into(),
+                answer: answer.into(),
+            });
+            let grants = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    AgentEffect::AnswerShareWithGrant { grants, .. } => Some(grants.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            let expected: Vec<_> = scope
+                .into_iter()
+                .flat_map(|scope| shares.iter().map(move |share| (share.clone(), scope)))
+                .collect();
+            let given: Vec<_> = grants
+                .iter()
+                .map(|grant| ((grant.kind, grant.target.clone()), grant.scope))
+                .collect();
+            assert_eq!(given, expected, "{at}");
+            let recorded = kind.starts_with("record_");
+            assert!(grants.iter().all(|grant| grant.for_recording == recorded), "{at}");
+            let token = (answer == "once").then_some("sh-1");
+            assert!(grants.iter().all(|grant| grant.token.as_deref() == token), "{at}");
+            let settled = ctrl.handle_event(card("answered"));
+            let revoked: Vec<_> = settled
+                .iter()
+                .filter_map(|effect| match effect {
+                    AgentEffect::RevokeShare {
+                        kind, target, token, ..
+                    } => Some(((kind.unwrap(), target.clone()), token.clone())),
+                    _ => None,
+                })
+                .collect();
+            let once: Vec<_> = shares
+                .iter()
+                .filter(|_| answer == "once")
+                .map(|share| (share.clone(), Some("sh-1".to_string())))
+                .collect();
+            assert_eq!(revoked, once, "{at}");
+        }
+    }
 }

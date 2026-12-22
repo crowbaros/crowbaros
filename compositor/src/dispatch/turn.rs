@@ -141,6 +141,7 @@ impl State {
             self.begin_idle_art(visit);
         }
         self.agent_input_reconcile_owners();
+        self.reconcile_microphone_asks();
         self.reconcile_capture_state();
         self.reconcile_trees();
         self.tell_shell_of_changes();

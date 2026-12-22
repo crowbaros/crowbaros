@@ -447,10 +447,13 @@ class DesktopSession:
                  f'XDG_RUNTIME_DIR=/run/user/{void_base.PERSON_UID} WAYLAND_DISPLAY=wayland-0 '
                  f'{command} >{out} 2>&1 </dev/null')
 
-    def appearance_command(self, *args):
+    def crowbar_command(self, *args):
         person, home = self.person()
         return shlex.join(['chpst', '-u', f'{person}:{person}', 'env', '-i', f'HOME={home}',
-                           'PATH=/usr/local/bin:/usr/bin:/bin', 'crowbar', 'appearance', *args])
+                           'PATH=/usr/local/bin:/usr/bin:/bin', 'crowbar', *args])
+
+    def appearance_command(self, *args):
+        return self.crowbar_command('appearance', *args)
 
     def save_appearance(self, theme, reduced_motion):
         self.run(self.appearance_command('set', '--theme', theme, '--wallpaper', 'signal-feather',

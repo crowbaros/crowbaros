@@ -162,6 +162,8 @@ pub(crate) struct ShareGrant {
     /// Optional single-use token binding a `"once"` grant to one exact send or
     /// inline Share card request.
     pub(crate) token: Option<String>,
+    /// Given to a recording. A share for once then pays for no capture.
+    pub(crate) for_recording: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -407,6 +409,8 @@ pub(crate) enum ThreadAction {
     PickClipboardShare(ClipboardShareMode),
     /// Switch off the active clipboard Share or Allowance in one click.
     ClearClipboardShare,
+    /// Take back what the desktop plays from the current thread's recordings.
+    ClearDesktopSoundShare,
     /// Toggle the composer's Window/Display Share popover.
     ToggleVisualShareMenu,
     /// Highlight a specific window or display inside the open Visual Share popover.
@@ -1274,9 +1278,9 @@ pub(crate) enum AgentEffect {
     StopAgentHands,
     /// Asks Fulcrum for YOLO mode or a root allowance, or ends one.
     Root(RootOp),
-    /// Optionally grants a Share in Fulcrum FIRST and then answers Lever's paused Share card.
+    /// Grants what a card's yes shares in Fulcrum FIRST and then answers Lever's paused Share card.
     AnswerShareWithGrant {
-        grant: Option<ShareGrant>,
+        grants: Vec<ShareGrant>,
         thread: String,
         request: String,
         answer: String,

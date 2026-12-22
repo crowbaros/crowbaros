@@ -6,6 +6,8 @@
 //! and the newest, so a slow encoder loses pictures and not time. A picture is
 //! in no frame from before it was captured, so it never runs ahead of the sound.
 
+use crate::bubble::Worn;
+use crate::camera::{Lens, Look};
 use crate::clock::{Clock, Timing};
 use crate::ffmpeg::Encoder;
 use crate::gpu::{Format, Plane};
@@ -13,7 +15,7 @@ use crate::pace::{By, RATE, Tally, due_at};
 use crate::picture::Size;
 use std::io;
 use std::os::fd::OwnedFd;
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Buffers enough for the picture shown, the one replacing it, the two waiting,
@@ -124,6 +126,10 @@ pub(crate) trait Route {
     /// Take the picture in a buffer. The buffer is left alone until the next
     /// call returns or new buffers are made.
     fn show(&mut self, buffer: usize) -> io::Result<()>;
+
+    /// Have the camera's bubble in the frames from here on, or none. It is
+    /// drawn with the next picture or frame.
+    fn wear(&mut self, bubble: Option<Worn>);
 
     /// Write the picture shown last as one frame, giving up at `by`. The first
     /// call returns once the head of the video is in the file.
@@ -240,9 +246,26 @@ enum Work {
 pub(crate) struct Handover {
     inner: Mutex<Inner>,
     changed: Condvar,
+    lens: Option<Arc<Lens>>,
 }
 
 impl Handover {
+    /// One whose frames have the bubble of `lens`.
+    pub(crate) fn seen_by(lens: Arc<Lens>) -> Self {
+        Self {
+            lens: Some(lens),
+            ..Self::default()
+        }
+    }
+
+    fn dress(&self, route: &mut dyn Route) {
+        match self.lens.as_ref().map(|lens| lens.look()) {
+            None | Some(Look::AsItWas) => {}
+            Some(Look::Nothing) => route.wear(None),
+            Some(Look::Bubble(worn)) => route.wear(Some(worn)),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -427,6 +450,7 @@ impl Handover {
     }
 
     fn show(&self, route: &mut dyn Route, buffer: usize) -> io::Result<()> {
+        self.dress(route);
         route.show(buffer)?;
         let mut inner = self.lock();
         if let Some(before) = inner.shown.replace(buffer) {
@@ -478,6 +502,7 @@ impl Handover {
         limits: Limits<'_>,
         tally: &mut Tally,
     ) -> io::Result<bool> {
+        self.dress(route);
         match route.emit(&|| self.emit_by(limits)) {
             Ok(()) => tally.wrote(std::mem::take(fresh)),
             Err(_) if self.is_over(limits) => {
@@ -648,6 +673,8 @@ mod tests {
         fn next(&self) -> Option<Plan> {
             None
         }
+
+        fn wear(&mut self, _: Option<Worn>) {}
 
         fn emit(&mut self, _: By<'_>) -> io::Result<()> {
             std::thread::sleep(self.per_frame);
@@ -953,6 +980,8 @@ mod tests {
         fn next(&self) -> Option<Plan> {
             None
         }
+
+        fn wear(&mut self, _: Option<Worn>) {}
 
         fn show(&mut self, buffer: usize) -> io::Result<()> {
             self.shown = Some(self.holds.lock().unwrap()[buffer]);

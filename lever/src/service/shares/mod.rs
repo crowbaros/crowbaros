@@ -20,7 +20,8 @@ use crate::fulcrum::{self, FulcrumError};
 use crate::mcp;
 use crowbar_protocol::lever::{
     ActState, ErrorCode, SHARE_KIND_DISPLAY, SHARE_KIND_SELECTION, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW,
-    SHARE_KIND_WINDOW, ShareRequestState, ShareRequestWire, share_kind_is_capture, share_kind_is_use,
+    SHARE_KIND_WINDOW, ShareRequestState, ShareRequestWire, share_kind_is_capture, share_kind_is_recording,
+    share_kind_is_use,
 };
 use std::time::{Duration, Instant};
 
@@ -91,6 +92,9 @@ pub(super) enum ShareAnswer {
     Given(RequestOutcome),
     /// The card was for a wait on a window's next frame, which starts now.
     DrawWait(DrawWaitOwed),
+    /// The card was for a recording, by the request's ID, which is asked for
+    /// again now.
+    Recording(String),
 }
 
 impl From<RequestOutcome> for ShareAnswer {
@@ -190,7 +194,10 @@ impl Service {
                 .into();
             };
             let what = share_kind_noun(&kind);
-            let refusal = if share_kind_is_use(&kind) {
+            let refusal = if share_kind_is_recording(&kind) {
+                self.recordings().take_with_card(request_id);
+                "The person did not allow this recording. Ask what they want before you try again.".to_owned()
+            } else if share_kind_is_use(&kind) {
                 format!(
                     "The person chose not to share the use of that {what}. Ask before trying again or explain what needs to be done."
                 )
@@ -341,6 +348,10 @@ impl Service {
                 }
             }
             .into();
+        }
+
+        if tool == mcp::TOOL_START_RECORDING {
+            return ShareAnswer::Recording(request_id.to_owned());
         }
 
         if matches!(

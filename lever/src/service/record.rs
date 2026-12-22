@@ -16,12 +16,12 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, ArchiveScope, CommitThreadMove, CopyLaunch, GroupStop, NewQueuedTurn, NewRequest, NewThread,
+    ActPatch, ArchiveScope, CommitThreadMove, CopyLaunch, GroupStop, LeftAct, NewQueuedTurn, NewRequest, NewThread,
     NewThreadMove, PendingMoveUpdate, ProjectStop, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult,
     ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence,
     TaskResultPage, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
-use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
+use crowbar_protocol::lever::{ActState, ErrorCode, RECORDING_ACT, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
     ChooseForkCopy, CreateProjectCopy, ForkOrigin, ForkThread, LaunchThread, LaunchWorkspace, ProjectCopies,
     ProjectCopy, ProjectStart, ProjectSummary, SetProjectStart,
@@ -2768,7 +2768,7 @@ impl<'a> Recorder<'a> {
     /// the event for who watches the thread. A turn the harness began is
     /// not quiet while the act works. None when the store does not take it.
     pub(super) fn harness_act(&mut self, patch: &ActPatch<'_>, log: &mut Log) -> Option<(String, Broadcast)> {
-        if patch.kind == Some(crowbar_protocol::viewer::INSPECT) {
+        if matches!(patch.kind, Some(crowbar_protocol::viewer::INSPECT | RECORDING_ACT)) {
             return None;
         }
         let title = patch
@@ -2977,6 +2977,15 @@ impl<'a> Recorder<'a> {
         Ok(Broadcast {
             thread_id: thread.to_owned(),
             message,
+        })
+    }
+
+    /// The acts of a kind of Lever's own that were under way when Lever last
+    /// ended.
+    pub(super) fn unfinished_acts(&mut self, kind: &str, log: &mut Log) -> Vec<LeftAct> {
+        self.store.unfinished_acts(kind).unwrap_or_else(|error| {
+            store_failed(log, &error);
+            Vec::new()
         })
     }
 

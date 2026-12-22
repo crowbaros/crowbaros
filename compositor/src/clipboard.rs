@@ -9,9 +9,6 @@ use crate::{
 use fulcrum_wire::protocol::{primary_selection_unstable_v1::zwp_primary_selection_source_v1, wayland::wl_data_source};
 use rustix::pipe::{PipeFlags, pipe_with};
 
-pub(crate) const QUOTE_NAMESPACE: &str = "crowbaros-global-quote";
-pub(crate) const QUOTE_LANDING_NAMESPACE: &str = "crowbaros-quote-landing";
-
 const TEXT_MIMES: &[&str] = &["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 const PNG_MIME: &str = "image/png";
 

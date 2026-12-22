@@ -1,20 +1,24 @@
 """Record the desktop from Super+Print and `crowbar record`, and read the files back."""
 import base64
 import json
+import math
 import re
 import shlex
 import time
 
 import guest
-from desktop_session import service_log
-from scenarios import notifications, screenshot
+import void_base
+from desktop_session import AGENT_SUMMON, drawer_reached_lever_idle, service_log
+from scenarios import compact_notifications, notifications, screenshot, windows as desktop_windows
 from scenarios.agent_threads import StubModelSession
 
 SCREEN = (1280, 960)
 FOLDER = 'Videos/Recordings'
 CARD = (888, 832, 384, 72)
 CARD_PICTURE = (900, 842, 72, 50)
-ACTIONS = {'Open': (1018, 886), 'Copy': (1084, 886), 'Ask': (1150, 886), 'Delete': (1216, 886)}
+ACTIONS = {'Open': (1014, 886), 'Copy': (1069, 886), 'Trim': (1125, 886), 'Ask': (1181, 886), 'Delete': (1236, 886)}
+VIEWER = 'com.crowbaros.Viewer'
+TRIM_PICTURE = (48, 72, 1000, 573)
 FILES = 'com.crowbaros.Files'
 COVERED, ABOVE, ANIMATED = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop', 'org.crowbaros.Probe'
 
@@ -266,11 +270,16 @@ def windows(session, recordings):
     session.wait('the window says why it ended', lambda: 'ending=WindowClosed' in session.shell_log())
 
 
-def cost(session, recordings, seconds=10):
-    """What a recording of a window that keeps drawing takes from the guest's processors."""
+def cost(session, recordings, seconds=10, *, camera=False):
+    """What a recording of a window that keeps drawing takes from the guest's processors, without a camera
+    or with one."""
     session.probe_window('crowbar-probe animate "Recorded animation"', ANIMATED, '/tmp/animate.log')
     before = recordings.files()
-    recordings.crowbar('start')
+    if camera:
+        recording_with_the_camera(session, recordings)
+        time.sleep(1)
+    else:
+        recordings.crowbar('start')
     used = json.loads(session.python(
         'import json,time\n'
         'def used():\n'
@@ -283,14 +292,15 @@ def cost(session, recordings, seconds=10):
         '  found[name]=found.get(name,0)+int(row[11])+int(row[12])\n'
         ' return found\n'
         f'a=used(); time.sleep({seconds}); b=used()\n'
-        'names=("crowbar-recorde","ffmpeg","crowbar-composi")\n'
+        'names=("crowbar-recorde","ffmpeg","crowbar-composi","crowbaros-shell")\n'
         f'print(json.dumps({{n: round((b.get(n,0)-a.get(n,0))/{seconds},1) for n in names}}))'))
     session.key('meta_l', 'sysrq')
-    path = recordings.new_file(before, 'a busy window is recorded')
-    seen = recordings.plays(path, 'a recording of a busy window', SCREEN)
-    session.check('a busy window keeps the recording on time', seen >= seconds, f'{seen} s')
+    what = 'a busy window with a camera' if camera else 'a busy window'
+    path = recordings.new_file(before, f'{what} is recorded')
+    seen = recordings.plays(path, f'a recording of {what}', SCREEN)
+    session.check(f'{what} keeps the recording on time', seen >= seconds, f'{seen} s')
     tally, _ = last_tally(session)
-    session.log(f'Percent of one processor while recording: {json.dumps(used)}')
+    session.log(f'Percent of one processor while recording {what}: {json.dumps(used)}')
     session.log(tally)
     session.run('pkill -f "crowbar-probe animate"')
 
@@ -492,6 +502,667 @@ def discard(session, recordings):
     session.check('a discarded recording has no card and no notification', told(session) == before_told, str(told(session)))
 
 
+CAMERA, SECOND = 'Lab Camera', 'Second Camera'
+ORANGE, VIOLET = (255, 128, 0), (128, 0, 255)
+
+
+# The one picture OpenCode keeps of what its tools gave, as base64.
+PICTURE_GIVEN = r"""
+import os, pwd, re, sqlite3
+kept = sqlite3.connect(pwd.getpwuid(os.getuid()).pw_dir + '/.local/share/opencode/opencode.db')
+tables = [name for name, in kept.execute("select name from sqlite_master where type = 'table'")]
+rows = (str(value) for table in tables for row in kept.execute(f'select * from "{table}"') for value in row)
+pictures = {found for row in rows for found in re.findall('iVBORw0KGgo[A-Za-z0-9+/=]+', row)}
+assert len(pictures) == 1, len(pictures)
+print(pictures.pop())
+"""
+
+
+class Bubble:
+    """The camera's round picture in a picture of the display or in a frame of a recording. The camera sees
+    orange on its left and violet on its right, and the person sees that mirrored."""
+
+    def __init__(self, rows):
+        near = {level: bytes(abs(value - level) <= 40 for value in range(256)) for level in (0, 128, 255)}
+        self.area = 0
+        self.box = None
+        middles = {'orange': [], 'violet': []}
+        for y, row in enumerate(rows):
+            channels = [bytes(row[channel::3]) for channel in range(3)]
+            for name, colour in (('orange', ORANGE), ('violet', VIOLET)):
+                masks = [int.from_bytes(channel.translate(near[level])) for channel, level in zip(channels, colour)]
+                found = (masks[0] & masks[1] & masks[2]).to_bytes(len(channels[0]))
+                count = found.count(1)
+                if count:
+                    first, last = found.find(1), found.rfind(1) + 1
+                    self.area += count
+                    middles[name].append((first + last) / 2)
+                    left, top, right, _ = self.box or (first, y, last, y)
+                    self.box = (min(left, first), top, max(right, last), y + 1)
+        self.middle = {name: sum(found) / len(found) for name, found in middles.items() if found}
+
+    @property
+    def orange_is_left(self):
+        return self.middle['orange'] < self.middle['violet']
+
+    def is_one_disc(self):
+        """Whether all of it is one circle. A second bubble anywhere would make its bounds too large for
+        what they hold."""
+        if not self.box:
+            return False
+        left, top, right, bottom = self.box
+        across, down = right - left, bottom - top
+        return abs(across - down) <= 3 and abs(self.area / (math.pi / 4 * across * down) - 1) < .06
+
+    def is_at(self, box, off=(0, 0)):
+        return bool(self.box) and all(abs(a - b - off[index % 2]) <= 3 for index, (a, b) in enumerate(zip(self.box, box)))
+
+
+def bubble_on_display(session, name):
+    return Bubble(pixels(session, name))
+
+
+def bubble_in(session, recordings, path, at, name):
+    encoded = session.guest.ssh(f'ffmpeg -v error -ss {at} -i {shlex.quote(path)} -frames:v 1 -f image2pipe -c:v png - | base64 -w0',
+                                timeout=60).stdout
+    picture = session.work / f'{name}.png'
+    picture.write_bytes(base64.b64decode(encoded))
+    return Bubble(guest.png_pixels(picture)[2])
+
+
+def plug(session, name, port, *more):
+    """Plug in a camera that is a program, and wait for its node."""
+    session.run(f'nohup python3 /tmp/usb_camera.py {shlex.quote(name)} {port} {" ".join(more)} '
+                f'> /tmp/camera-{port}.log 2>&1 < /dev/null &')
+    session.wait(f'{name} is plugged in', lambda: session.guest.ssh(
+        f"grep -ls '^{name}' /sys/class/video4linux/video*/name", check=False).stdout.strip())
+
+
+def unplug(session, name):
+    session.run(f"pkill -f '[u]sb_camera.py {name}'")
+
+
+def is_on(session, port=0):
+    """Whether the camera itself is asked for pictures, which is when its light is on."""
+    return session.run(f'grep -E " (on|off)$" /tmp/camera-{port}.log | tail -1 || true').strip().endswith(' on')
+
+
+def seconds(recordings):
+    return recordings.status()['elapsed_ms'] / 1000
+
+
+def steady(session, recordings, name):
+    """The bubble on the display while nothing moves it, and when in the recording that was."""
+    time.sleep(.8)
+    before = seconds(recordings)
+    seen = bubble_on_display(session, name)
+    at = (before + seconds(recordings)) / 2
+    time.sleep(.8)
+    session.check(f'{name}: the person sees themselves once, round and mirrored',
+                  seen.is_one_disc() and not seen.orange_is_left, f'{seen.box}, {seen.area} pixels')
+    return seen, at
+
+
+def compare(session, recordings, path, seen, off=(0, 0)):
+    """Each place the bubble had on the display, beside the frame of the recording from then."""
+    for name, (shown, at) in seen.items():
+        found = bubble_in(session, recordings, path, at, f'{name}-frame')
+        session.check(f'{name}: it is in the video once, where it was on the display, and not mirrored',
+                      found.is_one_disc() and found.orange_is_left and found.is_at(shown.box, off),
+                      f'{found.box} at {at:.2f} s, and {shown.box} on the display')
+
+
+def camera_plugged_in(session):
+    script = (void_base.HERE / 'checks/usb_camera.py').read_text()
+    session.run(f"cat > /tmp/usb_camera.py <<'END'\n{script}\nEND")
+    session.run('mkdir -p /tmp/camera; ffmpeg -v error -nostdin -y -f lavfi -i "color=c=0xff8000:s=1280x720,'
+                'drawbox=x=640:w=640:h=720:c=0x8000ff:t=fill" -frames:v 1 -q:v 2 -pix_fmt yuvj444p /tmp/camera/1.jpg')
+    plug(session, CAMERA, 0, '/tmp/camera')
+
+
+def camera(session, recordings):
+    """The person in a recording of the display: the picker, the count, moves, a pause, a lost camera."""
+    cards_leave(session)
+    picker(session)
+    without = pixels(session, 'recording-camera-none')
+    session.key('esc')
+    camera_plugged_in(session)
+    picker(session)
+    one = pixels(session, 'recording-camera-one')
+    session.check('the picker has a switch for a camera once there is one', differing(without, one, (100, 860, 1080, 90)) is not None)
+    session.key('esc')
+    plug(session, SECOND, 1, '--plain')
+    picker(session)
+    session.key('shift', 'b')
+    time.sleep(.4)
+    session.capture('recording-camera-choice')
+    session.key('esc')
+    session.key('b')
+    session.capture('recording-camera-switched-on')
+    before = recordings.files()
+    session.key('ctrl', 'a')
+    count = []
+    counting = True
+    while len(count) < 12 and counting:
+        name = f'recording-camera-count-{len(count)}'
+        session.capture(name)
+        counting = recordings.is_in('idle')
+        count.append((name, counting and is_on(session)))
+    session.check('the person sees themselves before the countdown is over', any(
+        counts and Bubble(guest.png_pixels(session.work / f'{name}.png')[2]).is_one_disc() for name, counts in count), str(count))
+    session.wait('the countdown runs out', lambda: recordings.is_in('recording'), 15)
+    session.check('the camera chosen is the one in use', is_on(session) and not is_on(session, 1))
+    session.wait('the recording says the camera is on', lambda: recordings.status()['camera'] == 'on')
+    seen = {'recording-camera-corner': steady(session, recordings, 'recording-camera-corner')}
+    menu(session)
+    session.capture('recording-camera-menu')
+    for _ in range(4):
+        session.key('down')
+    session.key('ret')
+    time.sleep(.3)
+    for _ in range(3):
+        session.key('shift', 'left')
+    session.key('shift', 'up')
+    for _ in range(3):
+        session.key('minus')
+    session.capture('recording-camera-keys')
+    session.key('ret')
+    session.qmp.pointer(.02, .5)
+    seen['recording-camera-by-keyboard'] = steady(session, recordings, 'recording-camera-by-keyboard')
+    left, top, right, bottom = seen['recording-camera-by-keyboard'][0].box
+    middle = ((left + right) // 2, (top + bottom) // 2)
+    steady_drag(session, middle, (300, 420))
+    session.qmp.pointer(.02, .5)
+    seen['recording-camera-by-pointer'] = steady(session, recordings, 'recording-camera-by-pointer')
+    left, top, right, bottom = seen['recording-camera-by-pointer'][0].box
+    session.check('a drag takes it as far as the pointer went', abs((left + right) / 2 - 300) <= 2 and abs((top + bottom) / 2 - 420) <= 2,
+                  str(seen['recording-camera-by-pointer'][0].box))
+    screenshot.drag(session, ((left + right) // 2, bottom - 4), ((left + right) // 2, bottom + 60))
+    session.qmp.pointer(.02, .5)
+    seen['recording-camera-larger'] = steady(session, recordings, 'recording-camera-larger')
+    larger = seen['recording-camera-larger'][0].box
+    session.check('its edge makes it larger', larger[2] - larger[0] > right - left + 90, str(larger))
+    menu(session, 'down', 'ret')
+    session.wait('the recording pauses', lambda: recordings.status()['paused'])
+    session.check('a pause lets go of the camera', not is_on(session))
+    session.check('and the person sees themselves no more', not bubble_on_display(session, 'recording-camera-paused').box)
+    menu(session, 'down', 'ret')
+    session.wait('the recording goes on', lambda: not recordings.status()['paused'])
+    session.wait('and the person is back', lambda: bubble_on_display(session, 'recording-camera-resumed').is_one_disc(), 10)
+    seen['recording-camera-after-a-pause'] = steady(session, recordings, 'recording-camera-after-a-pause')
+    unplug(session, CAMERA)
+    session.wait('the recording says its camera is lost', lambda: recordings.status()['camera'] == 'lost')
+    session.wait('a notification says so', lambda: 'app="Screen recording"' in session.shell_log().split('menu=false')[-1])
+    session.check('the bubble goes', not bubble_on_display(session, 'recording-camera-lost').box)
+    menu(session)
+    session.capture('recording-camera-lost-menu')
+    session.key('esc')
+    gone = seconds(recordings) - .2
+    time.sleep(1.5)
+    session.check('and the recording goes on', recordings.is_in('recording') and seconds(recordings) > gone + 1)
+    plug(session, CAMERA, 0, '/tmp/camera')
+    menu(session, 'down', 'down', 'down', 'ret', 'esc')
+    session.wait('the menu turns the camera on again', lambda: is_on(session))
+    seen['recording-camera-tried-again'] = steady(session, recordings, 'recording-camera-tried-again')
+    menu(session, 'down', 'down', 'down', 'ret', 'esc')
+    session.wait('the menu turns it off', lambda: recordings.status()['camera'] == 'off')
+    session.check('and it is let go of', not is_on(session))
+    off = seconds(recordings) + .4
+    time.sleep(1)
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a recording with a camera is saved', timeout=60)
+    recordings.plays(path, 'a recording with a camera', SCREEN)
+    compare(session, recordings, path, seen)
+    for name, at in (('recording-camera-none-once-lost', gone), ('recording-camera-none-once-off', off)):
+        found = bubble_in(session, recordings, path, at, name)
+        session.check(f'{name}: the video has no bubble', not found.box, str(found.box))
+    session.log(last_tally(session)[0])
+    unplug(session, SECOND)
+
+
+def steady_drag(session, start, end):
+    """Drags the bubble, and sees it under the pointer at each step."""
+    session.qmp.pointer(start[0] / 1280, start[1] / 960)
+    session.button(True)
+    away = []
+    try:
+        for step in range(1, 9):
+            x, y = (round(a + (b - a) * step / 8) for a, b in zip(start, end))
+            session.qmp.pointer(x / 1280, y / 960)
+            box = bubble_on_display(session, f'recording-camera-drag-{step}').box
+            away.append(max(abs((box[0] + box[2]) / 2 - x), abs((box[1] + box[3]) / 2 - y)))
+    finally:
+        session.button(False)
+    session.check('the bubble is under the pointer at each step of a drag', max(away) <= 3, str(away))
+
+
+def camera_in_a_region(session, recordings):
+    before = recordings.files()
+    session.key('meta_l', 'sysrq')
+    session.wait('the picker opens', lambda: 'picker=true' in session.shell_log().splitlines()[-1])
+    time.sleep(.4)
+    session.key('b')
+    screenshot.drag(session, (200, 200), (840, 560))
+    session.key('ret')
+    session.wait('the region is recorded', lambda: recordings.is_in('recording'), 15)
+    session.wait('with the camera', lambda: recordings.status()['camera'] == 'on')
+    seen = {'recording-camera-region': steady(session, recordings, 'recording-camera-region')}
+    left, top, right, bottom = seen['recording-camera-region'][0].box
+    session.check('the bubble is inside the region', left >= 200 and top >= 200 and right <= 840 and bottom <= 560,
+                  str((left, top, right, bottom)))
+    screenshot.drag(session, ((left + right) // 2, (top + bottom) // 2), (5, 5))
+    session.qmp.pointer(.02, .9)
+    seen['recording-camera-region-edge'] = steady(session, recordings, 'recording-camera-region-edge')
+    session.check('and does not leave it', seen['recording-camera-region-edge'][0].is_at((200, 200, 200 + right - left, 200 + bottom - top)),
+                  str(seen['recording-camera-region-edge'][0].box))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a region with a camera is saved')
+    compare(session, recordings, path, seen, (-200, -200))
+
+
+def camera_in_a_window(session, recordings):
+    """A window that moves and takes another size while it is recorded. One that is smaller than the video
+    is in the middle of it."""
+    session.probe_window('crowbar-probe copy filmed', COVERED, '/tmp/filmed.log')
+    session.key('meta_l', 'f')
+    session.key('meta_l', 'f')
+    before = recordings.files()
+    session.qmp.pointer(.5, .5)
+    picker(session)
+    session.key('b')
+    session.key('w')
+    session.key('ret')
+    session.wait('the window is recorded', lambda: recordings.is_in('recording'), 15)
+    session.wait('with the camera', lambda: recordings.status()['camera'] == 'on')
+    seen, windows_at = {}, {}
+
+    def look(name):
+        seen[name] = steady(session, recordings, name)
+        windows_at[name] = window_bounds(session)
+
+    look('recording-camera-window')
+    left, top, width, height = windows_at['recording-camera-window']
+    grip = (left + width // 2, top + height // 2)
+    with_super(session, 'left', grip, (grip[0] + 90, grip[1] + 60))
+    look('recording-camera-window-moved')
+    left, top, width, height = windows_at['recording-camera-window-moved']
+    corner = (left + width - 30, top + height - 30)
+    with_super(session, 'right', corner, (corner[0] - 160, corner[1] - 120))
+    look('recording-camera-window-resized')
+    session.check('the window moved and then took another size',
+                  windows_at['recording-camera-window'][:2] != windows_at['recording-camera-window-moved'][:2]
+                  and windows_at['recording-camera-window-moved'][2:] != windows_at['recording-camera-window-resized'][2:], str(windows_at))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a window with a camera is saved')
+    video = recordings.probe(path)
+    for name, (shown, at) in seen.items():
+        left, top, width, height = windows_at[name]
+        off = ((video['width'] - width) // 2 - left, (video['height'] - height) // 2 - top)
+        compare(session, recordings, path, {name: (shown, at)}, off)
+    session.run('pkill -f "crowbar-probe copy"')
+
+
+def window_bounds(session):
+    """Where Fulcrum has the topmost window on the display."""
+    reply = session.ask_framed('/run/crowbar-trusted/compositor/control', '{"op":"prepare_screenshot"}', user='crowbar-shell')
+    return reply['windows'][0]
+
+
+def with_super(session, button, start, end):
+    session.qmp.pointer(start[0] / 1280, start[1] / 960)
+    session.qmp.key('meta_l', True)
+
+    def press(down):
+        session.qmp.command('input-send-event', events=[{'type': 'btn', 'data': {'down': down, 'button': button}}])
+
+    press(True)
+    try:
+        for step in range(1, 5):
+            session.qmp.pointer(*((a + (b - a) * step / 4) / whole for a, b, whole in zip(start, end, SCREEN)))
+    finally:
+        press(False)
+        session.qmp.key('meta_l', False)
+    session.qmp.pointer(.02, .9)
+
+
+def camera_let_go(session, recordings):
+    """A lock in the countdown, a lock in a recording, and a recorder that is killed."""
+    before = recordings.files()
+    picker(session)
+    session.key('b')
+    session.key('ctrl', 'a')
+    session.wait('the camera is on in the countdown', lambda: is_on(session), 3)
+    session.check('nothing is recorded yet', recordings.is_in('idle'))
+    locked_with_the_camera(session, 'the countdown')
+    session.check('and there is no recording', recordings.is_in('idle') and recordings.files() == before)
+    recording_with_the_camera(session, recordings)
+    locked_with_the_camera(session, 'a recording')
+    recordings.new_file(before, 'a lock saves the recording with the camera')
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    session.run('pkill -KILL -x crowbar-recorde')
+    session.wait('a killed recorder lets go of the camera', lambda: not is_on(session), 3)
+    # The card's small picture of the recording has the bubble too, in far fewer pixels than the smallest one.
+    session.wait('and nobody sees themselves', lambda: bubble_on_display(session, 'recording-camera-killed').area < 1000, 5)
+    recordings.new_file(before, 'the next recorder keeps the recording with the camera')
+
+
+def camera_in_use(session, recordings):
+    """A camera that another program has is said to be in use, and the recording goes on without it."""
+    cards_leave(session)
+    session.run("nohup ffmpeg -v error -nostdin -f v4l2 -i \"$(grep -ls '^Lab Camera' /sys/class/video4linux/video*/name "
+                "| head -1 | sed 's|.*/\\(video[0-9]*\\)/name|/dev/\\1|')\" -f null - > /tmp/taken.log 2>&1 < /dev/null &")
+    session.wait('another program has the camera', lambda: is_on(session))
+    before = recordings.files()
+    cards = session.shell_log().count('SHELL notification show')
+    picker(session)
+    session.key('b')
+    session.key('ctrl', 'a')
+    session.wait('the recording goes on without it', lambda: recordings.status().get('camera') == 'lost', 15)
+    session.check('a notification says why', session.shell_log().count('SHELL notification show') > cards)
+    session.capture('recording-camera-in-use')
+    session.check('the person does not see themselves', not bubble_on_display(session, 'recording-camera-not-shown').box)
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording whose camera was in use is saved')
+    session.run("pkill -f 'nostdin -f [v]4l2 -i'")
+    session.wait('the other program lets go of the camera', lambda: not is_on(session))
+
+
+def recording_with_the_camera(session, recordings):
+    session.wait('the recorder is there', lambda: recordings.is_in('idle'))
+    picker(session)
+    session.key('b')
+    session.key('ctrl', 'a')
+    session.wait('the countdown shows', lambda: 'countdown=true' in session.shell_log()[-400:] or recordings.is_in('recording'))
+    session.key('ret')
+    session.wait('the camera is recorded', lambda: recordings.status().get('camera') == 'on' and is_on(session), 15)
+
+
+def locked_with_the_camera(session, what):
+    """By the time the lock screen is seen, the camera's own log says that it was let go of."""
+    session.lock()
+    session.wait('the lock screen hides the desktop', session.lock_screen_shown)
+    session.check(f'a lock in {what} lets go of the camera', not is_on(session))
+    session.capture(f'recording-camera-locked-{what.split()[-1]}')
+    session.unlock()
+    session.wait('unlock after the camera', lambda: not session.snapshot().get('locked'))
+    time.sleep(.5)
+
+
+def camera_in_the_theme(session, recordings, theme):
+    """The camera's own surfaces, for a person to look at in another theme."""
+    cards_leave(session)
+    camera_plugged_in(session)
+    before = recordings.files()
+    picker(session)
+    session.key('b')
+    session.capture(f'recording-{theme}-camera-picker')
+    session.key('ctrl', 'a')
+    session.wait(f'the camera is on in {theme}', lambda: is_on(session), 3)
+    time.sleep(.6)
+    session.capture(f'recording-{theme}-camera-count')
+    session.wait('the countdown runs out', lambda: recordings.is_in('recording'), 15)
+    seen = {f'recording-{theme}-camera': steady(session, recordings, f'recording-{theme}-camera')}
+    menu(session)
+    session.capture(f'recording-{theme}-camera-menu')
+    for _ in range(4):
+        session.key('down')
+    session.key('ret')
+    time.sleep(.3)
+    session.capture(f'recording-{theme}-camera-keys')
+    unplug(session, CAMERA)
+    session.wait('the recording says its camera is lost', lambda: recordings.status()['camera'] == 'lost')
+    time.sleep(.6)
+    session.capture(f'recording-{theme}-camera-lost')
+    session.key('esc')
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, f'a recording with a camera in {theme} is saved', timeout=60)
+    compare(session, recordings, path, seen)
+
+
+def camera_that_is_slow(session, recordings):
+    """A camera that answers nobody for a while: the count waits for it with its sign up, Enter skips the wait,
+    and the camera joins the recording."""
+    def stands_still(still):
+        session.run(f"pkill -{'STOP' if still else 'CONT'} -f '[u]sb_camera.py {CAMERA}'")
+
+    cards_leave(session)
+    before = recordings.files()
+    nothing = pixels(session, 'recording-camera-slow-before')
+    signs = (700, 2, 260, 20)
+    picker(session)
+    session.key('b')
+    stands_still(True)
+    try:
+        session.key('ctrl', 'a')
+        time.sleep(3.4)
+        idle = recordings.is_in('idle')
+        session.capture('recording-camera-slow-waits')
+        session.key('ret')
+        session.wait('Enter starts the recording without it', lambda: recordings.is_in('recording'), 3)
+        session.capture('recording-camera-slow-begun')
+    finally:
+        stands_still(False)
+    waits, begun = (guest.png_pixels(session.work / f'recording-camera-slow-{name}.png')[2] for name in ('waits', 'begun'))
+    session.check('the count is over and nothing is recorded', idle)
+    session.check('the sign is up while the camera opens', differing(nothing, waits, signs) is not None)
+    session.check('nobody is seen yet', not Bubble(begun).box)
+    session.wait('the camera joins the recording', lambda: bubble_on_display(session, 'recording-camera-slow-joins').is_one_disc(), 15)
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording whose camera was slow is saved')
+
+
+def camera_and_a_shell_that_stands_still(session, recordings):
+    """A shell that draws nothing more loses the camera, and a pause that ends meanwhile opens none."""
+    def times_on():
+        return int(session.run("grep -c ' on$' /tmp/camera-0.log || true"))
+
+    def shell(signal):
+        session.run(f'pkill -{signal} -x crowbaros-shell')
+
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    time.sleep(.5)
+    shell('STOP')
+    try:
+        session.wait('the camera is let go of', lambda: not is_on(session), 10)
+        session.check('and the recording goes on', recordings.is_in('recording'))
+    finally:
+        shell('CONT')
+    session.wait('the recording says that it is lost', lambda: recordings.status()['camera'] == 'lost')
+    session.wait('nobody sees themselves', lambda: not bubble_on_display(session, 'recording-camera-shell-stood').box)
+    menu(session, 'down', 'down', 'down', 'ret', 'esc')
+    session.wait('the menu turns the camera on again', lambda: is_on(session))
+    recordings.crowbar('pause')
+    session.wait('a pause lets go of it', lambda: not is_on(session))
+    opened = times_on()
+    shell('STOP')
+    try:
+        recordings.crowbar('resume')
+        session.wait('the camera is lost', lambda: recordings.status()['camera'] == 'lost', 6)
+        session.check('it was not opened with no sign', times_on() == opened, f'{times_on()} times, and {opened} before')
+    finally:
+        shell('CONT')
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording whose shell stood still is saved')
+
+
+def camera_under_the_mark(session, recordings, mark):
+    """The bubble may be dragged onto the mark, which stays in sight and takes its clicks."""
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    seen, _ = steady(session, recordings, 'recording-camera-before-the-mark')
+    left, top, right, bottom = seen.box
+    stop = (mark[0] + mark[2] - 24, mark[1] + mark[3] // 2)
+    session.qmp.pointer((left + right) / 2 / 1280, (top + bottom) / 2 / 960)
+    session.button(True)
+    for step in range(1, 9):
+        session.qmp.pointer(((left + right) / 2 * (8 - step) + stop[0] * step) / 8 / 1280,
+                            ((top + bottom) / 2 * (8 - step) + 60 * step) / 8 / 960)
+        time.sleep(.05)
+    session.button(False)
+    session.qmp.pointer(.02, .5)
+    time.sleep(.5)
+    under = bubble_on_display(session, 'recording-camera-under-the-mark')
+    session.check('the bubble is where the mark is', under.box[1] <= 24 and under.box[0] < mark[0] + mark[2] / 2 < under.box[2], str(under.box))
+    session.click(*stop)
+    recordings.new_file(before, 'Stop works through the bubble')
+
+
+def camera_on_a_display_that_changes(session, recordings):
+    """The display's scale goes up while it is recorded, and the bubble stays on it and in its place in the video."""
+    cards_leave(session)
+    before = recordings.files()
+    display = compact_notifications.output(session)
+    settings = {name: display[name] for name in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
+    recording_with_the_camera(session, recordings)
+    seen = {'recording-camera-at-100': steady(session, recordings, 'recording-camera-at-100')}
+    compact_notifications.configure(session, {**settings, 'scale': 180})
+    try:
+        session.wait('the bubble is larger with all else', lambda: Bubble(
+            pixels(session, 'recording-camera-scales')).area > 1.8 * seen['recording-camera-at-100'][0].area)
+        seen['recording-camera-at-150'] = steady(session, recordings, 'recording-camera-at-150')
+        session.key('meta_l', 'sysrq')
+        path = recordings.new_file(before, 'a recording whose display changed is saved', timeout=60)
+    finally:
+        compact_notifications.configure(session, settings)
+    compare(session, recordings, path, seen)
+    time.sleep(1)
+
+
+def camera_on_a_narrow_display(session, recordings):
+    """The countdown on a display too narrow for its words, for a person to look at."""
+    cards_leave(session)
+    display = compact_notifications.output(session)
+    settings = {name: display[name] for name in ('name', 'width', 'height', 'refresh', 'x', 'y', 'scale')}
+    small = next(mode for mode in display['modes'] if (mode['width'], mode['height']) == (640, 480))
+    compact_notifications.configure(session, {**settings, **small, 'scale': 240})
+    time.sleep(1.5)
+    try:
+        picker(session)
+        session.key('b')
+        session.run(f"pkill -STOP -f '[u]sb_camera.py {CAMERA}'")
+        session.key('ctrl', 'a')
+        time.sleep(1.2)
+        session.capture('recording-camera-narrow-count')
+        time.sleep(2.4)
+        session.check('it waits for the camera', recordings.is_in('idle'))
+        session.capture('recording-camera-narrow-waits')
+        session.key('esc')
+    finally:
+        session.run(f"pkill -CONT -f '[u]sb_camera.py {CAMERA}'")
+        compact_notifications.configure(session, settings)
+    time.sleep(1.5)
+
+
+# A root helper that holds one ask of a thread's open for ten seconds.
+THREADS_ASK = r"""
+import json, socket, struct, time
+s = socket.socket(socket.AF_UNIX); s.connect('/run/crowbar-trusted/root-helper/compositor')
+def send(message):
+    words = json.dumps(message).encode(); s.sendall(struct.pack('>I', len(words)) + words)
+send({'version': 2})
+s.recv(struct.unpack('>I', s.recv(4, socket.MSG_WAITALL))[0], socket.MSG_WAITALL)
+send({'op': 'ask', 'id': 'beside-the-camera', 'caller': 'thread', 'thread': 't-0123456789ab', 'act': {
+    'title': 'Install software', 'rows': [{'label': 'Packages', 'value': 'ripgrep', 'machine': True}]}})
+time.sleep(10)
+"""
+
+
+def camera_beside_a_threads_ask(session, recordings):
+    """With the drawer open over the bubble, an ask of a thread's shows on it."""
+    cards_leave(session)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    seen, _ = steady(session, recordings, 'recording-camera-before-an-ask')
+    session.key(*AGENT_SUMMON)
+    session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
+    time.sleep(1)
+    drawer = pixels(session, 'recording-camera-drawer')
+    session.check('the drawer is where the bubble was', not Bubble(drawer).box and seen.box[0] > 854)
+    session.run(f'nohup python3 -c {shlex.quote(THREADS_ASK)} > /tmp/threads-ask.log 2>&1 < /dev/null &')
+
+    def ask_shows(name='recording-camera-ask'):
+        changed = differing(drawer, pixels(session, name), (860, 40, 410, 900))
+        return changed is not None and changed[2] > 250 and changed[3] > 120
+
+    session.wait('the ask shows on the drawer', ask_shows, 6)
+    session.wait('the ask goes with who asked', lambda: not ask_shows('recording-camera-ask-gone'), 15)
+    session.key(*AGENT_SUMMON)
+    session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording with an ask beside it is saved')
+
+
+def camera_kept_from_a_thread(session, recordings):
+    """A thread the display is shared with is given the desktop and not the camera's preview."""
+    look = 'Look at the display'
+    rules = [{'match': look, 'tool_call': {'name': 'crowbar_capture_display', 'arguments': {'name': 'Virtual-1'}},
+              'after_tool': 'I looked at it.'}]
+    cards_leave(session)
+    with StubModelSession(session, seed_clipboard=False, rules=rules) as stub:
+        session.key(*AGENT_SUMMON)
+        session.wait('the Agent reaches idle Lever', lambda: drawer_reached_lever_idle(session.agent_view()))
+        stub.write_opencode_cfg(include_spare=False, allow_spare=True, images=True)
+        stub.refresh_lever_models()
+        session.wait('the scripted Model can be sent to', lambda: stub.control(session.agent_view(), 'send'))
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer closes', lambda: not session.agent_view()['drawer_up'])
+        before = recordings.files()
+        recording_with_the_camera(session, recordings)
+        time.sleep(.8)
+        session.check('the person sees themselves', bubble_on_display(session, 'recording-camera-not-shared').is_one_disc())
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer opens', lambda: session.agent_view()['drawer_up'])
+        session.type(look)
+        session.key('ret')
+        def asked_for():
+            asks = [ask for turn in session.agent_view()['state']['turns'] for ask in turn.get('share_requests', [])]
+            return next((ask for ask in asks if ask['state'] == 'waiting'), None)
+
+        ask = session.wait('the thread asks for the display', asked_for, timeout=45)
+        session.check('it asks for the display alone', (ask['kind'], ask['target']) == ('display', 'Virtual-1'), str(ask))
+        time.sleep(1)
+        session.capture('recording-camera-share-asked')
+        stub.click_control(f"share-answer:{ask['request']}:once", click=session.click)
+        session.wait('the thread looked at the display',
+                     lambda: session.agent_view()['state']['turns'][-1]['state']['kind'] == 'done', timeout=20)
+        got = session.work / 'recording-camera-shared.png'
+        got.write_bytes(base64.b64decode(session.python(PICTURE_GIVEN, stub.person)))
+        desktop = pixels(session, 'recording-camera-shared-desktop')
+        _, _, given = guest.png_pixels(got)
+        session.check('it was given the display, with the dock', differing(desktop, given, (560, 922, 160, 24)) is None)
+        session.key(*AGENT_SUMMON)
+        session.wait('the drawer closes over the camera', lambda: not session.agent_view()['drawer_up'])
+        session.check('the person sees themselves still', bubble_on_display(session, 'recording-camera-shared-after').is_one_disc())
+        found = Bubble(given)
+        session.check('the picture the thread was given holds nothing of the camera', not found.box, str(found.box))
+        session.key('meta_l', 'sysrq')
+        recordings.new_file(before, 'a recording with a thread that looked on is saved')
+
+
+def camera_beside_sound(session, recordings):
+    """The camera costs the guest's processors time, and sound and picture stay as near as they must."""
+    cards_leave(session)
+    clip(session, 60)
+    before = recordings.files()
+    recording_with_the_camera(session, recordings)
+    time.sleep(12)
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a recording with sound and a camera is saved', timeout=60)
+    found = in_step(session, path)
+    late = sorted(offset for _, offset in found['offsets'])
+    tally, capture = last_tally(session)
+    session.log(tally)
+    session.check('each flash has its beep beside a camera', len(late) >= found['flashes'] - 3 >= 6, f"{len(late)} of {found['flashes']}")
+    middle, most = late[len(late) // 2], min(.08, max(.04, 2 * capture))
+    session.check('sound is as near to the picture with a camera as without', -most < middle < .04,
+                  f'{middle} s, with a capture each {capture:.4f} s')
+    session.run("pkill -x mpv; pkill -f '[n]ode.name=recording-' || true")
+
+
 def lock(session, recordings):
     before = recordings.files()
     cards, notices = told(session)
@@ -652,6 +1323,246 @@ def deleted(session, recordings):
     session.capture('recording-card-deleted')
 
 
+TRIMMED = r"""
+import json, subprocess, sys
+old, new, first, last = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+def frames(path, *words, size):
+    raw = subprocess.run(['ffmpeg', '-v', 'error', *words, '-i', path, '-map', '0:v', '-vf', 'scale=64:48:flags=area,format=gray',
+                          '-fps_mode', 'passthrough', '-f', 'rawvideo', '-'], capture_output=True, check=True).stdout
+    return [raw[at:at + size] for at in range(0, len(raw), size)]
+def apart(a, b):
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+whole, kept = frames(old, size=3072), frames(new, size=3072)
+hidden = frames(new, '-ignore_editlist', '1', size=3072)
+near = {at: apart(kept[0], whole[at]) for at in range(max(0, first - 4), first + 5)}
+streams = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,duration', '-of', 'json', new],
+                                    capture_output=True, check=True).stdout)['streams']
+print(json.dumps({'whole': len(whole), 'kept': len(kept), 'hidden': len(hidden) - len(kept),
+                  'first': near[first] <= min(near.values()) + .5, 'last': apart(kept[-1], whole[last]) < 1, 'copied': sum(a == b for a, b in zip(kept, whole[first:last + 1])),
+                  'most': max(map(apart, kept, whole[first:last + 1])), 'streams': streams}))
+"""
+
+
+def trimming(session, act):
+    """Does what opens Trim, and waits for its window."""
+    act()
+    window = session.wait('Trim has its window', lambda: next(
+        (c for c in session.snapshot()['clients'] if c['class'] == VIEWER and c['title'].startswith('Trim ')), None))
+    session.wait('Trim has the keyboard', lambda: session.snapshot()['active'].get('address') == window['address'])
+    time.sleep(2)
+    return window
+
+
+def viewer_closes(session):
+    session.key('ctrl', 'q')
+    session.wait('Viewer closes', lambda: all(c['class'] != VIEWER for c in session.snapshot()['clients']))
+
+
+def presses(session, *strokes):
+    for stroke in strokes:
+        session.key(*stroke)
+        time.sleep(.6)
+
+
+def holds_the_rest(session, old, new, first, from_end, name):
+    session.run(f'cat > /tmp/trimmed.py <<\'END\'\n{TRIMMED}\nEND')
+    frames = int(recordings_frames(session, old))
+    last = frames - 1 - from_end
+    found = json.loads(session.run(f'python3 /tmp/trimmed.py {shlex.quote(old)} {shlex.quote(new)} {first} {last}', timeout=300))
+    session.log(json.dumps(found))
+    session.check(f'{name}: it has the chosen frames and no other', (found['kept'], found['hidden']) == (last - first + 1, 0), str(found))
+    session.check(f'{name}: it begins and ends with the frames at the handles', found['first'] and found['last'], str(found))
+    session.check(f'{name}: every frame is the recording\'s', found['most'] < 4, str(found['most']))
+    session.check(f'{name}: a recording encoded on the CPU is copied from its next key frame on',
+                  found['copied'] >= found['kept'] - 120, str(found['copied']))
+    video, sound = (float(stream['duration']) for stream in found['streams'])
+    session.check(f'{name}: the sound is as long as the picture', abs(video - sound) < .04, f'{video} {sound}')
+
+
+def recordings_frames(session, path):
+    return session.run('ffprobe -v error -select_streams v -count_packets -show_entries stream=nb_read_packets '
+                       f'-of csv=p=0 {shlex.quote(path)}').strip().strip(',')
+
+
+def whole_picture(session, recordings, path, capture):
+    """Trim shows the recording's frame from edge to edge, as large as fits over the controls."""
+    left, top, room, height = TRIM_PICTURE
+    frame = recordings.frame(path, f'{capture}-whole')[2]
+    shown = guest.png_pixels(session.work / f'{capture}.png')[2]
+    width = height * SCREEN[0] // SCREEN[1]
+    left += (room - width) // 2
+    grid = [(x, y) for x in range(2, 99, 4) for y in range(1, 100, 2)]
+    alike = [close(pixel(shown, left + width * x // 100, top + height * y // 100),
+                   pixel(frame, SCREEN[0] * x // 100, SCREEN[1] * y // 100), 40) for x, y in grid]
+    lowest = [same for same, (_, y) in zip(alike, grid) if y > 85]
+    session.check('Trim shows the whole frame', sum(alike) > len(alike) * .7 and sum(lowest) > len(lowest) * .8,
+                  f'{sum(alike)} of {len(alike)} alike, {sum(lowest)} of {len(lowest)} at the bottom')
+
+
+def trimmed(session, recordings, theme):
+    """Trim from the card cuts both ends by keyboard, saves beside the original, replaces it, and can be stopped."""
+    cards_leave(session)
+    session.probe_window('crowbar-probe animate "Recorded animation"', ANIMATED, '/tmp/animate.log')
+    path = record(session, recordings, 5)
+    session.run('pkill -f "crowbar-probe animate"')
+    stem = path.removesuffix('.mp4')
+    digest = session.run(f'sha256sum < {shlex.quote(path)}')
+    trimming(session, lambda: act(session, 'Trim'))
+    session.capture(f'recording-{theme}-trim-opened')
+    whole_picture(session, recordings, path, f'recording-{theme}-trim-opened')
+    presses(session, ('shift', 'right'), ('right',), ('right',), ('right',))
+    session.capture(f'recording-{theme}-trim-start')
+    presses(session, ('tab',), ('shift', 'left'), ('left',), ('left',))
+    session.capture(f'recording-{theme}-trim-end')
+    for other in ('dark', theme):
+        notifications.use_theme(session, other)
+        time.sleep(1.5)
+        if other != theme:
+            session.capture(f'recording-{other}-trim')
+    before = recordings.files()
+    session.key('ctrl', 's')
+    session.wait('Save makes a new file', lambda: f'{stem.rsplit("/", 1)[1]}-trimmed.mp4' in recordings.files(), 60)
+    time.sleep(1)
+    session.capture(f'recording-{theme}-trim-saved')
+    session.check('Save adds one file and leaves nothing else', len(recordings.files() - before) == 1,
+                  str(recordings.files() - before))
+    session.check('the original is as it was', session.run(f'sha256sum < {shlex.quote(path)}') == digest)
+    holds_the_rest(session, path, f'{stem}-trimmed.mp4', 63, 62, 'Save')
+
+    trimming(session, lambda: session.key('ctrl', 'shift', 't'))
+    presses(session, ('shift', 'right'), ('esc',))
+    session.capture(f'recording-{theme}-trim-asks')
+    presses(session, ('esc',), ('tab',), ('left',), ('tab',), ('tab',), ('tab',))
+    session.capture(f'recording-{theme}-trim-replace')
+    session.run(f'cp {shlex.quote(path)} /tmp/original.mp4; chmod 644 /tmp/original.mp4')
+    session.key('ret')
+    trash = f'{recordings.home}/.local/share/Trash/files/{path.rsplit("/", 1)[1]}'
+    session.wait('Replace moves the original to the Trash', lambda: session.guest.ssh(
+        f'test -e {shlex.quote(trash)}', check=False).returncode == 0, 60)
+    session.check('the original is whole in the Trash', session.run(f'sha256sum < {shlex.quote(trash)}') == digest)
+    session.wait('the new file takes its name', lambda: session.run(f'sha256sum < {shlex.quote(path)} || true') != digest)
+    time.sleep(2)
+    session.capture(f'recording-{theme}-trim-replaced')
+    holds_the_rest(session, '/tmp/original.mp4', path, 60, 1, 'Replace')
+    viewer_closes(session)
+    hidden_opening(session, theme)
+    stopped_trim(session, recordings, theme)
+
+
+def small(session, name):
+    """Makes the window as small as it gets with Super and the right button."""
+    left, top, width, height = desktop_windows._frame(desktop_windows._focused(session, VIEWER))
+    x, y = left + width - 60, top + height - 60
+
+    def press(down):
+        events = [{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'meta_l'}}},
+                  {'type': 'btn', 'data': {'down': down, 'button': 'right'}}]
+        for event in events if down else reversed(events):
+            session.qmp.command('input-send-event', events=[event])
+            time.sleep(.15)
+
+    session.qmp.pointer(x / 1280, y / 960)
+    press(True)
+    for step in range(1, 9):
+        session.qmp.pointer((x - 50 * step) / 1280, (y - 45 * step) / 960)
+        time.sleep(.05)
+    press(False)
+    time.sleep(1)
+    session.capture(name)
+    sized = desktop_windows._frame(desktop_windows._focused(session, VIEWER))[2:]
+    session.check('the window is at its smallest', sized[0] <= 730 and sized[1] <= 540, str(sized))
+
+
+def numbered(session, path, *words):
+    """The number that each frame of a video shows in black and white bars."""
+    bars = session.run(f'ffmpeg -v error {" ".join(words)} -i {shlex.quote(path)} -vf scale=6:1:flags=area,format=gray '
+                       '-fps_mode passthrough -f rawvideo - | od -An -v -tu1 -w6')
+    return [sum((int(bar) > 127) << bit for bit, bar in enumerate(line.split())) for line in bars.splitlines()]
+
+
+def number_shown(session, name):
+    left, top, room, height = TRIM_PICTURE
+    width = height * SCREEN[0] // SCREEN[1]
+    left += (room - width) // 2
+    shown = pixels(session, name)
+    return sum((pixel(shown, left + width * (2 * bit + 1) // 12, top + height // 2)[1] > 127) << bit for bit in range(6))
+
+
+def hidden_opening(session, theme):
+    """A video whose opening is hidden, as phones write them, shows the frame at the handle and is cut there."""
+    person, home = session.person()
+    folder = f'{home}/Phone'
+    path, log = f'{folder}/phone.mp4', '/tmp/recording-phone.log'
+    session.run(f'install -d -o {person} -g {person} {folder}; ffmpeg -v error -y -f lavfi -i '
+                f'"color=black:s={SCREEN[0]}x{SCREEN[1]}:r=300,geq=lum=\'if(mod(floor(N/pow(2,floor(X*6/W))),2),235,16)\''
+                ':cb=128:cr=128,trim=end_frame=60" -c:v libx264 -preset ultrafast -pix_fmt yuv420p -g 30 /tmp/phone.mp4; '
+                f'ffmpeg -v error -y -ss 0.0335 -i /tmp/phone.mp4 -c copy {path}; chown {person}:{person} {path}', timeout=120)
+    frames = numbered(session, path)
+    session.check('the video hides its opening', frames == list(range(11, 60)), str(frames))
+    trimming(session, lambda: session.as_app(f'crowbaros-viewer --trim {path}', log))
+    first = number_shown(session, f'recording-{theme}-trim-hidden')
+    session.check('Trim opens on the first frame that is not hidden', first == frames[0], f'shown {first}, wanted {frames[0]}')
+    presses(session, ('right',), ('right',), ('right',))
+    moved = number_shown(session, f'recording-{theme}-trim-hidden-start')
+    session.check('Trim shows the frame at the handle', moved == frames[3], f'shown {moved}, wanted {frames[3]}')
+    session.key('ctrl', 's')
+    saved = path.replace('.mp4', '-trimmed.mp4')
+    session.wait('Save makes a new file from it', lambda: session.guest.ssh(f'test -e {saved}', check=False).returncode == 0, 60)
+    kept = numbered(session, saved, '-ignore_editlist', '1')
+    session.check('nothing hidden or cut is in the new file', kept == frames[3:], str(kept))
+    time.sleep(1)
+    viewer_closes(session)
+
+
+def stopped_trim(session, recordings, theme):
+    """A save that takes long shows how far it is and stops at a key, with nothing left behind."""
+    person, home = session.person()
+    folder = f'{home}/Long'
+    long = f'{folder}/long.mp4'
+    session.run(f'install -d -o {person} -g {person} {folder}; ffmpeg -v error -y -f lavfi -i testsrc2=s=1920x1080:r=60:d=4 '
+                f'-c:v libx264 -preset ultrafast -bf 2 -g 60 /tmp/part.mp4; ffmpeg -v error -y -stream_loop 29 -i /tmp/part.mp4 '
+                f'-c copy {long}; chown {person}:{person} {long}', timeout=300)
+    digest = session.run(f'sha256sum < {long}')
+    session.as_app(f'crowbaros-viewer --trim {long}', '/tmp/recording-long.log')
+    session.wait('Trim opens a long video', lambda: session.count('VIEWER trim=opened', '/tmp/recording-long.log') > 0)
+    time.sleep(3)
+    presses(session, ('shift', 'right'))
+    session.key('ctrl', 's')
+    time.sleep(9)
+    session.capture(f'recording-{theme}-trim-saving')
+    small(session, f'recording-{theme}-trim-small')
+    session.check('the video is being written', session.guest.ssh('pgrep -x ffmpeg', check=False).returncode == 0)
+    session.key('ret')
+    session.wait('Cancel ends the writer', lambda: session.guest.ssh('pgrep -x ffmpeg', check=False).returncode != 0, 5)
+    time.sleep(1)
+    session.capture(f'recording-{theme}-trim-stopped')
+    session.check('Cancel leaves only the original', session.run(f'ls -A {folder}').split() == ['long.mp4']
+                  and session.run(f'sha256sum < {long}') == digest)
+    session.key('esc')
+    time.sleep(.5)
+    session.capture(f'recording-{theme}-trim-small-asks')
+    session.key('tab')
+    session.key('ret')
+    time.sleep(1)
+    viewer_closes(session)
+
+
+def larger_card(session, recordings):
+    """The card's five actions keep their whole names at the largest text."""
+    session.run(session.appearance_command('set', '--text-size', '20'))
+    session.wait('20 px is saved', lambda: (session.preferences() or {}).get('text_size') == 20)
+    time.sleep(1.5)
+    before = recordings.files()
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    carded(session, lambda: session.key('meta_l', 'sysrq'), 'a card with large text', hold=False)
+    session.capture('recording-large-text-card')
+    recordings.new_file(before, 'a recording with large text')
+    session.run(session.appearance_command('set', '--text-size', '13'))
+    session.wait('13 px is saved', lambda: (session.preferences() or {}).get('text_size') == 13)
+    cards_leave(session)
+
+
 def asked(session, recordings, theme):
     """Ask shows the file, its length and stills, and sends them only once the person does."""
     with StubModelSession(session, seed_clipboard=False) as stub:
@@ -790,7 +1701,7 @@ def played(session, path, *, started=False):
     if not started:
         session.as_app(f'crowbaros-viewer {shlex.quote(path)}', '/tmp/recording-viewer.log')
     window = session.wait('Viewer opens the recording', lambda: next(
-        (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
+        (c for c in session.snapshot()['clients'] if c['class'] == VIEWER), None))
     time.sleep(4)
     shown = pixels(session, 'recording-in-viewer')
     middle = [pixel(shown, x, y) for x in range(200, 900, 10) for y in range(200, 640, 10)]
@@ -819,6 +1730,8 @@ def shell_process(session):
 def records(session, theme):
     shell = shell_process(session)
     found = from_the_picker(session, Recordings(session), theme)
+    if theme == 'dark':
+        camera_in_the_theme(session, Recordings(session), theme)
     session.check(f'the shell runs on through a recording in {theme}', shell_process(session) == shell)
     return found
 
@@ -833,11 +1746,28 @@ def endings(session, mark):
     fullscreen(session, recordings)
     cost(session, recordings)
     sound(session, recordings)
+    camera(session, recordings)
+    camera_in_a_region(session, recordings)
+    camera_in_a_window(session, recordings)
+    camera_beside_sound(session, recordings)
+    cost(session, recordings, camera=True)
+    camera_in_use(session, recordings)
+    camera_that_is_slow(session, recordings)
+    camera_and_a_shell_that_stands_still(session, recordings)
+    camera_under_the_mark(session, recordings, mark)
+    camera_on_a_display_that_changes(session, recordings)
+    camera_on_a_narrow_display(session, recordings)
+    camera_beside_a_threads_ask(session, recordings)
+    camera_kept_from_a_thread(session, recordings)
+    camera_let_go(session, recordings)
+    unplug(session, CAMERA)
     lock(session, recordings)
     killed(session, recordings, mark)
     full_disk(session, recordings)
     copied(session, recordings)
     deleted(session, recordings)
+    trimmed(session, recordings, 'light')
+    larger_card(session, recordings)
     asked(session, recordings, 'light')
     opened(session, recordings)
     session.check('the shell runs on through every ending', shell_process(session) == shell)

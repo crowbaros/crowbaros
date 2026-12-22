@@ -225,6 +225,10 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeSuggest
         | ActionId::ThemeArtwork
         | ActionId::ThemeList
+        | ActionId::ProfileList
+        | ActionId::ProfileSave
+        | ActionId::ProfileCompare
+        | ActionId::ProfileApply
         | ActionId::ThemeFavorite
         | ActionId::ThemeApply
         | ActionId::ThemePreview

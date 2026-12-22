@@ -539,3 +539,54 @@ fn a_fence_holds_the_committed_tree_apart_from_later_pending_changes() {
         [TreeEvent::Node(pending), TreeEvent::Done(2)]
     );
 }
+
+/// The camera's preview, a result card and the recording's own layers are kept
+/// from a thread's picture of a display. Their controls are no more to be had,
+/// whichever ID a thread asks for, though the shell were to give them.
+#[test]
+fn no_share_gives_a_thread_the_controls_of_a_layer() {
+    use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::keyboard_interactivity::NONE;
+    let mut w = world();
+    let tree = bind(&mut w.app);
+    let window = ObjectId(w.window.surface);
+    stage(&mut w.app, tree, window);
+    commit(&mut w.app, window);
+    let mut shell = w.compositor.shell();
+    let tree = bind(&mut shell);
+    for namespace in [
+        "crowbaros-recording-camera",
+        "crowbaros-recording-mark",
+        "crowbaros-recording-floating-mark",
+        "crowbaros-recording-menu",
+        "crowbaros-recording-countdown",
+        "crowbaros-capture-notice",
+        "crowbaros-capture-pins",
+    ] {
+        let request = LayerRequest {
+            layer: OVERLAY,
+            namespace,
+            size: (80, 80),
+            anchor: TOP,
+            exclusive_zone: 0,
+            keyboard: NONE,
+        };
+        let layer = shell.open_layer(request, 0xffc8_6410).unwrap();
+        stage(&mut shell, tree, ObjectId(layer.surface));
+        commit(&mut shell, ObjectId(layer.surface));
+    }
+    for kind in ["display", "use_display"] {
+        grant(&w.compositor, &mut w.control, kind, "TEST-1");
+    }
+    let mut given = Vec::new();
+    for number in 0..64 {
+        let id = format!("0x{number:x}");
+        let read = w.reader.read(&id).unwrap();
+        let events = w.reader.take(read, Duration::ZERO).unwrap();
+        if nodes(&events).is_empty() {
+            assert!(refusal(&events).is_some(), "{id}: {events:?}");
+        } else {
+            given.push(id);
+        }
+    }
+    assert_eq!(given, [w.id.clone()]);
+}

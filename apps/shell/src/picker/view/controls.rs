@@ -36,10 +36,17 @@ const BESIDE_SMALL: f32 = 128.;
 const WHOLE: f32 = 436.;
 const SMALL: f32 = 284.;
 
-fn fit(switches: &[Switch], size: Pt, p: Palette) -> Fit {
+/// The button that opens the menu beside a switch.
+const CHOICE: f32 = 24.;
+
+/// `switches` are those there are, each with whether it has a menu beside it.
+fn fit(switches: &[(&Switch, bool)], size: Pt, p: Palette) -> Fit {
     let taken = |small_ones: bool| -> f32 {
-        let widths = switches.iter().filter_map(|switch| match switch.look {
-            Look::Check { width, small } => Some(if small_ones { small + 2. } else { width + 5. }),
+        let widths = switches.iter().filter_map(|(switch, menu)| match switch.look {
+            Look::Check { width, small } => {
+                let menu = if *menu { CHOICE } else { 0. };
+                Some(menu + if small_ones { small + 2. } else { width + 5. })
+            }
             Look::Button => None,
         });
         widths.sum()
@@ -83,9 +90,17 @@ fn pressed<H: Host>(
 }
 
 impl Picker {
+    fn fit(&self, size: Pt, p: Palette) -> Fit {
+        let switches: Vec<_> = self
+            .offered()
+            .map(|(_, switch, offer)| (switch, Self::choice(switch, offer).is_some()))
+            .collect();
+        fit(&switches, size, p)
+    }
+
     /// How much taller the controls are where the switches have a row of their own.
     pub(super) fn switch_row(&self, size: Pt, p: Palette) -> f32 {
-        if fit(self.setup.switches, size, p).split {
+        if self.fit(size, p).split {
             f32::from(p.grow(24.)) + 2.
         } else {
             0.
@@ -98,7 +113,7 @@ impl Picker {
             small,
             compact,
             split,
-        } = fit(self.setup.switches, size, p);
+        } = self.fit(size, p);
         let side = px(if small { 24. } else { 28. });
         let height = p.grow(if small { 24. } else { 28. });
         let mode = button("capture-mode", self.setup.mode_name, p, false)
@@ -116,8 +131,8 @@ impl Picker {
                 picker.show_modes();
                 None
             }));
-        let switches = self.setup.switches.iter().zip(&self.on).enumerate();
-        let switches = switches.map(|(index, (switch, &on))| {
+        let switches = self.offered().map(|(index, switch, offer)| {
+            let on = self.on[index];
             let control = match switch.look {
                 Look::Check { width, small: narrow } => {
                     checkbox(switch, on, if small { narrow } else { width }, small, p)
@@ -135,7 +150,31 @@ impl Picker {
                 .aria_toggled(on.into())
                 .aria_keyshortcuts(switch.keys)
                 .on_click(pressed(cx, move |picker| picker.switch(index)));
-            hint(control, switch.hint.into(), p)
+            let control = hint(control, switch.hint.into(), p);
+            let Some(choice) = Self::choice(switch, offer) else {
+                return control.into_any_element();
+            };
+            let name = offer.names.get(offer.chosen).cloned().unwrap_or_default();
+            let menu = button((switch.id, 1_usize), choice.name, p, false)
+                .aria_description(name)
+                .aria_keyshortcuts(choice.keys)
+                .aria_expanded(false)
+                .flex_none()
+                .h(height)
+                .w(p.grow(CHOICE))
+                .px_0()
+                .justify_center()
+                .child(p.icon(Icon::ChevronDown, p.muted, 12.).flex_none())
+                .on_click(pressed(cx, move |picker| {
+                    picker.show_choice(index);
+                    None
+                }));
+            div()
+                .flex()
+                .items_center()
+                .child(control)
+                .child(hint(menu, choice.hint.into(), p))
+                .into_any_element()
         });
         let help = help_button(p).on_click(pressed(cx, |picker| {
             picker.toggle_shortcuts();

@@ -2,7 +2,7 @@ use super::super::thread_access;
 use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
     FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewChoice, ReviewFolder, ReviewFolders,
-    ReviewUse, Service, ThreadMeta, factory, refused, storage,
+    ReviewUse, Service, ThreadMeta, factory, refused, require_capacity, storage,
 };
 use crate::store::{RecoveryPlan, RecoveryTurn};
 use crowbar_protocol::lever::RecoverTasks;
@@ -274,15 +274,25 @@ impl Service {
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
             .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
-        self.review_capacity(&request.thread)?.require(plan.turns.len())?;
+        require_capacity(self.review_capacity(&request.thread)?, plan.turns.len())?;
         let mut names = Vec::new();
         for saved in &plan.turns {
             self.check_recovery_child(saved, result)?;
+            let tools = self
+                .recorded()
+                .review_session(&saved.child.thread, &saved.instance)
+                .map_err(storage)?
+                .and_then(|session| session.tools);
             let choice = self
-                .review_choice(&saved.instance, &saved.model, &saved.effort, directory, &limits)
+                .review_choice(&saved.instance, &saved.model, &saved.effort, tools, directory, &limits)
                 .map_err(|status| refused(status.label()))?;
             match choice {
-                ReviewChoice::Available(name) => names.push(name),
+                ReviewChoice::Available(name, offered) if tools.is_none_or(|saved| saved == offered) => {
+                    names.push(name);
+                }
+                ReviewChoice::Available(_, _) | ReviewChoice::MissingTools(_) => {
+                    return Err(refused(crate::harness::review_failure::CHANGED));
+                }
                 ReviewChoice::Unavailable(reason) => return Err(refused(reason)),
             }
         }

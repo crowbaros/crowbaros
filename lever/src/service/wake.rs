@@ -179,6 +179,8 @@ impl Service {
         let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
+        let recording_effects = self.process_recordings(log);
+        effects.extend(recording_effects);
         let (mut replies, offers) = self.pending_actions.drain_replies();
         for offer in offers {
             let detail = serde_json::to_string(&offer.presentation).unwrap_or_default();

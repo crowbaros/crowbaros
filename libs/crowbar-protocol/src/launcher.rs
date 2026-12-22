@@ -593,6 +593,11 @@ pub enum Request {
         /// Its file name in the person's `Videos/Recordings`.
         name: String,
     },
+    /// Open a saved recording in Viewer with Trim on. Replies with [`Done`].
+    TrimRecording {
+        /// Its file name in the person's `Videos/Recordings`.
+        name: String,
+    },
     /// Open a local regular file in the person's default app. Replies with [`Done`].
     OpenFile {
         /// Full path to the file.
@@ -1325,7 +1330,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 57;
+    const REQUEST_VARIANTS: usize = 58;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1384,6 +1389,7 @@ mod tests {
             Request::RecordingStills { .. } => 54,
             Request::TrashRecording { .. } => 55,
             Request::FindRecording { .. } => 56,
+            Request::TrimRecording { .. } => 57,
             Request::OpenBrowser { .. } => 52,
             Request::WatchTimeFormat {} => 53,
         }
@@ -1660,6 +1666,12 @@ mod tests {
                     name: "recording-20261221-120000.mp4".into(),
                 },
                 json!({"op": "trash_recording", "name": "recording-20261221-120000.mp4"}),
+            ),
+            (
+                Request::TrimRecording {
+                    name: "recording-20261221-120000.mp4".into(),
+                },
+                json!({"op": "trim_recording", "name": "recording-20261221-120000.mp4"}),
             ),
             (
                 Request::OpenUrl {

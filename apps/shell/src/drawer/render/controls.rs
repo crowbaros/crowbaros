@@ -310,6 +310,7 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::PickClipboardShare(ClipboardShareMode::Off) | ThreadAction::ClearClipboardShare => {
             "share-clipboard-off".into()
         }
+        ThreadAction::ClearDesktopSoundShare => "share-sound-off".into(),
         ThreadAction::ToggleVisualShareMenu => "share-window".into(),
         ThreadAction::SelectVisualTarget(VisualShareTarget::Window(id)) => format!("share-target:window:{id}"),
         ThreadAction::SelectVisualTarget(VisualShareTarget::Display(name)) => format!("share-target:display:{name}"),

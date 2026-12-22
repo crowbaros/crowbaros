@@ -384,6 +384,7 @@ pub(crate) enum AgentEvent {
         known: bool,
     },
     ReviewTargets {
+        capacity: Option<crowbar_protocol::lever::ReviewCapacity>,
         key: ReviewTargetsKey,
         targets: Vec<LeverReviewTarget>,
     },

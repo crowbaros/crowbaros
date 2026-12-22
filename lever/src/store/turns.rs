@@ -715,6 +715,29 @@ impl Store {
         })
     }
 
+    /// The acts of `kind` that are not over, in the order they were made.
+    pub fn unfinished_acts(&self, kind: &str) -> Result<Vec<LeftAct>, String> {
+        let failed = |error: rusqlite::Error| format!("could not read the acts under way: {error}");
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT thread_id, turn_number, harness_call_id, COALESCE(detail, '') FROM acts \
+                 WHERE kind = ?1 AND state = ?2 ORDER BY rowid",
+            )
+            .map_err(failed)?;
+        let rows = statement
+            .query_map(params![kind, ActState::Working.as_str()], |row| {
+                Ok(LeftAct {
+                    thread: row.get(0)?,
+                    turn: row.get::<_, i64>(1)? as u64,
+                    call_id: row.get(2)?,
+                    detail: row.get(3)?,
+                })
+            })
+            .map_err(failed)?;
+        rows.collect::<Result<_, _>>().map_err(failed)
+    }
+
     /// Inserts or updates an act and returns `(recorded_turn, ActRecord)` with
     /// Lever's own act ID.
     ///

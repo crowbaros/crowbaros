@@ -1019,6 +1019,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
 fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() {
     let mut codex = test_codex("cat >/dev/null", None);
     codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        tools: None,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),
@@ -1255,6 +1256,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
     codex.protocol.clear_discard();
 
     codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        tools: None,
         cwd: "/tmp".into(),
         model: "fixture".into(),
         effort: "high".into(),

@@ -39,8 +39,10 @@ impl Shares {
             }
         }
         let pending: Vec<_> = self.pending_share_answers.drain().collect();
-        for (req_id, (key, is_allowance)) in pending {
-            self.release_failed_share_card(&key, &req_id, is_allowance, true, effects);
+        for (req_id, (keys, is_allowance)) in pending {
+            for key in &keys {
+                self.release_failed_share_card(key, &req_id, is_allowance, true, effects);
+            }
         }
     }
 
@@ -53,9 +55,11 @@ impl Shares {
     ) {
         if let Some(req_id) = error_request {
             // Correlate request-scoped errors to their share card rather than revoking unsent composer shares.
-            if let Some((key, is_allowance)) = self.pending_share_answers.remove(req_id) {
+            if let Some((keys, is_allowance)) = self.pending_share_answers.remove(req_id) {
                 let should_cleanup = !matches!(error_code, Some(ErrorCode::NotShared));
-                self.release_failed_share_card(&key, req_id, is_allowance, should_cleanup, effects);
+                for key in &keys {
+                    self.release_failed_share_card(key, req_id, is_allowance, should_cleanup, effects);
+                }
             }
         } else {
             self.revoke_unsent_shares(state, effects);

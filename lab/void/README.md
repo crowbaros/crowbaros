@@ -15,9 +15,10 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 
 | Changed behavior | Run | Inspect in the printed run directory |
 | --- | --- | --- |
-| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eight `appearance-*.png` frames and the saved state checks |
+| [Studio Settings appearance](#review-an-appearance-change) | `lab/void/desktop_check.py --only appearance` | Eleven `appearance-*.png` frames and the saved state checks |
 | Launcher handoff to the Agent | `lab/void/desktop_check.py --only launcher-agent` | `launcher-agent-*.png`, local scripted replies, the unsent draft, completed threads and a saved project action |
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
+| [Delegated reviews](#review-delegated-work) | `lab/void/project_gallery.py --reviews` | Failures, evidence, reviewer access and keyboard selection in both themes |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
@@ -41,6 +42,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Viewer](#review-a-viewer-change) | `lab/void/desktop_check.py --only viewer` | Picture controls, Theme Studio, visual Quote, PDF reading and signing, playback, frame capture and Lightbox comparisons |
 | [Large originals](#review-large-originals) | `lab/void/desktop_check.py --only viewer-originals` | Native detail, memory use, switching, seeking and consent for a large selection |
 | [Viewer actions](#review-viewer-actions) | `lab/void/desktop_check.py --only viewer-actions` | Headless reads, highlighted PDF citations, paused video, a quiet comparison offer and a decision returned to its thread |
+| [Checking visible work](#check-visible-work) | `lab/void/desktop_check.py --only visual-work` | Eight `visual-work-*.png` frames, including the original, a defective edit and its correction in the thread's window |
 | [Notifications at high scale](#notifications) | `lab/void/desktop_check.py --only notifications --profile compact --case dark-300` | `notifications.mp4`, card bounds in `measurements.json` |
 | Date & Time | `lab/void/desktop_check.py --only date-time` | `date-time-*.png`, dark and light: the launcher's **Time Zone**, the picker, a search, and the bar before and after a change; that the person's change needs no ask, a thread's waits, that a network in another zone brings one card whose **Switch** changes the zone, and chrony starts again after a resume in `results.json`. A stand-in answers the lookup, so nothing leaves the guest |
 | Text size | `lab/void/desktop_check.py --only text-size` | `text-size-*.png` at 20 and 11 px: the bar, Quick Settings, the launcher's sizes, the Agent drawer and Studio Settings; a running GTK 4 app, Chromium and a GTK 3 window at 13 and 20 px; a new terminal's font, the portal's and GSettings' factor and the display scale in `results.json` |
@@ -146,7 +148,7 @@ report both revisions, the spread and any regressions.
 lab/void/desktop_check.py --only appearance
 ```
 
-Open the eight PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
+Open the eleven PNGs in order under the printed `.lab/void-desktop-checks/<run>/`.
 The [check](desktop_check.py) compares guest programs with the build.
 The [scenario](scenarios/apps.py) waits for fresh app events and two
 settled frames with the expected gallery and bar colors, checks
@@ -162,6 +164,9 @@ appearance through `crowbar`. Inspect the words and layout yourself.
 | Ctrl+Q, Super+Shift+A | 06 | The reopened window agrees with the saved choice in 03. |
 | Ctrl+Shift+A, Enter, Down, Enter | 07 | The Editor row previews Always dark. Settings and the bar stay light. Check the live and restart notices. |
 | Ctrl+S | 08 | The Editor row keeps focus and the dark sample. The draft actions disappear. |
+| Ctrl+P, type Day, Enter, Esc. Ctrl+F, Enter, Right, Ctrl+S. Save Paper the same way. Press Ctrl+P, Enter, Enter, Down, Enter. | 09 | Compare Paper with Day. Check the theme, variant and wallpaper differences. Settings and the bar stay on Warm Paper. |
+| Esc, reopen the same comparison, Ctrl+Enter | 10 | Day is applied. Settings and the bar use Light. Undo has focus. |
+| Ctrl+Z, then Esc after the capture | 11 | The desktop and wallpaper return to Warm Paper in one change. The Editor preference stays Always dark. |
 
 For a defect, compare the same numbered frames before and after. Give the
 input, expected and observed result, revision and base on main, and relevant
@@ -406,6 +411,35 @@ The check compares harness starts and Model requests before and after
 list navigation. Only the final request uses the local scripted Model.
 It stops the work without approving the command. Inspect `results.json`
 and `desktop.log` for the checks on saved selection and each destination.
+
+### Review delegated work
+
+Run `lab/void/project_gallery.py --reviews` with the
+[project gallery prerequisites](#review-the-project-list-in-both-themes).
+Inspect the 104 numbered captures in order. Each set of thirteen uses fixed
+records. In Dark and then Light, check the 360 px drawer at default and
+large text, then the 760 px split view and 1024 px window at large text.
+
+1. Read the reason under the failed task and check that its completed
+   sibling still offers an answer. Shift+Tab twice from the composer
+   should outline the failed row including its reason. Enter opens the
+   child with the partial answer and a failure message. Escape should
+   restore focus to the same row. Tab twice and check that “Check this
+   first” appears in the parent draft.
+2. The sixth frame opens a separate scene with evidence expanded.
+   Check the assigned access, text, controls and scrolling space.
+3. In the `@` menu, read the capacity and the tools for each reviewer.
+   Down twice moves from **Reference files** to the command reviewer
+   and then to the file-only reviewer. Check that the rows stay put and
+   the scratch space label and keyboard hint fit in full.
+4. Up and Enter select the command reviewer. The next capture should
+   show “before merging” in the draft with that reviewer still selected.
+   The next scene has no available reviewers. Check the explanation and
+   confirm that **Reference files** remains available.
+5. In the last scene, check that each interrupted task gives its reason
+   above the recovery controls.
+
+The gallery uses no provider and does not switch between real threads.
 
 ### Review project search
 
@@ -734,7 +768,9 @@ clipboard. The full desktop check covers plain text in both themes.
 
 Run `lab/void/desktop_check.py --only recording`. It records with
 Super+Print in Dark and Light and with `crowbar record`, reads each file
-with `ffprobe` and compares frames from it with the display. A capture that
+with `ffprobe` and compares frames from it with the display. A scripted Model
+then has the Agent record for its thread
+([`agent_recordings.py`](scenarios/agent_recordings.py)). A capture that
 ends in `frame` comes from the video. The others show the display.
 
 | Input | Captures | What to see |
@@ -748,17 +784,43 @@ ends in `frame` comes from the video. The others show the display.
 | Record, a notification, Print | `print-overlay`, `print-frame` | The display shows Screenshot over its frozen picture with the card. The frame has neither. |
 | Super+F, record, Super+Print | `fullscreen-mark`, `fullscreen-frame` | The floating mark shows on the display and is not in the frame |
 | Sound, the menu, a pause and Discard | `sound-*`, `discarded` | Each beep comes with its flash, the pause is absent, a lost microphone is said, and the menu is readable |
+| Two cameras that are programs, B, Shift+B, Ctrl+A | `camera-choice`, `camera-switched-on`, `camera-count` | The picker offers both. The person sees themselves, mirrored, before the countdown is over |
+| Move camera and its keys, a drag, a drag of its edge | `camera-corner`, `camera-keys`, `camera-by-keyboard`, `camera-by-pointer`, `camera-larger` | Each `-frame` has the bubble once, at the same place and size, and not mirrored |
+| A pause, a camera that is unplugged, the switch | `camera-paused`, `camera-lost`, `camera-lost-menu`, `camera-none-once-lost` | The bubble goes with the camera and the recording goes on |
+| A region, and a window that moves and is resized, with a camera | `camera-region*`, `camera-window*` | The bubble stays inside and goes along |
+| The camera's surfaces in the dark theme | `dark-camera*` | They are as readable as in the light one. The menu's row for the camera has the keys once it is lost |
+| A camera that answers nobody for a while | `camera-slow-waits`, `camera-slow-begun`, `camera-slow-joins` | The countdown says that it waits, and the mark that the camera is on. Enter starts the recording, and the bubble joins it |
+| A shell that is stopped while the camera is on, and while a pause ends | `camera-shell-stood` | The camera's own log says that it was let go of, and that it was not opened again |
+| The bubble dragged onto the mark, and Stop | `camera-under-the-mark` | The mark is over the bubble, and Stop saves |
+| The display's scale from 100% to 150% while it is recorded | `camera-at-100`, `camera-at-150` | The bubble stays on the display, and each `-frame` has it at the same place |
+| The countdown on a display of 320 by 240 | `camera-narrow-count`, `camera-narrow-waits` | The words fit, and the second says that it waits for the camera |
+| The drawer over the bubble, and a thread's ask | `camera-drawer`, `camera-ask` | The ask is drawn on the drawer |
+| A thread that captures the display while the camera is on | `camera-share-asked`, `camera-shared` | The second is what the thread was given. It has the dock and no bubble |
+| A lock in the countdown and in a recording, with a camera | `camera-locked-*` | The camera's own log says it was let go of |
 | Lock while recording | `locked`, `locked-card`, `lock-last-frame` | The lock screen shows no card. Unlocking does. The last frame is the desktop. |
 | Kill the recorder, fill the disk | `after-kill` | The footage is kept and the mark clears |
 | Copy on the card, Ctrl+V in Files and Chromium | `card-copied`, `pasted-in-files` | The app keeps the keyboard and gets the file |
 | Delete on the card | `card-deleted` | The card says **Moved to Trash** and has no actions |
+| Trim on the card, the arrows, Tab, Ctrl+S | `trim-opened`, `trim-start`, `trim-end`, `trim-saved`, and `trim` in Dark | The picture is the frame at the handle that moved. The new file has the chosen frames and no other. |
+| Ctrl+Shift+T, a cut, Escape, then **Replace original** | `trim-asks`, `trim-replace`, `trim-replaced` | Leaving asks first. The new file has the name and the original is in the Trash. |
+| Trim a video that hides its opening, as phones write them, then → three times | `trim-hidden`, `trim-hidden-start` | The bars count the frame at the handle. The new file has neither the hidden nor the cut frames. |
+| Save a two minute video, make the window as small as it gets, then Enter | `trim-saving`, `trim-small`, `trim-stopped`, `trim-small-asks` | A percentage and the time left show, and every control is whole. Cancel leaves only the original. |
+| Record with 20 px text | `large-text-card` | All five actions are readable |
 | Ask on the card, Ctrl+Enter, a question, Enter | `ask`, `ask-draft` | Quote shows the file, its length and four stills. The scripted Model gets them only after the last Enter. |
 | Open on the card, then the file in Chromium | `in-viewer`, `in-chromium` | Both play it |
 | Record, lock, kill the shell, unlock | `shell-gone` | A notification says where the file is, and no card does |
 | Record a second display 360 pixels wide | `narrow-card`, `wide-without` | The card fits the narrow display and is not on the pointer's |
 | Record a window, drag it to the second display, `crowbar record pause`, Super+Print | `moved-card`, `moved-narrow-without` | The card is on the display the recording was started from |
+| The Agent records a window with **Record once**, then is told **Not now** | `agent-recording-window-*`, `mark`, `menu`, `in-thread` | The card says there is no sound. The window has the outline and the mark's **Stop** is clear of the drawer. The thread offers the file. |
+| The Agent records the display and what it plays with **Allow in thread**, and the person takes the sound back | `agent-recording-display-*`, `allowed` | The next recording asks nothing. It ends when one of its shares does. |
+| The Agent records a window with the sound it may record already | `agent-recording-window-heard-card` | The card says that everything the desktop plays is recorded, calls included |
+| YOLO mode is on and the Agent asks for the microphone | `agent-recording-yolo-ask`, `microphone-*` | The ask still shows, and Enter alone does not answer it. Its tone is in the file only after a yes. |
+| The desktop locks, and Super+Print, while the Agent records | `agent-recording-lock-last-frame`, `mark-named`, `stopped` | Each saves the file. With the drawer away the mark names the thread, and the notice says that Super+Print stopped the Agent's |
+| The Agent's recording begins while the picker is open with **Camera** on, then Ctrl+A | `agent-recording-beside-picker`, `beside-countdown`, `made-way`, `made-way-camera` | The picker stays, with the outline over it. The mark is back during the countdown, and the camera is off. The Agent's is saved once the person's own begins and the notice says so. With the drawer away the person sees themselves. |
 
-The guest has no GPU encoder, so it records through the CPU.
+The guest has no GPU encoder, so it records through the CPU. Its cameras are
+[`usb_camera.py`](../../base/checks/usb_camera.py), which the kernel takes for a
+USB camera and which logs when it is opened and let go of.
 
 ### Review a Viewer change
 
@@ -903,6 +965,38 @@ Open `viewer-actions-*.png` in order.
 | 07–09 | With a different draft active, Quote addresses the pick to Visual review. The decision stays in the composer until Send. |
 | 10–11 | The person's workspace stays put while the thread opens the PDF. Visit the Agent workspace to see page 3. |
 
+## Check visible work
+
+Run `lab/void/desktop_check.py --only visual-work` from the repository
+root. The guest uses a scripted Codex adapter with no sign-in or inference.
+The [script](scenarios/visual_turn.py) gives the turn only `desktop_context`,
+`capture_window` and `key` through Lever's Crowbar bridge. Viewer actions
+are unavailable to this script. Fulcrum supplies the window images.
+
+Open `visual-work-*.png` in order. The request is “Make the sky gold and
+keep the hills green.” It goes straight to Lever while the person stays
+in the Writing window.
+
+| Frames | What to look for |
+| --- | --- |
+| 01, 03, 05, 07 | Writing keeps focus on the person's workspace throughout the edit. The landscape stays in the thread's own workspace. |
+| 02 | The first fresh capture shows a blue sky, a pale sun and green hills. |
+| 04 | The sky turns gold. The same edit turns the hills brown. |
+| 06 | The hills return to green. Only the sky differs from the original. |
+| 08 | Writing stays in place through an explicit opt-out, a pixel count and a request with no visual input. A click and P still reach it without moving the pointer. |
+
+The [check](scenarios/visual_work.py) compares the captured pixels before
+letting the script proceed. It allows up to three fresh captures per
+state while the window redraws. Check `desktop.log` and `results.json` for
+the window identity, focus, pointer events and the follow-up turns.
+The script chooses the replies in those turns, so they show only that
+the desktop stays undisturbed. They make no desktop calls. With capture withheld, the script
+checks the saved dimensions and reports the colors as visually unverified.
+
+This exercises [the completion rule](../../lever/README.md#checking-visible-work)
+and the tools available to one thread. A scripted comparison cannot
+tell us whether a live Model would notice or correct the defect.
+
 ## Lab tools
 
 | Path | Contents |
@@ -912,7 +1006,7 @@ Open `viewer-actions-*.png` in order.
 | `desktop_session.py` | Deep `DesktopSession` guest driver: QMP input/captures, pixel/region checks, IPC queries, `~/.config` backup/restore, and diagnostics |
 | `launch_timing.py`, `launch_report.py` | Measures app launch times (through the launcher service, directly via `crowbar-launcher as-app`, and cold with dropped page cache) and shell launcher open times (idle and stalled) from Fulcrum's `first frame shown:` and `layer <namespace> shown again` log lines, writing `launch-timing.json` |
 | `interaction_timing.py`, `interaction_report.py` | Drives Editor through [typing, Preview and scrolling](#measure-interaction-performance) and compares saved traces offline. |
-| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
+| `scenarios/` | Domain-organized desktop check scenarios including `shell.py`, `apps.py`, `fulcrum.py`, `notifications.py`, `compact_notifications.py`, `drawer.py`, `project_desktop.py`, `project_history.py`, `interactions.py`, `agent_surface.py`, `agent_threads.py` (with `StubModelSession`), `portal.py`, `date_time.py`, `default_apps.py`, `documents.py`, `launcher_entries.py`, `lever_settings.py`, `recording.py`, `agent_recordings.py`, `screenshot.py`, `snapshots.py`, and `text_size.py` |
 | `claude_check.py` | Headless Base boot check installing real Claude Code via `crowbar vendor-apps install claude-code` and driving Lever against `stub_model.py` |
 | `evidence.py` | Shared timestamped evidence log and structured result recording used by the checks |
 | `stub_model.py` | Scripted OpenAI-compatible and Anthropic `/v1/messages` stub Model in Python, installed only in lab images |
@@ -1181,11 +1275,12 @@ and bottom in pixels, excluding the right and bottom edges. The PNGs and
 `results.json` record the checks. A cached run labels both JSON files
 `-not-evidence`.
 
-### Triage a notification stack covering the dock
+### Investigate a notification stack covering the dock
 
-For a `needs-triage` report, confirm the reporter means three persistent
-cards covering the dock. Export the issue to a private directory and
-select the reported theme and scale. The example uses Dark at 300%.
+For a notification report, confirm the reporter means three persistent cards
+covering the dock. Keep the issue in the project's `Backlog` while the
+reproduction is being established. Export the issue to a private directory
+and select the reported theme and scale. The example uses Dark at 300%.
 
 ```sh
 gh issue view "$number" --repo crowbaros/crowbaros --json number,title,body > "$private/issue.json"
@@ -1196,9 +1291,10 @@ python3 lab/void/notification_report.py "$private/issue.json" --case dark-300 --
 Use the failing run directory as `failed`. The report checks the display
 and percentage, matches the failure to the stack, and measures its
 overlap from the PNGs. A timeout, an unrelated failure or a diagnostic
-run is inconclusive. Keep the issue in triage or request missing details.
+run is inconclusive. Leave the issue in `Backlog` and request the missing
+details in an issue comment.
 
-For a bounded reproduction, confirm the triage label and
+For a bounded reproduction, confirm the project status and
 [ownership](../../docs/agents/issue-tracker.md#claiming-an-issue). Keep
 a failing headless test for the specific defect. After the fix, run the
 same case at the committed revision. Add `--after "$passing"` to the

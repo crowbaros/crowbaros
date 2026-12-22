@@ -39,6 +39,16 @@ pub(crate) enum CaptureOwner {
     Thread(u64),
     /// The person's own recorder, which needs no share.
     Recorder,
+    /// The person's recorder at work for a thread, under the grant with this
+    /// number: held to the thread's shares, and shown to the person.
+    ThreadRecording(u64),
+}
+
+impl CaptureOwner {
+    /// Whether the recorder holds it, for the person or for a thread.
+    pub(crate) fn is_recorders(self) -> bool {
+        matches!(self, Self::Recorder | Self::ThreadRecording(_))
+    }
 }
 
 impl Identity {

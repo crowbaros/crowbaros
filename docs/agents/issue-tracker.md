@@ -17,6 +17,29 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 File issues only into `crowbaros/crowbaros`. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner`.
 
+## Project workflow
+
+The **Working on CrowbarOS** project is the source of truth for workflow.
+Use its Status field as follows:
+
+- `Backlog` holds open work that is not scheduled, including blocked,
+  deferred and tracker issues.
+- `Ready` is the short list of unassigned, unblocked and fully specified work.
+- `In progress` means a person or agent owns the implementation.
+- `In review` means an open pull request is linked to the card.
+- `Done` means the outcome is complete and the issue is closed.
+
+Move the card to `In progress` when claiming it, to `In review` when opening a
+pull request, and to `Done` when merging and closing the issue. A stopped or
+abandoned effort returns to `Backlog` and releases its assignee. Use native
+issue dependencies for blockers.
+
+Labels describe durable subject or scope information. Keep type, area,
+tracker, deferred and Wayfinder labels. Do not use workflow labels such as
+`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`,
+`human-review`, `wontfix`, `duplicate` or `invalid`. Use the project status,
+an issue comment and GitHub's close reason for those decisions.
+
 ## Claiming an issue
 
 Run `python3 .github/workflows/issue_check.py <number> <login>` from the
@@ -30,16 +53,17 @@ native blockers and the fallback line.
 Exit 0 means available, 1 gives the reason work cannot start and 2 means
 the check could not finish. A check is a snapshot. Claim an available
 issue with `gh issue edit <number> --repo crowbaros/crowbaros --add-assignee <login>`
-and check again before starting if assignments changed.
+and move its project card to `In progress`. Check again before starting if
+assignments changed.
 
-## Pull requests as a triage surface
+## Pull requests as a request surface
 
-**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_
+**PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests.)_
 
 When set to `yes`, PRs run through the same labels and states as issues, using the `gh pr` equivalents:
 
 - **Read a PR**: `gh pr view <number>`, then `gh pr view <number> --comments` (off a TTY, `--comments` prints only the comments, not the body), and `gh pr diff <number>` for the diff.
-- **List external PRs for triage**: `gh api --paginate 'repos/{owner}/{repo}/pulls?state=open' --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR") | not) | {number, title, author: .user.login, author_association, labels: [.labels[].name]}'`.
+- **List external PRs for review**: `gh api --paginate 'repos/{owner}/{repo}/pulls?state=open' --jq '.[] | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR") | not) | {number, title, author: .user.login, author_association, labels: [.labels[].name]}'`.
 - **Comment / label / close**: `gh pr comment`, `gh pr edit --add-label`/`--remove-label`, `gh pr close`.
 
 GitHub shares one number space across issues and PRs, so a bare `#42` may be either: resolve with `gh pr view 42` and fall back to `gh issue view 42`.

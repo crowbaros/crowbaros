@@ -193,16 +193,29 @@ links none of what is here (`xtask` checks it,
   in `compositor/tests/fixtures/shell-control/`.
 
 - **`recorder`** carries what the shell and `crowbar record` ask of the
-  [recorder](../../base/recorder/README.md): `start` with a display, a region
-  or a window, and whether desktop sound and the microphone are recorded,
-  `stop`, `discard`, `pause`, `resume`, `microphone`, `status` and `subscribe`.
-  A request for a recording that runs may give its `id`, so that it never
-  reaches the one after. Each message is one JSON
-  line of at most 16 KiB. The shell connects at `/run/crowbar-recorder/surface`
-  and the person's account at `/run/user/<uid>/crowbar-recorder/socket`,
-  where a thread is refused. `started` comes once the first frame is in and
-  `saved` once the file has its name, with its path, its size and why it
-  ended. A subscriber gets the current state first and then each change.
+  [recorder](../../base/recorder/README.md): `start` with a display, a region or
+  a window, and whether desktop sound and the microphone are recorded, `stop`,
+  `discard`, `pause`, `resume`, `microphone`, `status` and `subscribe`. The
+  shell alone may ask for `cameras` and `camera`. The second keeps its
+  connection: the recorder sends the camera's frames on it, each a line and then
+  its pixels, and the shell sends where the bubble is. The camera is open only
+  as long as the connection is. `opening` comes before every opening, which
+  waits until the shell says `signed`, and `resting`, `lost` and the end of the
+  connection once the camera is closed. A request for a recording that runs may
+  give its `id`, so that it never reaches the one after. Each message is one
+  JSON line of at most 16 KiB. The shell connects at
+  `/run/crowbar-recorder/surface` and the person's account at
+  `/run/user/<uid>/crowbar-recorder/socket`, where a thread is refused. Lever
+  has requests of its own there: `prepare`, which says whether the recorder is
+  free and which microphone is the default, and `start_for_thread` and
+  `stop_for_thread` with a ticket of Fulcrum's. The first of those two answers
+  `began` with the path the file is to have, and `made` at the end, with the
+  length, why it ended and how long each source was heard. It is `unsaved` where
+  the file could not be saved or moved to the Trash, and says why the recording
+  ended all the same. `started` comes once the first frame is in and `saved`
+  once the file has its name, with its path, its size and why it ended. A
+  subscriber gets the current state first and then each change. It is told
+  nothing of the file of a recording made for a thread.
 - **`transfer`** carries requests, replies and events for the person's
   [Transfer service](../../base/README.md#nearby-transfers). Both ends check
   the peer UID with `SO_PEERCRED` on `/run/user/<uid>/crowbar-transfer/socket`.

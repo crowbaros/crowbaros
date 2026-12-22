@@ -71,7 +71,7 @@ pub(super) enum ShellEffect {
     StopAgentHands,
     Root(agent::RootOp),
     AnswerShareWithGrant {
-        grant: Option<agent::ShareGrant>,
+        grants: Vec<agent::ShareGrant>,
         thread: String,
         request: String,
         answer: String,
@@ -150,12 +150,12 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
         AgentEffect::StopAgentHands => RoutedEffect::Shell(Box::new(ShellEffect::StopAgentHands)),
         AgentEffect::Root(op) => RoutedEffect::Shell(Box::new(ShellEffect::Root(op))),
         AgentEffect::AnswerShareWithGrant {
-            grant,
+            grants,
             thread,
             request,
             answer,
         } => RoutedEffect::Shell(Box::new(ShellEffect::AnswerShareWithGrant {
-            grant,
+            grants,
             thread,
             request,
             answer,
@@ -222,68 +222,80 @@ fn share_kind_noun(kind: compositor::ShareKind) -> &'static str {
         compositor::ShareKind::Window | compositor::ShareKind::UseWindow => "window",
         compositor::ShareKind::Display | compositor::ShareKind::UseDisplay => "display",
         compositor::ShareKind::Clipboard => "clipboard",
+        compositor::ShareKind::DesktopSound => "desktop sound",
     }
 }
 
+/// Shares `grants`, all of one thread, in Fulcrum: all of them or none. An error says which.
+fn grant(compositor: &compositor::CompositorClient, grants: &[agent::ShareGrant]) -> Result<(), String> {
+    let [first, others @ ..] = grants else {
+        return Ok(());
+    };
+    if others.is_empty() && !first.for_recording {
+        let shared = compositor.grant_share(
+            &first.thread,
+            first.kind,
+            first.target.as_deref(),
+            first.scope,
+            first.token.as_deref(),
+        );
+        return shared.map_err(|err| format!("Could not share {}: {err}", share_kind_noun(first.kind)));
+    }
+    let of = |wanted: fn(compositor::ShareKind) -> bool| grants.iter().find(|grant| wanted(grant.kind));
+    let clipboard = of(|kind| kind == compositor::ShareKind::Clipboard);
+    let visual = of(|kind| matches!(kind, compositor::ShareKind::Window | compositor::ShareKind::Display));
+    let sound = of(|kind| kind == compositor::ShareKind::DesktopSound);
+    let used = of(compositor::ShareKind::is_use);
+    let shared = compositor.grant_shares(
+        &first.thread,
+        &compositor::SharesGrantRequest {
+            clipboard_scope: clipboard.map(|c| c.scope),
+            clipboard_token: clipboard.and_then(|c| c.token.as_deref()),
+            visual_kind: visual.map(|v| v.kind),
+            visual_target: visual.and_then(|v| v.target.as_deref()),
+            visual_scope: visual.map(|v| v.scope),
+            visual_token: visual.and_then(|v| v.token.as_deref()),
+            for_recording: visual.is_some_and(|v| v.for_recording),
+            desktop_sound_scope: sound.map(|s| s.scope),
+            desktop_sound_token: sound.and_then(|s| s.token.as_deref()),
+            use_kind: used.map(|u| u.kind),
+            use_target: used.and_then(|u| u.target.as_deref()),
+            use_scope: used.map(|u| u.scope),
+            use_token: used.and_then(|u| u.token.as_deref()),
+        },
+    );
+    let what = if others.is_empty() {
+        share_kind_noun(first.kind)
+    } else {
+        "with this thread"
+    };
+    shared.map_err(|err| format!("Could not share {what}: {err}"))
+}
+
+/// Shares `grants` before what needs them is sent, for the card `request` or for a send, and says
+/// so when it could not.
 fn apply_grants(
     compositor: &compositor::CompositorClient,
     tx: &crate::events::Sender,
     grants: &[agent::ShareGrant],
+    request: Option<&str>,
 ) -> bool {
-    if grants.len() == 1 {
-        let grant = &grants[0];
-        if let Err(err) = compositor.grant_share(
-            &grant.thread,
-            grant.kind,
-            grant.target.as_deref(),
-            grant.scope,
-            grant.token.as_deref(),
-        ) {
-            let noun = share_kind_noun(grant.kind);
-            log::warn!("Grant share before send failed ({noun}): {err}");
-            let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                thread: Some(grant.thread.clone()),
-                request: None,
-                kind: Some(grant.kind),
-                target: grant.target.clone(),
-                message: format!("Could not share {noun}: {err}"),
-            });
-            return false;
-        }
-    } else if grants.len() > 1 {
-        let thread = grants[0].thread.clone();
-        let clipboard = grants.iter().find(|g| g.kind == compositor::ShareKind::Clipboard);
-        let visual = grants
-            .iter()
-            .find(|g| matches!(g.kind, compositor::ShareKind::Window | compositor::ShareKind::Display));
-        let use_grant = grants.iter().find(|g| g.kind.is_use());
-        if let Err(err) = compositor.grant_shares(
-            &thread,
-            &compositor::SharesGrantRequest {
-                clipboard_scope: clipboard.map(|c| c.scope),
-                clipboard_token: clipboard.and_then(|c| c.token.as_deref()),
-                visual_kind: visual.map(|v| v.kind),
-                visual_target: visual.and_then(|v| v.target.as_deref()),
-                visual_scope: visual.map(|v| v.scope),
-                visual_token: visual.and_then(|v| v.token.as_deref()),
-                use_kind: use_grant.map(|u| u.kind),
-                use_target: use_grant.and_then(|u| u.target.as_deref()),
-                use_scope: use_grant.map(|u| u.scope),
-                use_token: use_grant.and_then(|u| u.token.as_deref()),
-            },
-        ) {
-            log::warn!("Batch grant shares before send failed: {err}");
-            let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                thread: Some(thread),
-                request: None,
-                kind: None,
-                target: None,
-                message: format!("Could not share with this thread: {err}"),
-            });
-            return false;
-        }
-    }
-    true
+    let Err(message) = grant(compositor, grants) else {
+        return true;
+    };
+    log::warn!("{message}");
+    let only = match grants {
+        [only] => Some(only),
+        _ => None,
+    };
+    let _ = tx.send(crate::events::Event::ShareGrantFailed {
+        thread: grants.first().map(|grant| grant.thread.clone()),
+        request: request.map(str::to_owned),
+        kind: only.map(|grant| grant.kind),
+        target: only.and_then(|grant| grant.target.clone()),
+        message,
+    });
+    false
 }
 
 const STOPPED_BEFORE_SEND: &str = "The Agent was stopped before this message was sent. Send it again to carry on.";
@@ -341,23 +353,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 (m.compositor.clone(), m.tx.clone())
             };
             enqueue_share_work(move || {
-                if let Err(err) = compositor.grant_share(
-                    &grant.thread,
-                    grant.kind,
-                    grant.target.as_deref(),
-                    grant.scope,
-                    grant.token.as_deref(),
-                ) {
-                    let noun = share_kind_noun(grant.kind);
-                    log::warn!("Grant share failed ({noun}): {err}");
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(grant.thread),
-                        request: None,
-                        kind: Some(grant.kind),
-                        target: grant.target,
-                        message: format!("Could not share {noun}: {err}"),
-                    });
-                }
+                apply_grants(&compositor, &tx, &[grant], None);
             });
             false
         }
@@ -439,7 +435,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
                     return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
-                if !apply_grants(&compositor, &tx, &grants) {
+                if !apply_grants(&compositor, &tx, &grants, None) {
                     return;
                 }
                 if STOP_EPOCH.load(Ordering::Acquire) != epoch {
@@ -462,7 +458,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                     return not_sent(&tx, &command, STOPPED_BEFORE_SEND);
                 }
                 // Apply share grants before resuming hands so a grant failure leaves hands stopped.
-                if !apply_grants(&compositor, &tx, &grants) {
+                if !apply_grants(&compositor, &tx, &grants, None) {
                     return;
                 }
                 // Abort send if Fulcrum still holds the Agent's hands, or its inputs will be refused.
@@ -522,7 +518,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             false
         }
         ShellEffect::AnswerShareWithGrant {
-            grant,
+            grants,
             thread,
             request,
             answer,
@@ -532,24 +528,7 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
                 (m.compositor.clone(), m.agent_tx.clone(), m.tx.clone())
             };
             enqueue_share_work(move || {
-                if let Some(grant) = grant
-                    && let Err(err) = compositor.grant_share(
-                        &grant.thread,
-                        grant.kind,
-                        grant.target.as_deref(),
-                        grant.scope,
-                        grant.token.as_deref(),
-                    )
-                {
-                    let noun = share_kind_noun(grant.kind);
-                    log::warn!("Grant share before answering card failed ({noun}): {err}");
-                    let _ = tx.send(crate::events::Event::ShareGrantFailed {
-                        thread: Some(grant.thread),
-                        request: Some(request),
-                        kind: Some(grant.kind),
-                        target: grant.target,
-                        message: format!("Could not share {noun}: {err}"),
-                    });
+                if !apply_grants(&compositor, &tx, &grants, Some(&request)) {
                     return;
                 }
                 if let Some(agent_tx) = agent_tx {
@@ -799,4 +778,58 @@ pub(crate) fn sync_mark_overlay(model: &Entity<Model>, cx: &mut App) -> bool {
 /// The Agent's surface, while it is up.
 pub(crate) fn agent_window(model: &Model) -> Option<WindowHandle<super::AgentSurface>> {
     model.agent_window.and_then(|window| window.downcast())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{agent, grant};
+    use crate::compositor::{CompositorClient, ShareKind, ShareScope, test_support::scripted};
+
+    #[test]
+    fn a_share_for_a_recording_says_so_to_fulcrum_and_one_for_a_look_does_not() {
+        const DONE: &[&str] = &[r#"{"reply":"ok"}"#];
+        let share = |kind, target: Option<&str>, for_recording| agent::ShareGrant {
+            thread: "t-1".into(),
+            kind,
+            target: target.map(str::to_owned),
+            scope: ShareScope::Once,
+            token: Some("sh-1".into()),
+            for_recording,
+        };
+        let window = |for_recording| share(ShareKind::Window, Some("0x2"), for_recording);
+        let sound = || share(ShareKind::DesktopSound, None, true);
+        let (compositor, peer) = scripted(vec![
+            (
+                r#"{"op":"grant_share","thread":"t-1","kind":"window","scope":"once","target":"0x2","token":"sh-1"}"#,
+                DONE,
+            ),
+            (
+                r#"{"op":"grant_shares","thread":"t-1","visual_kind":"window","visual_target":"0x2",
+                    "visual_scope":"once","visual_token":"sh-1","recording":true}"#,
+                DONE,
+            ),
+            (
+                r#"{"op":"grant_shares","thread":"t-1","visual_kind":"window","visual_target":"0x2",
+                    "visual_scope":"once","visual_token":"sh-1","recording":true,
+                    "desktop_sound_scope":"once","desktop_sound_token":"sh-1"}"#,
+                DONE,
+            ),
+            (
+                r#"{"op":"grant_shares","thread":"t-1","desktop_sound_scope":"once","desktop_sound_token":"sh-1"}"#,
+                DONE,
+            ),
+        ]);
+        let compositor = CompositorClient::from_adapter(Arc::new(compositor));
+        for grants in [
+            vec![window(false)],
+            vec![window(true)],
+            vec![window(true), sound()],
+            vec![sound()],
+        ] {
+            grant(&compositor, &grants).unwrap();
+        }
+        peer.join().unwrap();
+    }
 }
