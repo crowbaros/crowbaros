@@ -15,7 +15,6 @@ pub(crate) trait ClockBackend: Send + Sync {
     fn sync(&self) -> Result<ClockStatus, String>;
     fn set_zone(&self, zone: &str) -> Result<(), String>;
     fn set_time_format(&self, format: TimeFormat) -> Result<(), String>;
-    /// Whether a network in another time zone is looked up and suggested.
     fn suggestions(&self) -> Result<bool, String>;
     fn set_suggestions(&self, enabled: bool) -> Result<(), String>;
 }

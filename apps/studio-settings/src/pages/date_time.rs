@@ -319,7 +319,7 @@ impl DateTimePage {
         if self
             .state
             .value()
-            .is_some_and(|shown| shown.zone.zone != clock.zone.zone)
+            .is_some_and(|shown| shown.zone.zone != clock.zone.zone || shown.suggestions != clock.suggestions)
         {
             self.state.status.clear();
         }

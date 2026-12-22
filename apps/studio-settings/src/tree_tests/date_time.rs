@@ -654,17 +654,22 @@ fn the_suggestions_switch_saves_by_key_or_click_and_follows_a_change_elsewhere(c
     use gpui::Toggled::{False, True};
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Clock::default());
-    let (_, cx) = open(&clock, &dir, cx);
+    let (view, cx) = open(&clock, &dir, cx);
     click_control(cx, Role::Tab, "Date & Time");
+    let footer =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
     assert_eq!(suggests(cx), Some(True));
     click_control(cx, Role::Switch, SUGGEST);
     assert_eq!((clock.suggestions(), suggests(cx)), (Ok(false), Some(False)));
     focused(cx, Role::Switch, SUGGEST);
     keypress(cx, "space");
     assert_eq!((clock.suggestions(), suggests(cx)), (Ok(true), Some(True)));
+    later(&clock, cx);
+    assert_eq!(footer(cx), "Time zone suggestions are on.");
     *clock.suggestions.lock().unwrap() = Ok(false);
     later(&clock, cx);
     assert_eq!(suggests(cx), Some(False));
+    assert!(!footer(cx).contains("suggestions are"), "{}", footer(cx));
     resize(cx, 213., 133.);
     focused(cx, Role::Switch, SUGGEST);
 }
