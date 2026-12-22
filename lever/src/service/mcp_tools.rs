@@ -443,7 +443,13 @@ impl Service {
             return self.start_discussion(peer_id, &owner_tid, &call);
         }
         if self.restricted_bridge(&owner_tid) {
-            return mcp_error("This tool is unavailable to a read-only assignment.");
+            return mcp_error(match tool {
+                mcp::TOOL_READ_THREAD | mcp::TOOL_LIST_THREADS | mcp::TOOL_WAIT_THREAD => {
+                    crate::thread_read::UNAVAILABLE
+                }
+                mcp::TOOL_GENERATE_IMAGE => images::RESTRICTED,
+                _ => "This tool is unavailable to a read-only assignment.",
+            });
         }
 
         if tool == mcp::TOOL_REQUEST_SECRET {

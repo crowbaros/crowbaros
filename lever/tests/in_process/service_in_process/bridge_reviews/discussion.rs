@@ -182,6 +182,97 @@ fn the_parent_cannot_read_a_blind_review_or_use_a_sibling_groups_id() {
 }
 
 #[test]
+fn blind_reviewers_cannot_use_a_live_bridge_to_reach_a_peer_in_either_group_of_the_same_project() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, reviewer, auth, token) = caller(&dir, HarnessKind::OpenCode);
+    for id in ["parent", "sibling", "other"] {
+        db.execute(
+            "INSERT INTO threads(id,title,cwd,created_at,updated_at) VALUES (?1,'Private draft',?2,1,1)",
+            (id, dir.0.to_str().unwrap()),
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES (?1,1,'Private brief','working',1)",
+            [id],
+        )
+        .unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO projects(id,name) VALUES ('book','Book');
+         UPDATE threads SET project_state='chosen',project_id='book';
+         INSERT INTO task_groups(id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
+         VALUES ('first','parent',1,'one','hash',1,'collecting'),('second','parent',1,'two','hash',1,'collecting');",
+    )
+    .unwrap();
+    let request = |name, args| {
+        let mut call = tool(&auth, name, args);
+        call["session"] = json!(token);
+        call
+    };
+    let read = request("read_thread", json!({"thread_id":"sibling"}));
+    assert!(
+        payload(ask(&mut svc, &mut log, read))
+            .to_string()
+            .contains("Private brief")
+    );
+    let missing = ask(
+        &mut svc,
+        &mut log,
+        request("read_thread", json!({"thread_id":"missing"})),
+    );
+    handle.take_calls();
+    for (id, group, position) in [
+        (reviewer.as_str(), "first", 0),
+        ("sibling", "first", 1),
+        ("other", "second", 0),
+    ] {
+        db.execute(
+            "INSERT INTO tasks(id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+             SELECT id,?2,?3,'fake','example',cwd,'read-only+never','working',1,id,1 FROM threads WHERE id=?1",
+            (id, group, position),
+        )
+        .unwrap();
+    }
+    let list = ask(&mut svc, &mut log, json!({"op":"mcp-list-tools","auth":auth}));
+    assert_eq!(list["restricted"], true);
+    assert_eq!(list["tools"], json!([]));
+    for (group, target) in [("first", "sibling"), ("second", "other")] {
+        for name in ["read_thread", "wait_thread"] {
+            assert_eq!(
+                ask(&mut svc, &mut log, request(name, json!({"thread_id":target}))),
+                missing
+            );
+        }
+        for call in [
+            request("task_messages", json!({"group":group})),
+            request(
+                "task_message",
+                json!({"group":group,"to":target,"key":"note","text":"Compare drafts."}),
+            ),
+            request("task_result", json!({"task":target})),
+            request("send_thread", json!({"thread_id":target,"message":"Compare drafts."})),
+        ] {
+            let reply = ask(&mut svc, &mut log, call);
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(!reply.to_string().contains("Private"));
+        }
+        for person in [true, false] {
+            for frame in [
+                json!({"op":"resume","thread":target}),
+                json!({"op":"tasks","thread":"parent"}),
+                json!({"op":"send","thread":target,"text":"Compare drafts."}),
+            ] {
+                let result = svc.handle_thread_request(8, person, &reviewer, &frame, &mut log);
+                assert!(result.subscribe.is_none() && result.broadcasts.is_empty());
+                assert_eq!(result.reply.unwrap()["code"], "refused");
+            }
+        }
+    }
+    assert!(handle.take_calls().is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_group_stop_breaks_a_wait_and_withholds_late_messages_without_waking_the_parent() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, db, parent, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
