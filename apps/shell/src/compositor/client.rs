@@ -40,6 +40,8 @@ pub(super) fn adapter_for(
 pub(crate) struct CompositorClient {
     adapter: Option<Arc<dyn Adapter>>,
     keyboard_tx: Option<mpsc::Sender<Keyboard>>,
+    /// The windows to follow, one after another.
+    following_tx: Option<mpsc::Sender<Option<String>>>,
 }
 
 impl CompositorClient {
@@ -78,9 +80,19 @@ impl CompositorClient {
                 }
             }
         });
+        let (following_tx, following) = mpsc::channel::<Option<String>>();
+        let follower = adapter.clone();
+        std::thread::spawn(move || {
+            for address in following {
+                if let Err(error) = follower.follow_window(address.as_deref()) {
+                    log::warn!("Following a window: {error}");
+                }
+            }
+        });
         Self {
             adapter: Some(adapter),
             keyboard_tx: Some(tx),
+            following_tx: Some(following_tx),
         }
     }
 
@@ -88,6 +100,7 @@ impl CompositorClient {
         Self {
             adapter: None,
             keyboard_tx: None,
+            following_tx: None,
         }
     }
 
@@ -334,6 +347,14 @@ impl CompositorClient {
                     log::warn!("Focus: {e}");
                 }
             });
+        }
+    }
+
+    /// Asks the compositor to tell where a window is from here on, or no window. The last one asked
+    /// for is the one that is followed.
+    pub(crate) fn follow_window(&self, address: Option<String>) {
+        if let Some(following) = &self.following_tx {
+            let _ = following.send(address);
         }
     }
 

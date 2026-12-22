@@ -123,6 +123,23 @@ destination and asks before replacing a file. Only the calling app writes
 the document. GTK handles multiple-file saves, `current_file`, nonmodal
 dialogs, other parent types, filters and extra choices.
 
+### A window's tree of controls
+
+Every app can give Fulcrum the visible controls of its own window through
+[`crowbar_app_tree_v1`](../compositor/protocols/crowbar-app-tree-v1.xml).
+Our copy of GPUI sends an AccessKit tree and then its changes just before
+presenting each frame on the same Wayland connection. Fulcrum bounds the
+tree and makes it current with that surface's commit, before answering a
+wait for a draw. Places are logical coordinates inside the window frame.
+
+Without the protocol GPUI uses the accessibility bus. For a window whose app
+gives no tree, Fulcrum asks [Lever's
+bridge](../lever/README.md#the-tree-of-a-windows-controls) for one from the bus.
+The app's first committed tree ends any watch on that window. A thread reads one
+tree through `crowbar_agent_ops_v1.read_tree`. Fulcrum checks the same
+ownership, shares and lock on both paths. A layer of the shell's is no window,
+so no share gives a thread its controls.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
@@ -286,7 +303,8 @@ clears when the recorder goes away.
 Fulcrum decides what a recording holds. Its scene is what the display
 shows, less the asks and the layers that the
 [layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
-recording mark, the floating mark, its menu, the countdown, notifications, the
+recording mark, the floating mark, its menu, the countdown, the preview of the
+camera, notifications, the
 capture and its notice. Screenshot's overlay is left out because the frozen
 picture it shows can hold a notification card. A pinned screenshot stays in.
 The bar's mark is a layer of its own over a space the bar leaves free, since
@@ -311,11 +329,81 @@ frames left out take their own sound along. Each source is read by when its
 samples arrive and stretched by at most 0.4% to keep step, because a sound
 card's clock drifts from the machine's.
 
+The person's camera is the recorder's too. It reads it through an `ffmpeg` of
+its own, started and ended as `pw-record` is, and draws the bubble into each
+frame of the video itself. Fulcrum never sees the camera. To show the person
+themselves, the recorder sends small pictures to the shell, and the shell shows
+them in a layer:
+
+```text
+camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in the GPU's memory or in ordinary memory
+                              │
+                              └─► pictures of the bubble's size ─► shell ─► a layer Fulcrum
+                                  ◄── where the bubble is ────────         leaves out of the video
+```
+
+- **One connection on the shell's socket holds the camera.** The pictures go one
+  way on it and the bubble's place the other. The camera is open only as long as
+  the connection is, so a shell that goes closes it. One whose interface shows
+  no picture for a few seconds loses it, and hears so once it reads again. The
+  recorder hangs up once the camera is closed, so the end of the connection says
+  that it is. Nobody but the shell can ask for one, and a recording that anyone
+  else starts begins without a camera.
+- **The sign is up from before the camera is opened until after it is closed.**
+  `Seen` in `crowbar-protocol` states what each side does for it. The recorder
+  says `opening` before every opening, after a pause too, and opens the camera
+  only once the shell answers that it showed the sign for it, which a scene that
+  is built and not presented does not. A shell that does not within two seconds,
+  as one that stands still, loses the camera unopened. The recorder says
+  `resting` or `lost` or hangs up only once the kernel has closed the camera,
+  however slow its driver is. The shell keeps the sign up for a camera it lets
+  go of until it hears that.
+- **The camera the person chose is looked for at every opening.** Its ID says
+  where it is plugged in and which one it is, and for one with no serial number
+  also when it was plugged in: that one has to be chosen again once it was taken
+  out. Its node in `/dev` may be another's after a pause. One that is not there
+  is lost, and no other is taken for it.
+- **The shell draws the preview, and the recorder draws nothing on the
+  desktop.** A surface of the recorder's own would need layers and input on
+  Fulcrum's recorder socket, which offers it nothing to act with. It would hide
+  nothing from the shell's account, which can take a picture of the display.
+  Fulcrum leaves the preview out of recordings, of a display shared with a
+  thread, and of what other apps capture, and Screenshot's and a recording's
+  result card out of the last two, whose picture may hold it. The person's own
+  screenshot holds what they see, and a picture they pin stays. A thread with a
+  share of the display sees the recording's mark, and so that the camera is on:
+  that is no picture of the person. `LAYERS` in `compositor/src/model/layer.rs`
+  says for each of the shell's layers whom it is kept from.
+- **The pictures are copied, not shared.** Shared memory would need `unsafe`
+  code in the shell to spare a copy of a few megabytes a second.
+- **A place counts from what is recorded.** The recorder takes it through the
+  same fit as the picture, so it holds for a region, for a window that takes
+  another size, and for a video smaller than the display. The shell keeps the
+  bubble inside. For a window it asks Fulcrum to `follow_window`, which tells
+  where the window and each display are as they change. The bubble is on the
+  display its middle is on, which need not be the one with the window's corner.
+- **Before a recording the camera waits with a session.** The recorder opens the
+  recording's capture session as the countdown begins, and the recording takes
+  it over. A lock in the countdown is therefore answered as one in a recording.
+  When the count is over and the camera gave no frame, the shell waits for up to
+  five seconds before it starts the recording.
+- **Only the recorder can open a camera.** Camera nodes belong to the group
+  `video`, which no login has. `recorder-run` gives it to the service, and no
+  app of the person's gains a camera by it. The group also opens the display
+  cards' own nodes. The programs the recorder starts inherit it, since only root
+  can take a group from a process. `ffmpeg` gives the frames on a socket and not
+  a pipe, which another program could open through `/proc`.
+
+The camera's picture is as late as the camera makes it, which is not evened
+out. Its frames are drawn as they come, and one that comes late or broken holds
+up neither the picture nor the sound. One that gives nothing for three seconds
+is lost.
+
 When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
 displays blank until the recorder has ended them, or for 300 ms. The recorder
-lets go of the microphone first, so a lock screen that shows says that
-nothing listens, unless the recorder was stuck for those 300 ms. A stuck
-recorder does not keep a person from the lock screen.
+lets go of the microphone and the camera first, so a lock screen that shows says
+that nothing listens or watches, unless the recorder was stuck for those 300 ms.
+A stuck recorder does not keep a person from the lock screen.
 
 The recorder allocates the buffers Fulcrum draws into. It uses the first of
 these routes that starts:
@@ -758,6 +846,9 @@ that takes no other program's word for who is asking.
   `record` actions in `person_only`, and Lever makes no tool of them. A
   recording spends no share and draws no outline. The shell's mark shows for
   as long as the recorder makes one.
+- **The camera is the shell's to turn on.** The recorder takes a request for it
+  on the shell's socket alone, and lets go of it before a recording begins that
+  someone else asked for.
 - **Only the recorder reaches Fulcrum's recorder socket.** Its folder is open
   to a group that runit's script gives that service and no login has, so a
   program of the person's gains no way to capture a covered window or to
@@ -906,6 +997,12 @@ part of the plan. See [the trade-offs](#trade-offs).
 `crowbar-actions` is where an act on the machine is written. An action has a two-word name (`<thing> <act>`, as
 `power set` or `software install`), typed arguments, a typed answer, and two
 facts about it: whether it changes anything, and whether it needs root.
+
+A [window's tree](#a-windows-tree-of-controls) also describes acts on
+controls and the app's own commands. GPUI reports registered command
+names on the frame's focus path and at app scope. These names are
+untrusted window content. Reading them grants no permission to act
+and creates no entry in the machine's action catalog.
 
 Three callers reach the same action:
 

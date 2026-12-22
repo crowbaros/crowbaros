@@ -1771,12 +1771,14 @@ dependencies = [
  "crowbar-theme",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-linux",
  "image",
  "proptest",
  "rustix",
  "serde_json",
  "tempfile",
  "unicode-segmentation",
+ "wayland-client",
 ]
 
 [[package]]
@@ -3498,6 +3500,7 @@ dependencies = [
  "accesskit_unix",
  "anyhow",
  "ashpd",
+ "bitflags 2.13.2",
  "bytemuck",
  "calloop",
  "calloop-wayland-source",
@@ -3526,6 +3529,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-plasma",
  "wayland-protocols-wlr",
+ "wayland-scanner",
  "xkbcommon",
 ]
 

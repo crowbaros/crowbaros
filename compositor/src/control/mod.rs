@@ -135,6 +135,7 @@ impl State {
                     ),
                     told_asks: Some(Vec::new()),
                     told_root: crate::model::ask::RootState::default(),
+                    follows: None,
                     held: None,
                 },
             );
@@ -237,6 +238,7 @@ impl State {
                 self.close_control(id);
             }
         }
+        self.tell_where_followed_windows_are();
         let shares_key = (
             self.shares.allowances_json(),
             self.shares.turn_uses_json(),
@@ -299,6 +301,27 @@ impl State {
                 if !self.flush_control(id) {
                     self.close_control(id);
                 }
+            }
+        }
+    }
+
+    /// Sends each connection where the window it follows is, where that
+    /// changed. A window that closed is followed no more.
+    fn tell_where_followed_windows_are(&mut self) {
+        for id in self.controls.ids_where(|connection| connection.follows.is_some()) {
+            let Some((window, told)) = self.controls.connection(id).and_then(|held| held.follows.clone()) else {
+                continue;
+            };
+            let (event, there) = self.window_bounds_event(window);
+            if told.as_ref() == Some(&event) {
+                continue;
+            }
+            self.send_control(id, &event);
+            if let Some(connection) = self.controls.connection_mut(id) {
+                connection.follows = there.then_some((window, Some(event)));
+            }
+            if !self.flush_control(id) {
+                self.close_control(id);
             }
         }
     }

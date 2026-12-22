@@ -6,7 +6,9 @@ use super::decode::SendRequest;
 use super::instances::InstanceCoordinator;
 use super::wire::{Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, store_failed, thread_updated, unix_now};
 use super::{HarnessKey, Service};
-use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
+use crate::discovery::{
+    self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer, StoreWrites,
+};
 use crate::factory;
 use crate::harness::ExternalSession;
 use crate::log::{Event, Log};
@@ -69,11 +71,12 @@ struct InstanceDiscovery {
     debounce: Duration,
     store_seen: StoreSeen,
     live_list_owner: Option<HarnessKey>,
-    live_list_asked: Option<Instant>,
+    live_list_asked: Option<(Instant, StoreWrites)>,
     live_list_rescan_wanted: bool,
     read_retry: Duration,
     listing_retry: Duration,
     export_retry_pending: bool,
+    unverified: HashMap<String, ExternalSession>,
     write_retry_pending: bool,
     read_retry_pending: bool,
     deferred_until_unlock: bool,
@@ -86,9 +89,11 @@ impl InstanceDiscovery {
         debounce: Duration,
     ) -> Self {
         let runner = discoverer.and_then(|d| DiscoveryRunner::new(d).ok());
-        let watcher = runner
-            .as_ref()
-            .and_then(|d| StoreWatcher::new(d.watch_specs()).ok().flatten());
+        let watcher = runner.as_ref().and_then(|runner| {
+            StoreWatcher::watch(runner.watch_specs(), runner.needs_classification())
+                .ok()
+                .flatten()
+        });
         let mut schedule = DiscoverySchedule::new(debounce, discovery::DISCOVERY_MAX_WAIT);
         let store_seen = if runner.as_ref().is_some_and(DiscoveryRunner::has_store_data) {
             schedule.request(Instant::now());
@@ -109,6 +114,7 @@ impl InstanceDiscovery {
             read_retry: DISCOVERY_READ_RETRY,
             listing_retry: DISCOVERY_READ_RETRY,
             export_retry_pending: false,
+            unverified: HashMap::new(),
             write_retry_pending: false,
             read_retry_pending: false,
             deferred_until_unlock: false,
@@ -122,10 +128,11 @@ impl InstanceDiscovery {
     fn next_wait(&self, now: Instant, live_list_timeout: Duration) -> Option<Duration> {
         self.schedule
             .wait(now)
+            .filter(|_| !self.busy())
             .into_iter()
             .chain(
                 self.live_list_asked
-                    .map(|asked| live_list_timeout.saturating_sub(asked.elapsed())),
+                    .map(|(asked, _)| live_list_timeout.saturating_sub(asked.elapsed())),
             )
             .min()
     }
@@ -360,7 +367,7 @@ impl DiscoveryCoordinator {
     pub(super) fn take_due_instances(&mut self, now: Instant) -> Vec<String> {
         let mut due = Vec::new();
         for (id, inst) in &mut self.by_instance {
-            if inst.schedule.take_due(now) {
+            if !inst.busy() && inst.schedule.take_due(now) {
                 due.push(id.clone());
             }
         }
@@ -495,7 +502,7 @@ impl Service {
         let Some(disc) = self.discovery.by_instance.get_mut(instance_id) else {
             return;
         };
-        if disc.watcher.as_mut().is_some_and(StoreWatcher::drain_changed)
+        if let Some(writes) = disc.watcher.as_mut().and_then(StoreWatcher::drain_write_bound)
             && let Some(runner) = disc.runner.as_ref()
         {
             let now = Instant::now();
@@ -504,7 +511,7 @@ impl Service {
                 if disc.watcher.as_ref().is_none_or(|w| w.targets() == targets.as_slice()) {
                     break;
                 }
-                let Ok(Some(moved)) = StoreWatcher::new(targets) else {
+                let Ok(Some(moved)) = StoreWatcher::watch(targets, runner.needs_classification()) else {
                     break;
                 };
                 disc.watcher = Some(moved);
@@ -513,8 +520,7 @@ impl Service {
             if let StoreSeen::Settling { written, .. } = &mut disc.store_seen {
                 *written = now;
             }
-            let busy = disc.busy();
-            disc.schedule.store_changed(now, busy);
+            disc.schedule.store_events(now, disc.busy(), writes);
         }
     }
 
@@ -550,7 +556,7 @@ impl Service {
             .discovery
             .by_instance
             .iter()
-            .filter(|(_, d)| d.live_list_asked.is_some_and(|asked| asked.elapsed() >= timeout))
+            .filter(|(_, d)| d.live_list_asked.is_some_and(|(asked, _)| asked.elapsed() >= timeout))
             .map(|(id, _)| id.clone())
             .collect();
         for id in overdue {
@@ -574,30 +580,55 @@ impl Service {
     /// Collects completed background discovery for `instance_id`.
     pub(super) fn discovery_ready_for(&mut self, instance_id: &str, log: &mut Log) -> Effects {
         self.on_store_changed_for(instance_id);
-        let Some((outcome, rescan)) = self
-            .discovery
-            .by_instance
-            .get_mut(instance_id)
-            .and_then(|d| d.runner.as_mut())
-            .and_then(DiscoveryRunner::take_result)
-        else {
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
             return Effects::default();
         };
-        let Ok((found, fingerprint)) = outcome else {
+        let Some(runner) = d.runner.as_mut() else {
+            return Effects::default();
+        };
+        let result = runner.take_result();
+        let deferred_ready = runner.take_deferred_rescan();
+        if deferred_ready {
+            d.schedule.request_followup(Instant::now());
+            d.export_retry_pending = true;
+        }
+        let Some((outcome, rescan)) = result else {
+            return Effects::default();
+        };
+        let Ok((mut found, fingerprint)) = outcome else {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
+        d.schedule.observe_handoff(&mut found);
         if found.unreadable > 0 {
             let _ = log.write(
                 Event::Error,
                 &format!("skipped unreadable external session files: {}", found.unreadable),
             );
         }
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.export_retry_pending = found.retry_at.is_some();
-            if let Some(retry) = found.retry_at {
-                d.schedule.request_followup(retry);
+        if let Some(check) = &found.verification {
+            let changed = check.needs_listing(d.schedule.writes);
+            let repeated_write = check.relisted && check.listing_writes.is_some();
+            for session in found
+                .sessions
+                .extract_if(check.first.., |s| changed || repeated_write && s.stamp.is_some())
+            {
+                d.unverified.insert(session.harness_session_id.clone(), session);
             }
+            if changed && check.relisted {
+                found.more = false;
+                found.changed_after = true;
+                d.schedule.request_followup(Instant::now() + d.debounce);
+            } else if !d.unverified.is_empty() {
+                d.schedule.request_followup(Instant::now());
+            }
+        }
+        d.schedule.classification_pending = found.pending;
+        d.schedule.rechecking = found.rechecking;
+        d.export_retry_pending =
+            deferred_ready || found.pending || found.more || found.retry_at.is_some() || !d.unverified.is_empty();
+        if let Some(retry) = found.retry_at {
+            d.schedule.request_followup(retry);
         }
         let mut quiet_failed = false;
         for (sid, stamp) in &found.quiet {
@@ -612,16 +643,41 @@ impl Service {
             self.discovery_writes_done(instance_id, write_failed);
         }
         let settled = !applied.read_failed && (applied.settled || (!found.quiet.is_empty() && !quiet_failed));
-        let more = found.more && !write_failed && !applied.read_failed;
+        if !write_failed
+            && !applied.read_failed
+            && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
+        {
+            d.schedule
+                .follow_export(found.export_write_since, found.listing_write_since);
+            if found.more {
+                let next = if settled
+                    && (found.repeated_confirmation || found.verification.is_some_and(|check| check.relisted))
+                {
+                    Instant::now()
+                } else {
+                    Instant::now() + d.debounce
+                };
+                d.schedule.continue_classification(next, fingerprint, settled);
+                return applied.effects;
+            }
+        }
         self.discovery.pass_finished(
             instance_id,
-            rescan || more,
+            rescan,
             PassEnd::Listed {
                 fingerprint,
                 changed_after: found.changed_after,
-                progressed: settled || more,
+                progressed: settled && !found.repeated_confirmation,
             },
         );
+        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
+            if settled && found.repeated_confirmation {
+                d.schedule.request_followup(Instant::now() + d.debounce);
+            }
+            if let Some(write) = found.reconcile {
+                d.schedule.reconcile_write(Instant::now(), write);
+            }
+        }
         applied.effects
     }
 
@@ -637,22 +693,17 @@ impl Service {
     }
 
     fn discovery_writes_done(&mut self, instance_id: &str, failed: bool) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.read_retry_pending = false;
-        }
+        let Some(d) = self.discovery.by_instance.get_mut(instance_id) else {
+            return;
+        };
+        d.read_retry_pending = false;
         if failed {
-            self.discovery_write_failed(instance_id);
-        } else if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.write_retry_pending = false;
-            d.listing_retry = DISCOVERY_READ_RETRY;
-        }
-    }
-
-    fn discovery_write_failed(&mut self, instance_id: &str) {
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
             d.write_retry_pending = true;
             d.schedule.request_followup(Instant::now() + d.listing_retry);
             d.listing_retry = (d.listing_retry * 2).min(DISCOVERY_READ_RETRY_MAX);
+        } else if !d.write_retry_pending || !d.export_retry_pending {
+            d.write_retry_pending = false;
+            d.listing_retry = DISCOVERY_READ_RETRY;
         }
     }
 
@@ -700,11 +751,12 @@ impl Service {
                 if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
                     d.live_list_rescan_wanted = false;
                 }
+                let asked = Instant::now();
                 if harness.list_sessions()
                     && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
                 {
                     d.live_list_owner = Some(key);
-                    d.live_list_asked = Some(Instant::now());
+                    d.live_list_asked = Some((asked, d.schedule.writes));
                 }
             }
             return;
@@ -741,30 +793,29 @@ impl Service {
             return Effects::default();
         };
         self.on_store_changed_for(&instance_id);
-        let rescan = if let Some(d) = self.discovery.by_instance.get_mut(&instance_id) {
-            d.live_list_owner = None;
-            d.live_list_asked = None;
-            std::mem::take(&mut d.live_list_rescan_wanted)
-        } else {
-            false
+        let Some(d) = self.discovery.by_instance.get_mut(&instance_id) else {
+            return Effects::default();
         };
+        d.live_list_owner = None;
+        let asked = d.live_list_asked.take();
+        let rescan = std::mem::take(&mut d.live_list_rescan_wanted);
+        let pending = d.export_retry_pending;
+        let needs_classify = d.runner.as_ref().is_some_and(DiscoveryRunner::needs_classification);
         let Ok(sessions) = result else {
             self.listing_failed(&instance_id, rescan, log);
             return Effects::default();
         };
-        let needs_classify = self
-            .discovery
-            .by_instance
-            .get(&instance_id)
-            .and_then(|d| d.runner.as_ref())
-            .is_some_and(DiscoveryRunner::needs_classification);
         if needs_classify {
-            let Some(known) = self.known_sessions_for_discovery(&instance_id, log) else {
+            let Some(mut known) = self.known_sessions_for_discovery(&instance_id, log) else {
                 self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
-            let has_unseen = sessions.iter().any(|s| known.unseen(s));
-            if has_unseen
+            if let Some((started, writes)) = asked {
+                known.listing_started = Some(started);
+                known.listing_writes = u8::from(known.writes.latest >= Some(started));
+                known.writes = writes;
+            }
+            if (pending || known.listing_writes > 0 || sessions.iter().any(|s| known.unseen(s)))
                 && let Some(runner) = self
                     .discovery
                     .by_instance
@@ -827,16 +878,24 @@ impl Service {
                 return None;
             }
         };
-        if let Some(d) = self.discovery.by_instance.get_mut(instance_id) {
-            d.read_retry = DISCOVERY_READ_RETRY;
-        }
+        let d = self.discovery.by_instance.get_mut(instance_id)?;
+        d.read_retry = DISCOVERY_READ_RETRY;
+        let writes = d.schedule.writes;
+        let unverified = std::mem::take(&mut d.unverified);
         for sid in self.harnesses.own_session_ids_of_peers(&peers) {
             owned.insert(sid);
         }
         for cid in self.harness_children_for_instance(instance_id) {
             ignored.insert(cid);
         }
-        Some(KnownSessions { owned, ignored, quiet })
+        Some(KnownSessions {
+            owned,
+            ignored,
+            quiet,
+            unverified,
+            writes,
+            ..KnownSessions::default()
+        })
     }
 
     fn listing_failed(&mut self, instance_id: &str, rescan: bool, log: &mut Log) {
@@ -889,6 +948,12 @@ impl Service {
         };
         let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
+        let relists_for_classification = self
+            .discovery
+            .by_instance
+            .get(instance_id)
+            .and_then(|d| d.runner.as_ref())
+            .is_some_and(DiscoveryRunner::needs_classification);
         let default_mode = if self.configured_access(instance_id) {
             crowbar_protocol::lever::CHOOSE_ACCESS.to_string()
         } else {
@@ -973,7 +1038,11 @@ impl Service {
                         && session.updated.is_some_and(|updated| updated >= cur_updated)
                         && !self.thread_busy(&tid);
                     if needs_history || refresh {
-                        let updated = session.updated.unwrap_or(now);
+                        let updated = match session.updated {
+                            Some(at) => at,
+                            None if relists_for_classification && session.stamp.is_none() => cur_updated,
+                            None => now,
+                        };
                         match self.store.update_discovered_thread(
                             &tid,
                             &session.cwd,
@@ -1231,5 +1300,86 @@ impl Service {
             broadcasts: Vec::new(),
             replies,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::discovery::{Listing, RECONCILE_AFTER};
+    use crowbar_fs::dir_watcher::Target;
+
+    struct EmptyStore;
+
+    impl SessionDiscoverer for EmptyStore {
+        fn watch_specs(&self) -> Vec<Target> {
+            Vec::new()
+        }
+
+        fn has_store_data(&self) -> bool {
+            false
+        }
+
+        fn list_sessions(&self) -> Result<Listing, String> {
+            Ok(Listing::default())
+        }
+    }
+
+    #[test]
+    fn a_due_recheck_waits_for_the_pass_in_flight_without_waking_the_loop() {
+        let start = Instant::now();
+        let due = start + RECONCILE_AFTER;
+        let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
+        let mut running = InstanceDiscovery::new(None, Some(Box::new(EmptyStore)), coordinator.debounce);
+        running.schedule.reconcile_write(start, start);
+        running
+            .runner
+            .as_mut()
+            .unwrap()
+            .request_classify(Vec::new(), KnownSessions::default());
+        coordinator.by_instance.insert("running".into(), running);
+        let mut idle = InstanceDiscovery::new(None, None, coordinator.debounce);
+        idle.schedule.request(due);
+        coordinator.by_instance.insert("idle".into(), idle);
+
+        assert_eq!(coordinator.take_due_instances(due), ["idle"]);
+        assert_eq!(coordinator.next_wait(due), None);
+        let running = coordinator.by_instance.get_mut("running").unwrap();
+        let runner = running.runner.as_mut().unwrap();
+        let mut fd = libc::pollfd {
+            fd: runner.fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(sys::poll(std::slice::from_mut(&mut fd), 3000).unwrap(), 1);
+        assert!(matches!(runner.take_result(), Some((Ok(_), false))));
+        assert_eq!(coordinator.next_wait(due), Some(Duration::ZERO));
+        assert_eq!(coordinator.take_due_instances(due), ["running"]);
+        assert_eq!(
+            coordinator.by_instance["running"].schedule.writes.background,
+            Some(start)
+        );
+        assert!(coordinator.take_due_instances(due).is_empty());
+    }
+
+    #[test]
+    fn a_live_listing_keeps_its_timeout_when_a_recheck_comes_due() {
+        let start = Instant::now();
+        let due = start + RECONCILE_AFTER;
+        let mut coordinator = DiscoveryCoordinator::new_empty(DEFAULT_DISCOVERY_DEBOUNCE);
+        let mut live = InstanceDiscovery::new(None, None, coordinator.debounce);
+        live.live_list_owner = Some(HarnessKey::Probe("live".into()));
+        live.live_list_asked = Some((start, StoreWrites::default()));
+        live.schedule.reconcile_write(start, start);
+        coordinator.by_instance.insert("live".into(), live);
+
+        assert!(coordinator.next_wait(due).is_some_and(|wait| !wait.is_zero()));
+        assert!(coordinator.take_due_instances(due).is_empty());
+        coordinator.live_list_timeout = Duration::ZERO;
+        assert_eq!(coordinator.next_wait(due), Some(Duration::ZERO));
+        let live = coordinator.by_instance.get_mut("live").unwrap();
+        live.live_list_owner = None;
+        live.live_list_asked = None;
+        assert_eq!(coordinator.take_due_instances(due), ["live"]);
     }
 }

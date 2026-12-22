@@ -2,6 +2,7 @@
 //! The route through ordinary memory: Fulcrum writes a picture into a shared
 //! file, it is drawn once as NV12, and FFmpeg reads that for each frame.
 
+use crate::bubble::{Overlay, Worn, disc};
 use crate::encode::{BUFFERS, Memory, Offer, Plan, Route};
 use crate::ffmpeg::{self, Encoding};
 use crate::pace::By;
@@ -21,8 +22,14 @@ pub(crate) struct Shm {
     feed: Arc<Feed>,
     video: Option<Size>,
     picture: Size,
+    /// The size of the picture shown last, which that of the buffers may not be.
+    shown: Size,
     buffers: Vec<File>,
     frame: Vec<u8>,
+    overlay: Overlay,
+    /// The bubble to be in the frame, and whether it is drawn as it is.
+    worn: Option<Worn>,
+    dressed: bool,
     encoding: Option<Encoding>,
 }
 
@@ -35,9 +42,27 @@ impl Shm {
             feed,
             video: None,
             picture: Size { width: 0, height: 0 },
+            shown: Size { width: 1, height: 1 },
             buffers: Vec::new(),
             frame: Vec::new(),
+            overlay: Overlay::default(),
+            worn: None,
+            dressed: true,
             encoding: None,
+        }
+    }
+
+    /// Draw the bubble as it is to be, unless it is drawn already.
+    fn dress(&mut self) {
+        let Some(video) = self.video.filter(|_| !std::mem::replace(&mut self.dressed, true)) else {
+            return;
+        };
+        match &self.worn {
+            Some(worn) => {
+                let at = disc(worn.bubble, self.shown.placed_in(video));
+                self.overlay.lay(&worn.face, at, video, &mut self.frame);
+            }
+            None => self.overlay.lift(video, &mut self.frame),
         }
     }
 }
@@ -78,7 +103,18 @@ impl Route for Shm {
         };
         let stride = u64::from(self.picture.width) * 4;
         let read = |row: u32, out: &mut [u8]| file.read_exact_at(out, u64::from(row) * stride);
-        draw(&read, self.picture, video, &mut self.frame)
+        self.overlay.covered();
+        draw(&read, self.picture, video, &mut self.frame)?;
+        self.shown = self.picture;
+        self.dressed = self.worn.is_none();
+        Ok(())
+    }
+
+    fn wear(&mut self, bubble: Option<Worn>) {
+        if Worn::differs(self.worn.as_ref(), bubble.as_ref()) {
+            self.worn = bubble;
+            self.dressed = false;
+        }
     }
 
     fn next(&self) -> Option<Plan> {
@@ -86,6 +122,7 @@ impl Route for Shm {
     }
 
     fn emit(&mut self, by: By<'_>) -> io::Result<()> {
+        self.dress();
         if let Some(encoding) = &mut self.encoding {
             return encoding.write(&self.frame, by);
         }

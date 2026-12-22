@@ -1373,6 +1373,7 @@ fn heard_recording(m: &mut Model, elapsed_ms: Option<u64>, now: std::time::Insta
             paused: false,
             desktop_sound: Source::On,
             microphone: Source::Off,
+            camera: crowbar_protocol::recorder::Source::Off,
         })
     });
     m.recording.flow.step(heard, now);
@@ -1392,7 +1393,7 @@ fn assert_the_period_goes_only_when_it_must(m: &Model, width: f32, case: &str) {
     let text = crate::ui::display_palette(m.palette(), width).text_size();
     let marks = match m.recording.in_bar() {
         Some(mark) if fit.record > 0. => [false, true]
-            .map(|small| layout::recording_width(mark, small, text))
+            .map(|small| layout::recording_width(mark, false, small, text))
             .to_vec(),
         _ => vec![0.],
     };

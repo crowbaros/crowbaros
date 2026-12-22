@@ -1,4 +1,4 @@
-use std::{borrow::Cow, os::fd::AsFd};
+use std::{borrow::Cow, os::fd::AsFd, rc::Rc};
 
 use fulcrum_wire::{
     ObjectId,
@@ -16,9 +16,16 @@ use crate::{
     model::{
         ids::{BufferId, ClientId},
         surface::{Current, Damage, ShownState},
+        trees::Tree,
     },
     state::ShownFrame,
 };
+
+#[derive(Default)]
+struct Applied {
+    tree: Option<Rc<Tree>>,
+    drawn: bool,
+}
 
 impl State {
     fn next_surface_resource(&mut self) -> u64 {
@@ -241,8 +248,10 @@ impl State {
     /// an acquire point not yet signalled (see `explicit_sync.rs`), or else
     /// applied.
     fn commit(&mut self, id: SurfaceId) -> Result<(), ProtocolError> {
+        let tree = self.commit_app_tree(id)?;
         let surface = self.surface_mut(id);
         let mut pending = std::mem::take(&mut surface.pending);
+        pending.tree = tree;
         if surface.role == Role::Layer && matches!(pending.attached(), Some(Some(_))) {
             pending.layer_resize = self
                 .layer_of(id)
@@ -265,27 +274,46 @@ impl State {
         }
         let detached = state.attached() == Some(None);
         let framed = self.shown_frame(self.root_of(id));
-        if self.is_synchronized(id) {
+        let applied = if self.is_synchronized(id) {
             self.surface_mut(id).cached = Some(state);
-        } else if !self.apply_or_hold(id, state)? {
+            Applied::default()
+        } else if let Some(applied) = self.apply_or_hold(id, state)? {
+            applied
+        } else {
             return Ok(());
-        }
-        self.finish_commit(id, detached, framed)
+        };
+        self.finish_commit(id, detached, framed, applied)
     }
 
     /// Holds a commit whose acquire point or implicit dma-buf fence is not
-    /// signalled yet, or applies it now. Returns `false` if it was held.
-    pub(super) fn apply_or_hold(&mut self, id: SurfaceId, state: Pending) -> Result<bool, ProtocolError> {
+    /// signalled yet, or applies it now. Returns `None` if it was held.
+    fn apply_or_hold(&mut self, id: SurfaceId, state: Pending) -> Result<Option<Applied>, ProtocolError> {
         match self.hold_commit(id, state)? {
             Some((state, held_buffer)) => {
                 let result = self.apply(id, state);
                 if let Some(buffer) = held_buffer {
                     self.finish_held_buffer(buffer);
                 }
-                result?;
-                Ok(true)
+                result.map(Some)
             }
-            None => Ok(false),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn apply_cached(&mut self, id: SurfaceId, state: Pending) -> Result<bool, ProtocolError> {
+        let Some(applied) = self.apply_or_hold(id, state)? else {
+            return Ok(false);
+        };
+        self.publish_frame(id, applied);
+        Ok(true)
+    }
+
+    fn publish_frame(&mut self, id: SurfaceId, applied: Applied) {
+        if let Some(tree) = applied.tree {
+            self.apply_app_tree(id, tree);
+        }
+        if applied.drawn {
+            self.agent_input_surface_committed(id);
         }
     }
 
@@ -296,10 +324,12 @@ impl State {
         id: SurfaceId,
         detached: bool,
         framed: Option<ShownFrame>,
+        applied: Applied,
     ) -> Result<(), ProtocolError> {
         let root = self.root_of(id);
         self.xdg_committed(root)?;
         self.layer_committed(id, detached)?;
+        self.publish_frame(id, applied);
         // Count the commit after role hooks so the commit that maps a window counts.
         self.count_commit(id);
         self.queue_redraw_for(id);
@@ -311,13 +341,13 @@ impl State {
     pub(crate) fn apply_commit(&mut self, id: SurfaceId, state: Pending) -> Result<(), ProtocolError> {
         let detached = state.attached() == Some(None);
         let framed = self.shown_frame(self.root_of(id));
-        self.apply(id, state)?;
-        self.finish_commit(id, detached, framed)
+        let applied = self.apply(id, state)?;
+        self.finish_commit(id, detached, framed, applied)
     }
 
     /// Makes committed state current, then the held state of each
     /// synchronized subsurface.
-    pub(super) fn apply(&mut self, id: SurfaceId, mut state: Pending) -> Result<(), ProtocolError> {
+    fn apply(&mut self, id: SurfaceId, mut state: Pending) -> Result<Applied, ProtocolError> {
         // CPU-copied buffers release on apply; uncopied GPU buffers release only when replaced.
         let mut release = state.release.take();
         state.acquire = None;
@@ -325,7 +355,7 @@ impl State {
         let buffer_damage = std::mem::take(&mut state.damage_buffer);
         let attached = matches!(state.buffer, Some(Some(_)));
         let Some(surface) = self.surface(id) else {
-            return Ok(());
+            return Ok(Applied::default());
         };
         let mapping = |current: &Current| {
             let copied_format = match &current.content {
@@ -409,7 +439,7 @@ impl State {
             });
         }
         let Some(surface) = self.surface(id) else {
-            return Ok(());
+            return Ok(Applied::default());
         };
         let source = next_source;
         let destination = next_destination;
@@ -511,6 +541,7 @@ impl State {
             self.discard_feedback(feedback_client, superseded);
         }
         let mut subsurface_layout_changed = false;
+        let mut child_drawn = false;
         let surface = self.surface_mut(id);
         if let Some(stack) = surface.pending_stack.take() {
             if surface.stack != stack {
@@ -531,8 +562,12 @@ impl State {
             }
             if self.is_synchronized(child)
                 && let Some(held) = self.find_surface_mut(child).and_then(|child| child.cached.take())
+                && let Some(applied) = self.apply_or_hold(child, held)?
             {
-                let _ = self.apply_or_hold(child, held)?;
+                child_drawn |= applied.drawn;
+                if let Some(tree) = applied.tree {
+                    self.apply_app_tree(child, tree);
+                }
             }
         }
         if before.0.is_some() && after.0.is_none() {
@@ -542,10 +577,10 @@ impl State {
             self.apply_layer_resize(id, serial);
         }
         let visual_commit = attached || before != after || subsurface_layout_changed || has_damage;
-        if after.0.is_some() && visual_commit {
-            self.agent_input_surface_committed(id);
-        }
-        Ok(())
+        Ok(Applied {
+            tree: state.tree,
+            drawn: child_drawn || after.0.is_some() && visual_commit,
+        })
     }
 
     /// A held commit's acquire point or implicit dma-buf fence was signalled:

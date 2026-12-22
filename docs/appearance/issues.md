@@ -124,8 +124,7 @@ file, and Chrome's `Classic` theme with an explicit mode is the opt-out
 | --- | --- | --- | --- |
 | A44 | Inspect and edit a desktop element in place | A25, A26, A29, A32 | Select each allowed component by pointer and keyboard. Cancel and restore focus. Exclude protected surfaces |
 | A45 | Save and restore named appearance profiles | A24, A41 | Compare two profiles, apply one and preserve global locks and local display settings |
-| A46 | Schedule variants and profiles with visible rule order | A11, A45 | Exercise time, solar times, weekdays, display, power and app launch. Test missing location, time changes, simultaneous matches, manual edits and pause |
-| A47 | Manage wallpapers per display and time of day | A15, A24 | Test hotplug, fit modes, brightness, dimming, blur, rotation and optional accent extraction under a lock |
+| A47 | Manage wallpapers per display | A15, A24 | Test hotplug, fit modes, brightness, dimming, blur, rotation and optional accent extraction under a lock |
 | A48 | Share chosen personalization across paired machines | A39, A45 | Requires OS pairing and the Agent's home. Test explicit asset selection, offline conflict handling and exclusion of local history and display assignments |
 
 ## 9. Community

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="crowbar_app_tree_v1">
+  <copyright>
+    Copyright © 2026 CrowbarOS contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="crowbar_app_tree_v1" version="1">
+    <description summary="give the tree of controls drawn on a surface">
+      Offered to every app. Each request changes the pending state of one
+      wl_surface on this connection. Give the first tree in full and then
+      only what changed. The tree becomes current with that surface's
+      wl_surface.commit, including when a buffer waits on a fence. A commit
+      with no changes keeps the tree. Destroying the surface drops it.
+
+      A tree describes a window in its own logical coordinates. Give only
+      visible content and omit password values. Each tree holds up to 4096
+      nodes and 524288 bytes, counting 64 bytes per node plus the UTF-8 bytes
+      of roles, names, values and commands. Remove old nodes before adding
+      replacements to stay within these bounds. A client can give trees for
+      up to 32 surfaces at once. This interface gives no access to a tree.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_tree" value="0" summary="invalid node, commands or tree"/>
+      <entry name="too_large" value="1" summary="a tree or client limit was exceeded"/>
+    </enum>
+
+    <enum name="limit">
+      <description summary="size limits for the pending and committed tree">
+        Each node costs node_overhead bytes plus the length of its three
+        strings. Command names count toward the tree's byte limit too.
+      </description>
+      <entry name="surfaces" value="32"/>
+      <entry name="role_bytes" value="48"/>
+      <entry name="node_overhead" value="64"/>
+      <entry name="name_bytes" value="1024"/>
+      <entry name="value_bytes" value="2048"/>
+      <entry name="command_bytes" value="3072"/>
+      <entry name="nodes" value="4096"/>
+      <entry name="bytes" value="524288"/>
+    </enum>
+
+    <enum name="state" bitfield="true">
+      <entry name="disabled" value="0x1"/>
+      <entry name="focused" value="0x2"/>
+      <entry name="focusable" value="0x4"/>
+      <entry name="checked" value="0x8"/>
+      <entry name="mixed" value="0x10" summary="checked neither on nor off"/>
+      <entry name="selected" value="0x20"/>
+      <entry name="expanded" value="0x40"/>
+      <entry name="collapsed" value="0x80"/>
+      <entry name="editable" value="0x100"/>
+      <entry name="read_only" value="0x200"/>
+      <entry name="pressed" value="0x400"/>
+      <entry name="multiline" value="0x800"/>
+      <entry name="modal" value="0x1000"/>
+      <entry name="required" value="0x2000"/>
+      <entry name="invalid" value="0x4000"/>
+    </enum>
+
+    <enum name="action" bitfield="true">
+      <entry name="click" value="0x1"/>
+      <entry name="focus" value="0x2"/>
+      <entry name="set_value" value="0x4"/>
+      <entry name="expand" value="0x8"/>
+      <entry name="collapse" value="0x10"/>
+      <entry name="increment" value="0x20"/>
+      <entry name="decrement" value="0x40"/>
+      <entry name="show_context_menu" value="0x80"/>
+      <entry name="replace_selected_text" value="0x100"/>
+      <entry name="scroll_into_view" value="0x200"/>
+      <entry name="blur" value="0x400"/>
+      <entry name="custom_action" value="0x800"/>
+      <entry name="hide_tooltip" value="0x1000"/>
+      <entry name="show_tooltip" value="0x2000"/>
+      <entry name="scroll_down" value="0x4000"/>
+      <entry name="scroll_left" value="0x8000"/>
+      <entry name="scroll_right" value="0x10000"/>
+      <entry name="scroll_up" value="0x20000"/>
+      <entry name="scroll_to_point" value="0x40000"/>
+      <entry name="set_scroll_offset" value="0x80000"/>
+      <entry name="set_text_selection" value="0x100000"/>
+      <entry name="set_sequential_focus_navigation_starting_point" value="0x200000"/>
+    </enum>
+
+    <request name="node">
+      <description summary="add a node or replace all of its fields">
+        Use a stable nonzero ID. The single root has parent 0. Order siblings
+        by index. The role is an AccessKit role name in snake_case, up to 48
+        bytes. Name and value hold up to 1024 and 2048 bytes respectively.
+        States and actions use the AccessKit vocabulary above. Use zero
+        width and height for a node with no place.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="id" type="uint"/>
+      <arg name="parent" type="uint"/>
+      <arg name="index" type="uint"/>
+      <arg name="role" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="value" type="string"/>
+      <arg name="states" type="uint"/>
+      <arg name="actions" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </request>
+
+    <request name="remove">
+      <description summary="remove a node">
+        When committed, descendants no longer reachable from the root go
+        with it. A node reparented in the same commit stays.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="focus">
+      <description summary="give the focused node or zero for none"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="id" type="uint"/>
+    </request>
+
+    <request name="commands">
+      <description summary="replace the names of the window's available commands">
+        The app's command names separated by line feeds, up to 3072 UTF-8
+        bytes in all. Use the empty string for no commands.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="names" type="string"/>
+    </request>
+
+    <request name="reset">
+      <description summary="start a replacement tree with no nodes, focus or commands"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="release this object without changing any surface"/>
+    </request>
+  </interface>
+</protocol>

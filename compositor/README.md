@@ -47,8 +47,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   taking one user ID as the kernel reports it; and the registry, which
   advertises and binds a global only if the policy offers it. Each client is
   offered every global the compositor has, less a short list (except Lever's
-  manager connection, which is offered `crowbar_agent_manager_v1` and
-  `crowbar_agent_context_v1` alone): an app is refused layer shell, session
+  manager connection, which is offered `crowbar_agent_manager_v1`,
+  `crowbar_agent_context_v1` and `crowbar_agent_tree_bridge_v1` alone).
+  Every app can [give a tree](#the-tree-an-app-gives) with its frames.
+  An app is refused layer shell, session
   lock, security contexts, `ext-image-copy-capture`, foreign toplevel lists, virtual
   input, and every `crowbar_agent_v1` global; the shell is refused security
   contexts, `ext-image-copy-capture`, foreign toplevel lists, virtual input, and every
@@ -685,6 +687,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version and support for blur, shadows, icon treatment, cursors and the Agent's color |
 | [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements, and the optional Agent's color, icon treatment and cursor choices together |
 | [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border, no shadow and the built-in Agent's color |
+| `{"op":"follow_window","id":"0x2"}` | Tells this connection where a window is, now and on each change, as the event `window_bounds`: its display and its `[x,y,width,height]` there, and every display with its own on the desktop, also while it is hidden. A `null` ID, or another window, ends it. The last event of a window that closed has `null` bounds |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
@@ -793,6 +796,7 @@ Clipboard history adds shell-only messages on the existing control channel:
 | --- | --- |
 | `{"event":"screenshot"}` | The person pressed Print, Super+Ctrl+Alt+C, or Super+Shift+S on the unlocked desktop |
 | `{"event":"record_screen"}` | The person pressed Super+Print, with no other modifier, on the unlocked desktop. The shell starts, cancels, or stops a recording |
+| `{"event":"window_bounds","id":"0x2","output":"DP-1","bounds":[48,48,400,300],"displays":[{"output":"DP-1","bounds":[0,0,1280,800]}]}` | Where the window is that this connection follows with `follow_window`, and where each display is on the desktop |
 | `{"event":"recording_menu"}` | The person pressed Super+Shift+Print, with no other modifier, on the unlocked desktop. The shell opens or closes the menu of the recording that runs |
 | `{"event":"edit_last_screenshot"}` | The person pressed Shift+Print or Super+Shift+E to edit the latest screenshot held by the unlocked shell |
 | `{"op":"prepare_screenshot"}` | Reply `screenshot` names the pointer’s output, its logical width and height, scale in 120ths, the output-local logical pointer position `[x,y]` for the first frame and window rectangles in front-to-back order. Each rectangle is an output-local `[x,y,width,height]`. `window_ids` names the window of each rectangle, in the same order. Pins the next `crowbaros-capture` layer and its `crowbaros-capture-notice` preview to this output. A standalone `crowbaros-capture-status` follows the current pointer independently. Refused while locked |
@@ -840,7 +844,7 @@ which no other client is offered. It has no surfaces, input, or window actions.
   screen, and the layers `kept_out_of_recordings` in `src/model/layer.rs`
   names, each with its popups: `crowbaros-recording-mark`,
   `crowbaros-recording-floating-mark`, `crowbaros-recording-menu`,
-  `crowbaros-recording-countdown`,
+  `crowbaros-recording-countdown`, `crowbaros-recording-camera`,
   `crowbaros-notifications`, the screenshot picker and editor
   (`crowbaros-capture`) and result card (`crowbaros-capture-notice`), which
   show a picture of the whole display, and the shell's ask layers. Pinned
@@ -858,7 +862,8 @@ which no other client is offered. It has no surfaces, input, or window actions.
   session before `lock` returns, so no frame is drawn after it. A new session
   stops at once until the unlock. Windows stay listed. The displays stay
   blank until the recorder has ended every session the lock stopped, or for
-  300 ms, so that it can let go of the microphone before the lock screen shows.
+  300 ms, so that it can let go of the microphone and the camera before the lock
+  screen shows.
 - **A closed window** closes its handle and stops its sessions. A display that
   goes stops its own and its regions'.
 
@@ -940,6 +945,33 @@ ends every ask opened on that connection. When Fulcrum restarts, the root
 helper sends a thread's waiting ask again on its new connection, and Fulcrum
 shows it afresh.
 
+### The tree an app gives
+
+Fulcrum offers [`crowbar_app_tree_v1`](protocols/crowbar-app-tree-v1.xml)
+to every app (#544). On its own Wayland connection the app names a
+`wl_surface`, gives the nodes of its AccessKit tree, the focus and the
+window's command names, then sends only changes. Each node carries its
+role, name, value, states, acts and place inside the window. The app can
+replace a node, remove one or reset the whole tree. A node that no longer
+reaches the single root goes away with its parent.
+
+The tree becomes current when Fulcrum applies that surface's
+`wl_surface.commit`. A fence or a synchronized subsurface holds the tree
+with the buffer. A later change waits for its own commit. Fulcrum applies
+the tree before telling a thread waiting on input that the window drew.
+A commit with no changes keeps the tree. Closing the surface frees it.
+
+One connection may hold trees for at most 32 surfaces, including pending
+trees. Each holds at most 4,096 nodes and 512 KiB, including 64 bytes per
+node and up to 3 KiB of command names. The role, name and value limits
+match the bridge's. Naming another client's surface, exceeding a limit or
+committing a tree without exactly one root is a protocol error.
+
+The app protocol only supplies a tree. The [Agent's wire](#the-agents-wayland-wire)
+guards every read and change, whichever way the tree arrived. Once the app
+supplies a tree, Fulcrum ends any bus watch, refuses outstanding bus changes
+and keeps the app's tree even when the bridge disconnects.
+
 ### The Agent's Wayland wire
 
 Where `--agent-wayland-socket` is given,
@@ -970,8 +1002,8 @@ Fulcrum listens for Lever's persistent Wayland manager connection (accepting
   surface; never window contents), pushed on change and on explicit `refresh`.
 
 - **`crowbar_agent_tree_bridge_v1`** (`src/trees/bridge.rs`, #530): Lever's bridge
-  from the accessibility bus. At most one is bound. Fulcrum sends `watch`
-  for a window from a thread's first `read_tree` of it, while a share lets
+  from the accessibility bus. At most one is bound. For a window whose app
+  gives no tree, Fulcrum sends `watch` from a thread's first `read_tree`, while a share lets
   some thread see it and the desktop is unlocked, naming the process that owns
   the window (its Wayland peer's PID), its title, how many of that process's
   windows have the title (shared or not), its geometry's corner and
@@ -1136,7 +1168,10 @@ is offered the first three, without the shares), Fulcrum offers:
     that is sent the window's whole tree (`node` events, root first) and
     `done(focus)`, and then each change (`removed` and `node`, then `done`;
     `removed` names one node) for as long as the read is allowed, checked
-    again for each reader at each change. A change needs a share a take does
+    again for each reader at each change. Version 3 readers also get
+    `commands` before `done` when the window offers commands or their names
+    change. Each event replaces the list, which starts empty. Neither a
+    command name nor a control's act runs anything. A change needs a share a take does
     not use up: a window allowance, a use share, or `YOLO mode`. A read's first tree is a take, as a
     capture is: it uses up a one-time share, draws the brief outline, and is
     told as `share_take`; a read only a one-time share allowed ends after its
@@ -1147,7 +1182,7 @@ is offered the first three, without the shares), Fulcrum offers:
     locked too, with no take told and the outline drawn only while unlocked,
     as its capture is. It is
     refused, and a live read ended, with `refused(reason, message)`:
-    `not_shared`, `locked` (always, while the desktop is locked), `not_found`,
+    `not_shared`, `locked` (for a window of the person), `not_found`,
     `unavailable` (no bridge, the bridge's reason, or no tree in time),
     `invalid_request`, or `busy` (16 live reads a client, or more than
     768 KiB waiting for it). Nothing in this protocol gives an act to an app:
@@ -1351,7 +1386,7 @@ alike.
 | `src/client.rs` | One connected client: its connection, who it is, and its objects |
 | `src/globals.rs` | Globals and the registry |
 | `src/thread_sockets.rs` | Per-thread Wayland sockets managed by Lever via `crowbar_agent_manager_v1` |
-| `src/trees/` | Each watched window's tree of controls (#530): `mod.rs` (a node and what bounds it), `bridge.rs` (Lever's bridge, `crowbar_agent_tree_bridge_v1`, and each tree and change it gives), and `readers.rs` (reads on a thread's socket under its shares, the watch asked of the bridge, and the waits) |
+| `src/trees/` | Window trees (#530, #544) in `mod.rs` (nodes, bounds and order), `app.rs` (an app's tree with its surface commit), `bridge.rs` (Lever's bridge, `crowbar_agent_tree_bridge_v1`, and each tree and change it gives), and `readers.rs` (reads on a thread's socket under its shares, the watch asked of the bridge, and the waits) |
 | `src/window_actions.rs` | `crowbar_windows_v1`: the actions on windows and workspaces for a thread and for the person's `crowbar`, the shell's surfaces out of reach, the lock, the note of the person typing, and the hold a thread's `starting_app` puts on the keyboard |
 | `src/agent_context.rs` | `crowbar_agent_context_v1`: the desktop context, sent whole on bind and on `refresh`, and as changes after |
 | `src/agent_ops/` | `crowbar_agent_ops_v1` on a thread's socket: `ops.rs` (each op's `crowbar_agent_op_v1` object, and how many may wait), `clipboard.rs` (descriptor-streamed clipboard and selection reads), and `events.rs` (the `share_take` event) |

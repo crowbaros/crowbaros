@@ -1,8 +1,4 @@
-use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    time::Instant,
-};
+use std::{borrow::Cow, collections::HashSet, time::Instant};
 
 use fulcrum_wire::protocol::{
     crowbar_agent_v1::{crowbar_agent_tree_bridge_v1, crowbar_agent_tree_v1},
@@ -19,7 +15,7 @@ use crate::{
     model::{
         ids::{ClientId, SurfaceId, parse_window_id, window_id},
         shares::{CaptureOutlineTarget, ShareTarget},
-        trees::{Reader, TreeState, Watch, WindowTree},
+        trees::{Reader, Tree, TreeState, Watch, WindowTree},
     },
 };
 
@@ -180,9 +176,7 @@ impl State {
         self.trees.watch(
             surface,
             WindowTree {
-                nodes: HashMap::new(),
-                focus: 0,
-                bytes: 0,
+                contents: Default::default(),
                 state: TreeState::Waiting(timer),
                 told: told.clone(),
                 idle: None,
@@ -282,6 +276,76 @@ impl State {
             .is_some_and(|c| !c.doomed && c.conn.waiting() + bytes <= READER_BACKPRESSURE)
     }
 
+    fn wants_commands(&self, key: (ClientId, u32)) -> bool {
+        self.client(key.0)
+            .and_then(|c| c.objects.get(&key.1))
+            .is_some_and(|object| object.version >= 3)
+    }
+
+    pub(super) fn send_tree_change(&mut self, surface: SurfaceId, previous: Option<&Tree>) {
+        if !self.trees.is_read(surface) {
+            return;
+        }
+        let Some(tree) = self.trees.current(surface).cloned() else {
+            return;
+        };
+        let mut removed = Vec::new();
+        let mut changed = Vec::new();
+        let mut bytes = 0;
+        let mut focus_changed = false;
+        let mut commands_changed = false;
+        if let Some(previous) = previous {
+            removed.extend(previous.nodes.keys().copied().filter(|id| !tree.nodes.contains_key(id)));
+            for id in tree.in_order() {
+                let node = &tree.nodes[&id];
+                if previous.nodes.get(&id) != Some(node) {
+                    changed.push((id, node));
+                    bytes += node.bytes();
+                }
+            }
+            bytes += 16 * removed.len();
+            focus_changed = tree.focus != previous.focus;
+            commands_changed = tree.commands != previous.commands;
+        }
+        for (key, started, thread) in self.trees.readers_of_window(surface) {
+            if !started {
+                self.send_whole_tree(key, surface);
+                continue;
+            }
+            if let Err((code, message)) = self.tree_change_gate(&thread, surface) {
+                self.refuse_reader(key, code, message);
+                continue;
+            }
+            let commands = commands_changed && self.wants_commands(key);
+            if changed.is_empty() && removed.is_empty() && !focus_changed && !commands {
+                continue;
+            }
+            let size = bytes + if commands { tree.commands.len() + 16 } else { 0 };
+            if !self.reader_has_room(key.0, size) {
+                self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
+                continue;
+            }
+            if let Some(client) = self.client_mut(key.0) {
+                use crowbar_agent_tree_v1::Event;
+                for &id in &removed {
+                    client.send(key.1, Event::Removed { id });
+                }
+                for &(id, node) in &changed {
+                    client.send(key.1, node.event(id));
+                }
+                if commands {
+                    client.send(
+                        key.1,
+                        Event::Commands {
+                            names: tree.commands.clone(),
+                        },
+                    );
+                }
+                client.send(key.1, Event::Done { focus: tree.focus });
+            }
+        }
+    }
+
     /// Sends a reader the whole tree, followed by done. The first a read is
     /// sent is a take: it uses up a one-shot share, draws the brief outline,
     /// and is told as `share_take`; a read only a one-shot share allowed then
@@ -294,24 +358,27 @@ impl State {
             self.refuse_reader(key, code, message);
             return;
         }
-        let Some(tree) = self.trees.tree(surface) else {
+        let Some(tree) = self.trees.current(surface).cloned() else {
             return;
         };
         if !self.reader_has_room(key.0, tree.bytes) {
             self.refuse_reader(key, "busy", "the reader has too much waiting; read again");
             return;
         }
-        let events: Vec<_> = tree
-            .in_order()
-            .into_iter()
-            .filter_map(|id| tree.nodes.get(&id).map(|n| n.event(id)))
-            .collect();
-        let focus = tree.focus;
+        let commands = self.wants_commands(key) && !tree.commands.is_empty();
         if let Some(client) = self.client_mut(key.0) {
-            for event in events {
-                client.send(key.1, event);
+            for id in tree.in_order() {
+                client.send(key.1, tree.nodes[&id].event(id));
             }
-            client.send(key.1, crowbar_agent_tree_v1::Event::Done { focus });
+            if commands {
+                client.send(
+                    key.1,
+                    crowbar_agent_tree_v1::Event::Commands {
+                        names: tree.commands.clone(),
+                    },
+                );
+            }
+            client.send(key.1, crowbar_agent_tree_v1::Event::Done { focus: tree.focus });
         }
         if let Some(reader) = self.trees.reader_mut(key) {
             reader.started = true;
@@ -376,7 +443,7 @@ impl State {
             self.refuse_reader(key, code, message);
             return Ok(());
         }
-        if self.trees.bridge().is_none() {
+        if self.trees.current(surface).is_none() && self.trees.bridge().is_none() {
             self.refuse_reader(
                 key,
                 "unavailable",
@@ -392,17 +459,16 @@ impl State {
                 started: false,
             },
         );
-        self.watch_tree(surface);
         if let Some(timer) = self.trees.tree_mut(surface).and_then(|t| t.idle.take()) {
             self.event_loop.cancel_timer(timer);
         }
-        match &self.trees.watched_tree(surface).state {
-            TreeState::Ready => self.send_whole_tree(key, surface),
-            TreeState::Unavailable(message) => {
-                let message = message.clone();
-                self.refuse_reader(key, "unavailable", &message);
-            }
-            TreeState::Waiting(_) => {}
+        if self.trees.current(surface).is_some() {
+            self.send_whole_tree(key, surface);
+        } else if let Some(TreeState::Unavailable(message)) = self.trees.tree(surface).map(|t| &t.state) {
+            let message = message.clone();
+            self.refuse_reader(key, "unavailable", &message);
+        } else {
+            self.watch_tree(surface);
         }
         Ok(())
     }

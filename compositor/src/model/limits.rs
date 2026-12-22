@@ -1,3 +1,5 @@
+use fulcrum_wire::protocol::crowbar_app_tree_v1::crowbar_app_tree_v1::limit;
+
 /// Descriptors kept free for the shell and the compositor's own work.
 pub const RESERVE: usize = 64;
 /// Shared-memory pools one client may hold.
@@ -33,16 +35,20 @@ pub const CLIENT_AGENT_CLIPBOARD_READS: usize = 4;
 pub const CLIENT_TREE_READS: usize = 16;
 /// Uncommitted `crowbar_agent_tree_update_v1` changes Lever's bridge may hold at once.
 pub const CLIENT_TREE_UPDATES: usize = 8;
+/// The most surfaces for which one connection can hold pending, held or current trees.
+pub const CLIENT_APP_TREES: usize = limit::SURFACES as usize;
+/// The most UTF-8 bytes of command names, including their separators, per window.
+pub const TREE_COMMAND_BYTES: usize = limit::COMMAND_BYTES as usize;
 /// The most nodes Fulcrum holds in one window's tree (#530).
-pub const TREE_NODES: usize = 4096;
+pub const TREE_NODES: usize = limit::NODES as usize;
 /// The most bytes Fulcrum holds in one window's tree: the text of its nodes,
 /// and a little for each. Small enough that the whole tree, sent to a reader,
 /// stays well under what a client may have waiting.
-pub const TREE_BYTES: usize = 512 * 1024;
+pub const TREE_BYTES: usize = limit::BYTES as usize;
 /// The longest role, name, and value a node may carry.
-pub const TREE_ROLE_BYTES: usize = 48;
-pub const TREE_NAME_BYTES: usize = 1024;
-pub const TREE_VALUE_BYTES: usize = 2048;
+pub const TREE_ROLE_BYTES: usize = limit::ROLE_BYTES as usize;
+pub const TREE_NAME_BYTES: usize = limit::NAME_BYTES as usize;
+pub const TREE_VALUE_BYTES: usize = limit::VALUE_BYTES as usize;
 
 /// The descriptors this process may hold, as its soft limit says.
 pub fn descriptor_limit() -> usize {

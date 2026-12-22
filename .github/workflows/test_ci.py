@@ -219,6 +219,7 @@ class Changes(unittest.TestCase):
     def test_hone_runs_its_own_checks_without_the_desktop_or_a_guest(self):
         before = self.first
         for path in ('hone/rescore.py', 'hone/test_rescore.py', 'hone/experiment.toml',
+                     'hone/h0a/test_cases.py', 'hone/h0a/verify.py',
                      'hone/pyproject.toml', 'hone/uv.lock'):
             with self.subTest(path=path):
                 head = self.commit({path: 'changed'})
@@ -240,6 +241,10 @@ class Changes(unittest.TestCase):
         self.assertIn('hone: ${{ steps.classify.outputs.hone }}', workflow)
         job = workflow.split('  hone:\n', 1)[1].split('  guardrails:\n', 1)[0]
         self.assertIn("if: needs.changes.outputs.hone == 'true'", job)
+        cases = 'python3 -m unittest hone.h0a.test_cases'
+        self.assertIn(cases, job)
+        self.assertLess(job.index(cases), job.index('pip --isolated'))
+        self.assertNotIn('hone.h0a.verify', workflow)
         self.assertIn('sync --project hone --locked --no-build --no-python-downloads', job)
         self.assertIn('hone/.venv/bin/python -EsB hone/offline.py --test', job)
         self.assertNotIn('sync --project hone', workflow.replace(job, ''))
@@ -277,6 +282,14 @@ class Changes(unittest.TestCase):
                 self.assertNotIn('crowbar-agent', needs['rust_packages'].split())
                 self.assertIn('crowbar-actions', needs['rust_packages'].split())
                 self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
+    def test_the_app_tree_protocol_builds_both_ends(self):
+        _, _, gpui = classify.load_workspace_graph(REPO_ROOT)
+        head = self.commit({'compositor/protocols/crowbar-app-tree-v1.xml': '<protocol/>\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertEqual(needs['compositor'], 'true')
+        self.assertIn('crowbar-lever', needs['rust_packages'].split())
+        self.assertEqual(needs['interface_packages'].split(), sorted(gpui))
 
     def test_a_single_gpui_app_runs_interface_and_guardrails_without_the_compositor(self):
         for path, pkg in (
@@ -1600,7 +1613,7 @@ class CachedBuildTimes(unittest.TestCase):
                 self.assertNotEqual(self.key(), original)
         self.commit({'base/config.json': json.dumps(self.config)})
         for path in ['base/host/build.sh', 'base/host/fontconfig.sh', '.github/workflows/cache/zstdmt',
-                     'Cargo.lock', 'compositor/Cargo.lock',
+                     'Cargo.lock', 'compositor/Cargo.lock', 'compositor/protocols/crowbar-app-tree-v1.xml',
                      'third_party/gpui/packaging/prepare-gpui.py', 'third_party/gpui/patches/still.patch']:
             with self.subTest(path=path):
                 before = self.key()

@@ -2,6 +2,8 @@
 //! The person's screen recorder: one recording at a time, from Fulcrum's
 //! socket for it to a video in the person's folder.
 
+mod bubble;
+mod camera;
 mod capture;
 mod clock;
 mod desktop;
@@ -39,7 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder>";
+const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> --home <folder> --devices <folder> [--system <folder>] [--udev <folder>]";
 /// runit kills a service that has not ended after seven seconds.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(5500);
 const LAST_NOTICE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -50,6 +52,8 @@ struct Arguments {
     fulcrum: PathBuf,
     home: PathBuf,
     devices: PathBuf,
+    system: PathBuf,
+    udev: PathBuf,
 }
 
 impl Arguments {
@@ -57,12 +61,15 @@ impl Arguments {
         let mut surface = PathBuf::from(SURFACE_SOCKET);
         let (mut shell_uid, mut fulcrum) = (None, None);
         let (mut home, mut devices) = (None, None);
+        let (mut system, mut udev) = (PathBuf::from("/sys"), PathBuf::from("/run/udev"));
         while let Some(option) = words.next() {
             let value = words.next()?;
             match option.to_str()? {
                 "--surface-socket" => surface = value.into(),
                 "--home" => home = Some(PathBuf::from(value)).filter(|home| home.is_absolute()),
                 "--devices" => devices = Some(value.into()),
+                "--system" => system = value.into(),
+                "--udev" => udev = value.into(),
                 "--shell-uid" => shell_uid = Some(value.to_str()?.parse().ok()?),
                 "--fulcrum-wayland-socket" => fulcrum = Some(value.into()),
                 _ => return None,
@@ -74,6 +81,8 @@ impl Arguments {
             fulcrum: fulcrum?,
             home: home?,
             devices: devices?,
+            system,
+            udev,
         })
     }
 }
@@ -120,6 +129,11 @@ fn run(arguments: Arguments) -> io::Result<()> {
         fulcrum,
         home: arguments.home,
         disk: footage::Disk::PERSONS,
+        cameras: camera::Places {
+            devices: arguments.devices.clone(),
+            system: arguments.system,
+            udev: arguments.udev,
+        },
         devices: arguments.devices,
         routes: |plan, output, feed| Box::new(graphics::Fitting::new(plan, output, feed)),
         start_limit: START_LIMIT,

@@ -97,6 +97,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::RecordScreen => record::toggle(model, cx),
             Event::RecordingMenu => record::toggle_menu(model, cx),
             Event::Recorder(event) => record::heard(model, event, cx),
+            Event::WindowBounds(bounds) => record::window_moved(model, bounds, cx),
             Event::DevicesChanged => launcher::refresh_entries(model, cx),
             Event::YoloSwitch(on) => {
                 let m = model.read(cx);

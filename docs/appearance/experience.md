@@ -120,7 +120,7 @@ controls available in this build.
 | Bar & dock | Set height, size, shape, spacing, icon treatment and transparency |
 | Icons & cursors | Choose packs, folder colors, cursor and size |
 | Applications | Set a visual preference per app and inspect integration status |
-| Profiles & automation | Save a combination, see what changes it and pause rules |
+| Profiles | Save a combination, compare it and apply it |
 | History | Compare, restore, pin or remove saved appearances |
 
 A changed setting shows its source and offers **Use inherited value**.
@@ -155,7 +155,7 @@ clears just the selected theme's adjustment. **Save changes** keeps
 the draft together. The [inspector guide](../../apps/studio-settings/README.md#personal-accents)
 lists the keyboard controls.
 
-### Wallpapers and time of day
+### Wallpapers
 
 Choosing a personal picture in Viewer or Files pins it across theme
 changes. Settings previews pinning, replacing and unpinning in the draft
@@ -165,13 +165,11 @@ the pin before replacing the picture. Cycling and rotation respect the pin.
 
 Support per-display choices, fit, fill, stretch, center and tile, brightness,
 dimming and blur. Remember display assignments locally. Losing a display
-must leave the others usable. Rotation, time-of-day artwork and deriving
-an accent from each image are opt-in. A locked accent always wins.
+must leave the others usable. Rotation and deriving an accent from each
+image are opt-in. A locked accent always wins.
 
-**Automatic** can switch variants by clock time or sunrise and sunset.
-Use a location the person chooses for solar times. Offer fixed times when
-it is unavailable. Show which variants exist. Keep a single-variant theme
-as authored until the person picks a paired alternative or creates one.
+Show which variants exist. Keep a single-variant theme as authored until
+the person picks a paired alternative or creates one.
 
 ### Applications and profiles
 
@@ -185,14 +183,7 @@ which programs update live or need a new window. A terminal can also
 A profile saves a named combination. For example, Work uses compact Nord,
 Evening uses Warm Paper with a dim photo and Presentation uses larger type.
 Preview the differences before applying. A profile never rewrites the
-underlying theme or global locks.
-
-A rule may use time, day, sunrise or sunset, display connection, power
-source or app launch. Show the next change, the winning rule and a pause
-control. Give rules a visible order. Run the first matching rule on a
-transition. A manual choice holds until the next transition. While a
-person edits, defer rules and skip missed changes when they finish.
-An explicit schedule can run unattended. The Agent never invents one.
+underlying theme or global locks. The person chooses when to apply one.
 
 ## Create
 
@@ -316,8 +307,7 @@ ask for a new choice.
 Use named actions and the same conflict handling as the controls. A request
 to design or compare grants no additional access to windows or files.
 Use local pictures on this computer unless the person explicitly chooses
-a reference to send to the disclosed image generator. The Agent can set
-up a requested rule, which the person can inspect and change in Settings.
+a reference to send to the disclosed image generator.
 
 ## Take it back
 
@@ -361,7 +351,7 @@ If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
 Recovery restores Nullkeel Dark, default fonts, the 13 px text size,
-icons, cursor, opaque surfaces and standard frames. Pause appearance rules
-until resumed. Keep accessibility protections, custom themes, profiles and
+icons, cursor, opaque surfaces and standard frames. Pause wallpaper
+rotation until resumed. Keep accessibility protections, custom themes, profiles and
 history. Bypass incompatible overrides in recovery and let the person
 review them before restoring them.
