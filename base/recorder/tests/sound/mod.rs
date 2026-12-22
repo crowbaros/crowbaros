@@ -596,3 +596,22 @@ fn a_listener_that_hears_nothing_goes_with_a_killed_recorder() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn a_moment_with_no_default_microphone_is_not_taken_for_none() {
+    let recorder = Recorder::start(SCENE, Some(STUB));
+    recorder.hears(&["microphone"]);
+    let heard = |recorder: &Recorder| {
+        let state = recorder.until(|state| {
+            matches!(state, State::Recording { .. })
+                && (sources(state).1 == Source::Lost || recorder.listens_to("microphone"))
+        });
+        sources(&state).1
+    };
+    for (times, wanted) in [(3, Source::On), (1000, Source::Lost)] {
+        recorder.names_no_microphone(times);
+        assert_eq!(recorder.begin_with_sound(display(), false, true), Reply::Started);
+        assert_eq!(heard(&recorder), wanted, "after naming none {times} times");
+        saved(recorder.ask(&Request::Stop { id: None }));
+    }
+}

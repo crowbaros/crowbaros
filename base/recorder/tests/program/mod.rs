@@ -175,6 +175,20 @@ impl Recorder {
         std::fs::write(program, script.replacen('\n', &wait, 1)).unwrap();
     }
 
+    /// Has PipeWire name no default microphone the next `times` it is asked, as it does while it
+    /// chooses its defaults again.
+    pub(crate) fn names_no_microphone(&self, times: usize) {
+        let tools = self.folder.path().join("tools");
+        for time in 0..times {
+            std::fs::write(tools.join(format!("unnamed-{time}")), "").unwrap();
+        }
+        let program = tools.join("pw-metadata");
+        let script = std::fs::read_to_string(&program).unwrap();
+        let unnamed =
+            "\nfor left in \"$(dirname \"$0\")\"/unnamed-*; do [ -e \"$left\" ] && rm \"$left\" && exit; done\n";
+        std::fs::write(program, script.replacen('\n', unnamed, 1)).unwrap();
+    }
+
     /// Takes a source away.
     pub(crate) fn loses(&self, source: &str) {
         let tools = self.folder.path().join("tools");

@@ -894,9 +894,11 @@ sound. A source that ends, or gives nothing for five seconds, is lost: a
 notification says which, and the recording goes on. Desktop sound is looked
 for again every two seconds. The microphone is not, so that no other one takes
 its place unasked. It is the one that was the default when it was turned on,
-by its name, also after a pause. Each is opened once the recording has started,
-since nothing shows it before. A recording that was never to have sound has no sound
-track, or a silent one if the recorder was interrupted.
+by its name, also after a pause. PipeWire names no default for a moment when it
+chooses again, so there is none only once it has named none for half a second.
+Each is opened once the recording has started, since nothing shows it before. A
+recording that was never to have sound has no sound track, or a silent one if the
+recorder was interrupted.
 
 A recording ends when it is stopped, the desktop locks, its window closes, its
 display goes away, the disk runs low or something fails. The frames still owed
