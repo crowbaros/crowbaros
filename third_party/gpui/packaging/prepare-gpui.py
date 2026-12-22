@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Make our copy of GPUI from its verified crates.io source and our patches.
 
-GPUI is three crates we patch: the framework, its Linux backend, and its
-renderer. Each is downloaded once, checked against its SHA-256, unpacked
+Each crate is downloaded once, checked against its SHA-256, unpacked
 side by side under `gpui-source`, and the patches are applied in order with
 no fuzz. See patches/README.md.
 
@@ -22,11 +21,13 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.3.15"
-# (crates.io name, unpack dir, sha256); gpui-pre@0.3.15 is Zed's zed@a36d485 snapshot used by crowbar-ui.
+COMPONENT_VERSION = "0.12.0"
 CRATES = [
-    ("gpui-pre", "gpui", "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"),
-    ("gpui-pre-linux", "gpui_linux", "e91cb845a791ee8ce6b8b150eb2214eda5ccbf23b84367cc366422e2269754cb"),
-    ("gpui-pre-wgpu", "gpui_wgpu", "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"),
+    ("gpui-pre", VERSION, "gpui", "933811cd383807da1024c6804f7edc070075d2459c36b2f6981e159f11407086"),
+    ("gpui-pre-linux", VERSION, "gpui_linux", "e91cb845a791ee8ce6b8b150eb2214eda5ccbf23b84367cc366422e2269754cb"),
+    ("gpui-pre-wgpu", VERSION, "gpui_wgpu", "84c135df80a9c3d2b359653561b47c2ff07658bfab0f87ca68ef2ee3ce44b696"),
+    ("gpui-base", COMPONENT_VERSION, "gpui_base", "0296d93e971b951da67b429d718f38aee2779e14d0dd400fe40ee52e69475d90"),
+    ("gpui-component", COMPONENT_VERSION, "gpui_component", "c69c8be4a5f947c555bbd89867529d54166f644831898c27bfe561207633a5c7"),
 ]
 # Applied in order from `gpui-source`; see patches/README.md.
 PATCHES = [
@@ -44,17 +45,18 @@ PATCHES = [
     "gpui-pre-0.3.15-display-size.patch",
     "gpui-pre-0.3.15-layer-pixels.patch",
     "gpui-pre-0.3.15-wayland-parent.patch",
+    "gpui-component-0.12.0-named-inputs.patch",
 ]
 MARKER = ".crowbaros-generated"
 
 
-def url(name, version=VERSION):
+def url(name, version):
     return f"https://static.crates.io/crates/{name}/{name}-{version}.crate"
 
 
 def recipe(root, crates, patches):
     """What a prepared source is made from: each archive, then each patch by its content."""
-    lines = [f"{name} {sha}" for name, _, sha in crates]
+    lines = [f"{name} {version} {directory} {sha}" for name, version, directory, sha in crates]
     for patch in patches:
         lines.append(f"{patch} {hashlib.sha256((root / 'patches' / patch).read_bytes()).hexdigest()}")
     return "\n".join(lines) + "\n"
@@ -122,9 +124,10 @@ def archive(root, name, sha, version):
     return kept
 
 
-def prepare(root=ROOT, crates=CRATES, patches=PATCHES, version=VERSION):
+def prepare(root=ROOT, crates=CRATES, patches=PATCHES):
     """Make `root`/gpui-source, and say whether it had to be made again."""
-    archives = [(archive(root, name, sha, version), name, directory) for name, directory, sha in crates]
+    archives = [(archive(root, name, sha, version), f"{name}-{version}", directory)
+                for name, version, directory, sha in crates]
     destination = root / "gpui-source"
     marker = destination / MARKER
     if destination.exists() and not marker.exists():
@@ -135,10 +138,10 @@ def prepare(root=ROOT, crates=CRATES, patches=PATCHES, version=VERSION):
     with tempfile.TemporaryDirectory(dir=root) as temp:
         made = Path(temp) / "gpui-source"
         made.mkdir()
-        for kept, name, directory in archives:
+        for kept, archive_root, directory in archives:
             with tarfile.open(kept) as tar:
                 tar.extractall(temp, filter="data")
-            (Path(temp) / f"{name}-{version}").rename(made / directory)
+            (Path(temp) / archive_root).rename(made / directory)
         for patch in patches:
             subprocess.run(["patch", "--batch", "--fuzz=0", "-p1", "-d", str(made),
                             "-i", str(root / "patches" / patch)], check=True)
@@ -151,7 +154,7 @@ def prepare(root=ROOT, crates=CRATES, patches=PATCHES, version=VERSION):
 
 if __name__ == "__main__":
     if prepare():
-        print(f"Prepared GPUI {VERSION} ({', '.join(name for name, _, _ in CRATES)}) "
+        print(f"Prepared GPUI {VERSION} ({', '.join(name for name, _, _, _ in CRATES)}) "
               f"with our {len(PATCHES)} patches")
     else:
         print(f"GPUI {VERSION} is already prepared from these patches")

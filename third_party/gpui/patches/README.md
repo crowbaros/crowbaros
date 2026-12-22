@@ -10,20 +10,21 @@ built on. It has AccessKit, so GPUI can give a window's tree.
 It needs Rust 1.100, which is why Base builds the desktop with a pinned Rust
 ([Base's README](../../../base/README.md)).
 
-GPUI is now several crates. We patch three, and each app's
-`[patch.crates-io]` takes them from the prepared copy:
+The workspace's `[patch.crates-io]` takes five crates from the prepared copy.
 
 | Crate | Directory | What it is |
 | --- | --- | --- |
 | `gpui-pre` | `gpui-source/gpui` | The framework |
 | `gpui-pre-linux` | `gpui-source/gpui_linux` | The Wayland and X11 backends |
 | `gpui-pre-wgpu` | `gpui-source/gpui_wgpu` | The renderer and the Linux text system |
+| `gpui-base` | `gpui-source/gpui_base` | Input state and controls |
+| `gpui-component` | `gpui-source/gpui_component` | Styled components including Editor's Find panel |
 
 `gpui-pre-platform`, which picks the backend when an app starts
 (`gpui_platform::application()`), is used as published.
 
 The script downloads each crate once, checks it against its SHA-256, unpacks
-the three side by side, and applies the patches below in order with no fuzz.
+them side by side, and applies the patches below in order with no fuzz.
 It leaves a copy it made before from the same crates and patches as it is, so
 Cargo does not rebuild GPUI, and makes a copy that differs, as one edited by
 hand, again. The copy is an ignored build input. Apache-2.0 notices are kept.
@@ -54,8 +55,8 @@ Against zed@a36d485:
 
 ## The patches
 
-Applied in this order. Each one's file is
-`gpui-pre-0.3.15-<name>.patch`, with paths from `gpui-source`.
+The script applies the `gpui-pre-0.3.15-<name>.patch` files in this order,
+then `gpui-component-0.12.0-named-inputs.patch`. Paths start at `gpui-source`.
 
 ### optional-axis-source: pointer axes work without an optional source
 
@@ -258,3 +259,17 @@ the file chooser portal. Its lifetime is tied to the dialog. A destroyed
 export requests window closure, including when the handle has already
 expired. The call returns false on platforms without an importer, on
 surfaces without a toplevel and when an import is already in place.
+
+### named-inputs
+
+The input state in `gpui-base` publishes its disabled flag on the node
+that carries the text and receives focus. [Monitor](../../../apps/monitor/src/tree_tests.rs)
+checks that the search field becomes disabled while Force Quit is open.
+
+The `aria_label` builder on `TextView` names the document node that carries
+the rendered text runs. Editor uses it for Markdown preview.
+
+The Find panel belongs to `gpui-component`. It supplies the names of its
+fields, buttons and match count at the point where it builds them.
+[Editor](../../../apps/editor/src/tree_tests.rs) exercises the panel with
+keyboard and pointer input, including replacement and no matches.

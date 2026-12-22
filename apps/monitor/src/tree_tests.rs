@@ -180,7 +180,8 @@ fn force_quit_defaults_to_cancel_and_never_acts_on_a_stale_sample(cx: &mut TestA
         assert!(!modal.assert_visible(Role::Button, "Force Quit").disabled);
         assert!(modal.assert_visible(Role::Button, "Overview").disabled);
         assert!(modal.assert_visible(Role::ListBoxOption, OWN).disabled);
-        let field = modal.assert_visible(Role::TextInput, "Search processes (disabled)");
+        let field = modal.assert_visible(Role::TextInput, "Search processes");
+        assert!(field.disabled);
         let raw = crowbar_ui::capture_window_tree(win).unwrap();
         let (_, node) = raw.nodes.iter().find(|(id, _)| *id == field.id).unwrap();
         assert!(!node.supports_action(gpui::accesskit::Action::SetValue));

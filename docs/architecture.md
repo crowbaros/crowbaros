@@ -2461,7 +2461,8 @@ record.
   shrink. The cost: the
   list is long, and a change that names one more field must say so there.
 - **The interface is built on a pinned, patched GPUI.** The apps and the
-  shell use `gpui-pre` at one exact version, with patches of ours under
+  shell use exact versions of `gpui-pre`, `gpui-base` and `gpui-component`,
+  with patches of ours under
   [`third_party/gpui/`](../third_party/gpui/). The cost: the patches are ours
   to carry to each new version, and the source is prepared before a build.
 - **Some values are stated in several places and held together by a test.**

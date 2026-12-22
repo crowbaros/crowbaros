@@ -678,11 +678,7 @@ impl Monitor {
             .child(div().text_size(p.interface.px(28.)).child("Processes"))
             .child(
                 crowbar_ui::component_input(&self.query, w, cx)
-                    .aria_label(if self.confirmation.is_some() {
-                        "Search processes (disabled)"
-                    } else {
-                        "Search processes"
-                    })
+                    .aria_label("Search processes")
                     .disabled(self.confirmation.is_some()),
             )
             .child(div().text_color(rgb(p.muted)).child(format!(
