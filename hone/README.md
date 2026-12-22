@@ -48,7 +48,8 @@ sign-in, guest or historical case is involved.
 
 The first grader matches the exact scripted description of the failure.
 The second also requires the correct file and line. A missing answer or
-failed process stops the proof. Neither counts as a missed finding.
+failed process stops further reviewer calls and the proof. Neither counts
+as a missed finding.
 
 ## Isolation and evidence
 
@@ -64,8 +65,12 @@ execution. This boundary covers the bundled scripted reviewer only.
 
 Each private `.lab/hone/runs/<run-id>/` contains the frozen definition, a
 marker, the invocation record and the original Inspect log in `execution/`.
-Hone reloads that log from disk, appends the second grade to a copy and
-saves it as `location_v2.eval`, linked by the original log digest. It reads
-back the copy and checks the full answers, earlier verdicts, original log
-digest and five invocations stayed unchanged. Keep these files and any
-failure diagnostics under `.lab/hone/` private. CI uploads none of them.
+Hone reloads that log from disk and appends the second grade to a copy.
+It reads back the copy, checks that each answer has both grades and
+verifies the full answers, earlier verdicts, original log digest and five
+invocations stayed unchanged. Only a verified copy becomes
+`location_v2.eval`, linked by the original log digest.
+
+Keep `.lab/hone/` and its `runs/` directory accessible only to the owner
+(mode 0700). CI reports failing test names or the exception type. It
+uploads no records or failure diagnostics.

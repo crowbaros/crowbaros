@@ -15,6 +15,7 @@ from inspect_ai.scorer import CORRECT, INCORRECT
 import pyseccomp
 
 import isolate
+import offline
 import rescore
 
 
@@ -78,6 +79,71 @@ class ScriptedReview(unittest.TestCase):
                 for strict in (False, True):
                     self.assertEqual(rescore.verdict(answer, "count", strict).value, INCORRECT)
                     self.assertEqual(rescore.verdict(answer + "More\n", "subtract", strict).value, INCORRECT)
+
+    def test_a_failed_review_stops_the_evaluation(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            runs = root / "runs"
+            runs.mkdir()
+            for name in ("experiment.toml", "isolate.py"):
+                (root / name).write_bytes((rescore.HERE / name).read_bytes())
+            (root / "reviewer.py").write_text("raise SystemExit(1)\n")
+            with patch.object(rescore, "HERE", root), self.assertRaisesRegex(RuntimeError, "Scripted evaluation failed"):
+                rescore.execute(runs)
+            run, = runs.iterdir()
+            self.assertEqual((run / "invocations").read_text().splitlines(), ["a"])
+            with self.assertRaises(ValueError):
+                rescore.rescore(run)
+            self.assertFalse((run / "location_v2.eval").exists())
+
+    def test_private_directories_reject_access_by_others(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for mode in (0o700, 0o755):
+                runs = offline.private_runs(root)
+                self.assertEqual(runs, root / ".lab/hone/runs")
+                (root / ".lab").chmod(mode)
+                for path in (runs.parent, runs):
+                    path.chmod(0o755)
+                    with self.assertRaises(PermissionError):
+                        offline.private_runs(root)
+                    path.chmod(0o700)
+            runs.rmdir()
+            runs.symlink_to(root)
+            with self.assertRaises(PermissionError):
+                offline.private_runs(root)
+
+    def test_failed_checks_report_only_the_method_name(self):
+        class Example(unittest.TestCase):
+            def test_problem(self):
+                with self.subTest(detail="private data"):
+                    self.fail("private reason")
+
+        result = unittest.TestResult()
+        Example("test_problem").run(result)
+        with patch.object(unittest, "main") as main:
+            main.return_value.result = result
+            with self.assertRaises(offline.VerificationFailed) as caught:
+                offline.verify(None, True)
+        self.assertEqual(str(caught.exception), "test_problem")
+
+    def test_only_a_verified_rescore_is_published(self):
+        with TemporaryDirectory() as folder:
+            run = rescore.execute(Path(folder))
+            result = run / "location_v2.eval"
+            write = rescore.write_eval_log
+
+            def incomplete(log, path):
+                log.samples[0].scores.pop("location_v2")
+                write(log, path)
+
+            with patch.object(rescore, "write_eval_log", side_effect=incomplete), self.assertRaises(ValueError):
+                rescore.rescore(run)
+            self.assertFalse(result.exists())
+            with patch.object(rescore, "invoke") as calls:
+                rescore.rescore(run)
+                calls.assert_not_called()
+            self.assertTrue(result.is_file())
 
     def test_missing_output_is_never_a_miss_or_a_clean_control(self):
         for case, strict, empty in product(rescore.SOURCES, (False, True), ("", " \n")):

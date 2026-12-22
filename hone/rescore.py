@@ -77,12 +77,21 @@ def invoke(run, sample_id, brief, source, reply):
 
 @solver
 def scripted(run: str) -> Solver:
+    stopped = False
+
     async def review(state, generate):
-        answer = invoke(
-            Path(run), state.sample_id, state.input_text, state.metadata["source"], state.metadata["reply"]
-        )
-        state.metadata["answer_sha256"] = sha256(answer).hexdigest()
-        state.output = ModelOutput.from_content("scripted", answer.decode())
+        nonlocal stopped
+        if stopped:
+            raise RuntimeError("The reviewer failed on an earlier sample")
+        try:
+            answer = invoke(
+                Path(run), state.sample_id, state.input_text, state.metadata["source"], state.metadata["reply"]
+            )
+            state.metadata["answer_sha256"] = sha256(answer).hexdigest()
+            state.output = ModelOutput.from_content("scripted", answer.decode())
+        except Exception:
+            stopped = True
+            raise
         return state
 
     return review
@@ -158,9 +167,17 @@ def rescore(run):
         raise ValueError("Expected one invocation per sample")
     second = score(first, [location_v2()], model="none", action="append", display="none")
     second.eval.metadata = {**(second.eval.metadata or {}), "original_sha256": digest}
-    write_eval_log(second, result)
-    saved = read_eval_log(result)
-    if (sha256(original.read_bytes()).hexdigest() != digest or (run / "invocations").read_bytes() != calls
-            or evidence(saved) != before):
-        raise RuntimeError("Rescoring changed the original evidence")
+    with TemporaryDirectory(dir=run) as folder:
+        pending = Path(folder) / result.name
+        write_eval_log(second, pending)
+        saved = read_eval_log(pending)
+        if (sha256(original.read_bytes()).hexdigest() != digest or (run / "invocations").read_bytes() != calls
+                or evidence(saved) != before):
+            raise RuntimeError("Rescoring changed the original evidence")
+        if ((saved.eval.metadata or {}).get("original_sha256") != digest
+                or saved.eval.eval_id != first.eval.eval_id
+                or [s.name for s in saved.eval.scorers] != ["behavior_v1", "location_v2"]
+                or any("location_v2" not in sample.scores for sample in saved.samples)):
+            raise ValueError("Incomplete rescore")
+        result.hardlink_to(pending)
     return saved
