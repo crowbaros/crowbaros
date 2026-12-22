@@ -502,7 +502,7 @@ fn an_update_of_a_chrome_installed_before_start_programs_puts_the_script_in_plac
 }
 
 #[test]
-fn without_base_s_start_program_chrome_starts_itself_and_refuses_the_agent_s_actions() {
+fn without_base_s_start_program_chrome_starts_itself_for_the_person_alone() {
     let person = Person::new();
     person.publish("158.0.8127.88");
     person.ok(&["vendor-apps", "install", "google-chrome"]);
@@ -512,21 +512,33 @@ fn without_base_s_start_program_chrome_starts_itself_and_refuses_the_agent_s_act
     let start = start.replace("/usr/local/lib/crowbaros/start/", "/nonexistent/");
     let script = person.root.join("start");
     std::fs::write(&script, start).unwrap();
-    let run = |args: &[&str]| {
+    let run_as = |thread: &str, args: &[&str]| {
         Command::new("/bin/sh")
             .arg(&script)
             .args(args)
             .env_clear()
             .env("PATH", "/nonexistent")
+            .env("CROWBAR_THREAD_ID", thread)
             .output()
             .unwrap()
     };
+    let run = |args: &[&str]| run_as("", args);
     let ordinary = run(&["--incognito", "https://example.org/a b"]);
     assert!(ordinary.status.success());
     assert_eq!(
         String::from_utf8_lossy(&ordinary.stdout),
         "started\n--incognito\nhttps://example.org/a b\n"
     );
+    for args in [&[][..], &["https://example.org"], &["--version", "https://example.org"]] {
+        let refused = run_as("t-0123456789ab", args);
+        assert_eq!(refused.status.code(), Some(64), "{args:?}");
+        assert!(refused.stdout.is_empty(), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("google-chrome: a thread needs a newer CrowbarOS"),
+            "{args:?}"
+        );
+    }
+    assert!(run_as("t-0123456789ab", &["--version"]).status.success());
     for action in ["--crowbar-agent-sign-in", "--crowbar-agent-clear"] {
         let refused = run(&[action]);
         assert_eq!(refused.status.code(), Some(64), "{action}");

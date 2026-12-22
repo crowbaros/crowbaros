@@ -259,28 +259,43 @@ pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, Strin
 /// Writes the `[start]` script into the staged app folder. It hands the
 /// vendor's program and every argument to Base's start program, or starts
 /// the vendor's program itself on a Base that does not ship one. There it
-/// refuses the arguments of the recipe's own actions, which the vendor's
-/// program would take for an ordinary start.
+/// refuses what only the start program keeps apart from the person's app:
+/// the arguments of the recipe's own actions, and any start by a thread.
 pub(super) fn write_start(cx: &Context, found: &Found, start: &Start, staged: &Path) -> Result<(), String> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt;
     let program = vendor_program(cx, found)?;
     desktop_entry::exec_argument(&program)?;
     let program = program.display();
+    let name = &found.name;
     let with = format!("{START_PROGRAMS}/{}", start.with);
     let arguments: Vec<&str> = start.actions.iter().map(|action| action.argument.as_str()).collect();
-    let refusal = if arguments.is_empty() {
+    let actions = if arguments.is_empty() {
         String::new()
     } else {
         format!(
-            "case \"${{1:-}}\" in\n  {})\n    said=\"{}: this action needs a newer CrowbarOS\"\n    \
-             echo \"$said\" >&2\n    notify-send \"$said\" 2>/dev/null\n    exit 64 ;;\nesac\n",
-            arguments.join("|"),
-            found.name
+            r#"case "${{1:-}}" in
+  {})
+    said="{name}: this action needs a newer CrowbarOS"
+    echo "$said" >&2
+    notify-send "$said" 2>/dev/null
+    exit 64 ;;
+esac
+"#,
+            arguments.join("|")
         )
     };
     let script = format!(
-        "#!/bin/sh\nif [ -x \"{with}\" ]; then\n  exec \"{with}\" \"{program}\" \"$@\"\nfi\n{refusal}exec \"{program}\" \"$@\"\n"
+        r#"#!/bin/sh
+if [ -x "{with}" ]; then
+  exec "{with}" "{program}" "$@"
+fi
+{actions}if [ -n "${{CROWBAR_THREAD_ID:-}}" ] && [ "$*" != --version ]; then
+  echo "{name}: a thread needs a newer CrowbarOS to start this app apart from the person's" >&2
+  exit 64
+fi
+exec "{program}" "$@"
+"#
     );
     std::fs::OpenOptions::new()
         .write(true)

@@ -34,8 +34,6 @@ google-chrome = "opt/google/chrome/google-chrome"
 entry = "google-chrome.desktop"
 icons = "opt/google/chrome/product_logo_{size}.png"
 
-# Base's start program gives each of the Agent's threads a profile of its own,
-# and leaves the person's as it is.
 [start]
 with = "google-chrome"
 
@@ -49,7 +47,6 @@ id = "agent-clear"
 name = "Clear the Agent's sign-ins"
 argument = "--crowbar-agent-clear"
 
-# The person's profile, and the sign-ins they saved for the Agent.
 [remove]
 keeps = [".config/google-chrome", ".local/state/crowbaros/agent-browser/google-chrome"]
 
