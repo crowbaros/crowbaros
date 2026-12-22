@@ -22,7 +22,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 
 import desktop_session
 import guest
-from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size
+from scenarios import agent_surface, agent_threads, apps, compact_notifications, date_time, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, recording, screenshot, shell, snapshots, text_size, time_format
 from scenarios import assignment_recovery
 from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
@@ -238,6 +238,14 @@ def run_text_size(session, built):
     text_size.text_size(session)
 
 
+def run_time_format(session, built):
+    """Unlock, and run the time format scenario alone (`--only time-format`)."""
+    unlock_desktop(session)
+    check_programs(session, built, ('crowbaros-shell', 'crowbar-launcher', 'crowbar'),
+                   'The shell, launcher service and crowbar match the build')
+    time_format.time_format(session)
+
+
 def run_launcher_entries(session, built):
     unlock_desktop(session)
     check_programs(session, built, ('crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher',
@@ -283,7 +291,7 @@ ONLY = {'appearance': run_appearance, 'date-time': run_date_time, 'default-apps'
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,
         'notifications': run_notifications, 'recording': run_recording, 'screenshot': run_screenshot, 'side': run_side,
-        'text-size': run_text_size, 'thread-links': run_thread_links,
+        'text-size': run_text_size, 'time-format': run_time_format, 'thread-links': run_thread_links,
         'turn-changes': run_turn_changes, 'viewer': run_viewer, 'viewer-actions': run_viewer_actions,
         'viewer-originals': run_viewer_originals, 'windows': run_windows}
 

@@ -382,7 +382,7 @@ impl AgentSurface {
         };
         let shared = shared_sources(&choices, |_| None);
         let identifiers = shared_sources(&choices, harness);
-        let hints = rows::thread_hints(agent);
+        let hints = rows::thread_hints(agent, crowbar_ui::time_format::current(cx));
         for choice in &mut choices {
             if let Some(hint) = hints.get(choice.target.thread()) {
                 let label = match choice.target {

@@ -283,6 +283,36 @@ pub struct SpellingSnapshot {
     pub words: Vec<String>,
 }
 
+/// How the person reads a time of day: `3:05 PM` or `15:05`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeFormat {
+    #[default]
+    #[serde(rename = "12-hour")]
+    TwelveHour,
+    #[serde(rename = "24-hour")]
+    TwentyFourHour,
+}
+
+impl TimeFormat {
+    pub const ALL: [Self; 2] = [Self::TwelveHour, Self::TwentyFourHour];
+
+    /// The name on the wire, in the settings file and on the command line.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::TwelveHour => "12-hour",
+            Self::TwentyFourHour => "24-hour",
+        }
+    }
+}
+
+/// The person's saved time format, sent whole on connection and after each change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeFormatSnapshot {
+    pub format: TimeFormat,
+}
+
+pub const MAX_TIME_FORMAT_REPLY_BYTES: usize = 1024;
+
 /// A 64 KiB settings file plus the reply envelope and newline.
 pub const MAX_SPELLING_REPLY_BYTES: usize = 64 * 1024 + 64;
 
@@ -405,6 +435,8 @@ pub enum Request {
     ChangeSpelling {
         edit: SpellingEdit,
     },
+    /// Receive a [`TimeFormatSnapshot`] on connection and after each change.
+    WatchTimeFormat {},
     /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// One JSON reply with [`WallpaperPixels`], followed on success by the binary wallpaper record.
@@ -1256,7 +1288,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 53;
+    const REQUEST_VARIANTS: usize = 54;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1313,6 +1345,7 @@ mod tests {
             Request::SetTextSize { .. } => 50,
             Request::OpenUrl { .. } => 51,
             Request::OpenBrowser { .. } => 52,
+            Request::WatchTimeFormat {} => 53,
         }
     }
 
@@ -1424,6 +1457,7 @@ mod tests {
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (Request::WatchSpelling {}, json!({"op": "watch_spelling"})),
+            (Request::WatchTimeFormat {}, json!({"op": "watch_time_format"})),
             (
                 Request::CloneRepository {
                     args: GitCloneArgs {
@@ -2214,6 +2248,23 @@ mod tests {
     }
 
     #[test]
+    fn a_time_format_has_one_name_everywhere_and_travels_whole_to_the_shell_alone() {
+        let watch = json!({"op":"watch_time_format"});
+        assert!(serde_json::from_value::<PersonRequest>(watch).is_err());
+        for format in TimeFormat::ALL {
+            assert_eq!(serde_json::to_value(format).unwrap(), json!(format.name()));
+            let reply = Reply::Accepted(TimeFormatSnapshot { format });
+            let line = serde_json::to_vec(&reply).unwrap();
+            assert!(line.len() < MAX_TIME_FORMAT_REPLY_BYTES);
+            assert_eq!(
+                serde_json::from_slice::<Value>(&line).unwrap(),
+                json!({"ok":true,"format":format.name()})
+            );
+        }
+        assert_eq!(TimeFormat::default(), TimeFormat::TwelveHour);
+    }
+
+    #[test]
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
@@ -2222,6 +2273,7 @@ mod tests {
             "appearance",
             "watch_appearance",
             "watch_spelling",
+            "watch_time_format",
             "input_preferences",
             "power_preferences",
             "drawer_place",

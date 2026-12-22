@@ -10,7 +10,7 @@ use gpui::{
 fn menu(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext, Pixels) {
     cx.update(crate::ui::bind_keys);
     let model = test_model(LauncherClient::default(), cx);
-    model.update(cx, |m, _| m.clock = "Mon, Dec 14 · 16:40".into());
+    model.update(cx, |m, _| m.clock = "Mon, Dec 14 · 4:40 PM".into());
     let (_, bar) = cx.add_window_view(|_, _| Bar { model: model.clone() });
     bar.simulate_resize(size(px(1280.), px(24.)));
     bar.run_until_parked();

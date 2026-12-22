@@ -846,6 +846,7 @@ pub(crate) fn draft_menu() -> Vec<Vec<MenuEntry>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_actions::time_format::TimeFormat;
     use crowbar_protocol::lever::HarnessInstanceConfig;
 
     const NOW: i64 = 1_800_000_000;
@@ -1084,15 +1085,15 @@ mod tests {
                 c.thread = "t-3".into();
                 let mut group = Group::default();
                 group.threads = vec![&a, &b, &c];
-                let hints = group.title_hints(NOW);
+                let hints = group.title_hints(NOW, TimeFormat::TwelveHour);
                 assert_eq!(hints.len(), 2);
                 assert_ne!(hints["t-1"].detail, hints["t-2"].detail);
                 assert_eq!(hints["t-1"].number, if first <= second { 1 } else { 2 });
                 assert_eq!(hints["t-2"].number, if first <= second { 2 } else { 1 });
                 group.threads.reverse();
-                assert_eq!(group.title_hints(NOW), hints);
+                assert_eq!(group.title_hints(NOW, TimeFormat::TwelveHour), hints);
                 group.threads.pop();
-                assert!(group.title_hints(NOW).is_empty());
+                assert!(group.title_hints(NOW, TimeFormat::TwelveHour).is_empty());
             }
         }
     }

@@ -362,6 +362,39 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Time format",
+        actions: &["TimeFormatGet", "TimeFormatSet"],
+        required_calls: &[
+            (
+                "base/launcher/src/time_format.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::spawn_with"],
+            ),
+            (
+                "apps/files/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/studio-settings/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/studio-settings/src/date_time.rs",
+                &["crowbar_actions::time_format::set"],
+            ),
+            (
+                "apps/transfer/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+            (
+                "apps/viewer/src/main.rs",
+                &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
+            ),
+        ],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["time-format.json", "time-format.lock"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Studio Settings — Windows",
         actions: &[
             "WindowsPlacementGet",

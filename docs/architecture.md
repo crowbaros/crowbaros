@@ -872,6 +872,13 @@ a dictionary within each process. A change, disable or lost connection
 invalidates outstanding checks. Each app supplies the way to save one
 explicitly added or removed word.
 
+The [time format actions](../libs/crowbar-actions/README.md#time-format)
+own the choice of 12-hour or 24-hour time and the one formatter for a time
+a person reads. An app that shows times subscribes directly and the
+[launcher](../base/launcher/README.md#time-format) subscribes for the
+shell. [The UI toolkit](../libs/crowbar-ui/README.md#time-format) holds
+the current choice in each process and redraws its windows on a change.
+
 ## Appearance
 
 The [Appearance plan](appearance/architecture.md) gives the person's
@@ -1118,7 +1125,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -2637,7 +2644,7 @@ the programs a crate starts is
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
   in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
-  `spelling.json`, `spelling.lock`, `power.json`, `windows.json`, `windows.lock`, `drawer.json`,
+  `spelling.json`, `spelling.lock`, `time-format.json`, `time-format.lock`, `power.json`, `windows.json`, `windows.lock`, `drawer.json`,
   `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.

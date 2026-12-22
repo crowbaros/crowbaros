@@ -32,7 +32,8 @@ available to a sender that proves it holds the certificate's private key.
 You can accept other transfers once or decline them. An unanswered offer
 expires after two minutes.
 
-**Recent** lists received items with the sender and time. **Open in Files**
+**Recent** lists received items with the sender and time, in the person's
+[12-hour or 24-hour format](../../DESIGN.md#times). **Open in Files**
 shows the folder containing the first received file. **Copy** puts received
 text on the clipboard, and **Open** launches the browser for an HTTP or
 HTTPS link. **Ask Agent** opens a quote with the received paths or text for

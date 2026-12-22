@@ -22,7 +22,9 @@ use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
 use crowbar_actions::power::PowerPaths;
-use crowbar_actions::watch::{AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, WatchHandle};
+use crowbar_actions::watch::{
+    AppearanceWatcher, IdleArtWatcher, InputWatcher, PowerWatcher, TimeFormatWatcher, WatchHandle,
+};
 use crowbar_actions::windows::{SocketWindows, show_running_app};
 use crowbar_protocol::settings::{
     ControlReply, ControlRequest, NavigateOutcome, SettingsApp, TIME_ZONE_PICKER, asks_for_time_zone_picker,
@@ -1319,6 +1321,9 @@ fn main() -> std::process::ExitCode {
     let initial_page = requested_page.unwrap_or(PageId::Appearance);
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
+        crowbar_ui::time_format::follow(cx, |updates| {
+            TimeFormatWatcher::for_user(move |format| updates.force_send(format).is_ok()).ok()
+        });
         bind_text_input_keys(cx);
         bind_settings_keys(cx);
         let bounds = Bounds::centered(None, opening_size(), cx);

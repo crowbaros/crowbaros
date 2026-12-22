@@ -2,10 +2,11 @@
 use super::super::selection::SelectionRenderCtx;
 use super::markdown_view::{answer_blocks, message_bubble, message_bubble_with, parse_bubble_blocks, quote_pictures};
 use super::*;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_protocol::lever::{CompactionState, ForkMessage, ForkPoint, message_link};
 
-pub(crate) fn format_message_time(at: i64, now: i64) -> Option<String> {
-    agent::types::format_local_time(at, now)
+pub(crate) fn format_message_time(at: i64, now: i64, format: TimeFormat) -> Option<String> {
+    agent::types::format_local_time(at, now, format)
 }
 
 /// The fill of what the person said.
@@ -1535,7 +1536,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(|ended| agent::format_finished_time(ended, now))
+                    .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().into(),
             },
@@ -2376,7 +2377,8 @@ impl AgentSurface {
         } = meta;
         let p = view.palette;
         let state = &controller.state;
-        let time_label = timestamp.and_then(|at| format_message_time(at, view.now));
+        let time_label =
+            timestamp.and_then(|at| format_message_time(at, view.now, crowbar_ui::time_format::current(cx)));
         let has_text = !text.trim().is_empty();
         let source = forks::message_source(controller);
         let edit_enabled = source.is_some_and(|(_, enabled)| enabled);

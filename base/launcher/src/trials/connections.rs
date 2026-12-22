@@ -50,6 +50,7 @@ fn servers(home: &Path) -> (Arc<PersonServer>, Arc<ShellServer>) {
         picker_busy: AtomicBool::new(false),
         appearance_watch: InFlight::new(1),
         spelling_watch: InFlight::new(1),
+        time_format_watch: InFlight::new(1),
         writes: Arc::clone(&writes),
         in_flight: InFlight::new(16),
     });

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Bounded, window-independent image loading and view state.
 
+use chrono::NaiveDateTime;
+use crowbar_actions::time_format::{self, TimeFormat};
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -378,6 +380,18 @@ fn load_animation(
     }))
 }
 
+pub(crate) const TAKEN: &str = "Taken";
+
+pub(crate) fn taken(recorded: &str, format: TimeFormat) -> String {
+    NaiveDateTime::parse_from_str(recorded, "%Y-%m-%d %H:%M:%S").map_or_else(
+        |_| recorded.to_owned(),
+        |at| {
+            let time = time_format::clock_with_seconds(format, &at);
+            format!("{} · {time}", at.format("%b %-d, %Y"))
+        },
+    )
+}
+
 fn append_exif(bytes: &[u8], metadata: &mut Vec<(String, String)>) {
     if bytes.len() > MAX_EXIF_BYTES {
         return;
@@ -393,7 +407,7 @@ fn append_fields(exif: &exif::Exif, metadata: &mut Vec<(String, String)>) {
     for (tag, label) in [
         (exif::Tag::Make, "Camera make"),
         (exif::Tag::Model, "Camera model"),
-        (exif::Tag::DateTimeOriginal, "Taken"),
+        (exif::Tag::DateTimeOriginal, TAKEN),
         (exif::Tag::ExposureTime, "Exposure"),
         (exif::Tag::FNumber, "Aperture"),
         (exif::Tag::PhotographicSensitivity, "ISO"),
@@ -804,6 +818,16 @@ mod tests {
                     .zip(&small.rgba[offset..])
                     .all(|(a, b)| a.abs_diff(*b) <= 3)
             );
+        }
+    }
+
+    #[test]
+    fn a_photo_time_follows_the_format_and_odd_text_stays_as_the_camera_wrote_it() {
+        let shown = |format| taken("2026-12-19 15:05:09", format);
+        assert_eq!(shown(TimeFormat::TwelveHour), "Dec 19, 2026 · 3:05:09 PM");
+        assert_eq!(shown(TimeFormat::TwentyFourHour), "Dec 19, 2026 · 15:05:09");
+        for odd in ["", "0000-00-00 00:00:00", "2026-12-19", "yesterday"] {
+            assert_eq!(taken(odd, TimeFormat::TwelveHour), odd);
         }
     }
 

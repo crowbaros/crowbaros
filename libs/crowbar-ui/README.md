@@ -132,6 +132,17 @@ hold the default choice. Start `lookup` when a word is ready or call
 `set_word_pending(false)` if there is no word at the target. This keeps an
 early Enter press from choosing Cut while corrections are loading.
 
+## Time format
+
+An app that shows a time calls `time_format::follow` once at startup with a
+way to open its subscription. The [actions](../crowbar-actions/README.md#time-format)
+supply `TimeFormatWatcher::for_user`. The shell calls `time_format::install`
+with the choices it takes from the
+[launcher](../../base/launcher/README.md#time-format). Read
+`time_format::current` while rendering and give it to the shared formatter.
+A change redraws every window. The last choice stays through an outage.
+`time_format::observe` runs a callback for text kept outside a render.
+
 ## Choosing a file
 
 Call `choose_file` from an Open or Choose action and await its answer.

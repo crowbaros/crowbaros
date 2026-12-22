@@ -209,7 +209,7 @@ pub(crate) fn run_bar(args: Vec<String>) -> anyhow::Result<()> {
         let scene = options.scene.clone();
         model.update(cx, |m, _| {
             m.snapshot = bar_snapshot(&scene);
-            m.clock = "Fri, Dec 4 · 09:15".into();
+            m.clock = "Fri, Dec 4 · 9:15 AM".into();
             if let Some(themes) = initial_themes {
                 m.themes = Some(themes);
             }

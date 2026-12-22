@@ -400,7 +400,7 @@ pub(crate) fn run(args: Vec<String>) -> anyhow::Result<()> {
             };
             model.update(cx, |m, _| {
                 m.snapshot = snapshot;
-                m.clock = "09:15".into();
+                m.clock = "9:15 AM".into();
             });
             for then in scene.then {
                 match then {

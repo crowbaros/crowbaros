@@ -534,6 +534,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             output["id"].as_str().unwrap_or_default().escape_debug()
         ),
         ActionId::SpellingGet | ActionId::SpellingSet => format!("Check spelling as I type: {}", output["enabled"]),
+        ActionId::TimeFormatGet | ActionId::TimeFormatSet => {
+            format!("Times show in {}.", output["format"].as_str().unwrap_or_default())
+        }
         ActionId::SpellingAdd => "The word is in your personal dictionary.".to_owned(),
         ActionId::SpellingRemove => "The word is absent from your personal dictionary.".to_owned(),
         ActionId::InputGet | ActionId::InputSet => {
