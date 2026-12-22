@@ -3,7 +3,6 @@ mod async_state;
 mod bluetooth;
 mod date_time;
 mod dbus_props;
-mod default_apps;
 mod displays;
 mod frame;
 mod fulcrum;

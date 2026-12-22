@@ -19,7 +19,6 @@ pub(crate) mod windows;
 use crate::Settings;
 use crate::bluetooth::{BluetoothBackend, SystemBluetoothBackend};
 use crate::date_time::{ClockBackend, SystemClockBackend};
-use crate::default_apps::DefaultAppsPaths;
 use crate::fulcrum::{FulcrumControl, SocketFulcrumControl};
 use crate::network::{NetworkBackend, SystemNetworkBackend};
 use crate::sound::{AudioBackend, SystemAudioBackend};
@@ -27,6 +26,7 @@ use crate::storage::{self as storage_info, StorageReport};
 use crate::system_info::{self, SystemSummary};
 use crate::theme::Palette;
 use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::apps::FolderApps;
 use crowbar_actions::fulcrum::{FulcrumBridge, SocketFulcrumBridge};
 use crowbar_actions::idle_art::IdleArtPaths;
 use crowbar_actions::input::InputPaths;
@@ -57,7 +57,7 @@ pub(crate) struct Backends {
     pub(crate) collect_storage: StorageCollector,
     pub(crate) snapshot_action: SnapshotAction,
     pub(crate) collect_system_info: SystemInfoCollector,
-    pub(crate) default_apps_paths: DefaultAppsPaths,
+    pub(crate) default_apps_paths: Result<FolderApps, crowbar_actions::ActionError>,
 }
 
 impl Backends {
@@ -78,7 +78,7 @@ impl Backends {
             collect_storage: Arc::new(storage_info::collect),
             snapshot_action: Arc::new(storage_info::Action::execute),
             collect_system_info: Arc::new(system_info::collect),
-            default_apps_paths: DefaultAppsPaths::for_user(),
+            default_apps_paths: FolderApps::for_user(),
         }
     }
 }
@@ -328,7 +328,7 @@ impl Pages {
             ),
             power: power::PowerPage::new(power_paths, backends.idle_paths, backends.settings_bridge, cx),
             date_time: date_time::DateTimePage::new(backends.clock, window, cx),
-            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, cx),
+            default_apps: default_apps::DefaultAppsPage::new(backends.default_apps_paths, backends.watch_settings, cx),
             storage: storage::StoragePage::new(backends.collect_storage, backends.snapshot_action, cx),
             about: about::AboutPage::new(backends.collect_system_info),
         }
