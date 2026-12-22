@@ -155,10 +155,14 @@ fn ask(request: &Request, timeout: Duration) -> Result<Reply, ActionError> {
     })?;
     match reply {
         Reply::Refused { refusal, message } => Err(match refusal {
-            Refusal::AlreadyRecording | Refusal::NotRecording => ActionError::conflict(message),
+            Refusal::AlreadyRecording | Refusal::NotRecording | Refusal::ForThread | Refusal::PersonStopped => {
+                ActionError::conflict(message)
+            }
             Refusal::NoTarget | Refusal::BadRequest => ActionError::invalid_input(message),
-            Refusal::Thread => ActionError::permission_denied(message),
-            Refusal::Locked | Refusal::LowDisk | Refusal::Unavailable => ActionError::unavailable(message),
+            Refusal::Thread | Refusal::NotAllowed => ActionError::permission_denied(message),
+            Refusal::Locked | Refusal::LowDisk | Refusal::NoMicrophone | Refusal::Unavailable => {
+                ActionError::unavailable(message)
+            }
         }),
         other => Ok(other),
     }

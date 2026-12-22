@@ -1968,7 +1968,10 @@ class DesktopServicesCheck(unittest.TestCase):
         surface = re.search(r'SURFACE_SOCKET: &str = "([^"]+)"', contract).group(1)
         self.assertIn(f'--surface-socket {surface} --shell-uid "$SHELL_UID"', run)
         fulcrum = '/run/crowbar-trusted/recorder/wayland'
-        self.assertTrue(run.endswith(f'--fulcrum-wayland-socket {fulcrum} \\\n  --home "$PERSON_HOME" --devices /dev\n'))
+        files = '"$PERSON_HOME/.local/state/crowbaros/threads"'
+        self.assertTrue(run.endswith(f'--fulcrum-wayland-socket {fulcrum} \\\n  --home "$PERSON_HOME" --devices /dev \\\n'
+                                     f'  --thread-files {files}\n'))
+        self.assertIn(files.strip('"').removeprefix('$PERSON_HOME'), (rootfs.HERE / 'desktop/lever-run').read_text())
         compositor = (rootfs.HERE / 'desktop/compositor-run').read_text()
         self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
         self.assertEqual(boot_checks.FULCRUM_RECORDER_SOCKET, fulcrum)

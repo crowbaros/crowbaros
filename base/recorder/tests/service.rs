@@ -11,6 +11,8 @@ mod program;
 #[cfg(test)]
 mod sound;
 #[cfg(test)]
+mod threads;
+#[cfg(test)]
 mod tools;
 
 use crowbar_ipc::line::line_exchange_with_timeouts;

@@ -88,13 +88,42 @@ impl Kind {
         Draft::create(self, dir, stamp, "")
     }
 
+    /// The name a capture taken at `stamp` gets where nothing has it yet.
+    pub fn name_at(self, stamp: &str) -> String {
+        self.filename(stamp, 0)
+    }
+
+    /// Whether a draft in `dir` is to get this name, or one after it.
+    pub fn has_draft_for(self, dir: &Path, name: &str) -> bool {
+        let names = fs::read_dir(dir).into_iter().flatten().flatten();
+        names
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .any(|draft| {
+                self.draft_stamp(&draft)
+                    .is_some_and(|(stamp, _)| self.name_at(stamp) == name)
+            })
+    }
+
+    /// Start a capture in `dir`, which is there already, instead of this kind's
+    /// own folder.
+    pub fn draft_in(self, dir: &Path, stamp: &str) -> io::Result<Draft> {
+        if !valid_stamp(stamp) {
+            return Err(io::Error::other(format!("Invalid {} timestamp", self.noun())));
+        }
+        Draft::create(self, dir.to_owned(), stamp, "")
+    }
+
     /// The drafts of this kind under `home` that no [`Draft`] removed, oldest
     /// first, as a program that was killed leaves them. A copy left by
     /// [`Draft::copy`] is removed instead, because the draft it was made from
     /// is there and whole. Call it before this process makes a draft.
     pub fn abandoned(self, home: &Path) -> io::Result<Vec<Abandoned>> {
-        let dir = self.dir(home);
-        let entries = match fs::read_dir(&dir) {
+        self.abandoned_in(&self.dir(home))
+    }
+
+    /// The same of the drafts in `dir`.
+    pub fn abandoned_in(self, dir: &Path) -> io::Result<Vec<Abandoned>> {
+        let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(err),
@@ -114,7 +143,7 @@ impl Kind {
             } else {
                 found.push(Abandoned {
                     kind: self,
-                    dir: dir.clone(),
+                    dir: dir.to_owned(),
                     stamp: stamp.to_owned(),
                     temp: entry.path(),
                 });
@@ -378,6 +407,23 @@ mod tests {
 
     const STAMP: &str = "20261204-203040";
     const KINDS: [Kind; 2] = [Kind::Screenshot, Kind::Recording];
+
+    #[test]
+    fn a_draft_is_known_by_the_name_it_is_to_get_until_it_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (stamp, other) = ("20261222-120000", "20261222-120001");
+        let name = Kind::Recording.name_at(stamp);
+        let has = |name: &str| Kind::Recording.has_draft_for(dir.path(), name);
+        assert!(!has(&name));
+        let draft = Kind::Recording.draft_in(dir.path(), stamp).unwrap();
+        assert!(has(&name) && !has(&Kind::Recording.name_at(other)));
+        let copy = draft.copy().unwrap();
+        drop(draft);
+        assert!(has(&name), "a copy is a draft of it too");
+        assert_eq!(copy.publish().unwrap(), name);
+        assert!(!has(&name));
+        assert!(!Kind::Recording.has_draft_for(&dir.path().join("gone"), &name));
+    }
 
     #[derive(Clone, Debug)]
     enum Taken {

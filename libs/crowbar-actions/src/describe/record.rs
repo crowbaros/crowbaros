@@ -64,7 +64,8 @@ fn status_output() -> Value {
             "paused":{"type":"boolean"},
             "desktop_sound":source(),
             "microphone":source(),
-            "camera":source()
+            "camera":source(),
+            "thread":{"type":"string","description":"The thread the Agent records for. It is left out for the person's own recording."}
         }
     })
 }
@@ -87,7 +88,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "type":"object","additionalProperties":false,"required":["path","ending"],
                 "properties":{
                     "path":{"type":"string"},
-                    "ending":{"type":"string","enum":["stopped","locked","window_closed","display_removed","low_disk","failed","interrupted"],"description":"Why it ended."}
+                    "ending":{"type":"string","enum":["stopped","locked","window_closed","display_removed","low_disk","failed","interrupted","time_limit","share_ended","turn_ended","person_stopped"],"description":"Why it ended."}
                 }
             }),
         ),
