@@ -3369,7 +3369,7 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
         for (id, group, state) in [("one", "group", "dropped"), ("two", "cancelled", "queued")] {
             let stop = store.group_to_stop("parent", group, true).unwrap().unwrap();
             assert!(store.stop_group(&stop, now).unwrap().is_empty());
-            let saved = store.group_tasks(group).unwrap();
+            let saved = store.group_tasks("parent", group).unwrap();
             assert!(saved[0].group_stopped);
             assert!(!saved[0].return_pending);
             assert_eq!(saved[0].state.as_str(), "stopped");
@@ -3382,7 +3382,7 @@ fn schema_47_preserves_group_stops_and_queue_boundaries_and_holds_unproven_promp
             "SELECT a.stop_queue_through,b.stop_queue_through FROM tasks a, tasks b WHERE a.id='first' AND b.id='second'",
             [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         assert_eq!(cutoffs, (Some(3), None));
-        let legacy = store.group_tasks("lost").unwrap();
+        let legacy = store.group_tasks("parent", "lost").unwrap();
         assert_eq!(
             legacy[0].recovery.unwrap().state,
             crowbar_protocol::lever::RecoveryState::Uncertain

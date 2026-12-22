@@ -76,6 +76,15 @@ impl Store {
             .map_err(|e| format!("could not check the assignment's recovery decision: {e}"))
     }
 
+    pub(crate) fn recovery_tasks(&self, request: &RecoverTasks) -> Result<Vec<TaskSummary>, String> {
+        let tasks = self.group_tasks(&request.thread, &request.group)?;
+        if tasks.len() > MAX_ACTIVE_REVIEWS || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
+        {
+            return Ok(Vec::new());
+        }
+        Ok(tasks)
+    }
+
     pub(crate) fn recovery_plan(
         &self,
         request: &RecoverTasks,
@@ -112,9 +121,8 @@ impl Store {
             .optional()
             .map_err(failed)?;
         let Some(target) = target else { return Ok(None) };
-        let tasks = self.group_tasks(&request.group)?;
-        if tasks.len() > MAX_ACTIVE_REVIEWS || request.action.request(&request.thread, &tasks).as_ref() != Some(request)
-        {
+        let tasks = self.recovery_tasks(request)?;
+        if tasks.is_empty() {
             return Ok(None);
         }
         let mut turns = Vec::new();
@@ -221,7 +229,7 @@ impl Store {
                     return Err(changed.into());
                 }
             }
-            self.group_tasks(&request.group)
+            self.group_tasks(&request.thread, &request.group)
         })
     }
 }

@@ -6,14 +6,16 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, ReviewDelivery, ReviewRequester};
-use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
+use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
+use super::instances::{
+    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
+};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
 use super::turns::{
-    LaunchStart, PendingMoveCommit, RecoveryParent, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn,
+    LaunchStart, PendingMoveCommit, RecoveryBinding, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn,
 };
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
@@ -29,8 +31,8 @@ use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn,
-    TaskEvidence, ThreadMeta, ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewPlan, ReviewReturn, TaskEvidence,
+    ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -238,7 +240,7 @@ impl SendPlan {
 
 /// Resolved target thread state ready to begin a new turn.
 struct SendTarget {
-    recovery: Option<Box<RecoveryParent>>,
+    recovery: Option<Box<RecoveryBinding>>,
     thread_id: String,
     instance_id: String,
     harness_name: String,
@@ -3882,13 +3884,13 @@ impl Service {
 
     pub(super) fn launch_review(
         &mut self,
-        request: &ReviewGroup,
+        peer: u64,
+        mut check: AssignmentCheck,
         requester: ReviewRequester,
-        folders: &ReviewFolders,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let parent = match self.admit_review(request) {
+        let parent = match self.admit_review(&check.request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
@@ -3898,10 +3900,12 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let (plans, catalog_folder) = match self.plan_reviews(request, requester, &parent, folders, result, folder) {
-            Ok(plans) => plans,
+        let (plans, catalog_folder) = match self.plan_reviews(&mut check, requester, &parent, result, folder) {
+            Ok(ReviewPlans::CheckAccounts) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
+            Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };
+        let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
             let (child, name, existing_session_id) = match plan {
@@ -3984,9 +3988,10 @@ impl Service {
             message.model = Some(saved.model.clone());
             message.catalog_folder = checked.catalog;
             let target = SendTarget {
-                recovery: Some(Box::new(RecoveryParent {
+                recovery: Some(Box::new(RecoveryBinding {
                     thread: request.thread.clone(),
                     saved: parent.clone(),
+                    child_key: saved.continuation_key.clone(),
                 })),
                 existing_session_id: saved.session.clone().filter(|_| !saved.session_empty),
                 effort_required: true,

@@ -143,7 +143,37 @@ impl Service {
         Ok(())
     }
 
-    fn check_recovery_child(&self, saved: &RecoveryTurn) -> Result<(), RequestOutcome> {
+    pub(super) fn assignment_account_required(&self, id: &str) -> bool {
+        self.instance_config(id)
+            .is_some_and(|instance| factory::assignment_account_required(instance.kind))
+    }
+
+    pub(super) fn confirm_child_account(
+        &self,
+        child: &str,
+        instance: &str,
+        saved: Option<&str>,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        let Some(key) = saved.filter(|key| !key.is_empty()) else {
+            return Err(refused(
+                "Lever could not identify the child’s original account. Return the saved results or start a new assignment.",
+            ));
+        };
+        let live = self.session_store_key(&super::super::HarnessKey::Thread(child.into()));
+        if live.is_some_and(|current| current != key)
+            || result
+                .account_for(self, instance)
+                .is_none_or(|verified| verified.continuation_key != key)
+        {
+            return Err(refused(
+                "Check the child’s original account, workspace and session folder before continuing.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_recovery_child(&self, saved: &RecoveryTurn, result: &ProjectResult) -> Result<(), RequestOutcome> {
         let record = self.recorded();
         let child = &saved.child.thread;
         if !self.free_for_machine_turn(child)
@@ -164,7 +194,9 @@ impl Service {
             refused("The child’s original session is no longer available. Check its work before assigning a new task.")
         };
         let instance = self.instance_config(&saved.instance).ok_or_else(unavailable)?;
-        if let Some(key) = saved.continuation_key.as_deref() {
+        if factory::assignment_account_required(instance.kind) {
+            self.confirm_child_account(child, &saved.instance, saved.continuation_key.as_deref(), result)?;
+        } else if let Some(key) = saved.continuation_key.as_deref() {
             let configured = self
                 .continuation_key_for_instance(&saved.instance)
                 .ok_or_else(unavailable)?;
@@ -203,7 +235,7 @@ impl Service {
         self.review_capacity(&request.thread)?.require(plan.turns.len())?;
         let mut names = Vec::new();
         for saved in &plan.turns {
-            self.check_recovery_child(saved)?;
+            self.check_recovery_child(saved, result)?;
             let choice = self
                 .review_choice(&saved.instance, &saved.model, &saved.effort, directory, &limits)
                 .map_err(|status| refused(status.label()))?;

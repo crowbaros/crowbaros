@@ -2398,6 +2398,14 @@ Lever cannot verify the recipient, the report stays on hold. Restore
 the original settings and sign-in, then choose what to do with the
 saved results.
 
+For a Codex child, Lever checks the account, workspace and session
+folder when assigning the task, even before the child has a session.
+Lever checks them again when you choose to resume or send again and
+before sending the brief. If they have changed, restore the original
+settings and sign-in. If an older assignment has no record of the
+original account, you can still return saved results or give a new
+assignment. Lever cannot send that brief through recovery.
+
 A harness can issue a session ID before its first message. If every
 turn in the child is known to be unsent, Lever opens a fresh verified
 session for that child. Otherwise it keeps the saved session. It never

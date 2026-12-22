@@ -129,7 +129,7 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
-pub(crate) fn parent_account_required(kind: HarnessKind) -> bool {
+pub(crate) fn assignment_account_required(kind: HarnessKind) -> bool {
     kind == HarnessKind::Codex
 }
 

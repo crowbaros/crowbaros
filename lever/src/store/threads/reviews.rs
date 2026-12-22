@@ -194,19 +194,19 @@ impl Store {
                     params![stop.group, stop.by_person, now],
                 )
                 .map_err(|e| format!("could not stop the group's assignments: {e}"))?;
-            self.group_tasks(&stop.group)
+            self.group_tasks(&stop.parent, &stop.group)
         })
     }
 
-    pub(crate) fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
+    pub(crate) fn group_tasks(&self, parent: &str, group: &str) -> Result<Vec<TaskSummary>, String> {
         let failed = |e| format!("could not read the review tasks: {e}");
         self.conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id
-            WHERE g.id=?1 ORDER BY t.position"
+            WHERE g.parent_thread=?1 AND g.id=?2 ORDER BY t.position"
             ))
             .map_err(failed)?
-            .query_map([group], task_summary)
+            .query_map(params![parent, group], task_summary)
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
@@ -225,7 +225,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        let tasks = self.group_tasks(&group)?;
+        let tasks = self.group_tasks(&request.thread, &group)?;
         Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
     }
 
@@ -615,7 +615,7 @@ impl Store {
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
             }
-            let tasks = self.group_tasks(&group)?;
+            let tasks = self.group_tasks(&request.thread, &group)?;
             if tasks.len() != plans.len() {
                 return Err("The review group is incomplete.".into());
             }

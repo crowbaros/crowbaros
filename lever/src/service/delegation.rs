@@ -3,7 +3,7 @@ mod recovery;
 use super::Service;
 use super::catalog::CatalogDirectory;
 use super::decode::MainCaller;
-use super::instances::{ProjectCheck, ProjectResult, ReviewFolders};
+use super::instances::{AssignmentCheck, ProjectCheck, ProjectResult, ReviewFolders};
 use super::wire::{ReplyFrame, RequestOutcome, ThreadChange, default_cwd, error_outcome, thread_updated};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
@@ -47,6 +47,11 @@ impl ReviewRequester {
             Self::Agent => refused(NO_ELIGIBLE_HARNESS),
         }
     }
+}
+
+pub(super) enum ReviewPlans {
+    CheckAccounts,
+    Ready(Vec<ReviewPlan>, Option<FolderFingerprint>),
 }
 
 pub(super) enum ReviewDelivery {
@@ -466,11 +471,12 @@ impl Service {
         };
         self.check_project_folders(
             peer,
-            ProjectCheck::Assign {
+            ProjectCheck::Assign(AssignmentCheck {
                 caller,
                 folders: self.review_folders(parent.cwd),
                 request: Box::new(request),
-            },
+                targets: None,
+            }),
         )
     }
 
@@ -711,23 +717,24 @@ impl Service {
 
     pub(super) fn plan_reviews(
         &self,
-        request: &ReviewGroup,
+        check: &mut AssignmentCheck,
         requester: ReviewRequester,
         parent: &ThreadMeta,
-        folders: &ReviewFolders,
         result: &ProjectResult,
         folder: &ReviewFolder,
-    ) -> Result<(Vec<ReviewPlan>, Option<FolderFingerprint>), RequestOutcome> {
+    ) -> Result<ReviewPlans, RequestOutcome> {
+        let request = &check.request;
         let limits = self.review_limits(
             &request.thread,
             parent,
             &parent.cwd,
             ReviewUse::Assignment,
-            folders,
+            &check.folders,
             result.matches(),
         )?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
         let mut plans = Vec::new();
+        let mut accounts = std::collections::BTreeSet::new();
         let mut refusals = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
             let plan = match self
@@ -737,13 +744,23 @@ impl Service {
                 ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
                     self.research_continuation(request, child, folder, &choice.instance, name)?
                 }
-                ReviewChoice::Available(name) => ReviewPlan::Launch {
-                    child: format!("t-{}", crate::sys::random_hex(6)),
-                    continuation_key: self
-                        .continuation_key_for_instance(&choice.instance)
-                        .filter(|key| factory::private_review_store(key)),
-                    name,
-                },
+                ReviewChoice::Available(name) => {
+                    let continuation_key = if self.assignment_account_required(&choice.instance) {
+                        accounts.insert(choice.instance.clone());
+                        result
+                            .account_for(self, &choice.instance)
+                            .or_else(|| self.instances.probe_of(&choice.instance)?.account.as_ref())
+                            .map(|identity| identity.continuation_key.clone())
+                    } else {
+                        self.continuation_key_for_instance(&choice.instance)
+                            .filter(|key| factory::private_review_store(key))
+                    };
+                    ReviewPlan::Launch {
+                        child: format!("t-{}", crate::sys::random_hex(6)),
+                        continuation_key,
+                        name,
+                    }
+                }
                 ReviewChoice::Unavailable(reason) => {
                     refusals.push(format!(
                         "{} {} ({}): {reason}",
@@ -761,7 +778,20 @@ impl Service {
             return Err(requester.unavailable(&refusals.join("\n")));
         }
         self.review_capacity(&request.thread)?.require(count)?;
-        Ok((plans, directory.folders.map(FolderFingerprint::checked)))
+        if let Some((original, expected)) = &check.targets {
+            if original != folder || expected != &accounts || !result.accounts_current(self, &accounts) {
+                return Err(
+                    requester.unavailable("The folder or sign-in could not be verified. Check the assignment again.")
+                );
+            }
+        } else if !accounts.is_empty() {
+            check.targets = Some((folder.clone(), accounts));
+            return Ok(ReviewPlans::CheckAccounts);
+        }
+        Ok(ReviewPlans::Ready(
+            plans,
+            directory.folders.map(FolderFingerprint::checked),
+        ))
     }
 
     pub(super) fn review_prompt_allowed(
@@ -809,6 +839,9 @@ impl Service {
                         .as_ref()
                         .filter(|owner| owner.thread == source.thread)
                         .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
+                    if self.assignment_account_required(instance) {
+                        self.confirm_child_account(child, instance, owner.child_key.as_deref(), result)?;
+                    }
                     (
                         self.confirm_recovery_parent(&source.thread, &owner.saved, result)?,
                         ReviewUse::Assignment,

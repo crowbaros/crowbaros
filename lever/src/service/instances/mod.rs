@@ -11,9 +11,9 @@ pub(super) mod test_stores;
 use providers::{Capabilities, ProviderKeys};
 
 pub(super) use projects::{
-    ActionFolders, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion, DirectoryRequest,
-    ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove, ProjectResult,
-    ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
+    ActionFolders, AssignmentCheck, AutomaticStart, CancelledCopy, CheckedActions, CheckedCopy, CopyCompletion,
+    DirectoryRequest, ImageScope, LaunchCallerFolder, LaunchCopyJoin, ProjectCaller, ProjectCheck, ProjectMove,
+    ProjectResult, ProjectScope, ReviewFolders, ScopeCheck, ScopeStart, VerifiedScope,
 };
 pub(super) use providers::ResolvedImageTarget;
 

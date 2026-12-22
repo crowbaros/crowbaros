@@ -329,19 +329,16 @@ impl Service {
                     outcome.reply = outcome.reply.map(|reply| reply.for_request(request.group));
                     outcome
                 }
-                ProjectCheck::Assign {
-                    request,
-                    folders,
-                    caller,
-                } => {
-                    if let Some(caller) = caller {
-                        review_reply(if caller.valid(self, &request.thread) {
-                            self.launch_review(&request, ReviewRequester::Agent, &folders, &result, log)
+                ProjectCheck::Assign(check) => {
+                    let Some(peer) = peer_id else { continue };
+                    if let Some(caller) = &check.caller {
+                        review_reply(if caller.valid(self, &check.request.thread) {
+                            self.launch_review(peer, check, ReviewRequester::Agent, &result, log)
                         } else {
                             stale_review_caller()
                         })
                     } else {
-                        self.launch_review(&request, ReviewRequester::Person, &folders, &result, log)
+                        self.launch_review(peer, check, ReviewRequester::Person, &result, log)
                     }
                 }
                 ProjectCheck::Steer {

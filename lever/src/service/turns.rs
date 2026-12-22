@@ -106,13 +106,14 @@ pub(super) struct ThreadDelivery {
     pub(super) peer: Option<u64>,
 }
 
-pub(super) struct RecoveryParent {
+pub(super) struct RecoveryBinding {
     pub(super) thread: String,
     pub(super) saved: ThreadMeta,
+    pub(super) child_key: Option<String>,
 }
 
 pub(super) struct WorkingTurn {
-    pub(super) recovery: Option<Box<RecoveryParent>>,
+    pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,

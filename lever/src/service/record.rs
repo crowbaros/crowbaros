@@ -771,6 +771,22 @@ impl<'a> Recorded<'a> {
         self.store.recovering_assignment(child, turn)
     }
 
+    pub(super) fn recovery_instances(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+    ) -> Result<Vec<String>, String> {
+        if self.group_stop_pending(&request.group) {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .store
+            .recovery_tasks(request)?
+            .into_iter()
+            .filter(|task| request.action.selects(task))
+            .map(|task| task.instance)
+            .collect())
+    }
+
     pub(super) fn recovery_plan(
         &self,
         request: &crowbar_protocol::lever::RecoverTasks,
@@ -1560,7 +1576,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn changed_returns(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         self.journal
-            .announce_returns(|parent, group| match self.store.group_tasks(group) {
+            .announce_returns(|parent, group| match self.store.group_tasks(parent, group) {
                 Ok(tasks) => {
                     events.extend(tasks.into_iter().map(|task| task_event(parent.into(), task)));
                     true
