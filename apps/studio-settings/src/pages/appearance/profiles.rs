@@ -68,9 +68,11 @@ impl Edit {
             Self::Apply(args) => {
                 let result = profiles::apply(paths, &args)?;
                 let mut note = format!("Applied “{}”.", args.name);
-                if let Some(warning) = result.applications.and_then(appearance::AppReport::warning) {
-                    note.push(' ');
-                    note.push_str(&warning);
+                if let Some(report) = result.applications {
+                    for message in [report.warning(), report.restart_notice()].into_iter().flatten() {
+                        note.push(' ');
+                        note.push_str(&message);
+                    }
                 }
                 Ok(Outcome::Applied(result.appearance.revision, note))
             }

@@ -464,6 +464,7 @@ impl Browser {
             "Compare profiles before applying one."
         };
         let stacked = !Layout::short(tools.window) && tools.width() < p.text_size().grow(570.);
+        let wrap = Layout::height(tools.window) >= p.text_size().grow(320.);
         let caption = gpui::SharedString::from(message.to_owned());
         div()
             .flex()
@@ -477,9 +478,11 @@ impl Browser {
             .child(
                 status(p, "profiles-notice", message, p.text)
                     .text_size(p.interface.px(13.))
+                    .line_height(p.interface.line(18.))
                     .when(stacked, Styled::w_full)
                     .when(!stacked, Styled::flex_1)
-                    .truncate()
+                    .when(wrap, |d| d.line_clamp(3).text_ellipsis())
+                    .when(!wrap, Styled::truncate)
                     .tooltip(move |_, cx| cx.new(|_| Hint(caption.clone(), p)).into()),
             )
             .child(self.actions(tools, busy))

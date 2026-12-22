@@ -32,6 +32,19 @@ fn check_apply_shortcut(cx: &mut VisualTestContext, enabled: bool) {
     assert_eq!(node.keyboard_shortcut(), enabled.then_some("Control+Enter"));
 }
 
+fn visible_restart_notice(cx: &mut VisualTestContext, outcome: &str) -> f64 {
+    let tree = assert_window_tree(cx);
+    let notice = tree
+        .controls
+        .iter()
+        .find(|item| item.role == Role::Status && item.name.starts_with(outcome))
+        .expect("missing profile feedback");
+    visible(cx, Role::Status, &notice.name);
+    assert!(notice.name.contains("Reopen running apps"), "{}", notice.name);
+    assert!(notice.name.contains("GTK 4"), "{}", notice.name);
+    notice.bounds.unwrap().height() / cx.update(|window, _| f64::from(window.scale_factor()))
+}
+
 fn compare(cx: &mut VisualTestContext) {
     keypress(cx, "ctrl-p");
     focused(cx, Role::TextInput, "Profile name");
@@ -106,9 +119,11 @@ fn keyboard_saves_two_profiles_compares_cancels_reopens_applies_and_undoes(cx: &
     focused(cx, Role::Button, "Profiles");
     assert_eq!(store.display_appearance().unwrap(), original);
     compare(cx);
+    resize(cx, 844., 720.);
     keypress(cx, "ctrl-enter");
     focused(cx, Role::Button, "Undo");
     check_apply_shortcut(cx, false);
+    let applied_height = visible_restart_notice(cx, "Applied “Day”.");
     let applied = appearance::get(&paths).unwrap();
     assert_eq!(applied.revision, paper.revision + 1);
     assert_eq!(applied.theme_id, day.theme_id);
@@ -116,6 +131,10 @@ fn keyboard_saves_two_profiles_compares_cancels_reopens_applies_and_undoes(cx: &
     assert_eq!(applied.apps, day.apps);
     keypress(cx, "ctrl-z");
     focused(cx, Role::Button, "Apply Day");
+    let undone_height = visible_restart_notice(cx, "Restored the previous desktop.");
+    for height in [applied_height, undone_height] {
+        assert!(height >= 30., "Profile feedback fits only one line at {height}");
+    }
     let undone = appearance::get(&paths).unwrap();
     assert_eq!(undone.revision, applied.revision + 1);
     assert_eq!(undone.theme_id, paper.theme_id);
@@ -256,17 +275,11 @@ fn the_last_difference_keeps_profile_actions_and_feedback_in_reach(cx: &mut Test
     scroll_to_end(cx);
     visible(cx, Role::Button, "Undo");
     visible(cx, Role::Button, "Done");
-    visible(cx, Role::Status, "Applied “Coast”.");
+    visible_restart_notice(cx, "Applied “Coast”.");
     click_control(cx, Role::Button, "Undo");
     assert_eq!(appearance::get(&paths).unwrap().theme_id, original.theme_id);
     scroll_to_end(cx);
-    let tree = assert_window_tree(cx);
-    let feedback = tree
-        .controls
-        .iter()
-        .find(|item| item.role == Role::Status && item.name.starts_with("Restored the previous desktop."))
-        .expect("missing Undo feedback");
-    visible(cx, Role::Status, &feedback.name);
+    visible_restart_notice(cx, "Restored the previous desktop.");
     resize(cx, 213., 133.);
     scroll_to_end(cx);
     visible(cx, Role::Button, "Apply Coast");
