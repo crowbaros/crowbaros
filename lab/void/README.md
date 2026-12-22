@@ -21,6 +21,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
 | [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
+| [Desktop assignment](#review-a-desktop-assignment) | `lab/void/desktop_check.py --only desktop-assignment` | Three `drawer-desktop-*.png` frames, an app request, lock and the child's Calculator |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -500,6 +501,28 @@ choices with `crowbar-agent tasks` in `desktop.log`.
 | Interrupt a fourth assignment after a partial reply. Choose **Send again…** | 05–06 | The last progress and warning about repeating an action or charge are readable. No prompt repeats. |
 | Cancel, open the warning again and stop that group from the terminal. | 07 | The warning closes and the group offers no retry. The first three answers remain available. |
 | Restart Lever. | 08 | Both clients keep the group stopped. The interrupted child still has its partial answer. |
+
+### Review a desktop assignment
+
+Run `lab/void/desktop_check.py --only desktop-assignment` on its own.
+The [scenario](scenarios/desktop_assignment.py) uses a scripted Codex
+harness in the disposable guest. It needs no account or live Model.
+The parent opens Editor. The child tries to inspect that window and
+request root access, then asks to open Calculator. The check verifies
+both refusals and matches the two apps to their threads and control groups.
+
+Open the three `drawer-desktop-*.png` captures in order.
+
+| Input | Frame | What to check |
+| --- | --- | --- |
+| Open the desktop task. | 01 | The request identifies Calculator and gives a readable choice to allow it once or decline. |
+| Allow once and lock the desktop. | 02 | The lock screen covers both apps. The child finds only its own window and enters `12+30` while locked. |
+| Unlock and press Ctrl+Shift+W in the child. | 03 | Calculator shows 42 in the child's workspace. The parent's Editor stays out of view. |
+
+Check `desktop.log` for the ownership and locked input results. The
+[scripted Lever tests](../../lever/tests/suite/codex/desktop.rs) also
+exercise the person taking input, Stop, loss of the workspace and
+withdrawal of pending requests.
 
 ### Review stopping a task group
 
