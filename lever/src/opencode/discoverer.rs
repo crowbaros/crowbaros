@@ -353,7 +353,7 @@ impl OpenCodeSessionDiscoverer {
                 _ => {
                     self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
-                    work.record_quiet(held.id, held.started, true);
+                    work.record_quiet(held.id, held.started, QuietExport::BackgroundRecheck);
                     return None;
                 }
             },
@@ -387,7 +387,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
-                work.record_quiet(sid, started, false);
+                work.record_quiet(sid, started, QuietExport::ForegroundRecheck);
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -509,11 +509,11 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
             };
             if !full_timeout && left < self.cli_timeout && matches!(export, Err(ExportError::TimedOut)) {
-                if foreground_only
-                    && let Some(QuietExport::BackgroundRecheck { tried, .. }) =
-                        work.unstamped_quiet.get_mut(&session.harness_session_id)
-                {
-                    *tried = export_started;
+                if foreground_only {
+                    work.unstamped_quiet.insert(
+                        session.harness_session_id,
+                        QuietExport::BackgroundRecheck(export_started),
+                    );
                     continue;
                 }
                 work.interrupted
@@ -544,7 +544,7 @@ struct ExportWork {
 enum QuietExport {
     Checked(Instant),
     ForegroundRecheck(Instant),
-    BackgroundRecheck { started: Instant, tried: Instant },
+    BackgroundRecheck(Instant),
 }
 
 enum ExportPlan {
@@ -565,19 +565,10 @@ impl ExportWork {
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
     }
 
-    fn record_quiet(&mut self, id: String, started: Instant, background: bool) {
+    fn record_quiet(&mut self, id: String, started: Instant, recheck: fn(Instant) -> QuietExport) {
         self.unstamped_quiet
             .entry(id)
-            .and_modify(|state| {
-                *state = if background {
-                    QuietExport::BackgroundRecheck {
-                        started,
-                        tried: started,
-                    }
-                } else {
-                    QuietExport::ForegroundRecheck(started)
-                }
-            })
+            .and_modify(|state| *state = recheck(started))
             .or_insert(QuietExport::Checked(started));
     }
 
@@ -586,10 +577,10 @@ impl ExportWork {
             None => ExportPlan::Regular,
             Some(QuietExport::Checked(at)) if writes.latest >= Some(*at) => ExportPlan::Regular,
             Some(QuietExport::ForegroundRecheck(at)) if writes.foreground >= Some(*at) => ExportPlan::Regular,
-            Some(QuietExport::BackgroundRecheck { started, tried }) => {
+            Some(QuietExport::BackgroundRecheck(started)) => {
                 if writes.background >= Some(*started) {
                     ExportPlan::Regular
-                } else if writes.foreground_only >= Some(*tried) {
+                } else if writes.foreground_only >= Some(*started) {
                     ExportPlan::ForegroundOnly
                 } else if let Some(at) = writes.latest.filter(|at| at >= started) {
                     ExportPlan::Reconcile(at)
@@ -605,7 +596,7 @@ impl ExportWork {
         let revisit = |session: &ExternalSession| {
             matches!(
                 self.unstamped_quiet.get(&session.harness_session_id),
-                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck { .. })
+                Some(QuietExport::ForegroundRecheck(_) | QuietExport::BackgroundRecheck(_))
             )
         };
         unseen.sort_by(|a, b| {
@@ -795,8 +786,8 @@ mod tests {
         let finished = during + Duration::from_secs(1);
         let after = finished + Duration::from_secs(1);
         let mut work = ExportWork::default();
-        work.record_quiet("empty".into(), before, false);
-        work.record_quiet("empty".into(), started, true);
+        work.record_quiet("empty".into(), before, QuietExport::ForegroundRecheck);
+        work.record_quiet("empty".into(), started, QuietExport::BackgroundRecheck);
         for at in [before, started, during, finished, after] {
             let writes = StoreWrites {
                 latest: Some(at),

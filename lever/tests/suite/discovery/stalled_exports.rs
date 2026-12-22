@@ -857,15 +857,13 @@ fn first_message_during_export(write: StoreWrite) {
     expect_arrival(&mut watcher, "empty", None);
 }
 
-#[test]
-fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_recheck() {
-    let dir = TempDir::new();
-    let db = dir.0.join("opencode.db");
-    let held = hold_export(&dir.0, "slow");
-    let exports = dir.0.join("exports.log");
+fn write_during_last_background_recheck(dir: &Path, next: Option<&[u8]>) -> (RunningLever, UnixStream, PathBuf) {
+    let db = dir.join("opencode.db");
+    let held = hold_export(dir, "slow");
+    let exports = dir.join("exports.log");
     write_sessions_file(&db, &json!([unstamped("slow")]));
-    let wal = dir.0.join("opencode.db-wal");
-    let lever = scripted_opencode(&dir.0, &db, Some(&wal)).start(&dir.0, my_uid());
+    let wal = dir.join("opencode.db-wal");
+    let lever = scripted_opencode(dir, &db, Some(&wal)).start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
     for n in 1..=2 {
         let mut output = wait_for_attempt(&held, n);
@@ -879,17 +877,25 @@ fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_re
 
     let mut stale = wait_for_attempt(&held, 3);
     std::thread::sleep(Duration::from_millis(1000));
-    let listings = dir.0.join("listings");
+    let listings = dir.join("listings");
     let before = count_lines(&listings);
-    fs::remove_file(&held).unwrap();
-    fs::write(&held, NONEMPTY).unwrap();
+    if let Some(next) = next {
+        fs::remove_file(&held).unwrap();
+        fs::write(&held, next).unwrap();
+    }
     fs::write(&wal, b"first message").unwrap();
     wait_until("the first message to bring a listing", || {
         count_lines(&listings) >= before + 2
     });
     stale.write_all(EMPTY).unwrap();
     drop(stale);
+    (lever, watcher, held)
+}
 
+#[test]
+fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_recheck() {
+    let dir = TempDir::new();
+    let (_lever, mut watcher, _) = write_during_last_background_recheck(&dir.0, Some(NONEMPTY));
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(
@@ -899,7 +905,24 @@ fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_re
             .len(),
         1
     );
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 4);
+}
+
+#[test]
+fn a_listing_startup_write_cannot_restart_a_timed_out_foreground_recheck() {
+    let dir = TempDir::new();
+    let (_lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None);
+    wait_for_interruption(&held, 4);
+    std::thread::sleep(Duration::from_millis(800));
+    let exports = dir.0.join("exports.log");
     assert_eq!(count_lines(&exports), 4);
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    fs::write(dir.0.join("opencode.db-wal"), b"later write").unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "slow", None);
+    assert_eq!(count_lines(&exports), 5);
 }
 
 #[test]
