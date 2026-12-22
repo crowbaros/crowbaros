@@ -4,7 +4,7 @@
 use super::idle_windows::{IdleWindows, Windows};
 use crate::fulcrum::{self, DesktopContext, DesktopWindow};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
 use std::task::Poll;
@@ -227,9 +227,13 @@ impl FulcrumLink {
     }
 
     /// The threads whose windows are due to be asked to close, given which
-    /// threads keep theirs and which a turn works in.
-    pub(super) fn idle_windows_due(&mut self, busy: &BTreeSet<String>, in_turn: &BTreeSet<String>) -> Vec<String> {
+    /// threads keep theirs and the turn each working thread is in.
+    pub(super) fn idle_windows_due(&mut self, busy: &BTreeSet<String>, in_turn: &BTreeMap<String, u64>) -> Vec<String> {
         let now = Instant::now();
+        let looked_at = self
+            .manager
+            .as_mut()
+            .map_or_default(FulcrumWaylandManager::take_looked_at);
         let manager = self.manager.as_ref();
         let unseen: Vec<DesktopWindow> = manager.iter().flat_map(|mgr| mgr.unseen_windows()).cloned().collect();
         let open = manager.and_then(FulcrumWaylandManager::open_windows);
@@ -237,6 +241,7 @@ impl FulcrumLink {
             connection: mgr.reconnect_generation(),
             unseen: &unseen,
             open,
+            looked_at: &looked_at,
         });
         self.idle_windows.note(windows, busy, in_turn, now);
         self.idle_windows.due(now)

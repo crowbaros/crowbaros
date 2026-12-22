@@ -387,7 +387,8 @@ impl Render for Menu {
                         )
                         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                             let key = &event.keystroke;
-                            if key.key == "menu" || (key.key == "f10" && key.modifiers.shift) {
+                            let shift = gpui::Modifiers::shift();
+                            if key.key == "menu" || (key.key == "f10" && key.modifiers == shift) {
                                 cx.stop_propagation();
                                 this.show_windows(&from_keys, 0., w, cx);
                             }

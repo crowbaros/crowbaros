@@ -500,9 +500,10 @@ historical behavior evidence, not a current Fedora workflow.
   `return_window`). **Close** asks the window to close (`close_window`), and
   the app may ask first. **Close all**, after the windows when there are
   several, asks first how many to close, with those on the person's
-  workspaces counted, and closes only the windows it named. In the workspace
-  menu, the Menu key or Shift+F10 on a thread opens this menu. The launcher
-  lists the same windows with Close for each. The keys move windows as well:
+  workspaces counted, and closes only the windows it named. By keyboard, the
+  launcher's **Show windows** on an Agent workspace opens this menu, as do the
+  Menu key and Shift+F10 on a thread in the workspace menu. The keys move
+  windows as well:
   Super+Shift+1 to 9 move the window with the keyboard to that workspace,
   and Super+Shift+0 sends a thread's window back. A window keeps its place
   and size where it lands, does not take the keyboard, and stays the

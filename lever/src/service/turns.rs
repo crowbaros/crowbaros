@@ -21,7 +21,7 @@ use crowbar_protocol::lever::{
     ActState, ChangeSummary, CompactionState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit,
     ShareRequestState, SubagentState, TaskSummary, TurnDelegate, TurnOrigin, TurnState,
 };
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -657,13 +657,13 @@ impl TurnTracker {
         self.working_turns.iter()
     }
 
-    /// Every thread whose Agent works on a turn, which a harness's own
+    /// The turn each working thread's Agent is in, which a harness's own
     /// compaction is not.
-    pub(super) fn threads_in_a_turn(&self) -> BTreeSet<String> {
+    pub(super) fn agents_turns(&self) -> BTreeMap<String, u64> {
         self.working_turns
             .iter()
             .filter(|(_, active)| active.from_person || active.message != COMPACT)
-            .map(|(thread, _)| thread.clone())
+            .map(|(thread, active)| (thread.clone(), active.turn))
             .collect()
     }
 

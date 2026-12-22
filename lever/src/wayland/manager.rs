@@ -32,6 +32,12 @@ pub(crate) enum WindowEvent {
 
 const MAX_PENDING_WINDOW_EVENTS: usize = 128;
 
+/// Whether a window is in its thread's Agent's workspace and the person is
+/// not looking at it.
+fn is_unseen(window: &DesktopWindow) -> bool {
+    window.in_agent_workspace() && window.display.is_none()
+}
+
 #[derive(Default)]
 pub(super) struct ContextCache {
     workspace: i32,
@@ -44,6 +50,9 @@ pub(super) struct ContextCache {
     received_done: bool,
     batch_opened: Vec<String>,
     batch_closed: Vec<DesktopWindow>,
+    /// The threads' windows the person came to see, or no longer sees, since
+    /// this was last taken, each with its thread.
+    looked_at: BTreeMap<String, String>,
     pending_events: VecDeque<WindowEvent>,
 }
 
@@ -125,21 +134,25 @@ impl ContextCache {
                     .pending_minimized
                     .remove(&id)
                     .unwrap_or_else(|| self.windows.get(&id).is_some_and(|w| w.minimized));
-                self.windows.insert(
-                    id.clone(),
-                    DesktopWindow {
-                        id: clean_id,
-                        app_id: sanitize_label(&app_id),
-                        title: sanitize_label(&title),
-                        workspace: workspace as i32,
-                        display: display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
-                        mode: Some(mode_str.to_string()),
-                        rect: Some(WindowRect { x, y, width, height }),
-                        attention: attention != 0,
-                        minimized,
-                        thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
-                    },
-                );
+                let window = DesktopWindow {
+                    id: clean_id,
+                    app_id: sanitize_label(&app_id),
+                    title: sanitize_label(&title),
+                    workspace: workspace as i32,
+                    display: display.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
+                    mode: Some(mode_str.to_string()),
+                    rect: Some(WindowRect { x, y, width, height }),
+                    attention: attention != 0,
+                    minimized,
+                    thread: thread.map(|s| sanitize_label(&s)).filter(|s| !s.is_empty()),
+                };
+                if let Some(before) = self.windows.get(&id)
+                    && is_unseen(before) != is_unseen(&window)
+                    && let Some(thread) = &window.thread
+                {
+                    self.looked_at.insert(window.id.clone(), thread.clone());
+                }
+                self.windows.insert(id.clone(), window);
                 if self.received_done && !existed && !self.batch_opened.contains(&id) {
                     self.batch_opened.push(id);
                 }
@@ -738,7 +751,15 @@ impl FulcrumWaylandManager {
             .iter()
             .filter(|conn| conn.context.received_done && conn.manager_version >= 4)
             .flat_map(|conn| conn.context.windows.values())
-            .filter(|window| window.in_agent_workspace() && window.display.is_none())
+            .filter(|window| is_unseen(window))
+    }
+
+    /// The threads' windows the person came to see, or no longer sees, since
+    /// this was last asked, each with its thread.
+    pub(crate) fn take_looked_at(&mut self) -> BTreeMap<String, String> {
+        self.conn
+            .as_mut()
+            .map_or_default(|conn| std::mem::take(&mut conn.context.looked_at))
     }
 
     /// The IDs of every open window, once Fulcrum has told them.

@@ -566,8 +566,8 @@ idle for 30 minutes, Lever has Fulcrum ask its windows there to close
 first or refuse, and the window then stays. Windows on the person's workspaces
 are never asked, and none are while the person is in that Agent's workspace.
 
-The time starts again whenever the person looks in, and while any of these
-hold:
+The time starts again whenever the person looks in or moves one of the thread's
+windows, and while any of these hold:
 
 - A turn, a subagent, a queued message or work the thread assigned to another
   thread is under way.
@@ -579,7 +579,8 @@ hold:
 
 What Lever cannot read counts as one of these. A window that stays is asked
 once until the time starts again. The thread's next turn finds what closed in
-`closed_while_idle` in `desktop_context`.
+`closed_while_idle` in `desktop_context`. A window still closing as that turn
+starts is not listed.
 Closing a terminal's window ends the command in it. An app that runs on with
 no window ends when the thread is archived or deleted, as before. Lever keeps
 the time in memory, so it starts again when Lever does.

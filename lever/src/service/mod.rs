@@ -861,6 +861,14 @@ impl Service {
         self.root_asks.has_work_for_thread(thread_id)
     }
 
+    /// Whether an act as root of the thread's is kept, or whether one is
+    /// cannot be read.
+    fn may_have_root_ask(&self, thread: &str) -> bool {
+        self.store
+            .root_asks()
+            .map_or(true, |asks| asks.iter().any(|ask| ask.thread_id == thread))
+    }
+
     fn waiting_on_person(&self, thread: &str) -> bool {
         self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
     }
@@ -1019,7 +1027,7 @@ impl Service {
     /// The threads whose windows are due to be asked to close, given which
     /// threads keep theirs.
     fn idle_windows_due(&mut self, busy: &BTreeSet<String>) -> Vec<String> {
-        let in_turn = self.turns.threads_in_a_turn();
+        let in_turn = self.turns.agents_turns();
         self.fulcrum.idle_windows_due(busy, &in_turn)
     }
 

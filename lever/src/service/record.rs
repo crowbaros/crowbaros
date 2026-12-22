@@ -1131,12 +1131,6 @@ impl<'a> Recorded<'a> {
         self.queued(thread_id).is_ok_and(|q| !q.is_empty())
     }
 
-    /// Whether the thread has assigned work to others that is yet to end and
-    /// come back to it.
-    pub(super) fn has_assigned_work(&self, thread_id: &str) -> bool {
-        !self.active_task_parents(Some(thread_id), None).is_empty()
-    }
-
     pub(super) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
         self.store.threads_for_instances(ids)
     }

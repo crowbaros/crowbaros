@@ -27,7 +27,10 @@ impl Desk {
         let fulcrum = FakeShareFulcrum::with_manager(&dir.0, manager);
         let (mut svc, handle, mut log, db) = build_harness_with_fulcrum(
             &dir,
-            full_capabilities(),
+            HarnessCapabilities {
+                supports_steering: false,
+                ..full_capabilities()
+            },
             fulcrum.sock.clone(),
             HarnessConfig {
                 kind: HarnessKind::OpenCode,
@@ -160,6 +163,32 @@ fn windows_the_person_has_or_looks_at_are_not_asked() {
 }
 
 #[test]
+fn a_window_the_person_just_used_starts_the_time_again() {
+    for used in [("0x7", 0, Some("DP-1")), ("0x7", 1, Some("DP-1"))] {
+        let mut desk = Desk::start(NOW);
+        let unseen = [("0x7", 0, None), ("0x8", 0, None)];
+        desk.show(&unseen);
+        desk.finish();
+        desk.svc.on_wake(&mut desk.log);
+        std::thread::sleep(2 * IDLE);
+        desk.show(&[used, ("0x8", 0, used.2.filter(|_| used.1 == 0))]);
+        desk.show(&unseen);
+        desk.svc.on_wake(&mut desk.log);
+        assert!(desk.asked().is_empty(), "{used:?}");
+        assert_eq!(desk.asked_after_the_idle_time(), 1, "{used:?}");
+    }
+}
+
+#[test]
+fn a_change_the_harness_has_yet_to_answer_keeps_the_windows() {
+    let mut desk = Desk::start(NOW);
+    desk.finish();
+    let mode = json!({ "op": "set-mode", "thread": desk.thread, "mode": "ask-first" });
+    desk.svc.handle_request(1, false, false, &mode, &mut desk.log);
+    assert_eq!(desk.asked_after_the_idle_time(), 0);
+}
+
+#[test]
 fn only_a_wait_its_windows_may_end_keeps_them() {
     for (wait, keeps) in [
         (json!({ "on": "file_changed", "path": "result" }), true),
@@ -188,7 +217,7 @@ fn a_wait_that_ends_leaves_the_whole_idle_time() {
 
 #[test]
 fn a_record_that_cannot_be_read_keeps_the_windows() {
-    for table in ["waits", "queued"] {
+    for table in ["waits", "queued", "root_asks", "task_groups"] {
         let mut desk = Desk::start(NOW);
         desk.finish();
         let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
@@ -239,6 +268,9 @@ fn work_a_thread_assigned_keeps_its_windows_until_it_ends() {
     let left: i64 = desk.db.query_row(unfinished, [], |row| row.get(0)).unwrap();
     assert_eq!(left, 1);
     assert_eq!(desk.asked_after_the_idle_time(), 0);
+    let ended = "UPDATE tasks SET state='done', ended_at=1; UPDATE task_groups SET delivery='ready'";
+    desk.db.execute_batch(ended).unwrap();
+    assert_eq!(desk.asked_after_the_idle_time(), 0, "its answer is on the way back");
 }
 
 #[test]
@@ -258,9 +290,15 @@ fn the_next_turn_learns_which_windows_closed_and_not_the_one_after() {
         closed,
         "the turn closed 0x8 itself"
     );
+    let next = json!({ "op": "send", "thread": desk.thread, "text": "and then" });
+    let queued = desk
+        .svc
+        .handle_request(1, false, false, &next, &mut desk.log)
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
     desk.finish();
     desk.svc.on_wake(&mut desk.log);
-    desk.send();
     let context = desk.context();
     assert!(context.get("closed_while_idle").is_none(), "{context}");
 }

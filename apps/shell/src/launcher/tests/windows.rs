@@ -154,6 +154,36 @@ fn window_actions_dispatch_only_to_the_chosen_client(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_window_of_a_thread_can_be_closed_from_the_launcher_by_keyboard(cx: &mut TestAppContext) {
+    let (model, _, mut win) = opened(cx);
+    install(&model, cx);
+    let mut snapshot = desktop();
+    for (client, workspace) in snapshot.clients.iter_mut().zip([AGENT_WORKSPACE, 2]) {
+        client.thread = Some("t-1".into());
+        client.workspace.id = workspace;
+    }
+    snapshot.clients.truncate(2);
+    cx.update(|cx| crate::handle_events(&model, vec![Event::Snapshot(snapshot)], cx));
+    search(&mut win, "#fix parser");
+    win.simulate_keystrokes("tab down enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+    let menu = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+    let ok: &[&str] = &[r#"{"reply":"ok"}"#];
+    let (adapter, peer) = scripted(vec![
+        (r#"{"op":"close_window","id":"0x1"}"#, ok),
+        (r#"{"op":"close_window","id":"0x2"}"#, ok),
+    ]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
+    });
+    let mut menu = VisualTestContext::from_window(*menu, cx);
+    menu.run_until_parked();
+    menu.simulate_keystrokes("shift-tab enter tab enter");
+    peer.join().unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
 fn actions_do_not_retarget_a_window_that_closed_or_a_workspace_that_changed(cx: &mut TestAppContext) {
     let (model, handle, mut win) = opened(cx);
     install(&model, cx);

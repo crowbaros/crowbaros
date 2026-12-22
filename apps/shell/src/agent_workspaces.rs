@@ -249,8 +249,9 @@ pub(crate) struct WindowMenu {
     controls: crowbar_ui::FocusPool<Control>,
     scroll: ScrollHandle,
     thread: String,
-    /// The windows the menu asks whether to close.
-    closing: Option<Vec<String>>,
+    /// The windows the menu asks whether to close, each with whether it is on
+    /// one of the person's workspaces.
+    closing: Option<Vec<(String, bool)>>,
     /// Where the chip's left edge is, from the bar's left.
     left: f32,
 }
@@ -289,6 +290,14 @@ impl WindowCommand {
     }
 }
 
+/// What a question to close every window covers.
+fn asked_to_close(entries: &[MenuEntry]) -> Vec<(String, bool)> {
+    entries
+        .iter()
+        .map(|entry| (entry.window.clone(), entry.on.is_some()))
+        .collect()
+}
+
 impl WindowMenu {
     fn activate(&mut self, control: &Control, w: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
@@ -296,13 +305,14 @@ impl WindowMenu {
         log::info!("SHELL agent window {control:?}");
         match control {
             Control::CloseAll => {
-                self.closing = Some(entries.into_iter().map(|entry| entry.window).collect());
+                self.closing = Some(asked_to_close(&entries));
                 return self.focus_control(Control::KeepAll, w, cx);
             }
             Control::KeepAll => return self.keep_all(w, cx),
             Control::ConfirmCloseAll => match self.closing.take() {
-                Some(windows) if windows.iter().eq(entries.iter().map(|entry| &entry.window)) => {
-                    m.compositor.close_windows(windows);
+                Some(windows) if windows == asked_to_close(&entries) => {
+                    m.compositor
+                        .close_windows(windows.into_iter().map(|(window, _)| window).collect());
                 }
                 _ => return cx.notify(),
             },
@@ -455,7 +465,7 @@ impl Render for WindowMenu {
         if self
             .closing
             .as_ref()
-            .is_some_and(|closing| !closing.iter().eq(entries.iter().map(|entry| &entry.window)))
+            .is_some_and(|closing| *closing != asked_to_close(&entries))
         {
             self.closing = None;
         }
@@ -634,7 +644,11 @@ impl Render for WindowMenu {
             }))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel.child(list.children(close_all)).children(question))
+            .child(
+                panel
+                    .when(!(asking && tight), |panel| panel.child(list.children(close_all)))
+                    .children(question),
+            )
     }
 }
 
