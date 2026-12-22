@@ -888,6 +888,8 @@ answers, and when it last synced. The page reads it again every 15 seconds while
 A zone set by a name outside the list, as `crowbar time-zone set
 Asia/Calcutta` does, shows by its city.
 
+![The time zone list open on Date & Time in Nullkeel Dark](docs/assets/date-time.webp)
+
 ## Default Apps
 
 Choose which apps open web links, folders, text files, images, PDFs,
