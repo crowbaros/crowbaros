@@ -8,7 +8,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use gpui::{
@@ -24,7 +24,9 @@ use gpui_linux::app_tree::{
 };
 use proptest::prelude::{ProptestConfig, any, prop, proptest};
 use wayland_client::{
-    Connection, Proxy, delegate_noop,
+    Connection, Proxy,
+    backend::WaylandError,
+    delegate_noop,
     protocol::{
         wl_compositor::WlCompositor,
         wl_registry::WlRegistry,
@@ -61,15 +63,20 @@ enum Change {
 
 fn word(bytes: &mut &[u8]) -> u32 {
     let mut word = [0; 4];
-    bytes.read_exact(&mut word).unwrap();
+    bytes
+        .read_exact(&mut word)
+        .unwrap_or_else(|e| panic!("incomplete Wayland word: {e}"));
     u32::from_ne_bytes(word)
 }
 
 fn string(bytes: &mut &[u8]) -> String {
     let len = word(bytes) as usize;
-    let field = bytes.split_off(..len.next_multiple_of(4)).unwrap();
+    assert_ne!(len, 0, "null string");
+    let field = bytes
+        .split_off(..len.next_multiple_of(4))
+        .unwrap_or_else(|| panic!("incomplete {len}-byte string"));
     assert_eq!(field[len - 1], 0);
-    String::from_utf8(field[..len - 1].to_vec()).unwrap()
+    String::from_utf8(field[..len - 1].to_vec()).unwrap_or_else(|e| panic!("invalid Wayland text: {e}"))
 }
 
 fn change(opcode: u16, mut body: &[u8], surface: u32) -> Change {
@@ -82,8 +89,8 @@ fn change(opcode: u16, mut body: &[u8], surface: u32) -> Change {
             role: string(&mut body),
             name: string(&mut body),
             value: string(&mut body),
-            states: State::from_bits(word(&mut body)).unwrap(),
-            actions: wire::Action::from_bits(word(&mut body)).unwrap(),
+            states: State::from_bits(word(&mut body)).unwrap_or_else(|| panic!("unknown state bits")),
+            actions: wire::Action::from_bits(word(&mut body)).unwrap_or_else(|| panic!("unknown act bits")),
             rect: std::array::from_fn(|_| word(&mut body) as i32),
         }),
         wire::REQ_REMOVE_OPCODE => Change::Removed(word(&mut body)),
@@ -104,8 +111,8 @@ struct Wire {
 
 impl Wire {
     fn new() -> Self {
-        let (client, mut peer) = UnixStream::pair().unwrap();
-        let connection = Connection::from_socket(client).unwrap();
+        let (client, mut peer) = UnixStream::pair().unwrap_or_else(|e| panic!("Wayland socket pair: {e}"));
+        let connection = Connection::from_socket(client).unwrap_or_else(|e| panic!("connecting the test client: {e}"));
         let queue = connection.new_event_queue::<Client>();
         let qh = queue.handle();
         let registry = connection.display().get_registry(&qh, ());
@@ -124,12 +131,15 @@ impl Wire {
                 let encoded = word(&mut fields);
                 let opcode = encoded as u16;
                 let mut body = vec![0; (encoded >> 16) as usize - 8];
-                peer.read_exact(&mut body).unwrap();
+                peer.read_exact(&mut body)
+                    .unwrap_or_else(|e| panic!("incomplete Wayland request: {e}"));
                 if object == proxy {
                     frame.push(change(opcode, &body, id));
                 } else if object == id {
                     assert_eq!(opcode, wl_surface::REQ_COMMIT_OPCODE);
-                    tx.send(std::mem::take(&mut frame)).unwrap();
+                    if tx.send(std::mem::take(&mut frame)).is_err() {
+                        return;
+                    }
                 }
             }
         });
@@ -143,8 +153,18 @@ impl Wire {
 
     fn commit(&self) -> Vec<Change> {
         self.surface.commit();
-        self.connection.flush().unwrap();
-        self.frames.recv_timeout(Duration::from_secs(5)).unwrap()
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while let Err(error) = self.connection.flush() {
+            if !matches!(&error, WaylandError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+                || Instant::now() >= deadline
+            {
+                panic!("sending a frame: {error}");
+            }
+            std::thread::yield_now();
+        }
+        self.frames
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|e| panic!("waiting for a surface commit: {e}"))
     }
 
     fn present(&self, adapter: &mut Adapter<()>) -> Vec<Change> {
@@ -439,7 +459,7 @@ fn without_the_global_the_bus_controls_activation_and_gets_the_unmodified_access
     assert!(active.load(Ordering::SeqCst));
     let update = tree(vec![(NodeId(1), Node::new(Role::TextInput))]);
     adapter.update(update.clone(), &|| panic!("requested commands"), |bus, tree| {
-        bus.1.push(tree)
+        bus.1.push(tree);
     });
     assert_eq!(adapter.bus_mut().unwrap().1, [update]);
 }
