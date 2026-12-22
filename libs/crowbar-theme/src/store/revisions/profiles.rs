@@ -144,24 +144,23 @@ impl AppearanceProfile {
         choices.validate()?;
         let switched = !next.same_design(current);
         next.resolve_apps(store, &Default::default(), |_| switched)?;
-        let keeps_catalog_origin = current.wallpaper_pinned()
-            && !switched
+        let keeps_catalog_wallpaper = !switched
             && self.background.is_some()
             && current
                 .profile_wallpaper()
                 .is_some_and(|(_, file)| file == self.background.as_deref());
         if let Some(wallpaper) = self.wallpaper {
-            if !current.wallpaper_pinned() {
+            if !current.wallpaper_pinned() && !keeps_catalog_wallpaper {
                 next.artwork.picture = None;
             }
-            if !keeps_catalog_origin {
+            if !keeps_catalog_wallpaper {
                 next.artwork.wallpaper = match self.background.as_deref() {
                     Some(file) => Wallpaper::of_background(file).unwrap_or(next.artwork.wallpaper),
                     None => wallpaper,
                 };
             }
         }
-        if (self.wallpaper.is_some() || switched) && !keeps_catalog_origin {
+        if (self.wallpaper.is_some() || switched) && !keeps_catalog_wallpaper {
             next.background = CatalogBackground {
                 filename: self.background.clone().or_else(|| {
                     next.matches_theme(&next.preferences().theme.builtin())
@@ -275,7 +274,13 @@ impl ProfilePlan {
             mut next,
         } = self;
         if pixels.is_some() != (profile.background.is_some() && !current.wallpaper_pinned()) {
-            return Err(invalid("The selected profile and its wallpaper do not match."));
+            let keeps_current_wallpaper = pixels.is_none()
+                && profile.background.is_some()
+                && !current.wallpaper_pinned()
+                && next.profile_wallpaper() == current.profile_wallpaper();
+            if !keeps_current_wallpaper {
+                return Err(invalid("The selected profile and its wallpaper do not match."));
+            }
         }
         if let Some(bytes) = pixels {
             let (info, _) = wallpaper::decode(bytes).map_err(invalid)?;

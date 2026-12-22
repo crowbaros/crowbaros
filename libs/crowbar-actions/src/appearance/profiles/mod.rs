@@ -191,7 +191,12 @@ impl Picture {
         }
     }
 
-    fn verify(&self, store: &ThemeStore, plan: &ProfilePlan) -> Result<Option<&[u8]>, ActionError> {
+    fn verify(
+        &self,
+        store: &ThemeStore,
+        plan: &ProfilePlan,
+        current: &SavedAppearance,
+    ) -> Result<Option<&[u8]>, ActionError> {
         match self {
             Self::Keep => Ok(None),
             Self::Builtin(digest)
@@ -202,7 +207,15 @@ impl Picture {
             {
                 Ok(None)
             }
-            Self::Theme(background) if background.matches(store, plan.theme()) => Ok(Some(&background.pixels)),
+            Self::Theme(background) if background.matches(store, plan.theme()) => {
+                if background.is_displayed(store, current)
+                    && plan.choice().profile_wallpaper() == current.profile_wallpaper()
+                {
+                    Ok(None)
+                } else {
+                    Ok(Some(&background.pixels))
+                }
+            }
             _ => Err(ActionError::conflict(
                 "The wallpaper changed. Compare the profile again.",
             )),
@@ -285,7 +298,7 @@ pub fn apply(paths: &AppearancePaths, args: &ProfileApplyArgs) -> Result<SaveRes
         ));
     }
     let mut lock = revision::lock_at(paths, Some(current.revision()))?;
-    let pixels = prepared.picture.verify(&store, &prepared.plan)?;
+    let pixels = prepared.picture.verify(&store, &prepared.plan, &current)?;
     if prepared.is_current {
         return Ok(store::saved(paths, lock, None));
     }

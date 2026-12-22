@@ -920,6 +920,43 @@ fn a_pinned_profile_keeps_its_catalog_wallpaper_when_the_displayed_choice_differ
 }
 
 #[test]
+fn applying_a_profile_with_unchanged_unpinned_catalog_pixels_does_not_record_a_wallpaper_change() {
+    let fx = fixture("profile-unpinned-history");
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    save(&fx, "Work");
+    run_json("appearance", "set", json!({"visuals":{"density":"compact"}}), &fx.paths).unwrap();
+
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Work".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        comparison
+            .differences
+            .iter()
+            .map(|d| d.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Density"]
+    );
+    profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Work".into(),
+            review: comparison.to.review,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fx.paths.theme_store().appearance_history().unwrap()[0].fields,
+        [AppearanceField::Visual(crowbar_theme::style::StyleField::Density)]
+    );
+}
+
+#[test]
 fn the_same_picture_from_two_sources_names_the_origin_of_each() {
     let fx = fixture("same-artwork");
     save(&fx, "Initial");
