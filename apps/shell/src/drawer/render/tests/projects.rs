@@ -547,8 +547,8 @@ fn the_person_can_choose_no_project_and_stop_remains_reachable_above_the_folder_
         if !archived {
             win.update(|w, cx| {
                 view.update(cx, |v, cx| {
-                    v.action(crate::agent::ThreadAction::Open("first".into()), w, cx)
-                })
+                    v.action(crate::agent::ThreadAction::Open("first".into()), w, cx);
+                });
             });
             deliver(
                 &view,

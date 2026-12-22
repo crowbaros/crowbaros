@@ -378,6 +378,118 @@ fn only_confirmed_deletion_removes_material_and_it_has_no_undo() {
 }
 
 #[test]
+fn leaving_archived_messages_before_the_reply_never_finishes_an_old_copy() {
+    let mut ctrl = with_projects();
+    act(
+        &mut ctrl,
+        ThreadAction::Copy {
+            thread: "t-2".into(),
+            what: CopyWhat::Thread,
+        },
+    );
+    ctrl.handle_event(AgentEvent::RowRefused {
+        thread: "t-2".into(),
+        message: "Unavailable".into(),
+    });
+    let mut row = listed_thread("t-2", "Second", "");
+    row.archived = true;
+    ctrl.handle_event(AgentEvent::ThreadChanges {
+        threads: vec![row],
+        removed: vec![],
+        finished: false,
+    });
+    let inspect = act(&mut ctrl, ThreadAction::ArchivedThread("t-2".into()));
+    assert!(has_command(&inspect, |cmd| matches!(
+        cmd,
+        AgentCommand::Transcript { .. }
+    )));
+    act(&mut ctrl, ThreadAction::CancelMakeProject);
+    let late = ctrl.handle_event(AgentEvent::Transcript {
+        thread: "t-2".into(),
+        markdown: "Saved work".into(),
+    });
+    assert!(!late.iter().any(|effect| matches!(effect, AgentEffect::Copy(_))));
+}
+
+#[test]
+fn deletion_needs_a_fresh_question_after_disconnection_or_another_archive() {
+    for event in [
+        AgentEvent::Disconnected,
+        AgentEvent::Lifecycle {
+            thread: "t-2".into(),
+            deleted: false,
+            warning: None,
+            announced: true,
+        },
+        AgentEvent::ThreadChanges {
+            threads: vec![crowbar_protocol::lever::ThreadSummary {
+                archived: true,
+                ..listed_thread("t-2", "Second", "")
+            }],
+            removed: vec![],
+            finished: false,
+        },
+        AgentEvent::ThreadChanges {
+            threads: vec![],
+            removed: vec!["t-2".into()],
+            finished: false,
+        },
+    ] {
+        let mut ctrl = controller_with_two_threads();
+        act(&mut ctrl, ThreadAction::AskDeleteThread("t-2".into()));
+        assert!(ctrl.confirm_delete());
+        ctrl.handle_event(event);
+        assert!(!ctrl.confirm_delete());
+        no_command(&act(&mut ctrl, ThreadAction::Delete));
+    }
+}
+
+#[test]
+fn a_delete_question_for_the_open_thread_cannot_follow_a_different_selection() {
+    let mut ctrl = controller_with_two_threads();
+    act(&mut ctrl, ThreadAction::AskDelete);
+    assert!(ctrl.confirm_delete());
+    ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: None,
+        preserved_thread: Some("t-2".into()),
+        resume_error: None,
+    });
+    assert_eq!(ctrl.state().thread(), Some("t-2"));
+    assert!(!ctrl.confirm_delete());
+    no_command(&act(&mut ctrl, ThreadAction::Delete));
+}
+
+#[test]
+fn undo_remove_rechecks_the_same_folder_and_never_sends_or_grants_anything() {
+    use crowbar_protocol::lever::{DirectoryIdentity, FolderRecovery};
+    let mut ctrl = with_projects();
+    let mut project = saved("one", "/work/Books");
+    project
+        .folder_identities
+        .insert(project.primary.clone(), DirectoryIdentity("1:2".into()));
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
+    act(&mut ctrl, ThreadAction::RemoveProject(project.id.clone()));
+    assert!(ctrl.render_snapshot().undo.is_none());
+    ctrl.handle_event(AgentEvent::Projects(vec![project], vec![], None));
+    assert!(ctrl.render_snapshot().undo.is_some());
+    let undo = act(&mut ctrl, ThreadAction::UndoOrganization);
+    assert!(has_command(
+        &undo,
+        |cmd| matches!(cmd, AgentCommand::RecoverProjectFolder(r)
+        if r.project == "one" && r.path == "/work/Books" && r.identity.0 == "1:2" && r.action == FolderRecovery::TryAgain)
+    ));
+    assert!(!has_command(&undo, |cmd| !matches!(
+        cmd,
+        AgentCommand::RecoverProjectFolder(_)
+    )));
+    assert!(!undo.iter().any(|e| matches!(
+        e,
+        AgentEffect::GrantShare(_) | AgentEffect::BindShare { .. } | AgentEffect::Root(_)
+    )));
+}
+
+#[test]
 fn undo_puts_back_project_order_and_uses_the_saved_revision_for_a_label_change() {
     let mut ctrl = with_projects();
     act(

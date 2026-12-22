@@ -852,16 +852,17 @@ impl AgentController {
             }
             ThreadAction::ConfirmMakeProject => self.project.confirm(&mut self.state, effects),
             ThreadAction::AskDelete => {
+                let Some(thread) = self.state.thread() else {
+                    return false;
+                };
                 self.project.close();
-                self.in_hand.ask_delete(None);
+                self.in_hand.ask_delete(thread.into());
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::AskDeleteThread(thread) => {
                 self.project.close();
                 self.shares.close_share_menu_keeping_its_target();
-                // Use `delete_target: None` when confirming the open thread to match `AskDelete`.
-                self.in_hand
-                    .ask_delete((self.state.thread() != Some(thread.as_str())).then_some(thread));
+                self.in_hand.ask_delete(thread);
                 effects.push(AgentEffect::Focus(FocusTarget::Surface));
             }
             ThreadAction::CancelDelete => {
@@ -874,20 +875,17 @@ impl AgentController {
                     },
                 ));
             }
-            ThreadAction::Archive | ThreadAction::Delete => {
-                let delete = matches!(action, ThreadAction::Delete);
-                if delete && !self.in_hand.confirm_delete() {
+            ThreadAction::Archive => {
+                self.in_hand.cancel_delete();
+                if let Some(thread) = self.state.thread() {
+                    self.end_thread(thread.into(), false, effects);
+                }
+            }
+            ThreadAction::Delete => {
+                let Some(thread) = self.in_hand.take_delete_target() else {
                     return false;
-                }
-                let target = self
-                    .in_hand
-                    .take_delete_target()
-                    .filter(|_| delete)
-                    .or_else(|| self.state.thread().map(str::to_string));
-                if let Some(thread) = target {
-                    self.end_thread(thread, delete, effects);
-                }
-                self.in_hand.stop_asking_delete();
+                };
+                self.end_thread(thread, true, effects);
             }
             ThreadAction::ArchiveThread(thread) => self.end_thread(thread, false, effects),
             ThreadAction::Rename { thread, title } => {

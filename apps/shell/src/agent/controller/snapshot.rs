@@ -259,7 +259,11 @@ impl AgentController {
             list_snapshot,
             highlight: self.slash_menu.highlight,
             confirm_delete: self.in_hand.confirm_delete(),
-            delete_target: self.in_hand.delete_target().cloned(),
+            delete_target: self
+                .in_hand
+                .delete_target()
+                .filter(|id| self.state.thread() != Some(id.as_str()))
+                .cloned(),
             looked_at: self
                 .in_hand
                 .looked_at(&self.state)
