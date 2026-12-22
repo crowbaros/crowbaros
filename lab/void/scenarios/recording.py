@@ -838,7 +838,8 @@ def camera_let_go(session, recordings):
     recording_with_the_camera(session, recordings)
     session.run('pkill -KILL -x crowbar-recorde')
     session.wait('a killed recorder lets go of the camera', lambda: not is_on(session), 3)
-    session.wait('and nobody sees themselves', lambda: not bubble_on_display(session, 'recording-camera-killed').box, 5)
+    # The card's small picture of the recording has the bubble too, in far fewer pixels than the smallest one.
+    session.wait('and nobody sees themselves', lambda: bubble_on_display(session, 'recording-camera-killed').area < 1000, 5)
     recordings.new_file(before, 'the next recorder keeps the recording with the camera')
 
 
