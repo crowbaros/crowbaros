@@ -395,7 +395,7 @@ and `desktop.log` for the checks on saved selection and each destination.
 
 Run `lab/void/project_gallery.py --reviews` with the
 [project gallery prerequisites](#review-the-project-list-in-both-themes).
-Inspect the 96 numbered captures in order. Each set of twelve uses fixed
+Inspect the 104 numbered captures in order. Each set of thirteen uses fixed
 records. In Dark and then Light, check the 360 px drawer at default and
 large text, then the 760 px split view and 1024 px window at large text.
 
@@ -413,8 +413,10 @@ large text, then the 760 px split view and 1024 px window at large text.
    the scratch space label and keyboard hint fit in full.
 4. Up and Enter select the command reviewer. The next capture should
    show “before merging” in the draft with that reviewer still selected.
-   The last scene has no available reviewers. Check the explanation and
+   The next scene has no available reviewers. Check the explanation and
    confirm that **Reference files** remains available.
+5. In the last scene, check that each interrupted task gives its reason
+   above the recovery controls.
 
 The gallery uses no provider and does not switch between real threads.
 

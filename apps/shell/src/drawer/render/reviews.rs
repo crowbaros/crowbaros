@@ -945,7 +945,6 @@ impl AgentSurface {
                 task.kind.label().to_owned()
             }
         });
-        let preview = task_preview(task, child, state.connected());
         let warning = task.dispatch_warning().map(|text| {
             if task.child.is_none() {
                 format!("Child unavailable. {text}")
@@ -953,6 +952,15 @@ impl AgentSurface {
                 text.to_owned()
             }
         });
+        let preview = task_preview(task, child, state.connected());
+        let reason = task
+            .error
+            .as_deref()
+            .filter(|_| {
+                warning.is_some() || matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+            })
+            .and_then(|text| agent::single_line_excerpt(text, 160));
+        let preview = preview.filter(|text| reason.as_ref() != Some(text));
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
@@ -998,6 +1006,9 @@ impl AgentSurface {
         if let Some(warning) = &warning {
             let _ = write!(label, " · {warning}");
         }
+        if let Some(reason) = &reason {
+            let _ = write!(label, " · {reason}");
+        }
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
@@ -1019,7 +1030,7 @@ impl AgentSurface {
         }
 
         let (inline, progress) = if warning.is_some()
-            || task.error.is_some() && matches!(activity, Activity::Failed | Activity::Refused | Activity::Interrupted)
+            || reason.is_some()
             || task.recovery.is_some()
                 && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
         {
@@ -1120,7 +1131,7 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = if warning.is_some() || progress.is_some() {
+        let body = if warning.is_some() || reason.is_some() || progress.is_some() {
             div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
                     .pl(px(26.))
@@ -1131,6 +1142,7 @@ impl AgentSurface {
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
                     .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(reason)
                     .children(progress),
             )
         } else {

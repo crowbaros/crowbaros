@@ -78,6 +78,19 @@ pub(crate) fn offered(instance: &HarnessInstanceConfig, version: Option<&str>, c
             .any(|key| matches!(key.as_str(), "HOME" | CLAUDE_CONFIG_DIR_ENV | "PATH"))
 }
 
+fn account_folder(env: &mut Vec<(String, String)>, home: &Path) -> PathBuf {
+    env.retain(|(name, value)| name != CLAUDE_CONFIG_DIR_ENV || !value.trim().is_empty());
+    env.iter().find(|(name, _)| name == CLAUDE_CONFIG_DIR_ENV).map_or_else(
+        || home.join(".claude"),
+        |(_, path)| crowbar_protocol::lever::expand_tilde_from(path.trim(), Some(home.as_os_str())),
+    )
+}
+
+fn resolver(config: &Path) -> Option<String> {
+    let target = config.canonicalize().ok()?;
+    (target.is_file() && !target.starts_with("/etc")).then(|| target.to_str().map(str::to_owned))?
+}
+
 pub(super) struct Sandbox {
     wrapper: Vec<String>,
     pub(super) env: Vec<(String, String)>,
@@ -93,10 +106,7 @@ impl Sandbox {
     ) -> Result<Self, HarnessSpawnError> {
         let unavailable = || HarnessSpawnError::Harness(review_failure::SANDBOX.into());
         let cwd = Path::new(&session.cwd);
-        let account = env.iter().find(|(name, _)| name == CLAUDE_CONFIG_DIR_ENV).map_or_else(
-            || home.join(".claude"),
-            |(_, path)| crowbar_protocol::lever::expand_tilde_from(path.trim(), Some(home.as_os_str())),
-        );
+        let account = account_folder(&mut env, home);
 
         if session.tools != Some(ReviewTools::CommandsWithScratch)
             || !helpers_available()
@@ -119,13 +129,27 @@ impl Sandbox {
         let program = program.to_str().ok_or_else(unavailable)?;
         let state = format!("{home}/.claude.json");
         let global_state = (!env.iter().any(|(name, _)| name == CLAUDE_CONFIG_DIR_ENV)).then_some(state.as_str());
-        let wrapper = Self::command(program, &session.cwd, home, account, global_state);
+        let wrapper = Self::command(
+            program,
+            &session.cwd,
+            home,
+            account,
+            global_state,
+            resolver(Path::new("/etc/resolv.conf")).as_deref(),
+        );
         let deny = Self::environment(&mut env, home, account);
         let settings = Self::settings(&session.cwd, account, &state, &deny);
         Ok(Self { wrapper, env, settings })
     }
 
-    fn command(program: &str, cwd: &str, home: &str, account: &str, state: Option<&str>) -> Vec<String> {
+    fn command(
+        program: &str,
+        cwd: &str,
+        home: &str,
+        account: &str,
+        state: Option<&str>,
+        resolver: Option<&str>,
+    ) -> Vec<String> {
         let mut wrapper: Vec<String> = [
             "--die-with-parent",
             "--unshare-pid",
@@ -164,6 +188,9 @@ impl Sandbox {
         .into_iter()
         .map(str::to_owned)
         .collect();
+        if let Some(resolver) = resolver {
+            wrapper.extend(["--ro-bind", resolver, resolver].map(str::to_owned));
+        }
         if let Some(state) = state {
             wrapper.extend(["--ro-bind-try".into(), state.into(), state.into()]);
         }
@@ -299,12 +326,25 @@ mod tests {
         let account = "/home/person/.claude";
         let state = "/home/person/.claude.json";
         let cwd = "/home/person/work";
-        let args = Sandbox::command("/usr/bin/claude", cwd, home, account, Some(state));
+        let args = Sandbox::command(
+            "/usr/bin/claude",
+            cwd,
+            home,
+            account,
+            Some(state),
+            Some("/run/resolver/address"),
+        );
         let binds: Vec<_> = args.windows(3).filter(|a| a[0] == "--bind").collect();
         assert_eq!(binds, [&["--bind", account, account]]);
         assert!(args.windows(3).any(|a| a == ["--ro-bind", cwd, cwd]));
         assert!(args.windows(3).any(|a| a == ["--ro-bind-try", state, state]));
         assert!(args.windows(2).any(|a| a == ["--tmpfs", "/tmp"]));
+        let empty_run = args.windows(2).position(|a| a == ["--tmpfs", "/run"]).unwrap();
+        let resolver = args
+            .windows(3)
+            .position(|a| a == ["--ro-bind", "/run/resolver/address", "/run/resolver/address"])
+            .unwrap();
+        assert!(resolver > empty_run);
         assert!(args.windows(2).any(|a| a == ["--dir", SCRATCH]));
         for flag in ["--die-with-parent", "--unshare-pid", "--unshare-ipc"] {
             assert!(args.iter().any(|a| a == flag));
@@ -335,5 +375,32 @@ mod tests {
                     .contains(&json!(path))
             );
         }
+    }
+
+    #[test]
+    fn only_a_resolver_file_kept_outside_etc_is_mounted() {
+        let dir = std::env::temp_dir().join(format!("lever-resolver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.canonicalize().unwrap().join("address");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert_eq!(resolver(&link), None);
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(resolver(&link), Some(file.to_str().unwrap().to_owned()));
+        assert_eq!(resolver(Path::new("/etc/passwd")), None);
+        assert_eq!(resolver(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_account_setting_uses_the_folder_discovery_checked() {
+        let home = Path::new("/home/person");
+        let mut env = vec![(CLAUDE_CONFIG_DIR_ENV.to_owned(), " ".to_owned())];
+        assert_eq!(account_folder(&mut env, home), home.join(".claude"));
+        assert!(env.is_empty());
+        env.push((CLAUDE_CONFIG_DIR_ENV.to_owned(), "~/other".to_owned()));
+        assert_eq!(account_folder(&mut env, home), home.join("other"));
+        assert_eq!(env.len(), 1);
     }
 }

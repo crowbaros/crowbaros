@@ -551,7 +551,7 @@ impl Harness for ClaudeHarness {
                         thread_id: spawn.thread_id,
                         turn: spawn.turn,
                         message: if self.review.as_ref().is_some_and(review::Review::commands) {
-                            crate::harness::review_failure::SANDBOX.into()
+                            crate::harness::review_failure::START.into()
                         } else {
                             "Claude Code exited before starting the session.".into()
                         },

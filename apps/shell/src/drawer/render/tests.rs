@@ -6065,7 +6065,7 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
                 .find(|l| l.starts_with(&prefix))
                 .unwrap();
             assert_eq!(label.matches("Failed").count(), 1, "{label}");
-            assert_eq!(label.contains("Could not check the reviewer."), i != 0, "{label}");
+            assert_eq!(label.matches("Could not check the reviewer.").count(), 1, "{label}");
             assert_eq!(
                 label.contains("An earlier prompt may have been sent"),
                 i != 2,
@@ -6081,6 +6081,59 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
             && n.label().is_some_and(|l| l.starts_with("Send again")
                 || l.starts_with("Resume")
                 || l.starts_with("Return saved"))));
+    }
+}
+
+#[gpui::test]
+fn an_unfinished_task_shows_its_reason_beside_its_saved_progress(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+
+    let reason = "The task was interrupted. Check the child thread for saved work before continuing.";
+    let saved = [
+        json!({"state":"interrupted","activity":"Running cargo test"}),
+        json!({"state":"interrupted","excerpt":"The first check passed."}),
+        json!({"state":"interrupted","activity":"Running cargo test","recovery":{"state":"suppressed","revision":2}}),
+        json!({"state":"failed","activity":"Running cargo test","progress_turn":1,"prompt_may_have_been_sent":true}),
+    ];
+    for width in [360., 900.] {
+        for progress in &saved {
+            let model = review_drawer(cx);
+            let mut task = json!({"id":"test","group":"check","turn":1,"position":0,"instance":"work",
+                "model":"example","purpose":"Check the tests","started":1,"ended":5,"error":reason,
+                "child":{"thread":"child","turn":2}});
+            task.as_object_mut()
+                .unwrap()
+                .extend(progress.as_object().unwrap().clone());
+            model.update(cx, |m, _| {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                    "turns":[{"turn":1,"message":"Review","state":"done","tasks":[task]}]}))
+                    .unwrap(),
+                );
+            });
+            let (view, win) = cx.add_window_view(|_, cx| {
+                super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx)
+            });
+            win.simulate_resize(size(px(width), px(960.)));
+            win.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(win).unwrap();
+            let label = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .find(|l| l.starts_with("Check the tests · "))
+                .unwrap();
+            assert_eq!(label.matches(reason).count(), 1, "{label}");
+            let kept = progress["activity"].as_str().or(progress["excerpt"].as_str()).unwrap();
+            assert_eq!(label.matches(kept).count(), 1, "{label}");
+            view.read_with(win, |view, _| {
+                let frame = view.frame.borrow();
+                let (_, bounds, _) = frame.controls.iter().find(|(id, _, _)| id == "task:test").unwrap();
+                assert!(bounds.size.height >= px(62.), "{progress} {bounds:?}");
+            });
+        }
     }
 }
 

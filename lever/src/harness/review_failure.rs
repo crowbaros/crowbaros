@@ -7,6 +7,8 @@ pub(crate) const ACCESS: &str =
 pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
 pub(crate) const SANDBOX: &str =
     "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
+pub(crate) const START: &str =
+    "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.";
 pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
 pub(crate) const HOOKS: &str =
     "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
@@ -22,6 +24,7 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         Some(CHANGED) => CHANGED,
         Some(SETTINGS) => SETTINGS,
         Some(SANDBOX) => SANDBOX,
+        Some(START) => START,
         Some(HOOKS) => HOOKS,
         Some(SERVERS) => SERVERS,
         Some("The harness exited unexpectedly.") => {
@@ -43,5 +46,30 @@ pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static
         }
         _ if !checked_folder => "The task failed during setup. Open the child thread to check what happened.",
         _ => "The cause is unknown. Open the child thread to check its work.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
+        for reason in [TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, CHANGED] {
+            assert_eq!(explanation(Some(reason), true), reason);
+        }
+        for (reason, expected) in [
+            (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
+            (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),
+            (ReviewStatus::ProjectRestricted.label(), "Delegation is disabled"),
+            ("The task folder could not be checked.", "folder could not be verified"),
+            ("The harness exited unexpectedly.", "exited unexpectedly"),
+        ] {
+            assert!(explanation(Some(reason), true).contains(expected), "{reason}");
+        }
+        for private in [Some("Private detail in a personal folder"), Some(""), None] {
+            assert!(explanation(private, true).contains("cause is unknown"));
+            assert!(explanation(private, false).contains("failed during setup"));
+        }
     }
 }

@@ -2001,8 +2001,13 @@ fn reviews(name: &str) -> Scene {
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
-            error: (failed && status == "failed")
-                .then(|| "The harness exited unexpectedly. Check the child thread before trying again.".into()),
+            error: match status {
+                "failed" => Some("The harness exited unexpectedly. Check the child thread before trying again.".into()),
+                "interrupted" => {
+                    Some("The task was interrupted. Check the child thread for saved work before continuing.".into())
+                }
+                _ => None,
+            },
             progress_turn: (blocked_repeat && id == "tests").then_some(1),
             prompt_may_have_been_sent: (blocked_repeat || status == "interrupted").then_some(blocked_repeat),
             activity: match recovery {

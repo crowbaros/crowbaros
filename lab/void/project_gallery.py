@@ -230,6 +230,8 @@ def reviews(*args):
         capture(10, 'draft', channels=300)
     with gallery_scene('review-empty', *args) as (_, capture, _, _):
         capture(11, 'empty')
+    with gallery_scene('reviews-interrupted', *args) as (_, capture, _, _):
+        capture(12, 'interrupted')
 
 
 def main():
@@ -240,7 +242,7 @@ def main():
     options = parser.parse_args()
     layouts = LAYOUTS
     if options.reviews:
-        prefix, check, steps = 'reviews', reviews, 12
+        prefix, check, steps = 'reviews', reviews, 13
         layouts = (LAYOUTS[0], ('drawer', 360, 'large'), *LAYOUTS[1:])
     elif options.generated_images:
         prefix, check, steps = 'generated-images', generated_images, 4

@@ -840,7 +840,9 @@ project settings.
 
 ### L33. Choose shared work or a copy for each assignment
 
-Included in [#1079](https://github.com/crowbaros/crowbaros/issues/1079) with [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1080](https://github.com/crowbaros/crowbaros/issues/1080) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Build this with L32 in [#1079](https://github.com/crowbaros/crowbaros/issues/1079).
 
 Show where the task will work and let the person override the default within
 policy. Share research, read-only reviews and disjoint edits. Separate
@@ -900,7 +902,9 @@ task while keeping intervening edits by the person and other threads.
 
 ### L37. Preview and undo a group or thread
 
-Included in [#1083](https://github.com/crowbaros/crowbaros/issues/1083) with [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1084](https://github.com/crowbaros/crowbaros/issues/1084) · **Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Build this with L36 in [#1083](https://github.com/crowbaros/crowbaros/issues/1083).
 
 Use the same selective undo for a group or thread. Show precisely what will
 change, what will remain and where the person must decide. Keep a way to
@@ -930,7 +934,7 @@ Cover copies from threads the person started, with the
 
 ### L39. Try a delegated change in a system copy
 
-[#1086](https://github.com/crowbaros/crowbaros/issues/1086) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1086](https://github.com/crowbaros/crowbaros/issues/1086) · **Needs** [L33](#l33-choose-shared-work-or-a-copy-for-each-assignment), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Use a system copy for a system experiment. Inside the copy the Agent can act
 as root without an ask. Wait for the person’s yes to the protected ask
