@@ -155,6 +155,17 @@ transitions without changing the other switch.
 The [access tests](../../libs/crowbar-theme/tests/accessibility.rs)
 supply profile and app inputs directly to the resolver.
 
+A [named profile](../../libs/crowbar-theme/README.md#named-appearance-profiles)
+restores an editable combination. Resolve its catalog ID, origin and tone
+against the current catalog, allowing a new display name. Apply its style
+and the selected design's adjustments over those on the current desktop.
+Keep global preferences, pinned pictures, per-app choices and display
+assignments. A comparison resolves both choices in memory without a
+trial or a write. The review code covers the profile, desktop revision,
+resolved choice, catalog edition and required artwork. The appearance
+writer rechecks the plan before publishing one revision. Later manual
+changes leave the named combination and the author bundle intact.
+
 [Application choices](../../libs/crowbar-theme/README.md#application-settings)
 select colors for Editor, Foot and Ghostty. Follow desktop inherits
 the current palette. A tone preference keeps a matching desktop design
@@ -1087,7 +1098,10 @@ Update the command, generated catalog and readers together.
 | [`theme download`](#installed-releases) | Public GitHub repository, exact commit and archive SHA-256 | Private download ID and byte count |
 | [`theme install`](#installed-releases) | Local package or download ID, optional review, digest and alias | Family ID, version, variant IDs, warnings, digest and whether the release was installed |
 | [`theme update`](#release-updates) | Installed family ID, optional package, download ID, pin, unpin or rollback, optional acceptance code | Selected and proposed releases, changes, missing assets, conflicts and review code. Confirmation changes only the catalog |
-| `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
+| [`profile list`](../../libs/crowbar-actions/README.md#appearance-profiles) | No arguments | Current revision and saved names, themes, variants and styles |
+| `profile save` | New name and optional expected revision | Saved combination without a desktop change |
+| `profile compare` | Optional starting name and target name | Resolved choices, differences, availability and review codes |
+| `profile apply` | Name and optional review code | Resulting appearance revision and any app updates |
 
 For example, these proposed CLI commands let a person compare two themes,
 keep one, adjust it and take back just the accent edit.

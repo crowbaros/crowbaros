@@ -492,6 +492,36 @@ normally. Otherwise, **Undo** or **Reload saved** discards the entire
 draft. To keep your edits, note them first, then choose them again
 against the latest saved appearance and save.
 
+### Appearance profiles
+
+Choose **Profiles** beside the theme search field or press **Ctrl+P**.
+Save or undo a draft first. Type a name in **Profile name** and press
+**Enter** or choose **Save profile**. This saves a copy of your current
+choices. The desktop stays as it is. To save a second combination, return
+to Appearance, save your changes, then open Profiles again.
+
+**From** starts with the current desktop. **To** names the profile you
+can apply. With two or more profiles, choose either name in **To** and
+another in **From**. Press **Enter** in the empty name field to reach
+the comparison. Open a list with **Enter**, move with **Up** or **Down**
+and press **Enter** to choose. The samples show the colors you would
+see, followed by the differences between the two choices. Use
+**Shift+Page Down** or **Shift+Page Up** to scroll. **Esc** closes a
+list, then leaves Profiles. Comparing never starts a desktop preview.
+
+**Apply profile** or **Ctrl+Enter** applies the **To** choice. **Undo**
+or **Ctrl+Z** restores the previous desktop in one step while Profiles
+is open. The profile remains available. You can edit the applied choices
+in Appearance without editing the profile or its theme.
+
+A profile includes the theme and variant, style, theme wallpaper, accent,
+fonts, icons and cursor. Text size, Studio Mode, accessibility, locks,
+pinned pictures, app choices and display settings stay independent.
+Settings shows a renamed theme under its current name. If a required
+theme or picture is unavailable, restore it and press **F5** to check
+again. The [profile commands](../../libs/crowbar-actions/README.md#appearance-profiles)
+and the Agent use the same choices.
+
 ### Appearance history
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
@@ -995,7 +1025,9 @@ you requested the restore. Older images that share a subvolume with
 | Tab / Shift+Tab | Move visible focus without choosing a card |
 | Ctrl+L | Focus the sidebar or open and close the compact page list |
 | F11 | Enter or leave full screen |
-| F5 | Refresh a [system page](#system-pages) or the History comparison |
+| F5 | Refresh a [system page](#system-pages), History or Profiles |
+| Ctrl+P | Open or close [Appearance profiles](#appearance-profiles) |
+| Ctrl+Enter | Apply the profile shown under **To** |
 | Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Open or close Customize |
@@ -1020,7 +1052,7 @@ you requested the restore. Older images that share a subvolume with
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
 | Ctrl+S | Save draft changes on Appearance |
-| Ctrl+Z | Undo draft changes on Appearance |
+| Ctrl+Z | Undo draft changes on Appearance or the last application in Profiles |
 | Ctrl+Q | Close with unsaved-change protection |
 | Escape | Clear a focused search, dismiss details, close a choice list or cancel a prompt |
 | Drag title bar | Move the window |

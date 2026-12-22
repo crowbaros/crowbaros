@@ -182,10 +182,14 @@ to choose colors for Editor, Foot and Ghostty. All three start with
 which programs update live or need a new window. A terminal can also
 **Leave unchanged**. Existing personal files stay in the person's control.
 
-A profile saves a named combination. For example, Work uses compact Nord,
-Evening uses Warm Paper with a dim photo and Presentation uses larger type.
-Preview the differences before applying. A profile never rewrites the
-underlying theme or global locks.
+Use [**Profiles**](../../apps/studio-settings/README.md#appearance-profiles)
+or **Ctrl+P** to name the current combination. Work might use compact
+Nord and Evening might use Warm Paper with soft corners. Compare two
+names or start from the current desktop. **Cancel** leaves the desktop
+untouched. **Apply profile** takes the **To** choice and **Undo** brings
+the previous desktop back. Profiles preserve text size, accessibility,
+global locks, pinned pictures, app choices and display settings. They
+never rewrite the theme.
 
 A rule may use time, day, sunrise or sunset, display connection, power
 source or app launch. Show the next change, the winning rule and a pause
