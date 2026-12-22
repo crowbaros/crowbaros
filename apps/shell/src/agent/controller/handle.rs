@@ -442,7 +442,11 @@ impl AgentController {
                     self.project.open(super::ProjectPanel::Add, &mut effects);
                 }
                 self.project.received_projects = true;
-                self.composer.refresh_projects(&self.project, &self.state);
+                let visiting = match &mut self.in_hand.before_visit {
+                    Some(Visit::Search { unsaved_input, .. }) => unsaved_input.as_deref_mut(),
+                    _ => None,
+                };
+                self.composer.refresh_projects(&self.project, &self.state, visiting);
                 self.refresh_project_start(&mut effects);
                 effects.extend([AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]);
                 return effects;

@@ -19,16 +19,17 @@ fn threads() -> Value {
     ]})
 }
 
+fn search_projects() -> Value {
+    json!({"event":"projects","projects":[
+        {"id":"one","name":"Books","primary":"/studio/Books","folders":["/library"]},
+        {"id":"two","name":"Routes","primary":"/walks"}
+    ]})
+}
+
 fn model(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
     let model = super::super::review_drawer(cx);
     model.update(cx, |m, _| {
-        for message in [
-            json!({"event":"projects","projects":[
-                {"id":"one","name":"Books","primary":"/studio/Books","folders":["/library"]},
-                {"id":"two","name":"Routes","primary":"/walks"}
-            ]}),
-            threads(),
-        ] {
+        for message in [search_projects(), threads()] {
             m.agent.handle_event(parse_agent_event(&message).unwrap());
         }
         m.agent

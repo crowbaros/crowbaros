@@ -505,18 +505,18 @@ impl AgentController {
                     self.in_hand.before_list = before_list;
                     return listed;
                 }
-                let mut input = match &self.in_hand.before_visit {
+                let input = match &self.in_hand.before_visit {
                     Some(Visit::Search { unsaved_input, .. }) => unsaved_input.clone(),
                     _ => None,
                 };
                 if self.project.saving && input.is_some() {
                     return false;
                 }
-                if let Some((key, text)) = &mut input
-                    && let Some(mut blank) = self.composer.take_blank(key)
+                if matches!(previous, ThreadAction::New | ThreadAction::NewInProject(_))
+                    && let Some(saved) = input
                 {
-                    blank.text = std::mem::take(text);
-                    self.open_draft(blank, effects);
+                    self.composer.forget_blank(&saved.id);
+                    self.open_draft(*saved, effects);
                 } else {
                     let Some(previous) = self.previous_destination(&previous) else {
                         let listed = self.apply_action(ThreadAction::List, effects);
@@ -528,13 +528,13 @@ impl AgentController {
                     }
                     let returned = self.apply_action(previous, effects);
                     if returned
-                        && let Some((key, text)) = input
+                        && let Some(saved) = input
                         && self.state.thread().is_none()
                         && !self.state.list_view()
-                        && (key.is_empty() || self.current_draft_key() == key)
+                        && self.current_draft_key() == saved.id
                         && self.current_draft().is_empty()
                     {
-                        self.set_composer_text(text, effects);
+                        self.set_composer_text(saved.text, effects);
                         self.reconcile_ui(effects);
                     }
                     return returned;
@@ -1641,10 +1641,7 @@ impl AgentController {
             self.current_destination()
         };
         let place = self.in_hand.place(&self.state);
-        let unsaved_input = (!list && self.state.thread().is_none() && !self.current_draft().is_empty())
-            .then(|| self.current_draft_key())
-            .filter(|key| !self.composer.drafts.contains_key(key))
-            .map(|key| (key, self.current_draft().to_owned()));
+        let unsaved_input = self.composer.unsaved_input(&self.state);
         let activity = match self.in_hand.before_visit.take() {
             Some(Visit::Activity(origin)) => Some(Box::new(origin)),
             _ => None,

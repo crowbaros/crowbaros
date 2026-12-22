@@ -602,7 +602,7 @@ impl Composer {
     }
 
     fn draft_metadata(&self, state: &AgentState, id: &str) -> UnsentThreadDraft {
-        let active = self.active_unsent.as_deref() == Some(id);
+        let active = self.active_unsent.as_deref().unwrap_or_default() == id;
         if active && let Some(source) = state.side_draft() {
             return UnsentThreadDraft::for_side(id.to_owned(), source.clone(), String::new());
         }
@@ -629,8 +629,18 @@ impl Composer {
         draft.mode = picks.mode;
     }
 
-    pub(super) fn refresh_projects(&mut self, projects: &super::ProjectFormState, state: &AgentState) {
-        for draft in self.unsent_threads.iter_mut().chain(&mut self.empty_drafts) {
+    pub(super) fn refresh_projects(
+        &mut self,
+        projects: &super::ProjectFormState,
+        state: &AgentState,
+        visiting: Option<&mut UnsentThreadDraft>,
+    ) {
+        for draft in self
+            .unsent_threads
+            .iter_mut()
+            .chain(&mut self.empty_drafts)
+            .chain(visiting)
+        {
             if let Some(old) = &mut draft.project
                 && let Some(current) = projects.destination(old)
             {
@@ -661,9 +671,24 @@ impl Composer {
         }
     }
 
-    pub(super) fn take_blank(&mut self, id: &str) -> Option<UnsentThreadDraft> {
-        let index = self.empty_drafts.iter().position(|draft| draft.id == id)?;
-        Some(self.empty_drafts.swap_remove(index))
+    pub(super) fn unsaved_input(&self, state: &AgentState) -> Option<Box<UnsentThreadDraft>> {
+        if state.list_view()
+            || state.thread().is_some()
+            || (self.current_draft.is_empty() && state.side_draft().is_none() && !state.destination_chosen())
+        {
+            return None;
+        }
+        let id = self.active_key(state);
+        if self.drafts.contains_key(&id) {
+            return None;
+        }
+        let mut input = self.draft_metadata(state, &id);
+        input.text.clone_from(&self.current_draft);
+        Some(Box::new(input))
+    }
+
+    pub(super) fn forget_blank(&mut self, id: &str) {
+        self.empty_drafts.retain(|draft| draft.id != id);
     }
 
     pub(super) fn blank_for(

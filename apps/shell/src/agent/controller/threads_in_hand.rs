@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{HashMap, HashSet};
 
-use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction};
+use super::types::{AgentEffect, FocusTarget, ReadingPlace, ThreadAction, UnsentThreadDraft};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, AgentEvent, DISCONNECTED, ErrorCode, FinishedTurn, Mark, ThreadSummary};
 use crowbar_protocol::lever::RequestLink;
@@ -70,7 +70,7 @@ pub(super) enum Visit {
     Search {
         origin: Origin,
         activity: Option<Box<Origin>>,
-        unsaved_input: Option<(String, String)>,
+        unsaved_input: Option<Box<UnsentThreadDraft>>,
     },
 }
 

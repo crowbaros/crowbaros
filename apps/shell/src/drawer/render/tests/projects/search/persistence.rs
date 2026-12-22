@@ -663,40 +663,77 @@ fn a_title_visit_offers_to_load_missing_or_newer_messages_and_keeps_back(cx: &mu
     }
 }
 
+fn fresh_composer(cx: &mut TestAppContext) -> Entity<crate::model::Model> {
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        m.agent = crate::agent::AgentController::restore(Default::default(), 1);
+        let mut connected = connected_before_first_model();
+        let AgentEvent::Connected { status, .. } = &mut connected else {
+            unreachable!()
+        };
+        status.harnesses = vec!["Codex".into()];
+        status.harness_ids = vec!["work".into()];
+        status.models_chosen = true;
+        m.agent.handle_event(connected);
+        m.agent.handle_intent(AgentIntent::DrawerOpened);
+        for message in [search_projects(), threads()] {
+            m.agent.handle_event(parse_agent_event(&message).unwrap());
+        }
+    });
+    model
+}
+
 #[gpui::test]
 fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx: &mut TestAppContext) {
-    for (project, change) in [
-        (None, None),
-        (Some("one"), None),
-        (Some("two"), Some("replaced")),
-        (Some("two"), Some("moved")),
-        (Some("two"), Some("removed")),
+    for (project, change, pick) in [
+        (None, None, false),
+        (Some("one"), None, false),
+        (Some("two"), Some("replaced"), false),
+        (Some("two"), Some("moved"), false),
+        (Some("two"), Some("removed"), false),
+        (Some("two"), Some("replaced"), true),
+        (Some("two"), Some("moved"), true),
+        (Some("two"), Some("removed"), true),
+        (Some("two"), None, true),
     ] {
         let model = model(cx);
         model.update(cx, |m, _| {
-            let new = project.map_or(ThreadAction::New, |id| ThreadAction::NewInProject(id.into()));
-            m.agent.handle_intent(AgentIntent::Action(new));
+            if pick {
+                let key = m.agent.current_draft_key();
+                m.agent
+                    .handle_intent(AgentIntent::Action(ThreadAction::DiscardDraft(key)));
+            } else {
+                let new = project.map_or(ThreadAction::New, |id| ThreadAction::NewInProject(id.into()));
+                m.agent.handle_intent(AgentIntent::Action(new));
+            }
             assert_eq!(m.agent.current_draft(), "");
         });
         let (view, win, commands) = setup(cx, model, 360.);
+        if pick {
+            win.simulate_keystrokes("ctrl-shift-p");
+            win.run_until_parked();
+            assert!(has(win, Role::TextInput, "Find a project by name or folder"));
+            win.simulate_input("Routes");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+        }
         let text = "/review Check the migration plan";
         win.simulate_input(text);
         win.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
         win.run_until_parked();
-        let key = view.read_with(win, |v, cx| {
+        let (key, drafts) = view.read_with(win, |v, cx| {
             let agent = &v.model.read(cx).agent;
             assert_eq!(agent.current_draft(), text);
             assert_eq!(v.input.read(cx).selection(), (text.len(), text.len() - 4));
-            assert_eq!(agent.unsent_drafts().len(), 1);
-            agent.current_draft_key()
+            assert_eq!(agent.selected_project(), project);
+            assert_eq!(agent.current_draft_key().is_empty(), pick);
+            assert!(agent.unsent_drafts().iter().all(|draft| draft.text == DRAFT));
+            (agent.current_draft_key(), agent.unsent_drafts().to_vec())
         });
         commands.try_iter().for_each(drop);
         visit_old_reply(&view, win, &commands);
         if let Some(change) = change {
-            let mut projects = json!({"event":"projects","projects":[
-                {"id":"one","name":"Books","primary":"/studio/Books","folders":["/library"]},
-                {"id":"two","name":"Routes","primary":"/walks"}
-            ]});
+            let mut projects = search_projects();
             match change {
                 "removed" => projects["projects"].as_array_mut().unwrap().truncate(1),
                 "moved" => projects["projects"][1]["primary"] = json!("/new/walks"),
@@ -710,6 +747,8 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
         assert!(selected(win).contains(EXCERPT));
         win.simulate_keystrokes("escape");
         win.run_until_parked();
+        let warning = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
+        assert_eq!(has(win, Role::Alert, warning), change.is_some());
         win.update(|w, cx| {
             let v = view.read(cx);
             let agent = &v.model.read(cx).agent;
@@ -719,11 +758,9 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
             assert_eq!(v.input.read(cx).text(), text);
             assert_eq!(v.input.read(cx).selection(), (text.len(), text.len() - 4));
             assert!(v.input.focus_handle(cx).is_focused(w));
-            assert_eq!(agent.unsent_drafts().len(), 1);
+            assert_eq!(agent.unsent_drafts(), drafts);
         });
         if change.is_some() {
-            let warning = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
-            assert!(has(win, Role::Alert, warning));
             assert!(has(win, Role::Button, "Choose destination"));
             win.simulate_keystrokes("enter");
             win.run_until_parked();
@@ -737,6 +774,105 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
         let sent: Vec<_> = commands.try_iter().collect();
         no_harness(&sent);
         assert!(!sent.iter().any(|cmd| matches!(cmd, AgentCommand::Send { .. })));
+        if pick {
+            win.simulate_keystrokes("ctrl-a");
+            win.simulate_input("New question");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                let agent = &v.model.read(cx).agent;
+                assert!(!agent.current_draft_key().is_empty());
+                assert_eq!(agent.unsent_drafts().len(), 1);
+                let saved = &agent.unsent_drafts()[0];
+                assert_eq!(saved.id, agent.current_draft_key());
+                assert_eq!(saved.text, "New question");
+                assert_eq!(saved.project.as_ref().unwrap().primary, "/walks");
+            });
+            assert_eq!(has(win, Role::Alert, warning), change.is_some());
+        }
+    }
+}
+
+#[gpui::test]
+fn back_keeps_a_side_question_with_its_original_parent(cx: &mut TestAppContext) {
+    use crate::agent::AgentEffect;
+
+    for text in ["", "/review Check the migration plan", "Check the migration plan"] {
+        let model = fresh_composer(cx);
+        let source = model.update(cx, |m, _| {
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+            let parent = json!({"reply":"resumed","thread":"parent","cwd":"/studio/Books",
+                "instance":"work","model":"example","effort":"high","turns":turns(1,1)});
+            m.agent.handle_event(parse_agent_event(&parent).unwrap());
+            m.agent.handle_intent(AgentIntent::DraftChanged(DRAFT.into()));
+            m.agent.state().side_source().unwrap()
+        });
+        let (view, win, commands) = setup(cx, model.clone(), 360.);
+        click_drawer_control(&view, win, "side");
+        if !text.is_empty() {
+            win.simulate_input(text);
+            win.simulate_keystrokes("end shift-left shift-left shift-left shift-left");
+        }
+        win.run_until_parked();
+        let (key, drafts, selection) = view.read_with(win, |v, cx| {
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().side_draft(), Some(&source));
+            assert_eq!(agent.current_draft(), text);
+            (
+                agent.current_draft_key(),
+                agent.unsent_drafts().to_vec(),
+                v.input.read(cx).selection(),
+            )
+        });
+        commands.try_iter().for_each(drop);
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Find work or a command");
+        assert!(selected(win).contains(EXCERPT));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            assert_eq!(agent.state().side_draft(), Some(&source));
+            assert_eq!(agent.current_draft_key(), key);
+            assert_eq!(agent.current_draft(), text);
+            assert_eq!(agent.unsent_drafts(), drafts);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(v.input.read(cx).selection(), selection);
+        });
+        no_harness(&commands.try_iter().collect::<Vec<_>>());
+        win.simulate_keystrokes("ctrl-a");
+        win.simulate_input("Which chapter?");
+        win.run_until_parked();
+        model.update(win, |m, _| {
+            assert_eq!(m.agent.current_draft(), "Which chapter?");
+            let effects = m.agent.handle_intent(AgentIntent::Enter);
+            let key = effects
+                .iter()
+                .find_map(|effect| match effect {
+                    AgentEffect::SaveDrafts(archive) => {
+                        assert_eq!(archive.followups["parent"], DRAFT);
+                        archive.key().map(str::to_owned)
+                    }
+                    _ => None,
+                })
+                .expect("the Side question waits for its draft");
+            let effects = m.agent.handle_event(AgentEvent::DraftStorage {
+                key: Some(key.clone()),
+                saved: true,
+            });
+            assert!(effects.iter().any(|effect| matches!(effect,
+                AgentEffect::SendLeverCommand(AgentCommand::AskSide(ask))
+                if ask.source == source && ask.draft_key == key && ask.text == "Which chapter?"
+            )));
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, AgentEffect::SendLeverCommand(AgentCommand::Send { .. })))
+            );
+        });
     }
 }
 
