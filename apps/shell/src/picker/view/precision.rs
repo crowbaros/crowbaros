@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-use super::{FrozenOutput, Palette, Pt, rect};
+use crate::{capture::FrozenOutput, capture_ui::rect, theme::Palette};
+use crowbar_markup::Point as Pt;
 use gpui::{prelude::*, *};
 use std::sync::Arc;
 

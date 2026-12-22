@@ -7,9 +7,10 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
-    ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
+    ClientRequest, ErrorCode, Event, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
     InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
-    REPEAT_WARNING, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory, ThreadState,
+    REPEAT_WARNING, RecoverTasks, RecoveryAction, RecoveryState, Reply, ReviewMembers, ReviewRequest, TaskHistory,
+    TaskSummary, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -816,7 +817,7 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     };
     eprintln!("{} · {}", plain(thread), task_origin(&source));
     eprintln!("{PROMOTION_EXPLANATION}");
-    if let Some(ended) = confirm(lever, "Make this thread independent?")? {
+    if let Some(ended) = confirm(lever, "Make this thread independent?", None)? {
         return Ok(ended);
     }
     let reply = lever.request(&ClientRequest::Promote {
@@ -835,11 +836,22 @@ pub(crate) fn promote(lever: &mut Connection, thread: &str) -> Result<Ended> {
     Ok(Ended::Done)
 }
 
-fn confirm(lever: &mut Connection, question: &str) -> Result<Option<Ended>> {
+fn confirm(lever: &mut Connection, question: &str, repeat: Option<&RecoverTasks>) -> Result<Option<Ended>> {
     eprint!("{question} Type yes to confirm: ");
     loop {
         match lever.next(Typing::Wanted)? {
-            Happening::Server(_) => continue,
+            Happening::Server(message) => {
+                if let Some(request) = repeat
+                    && let Some(Event::Task { thread, task }) = message.as_event()
+                    && request.invalidated_by(thread, task)
+                {
+                    eprintln!(
+                        "Cancelled. The group changed. Check crowbar-agent tasks {}.",
+                        plain(thread)
+                    );
+                    return Ok(Some(Ended::Refused));
+                }
+            }
             Happening::Line(line) if line.trim() == "yes" => return Ok(None),
             Happening::Line(_) | Happening::EndOfInput => {
                 eprintln!("Cancelled.");
@@ -875,6 +887,13 @@ pub(crate) fn recover(
     group: Option<&str>,
     action: &RecoveryAction,
 ) -> Result<Ended> {
+    if matches!(action, RecoveryAction::SendAgain { .. }) {
+        let reply = lever.request(&ClientRequest::Resume { thread: thread.into() })?;
+        if !matches!(&reply, Reply::Resumed(record) if record.thread == thread) {
+            refused(&reply);
+            return Ok(Ended::Failed);
+        }
+    }
     let mut before = None;
     loop {
         let Some(page) = task_page(lever, thread, before)? else {
@@ -893,7 +912,7 @@ pub(crate) fn recover(
                 };
                 eprintln!("{}", task_line(task, None));
                 eprintln!("{REPEAT_WARNING}");
-                if let Some(ended) = confirm(lever, "Send this assignment again?")? {
+                if let Some(ended) = confirm(lever, "Send this assignment again?", Some(&request))? {
                     return Ok(ended);
                 }
             }
@@ -947,8 +966,13 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             let status = first
                 .recovery
                 .map(|r| if r.state.held() { RecoveryState::Held } else { r.state });
-            let label = status.map_or_else(String::new, |state| format!(" · {}", state.label()));
-            println!("{group} · turn {}{label}", first.turn);
+            print!("{group} · turn {}", first.turn);
+            if let Some(label) = TaskSummary::group_status(tasks) {
+                print!(" · {label}");
+            } else if let Some(state) = status {
+                print!(" · {}", state.label());
+            }
+            println!();
             for task in tasks {
                 println!("  {}", task_line(task, status));
                 if let Some(activity) = task.activity.as_deref().filter(|_| task.state.is_active()) {
@@ -974,6 +998,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
             }
             if (RecoveryAction::ReturnResults {}).request(thread, tasks).is_some() {
                 println!("  crowbar-agent recover {} --return {group}", plain(thread));
+            }
+            if !tasks.iter().any(|task| task.group_stopped) && tasks.iter().any(TaskSummary::can_stop_group) {
+                println!("  crowbar-agent stop-group {} {group}", plain(thread));
             }
         }
         let Some(cursor) = page.before else {
@@ -1294,11 +1321,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
 }
 
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
-pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::Stop {
-        thread: thread.to_string(),
-        turn: None,
-    })?;
+pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
+    let request = match group {
+        Some(group) => ClientRequest::StopGroup {
+            thread: thread.into(),
+            group: group.into(),
+        },
+        None => ClientRequest::Stop {
+            thread: thread.into(),
+            turn: None,
+        },
+    };
+    let reply = lever.request(&request)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
@@ -1306,7 +1340,13 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Failed);
     }
     // Lever only acknowledges the stop request here; `--resume` or `--list` shows whether the turn stopped.
-    eprintln!("Asked the Agent to stop.");
+    match group {
+        Some(group) => eprintln!(
+            "Asked the Agent to stop group {}. Its results won’t return automatically.",
+            plain(group)
+        ),
+        None => eprintln!("Asked the Agent to stop."),
+    }
     Ok(Ended::Done)
 }
 

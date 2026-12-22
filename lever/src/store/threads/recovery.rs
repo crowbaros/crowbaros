@@ -51,7 +51,7 @@ impl Store {
             .prepare_cached(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS} FROM changed_recoveries r
              CROSS JOIN task_groups g ON g.id=r.id JOIN tasks t ON t.group_id=g.id
-             ORDER BY g.seq,t.position"
+             WHERE NOT g.stopped ORDER BY g.seq,t.position"
             ))
             .map_err(failed)?;
         let changes = query

@@ -1879,11 +1879,17 @@ fn reviews(name: &str) -> Scene {
         ask.tasks.push(TaskSummary {
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             waiting: row.waiting,
+            group_stopped: name == "reviews-stopped",
+            return_pending: false,
             independent: false,
             id: id.into(),
             kind: TaskKind::Review,
             group: "retry".into(),
-            group_purpose: Some("Retry policy review".into()),
+            group_purpose: Some(if name == "reviews-continuing" {
+                "Check whether the retry limit holds after a restart and a second worker takes over".into()
+            } else {
+                "Retry policy review".into()
+            }),
             purpose: Some(purpose.into()),
             turn: 2,
             position: position as u64,

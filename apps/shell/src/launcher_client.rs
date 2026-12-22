@@ -13,6 +13,7 @@ pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
+use crowbar_fs::capture;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
@@ -58,6 +59,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal.
     TerminalLaunch(Result<(), String>),
+    BrowserLaunch(Result<(), String>),
     FolderLaunch(u64, Result<(), String>),
 }
 
@@ -237,7 +239,7 @@ impl LauncherClient {
             .read_line(&mut line)?;
         match serde_json::from_str(&line)? {
             Reply::Accepted(ScreenshotSaved { name }) => Some(name)
-                .filter(|name| crowbar_fs::screenshot::valid_filename(name))
+                .filter(|name| capture::Kind::Screenshot.valid_filename(name))
                 .context("Invalid screenshot filename"),
             Reply::Refused(error) => bail!("Could not save screenshot: {error}"),
         }
@@ -248,7 +250,7 @@ impl LauncherClient {
     }
 
     pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
-        if !crowbar_fs::screenshot::valid_filename(name) {
+        if !capture::Kind::Screenshot.valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
         self.done(&Request::OpenScreenshot { name: name.to_owned() })
@@ -444,9 +446,9 @@ impl LauncherClient {
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
     /// service via `crowbar-actions`.
-    pub(crate) fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
+    pub(crate) fn launch_desktop_sync(&self, desktop: &str, compositor: &CompositorClient) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
-        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], None)
+        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], activation_token(compositor))
             .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
     }
 
@@ -635,15 +637,28 @@ impl LauncherClient {
     /// Starts the person's default terminal through the launcher service,
     /// which reads which it is from their `mimeapps.list`.
     pub(crate) fn open_terminal(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenTerminal { activation_token };
+        self.open_default(request, Event::TerminalLaunch, compositor, tx);
+    }
+
+    /// Opens a new window of the person's default browser, as
+    /// [`Self::open_terminal`] starts their terminal.
+    pub(crate) fn open_browser(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenBrowser { activation_token };
+        self.open_default(request, Event::BrowserLaunch, compositor, tx);
+    }
+
+    fn open_default(
+        &self,
+        request: fn(Option<ActivationToken>) -> Request,
+        wrap: fn(Result<(), String>) -> Event,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+    ) {
         let client = self.clone();
         std::thread::spawn(move || {
-            let token = activation_token(&compositor);
-            let result = client
-                .done(&Request::OpenTerminal {
-                    activation_token: token,
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(Event::TerminalLaunch(result));
+            let result = client.done(&request(activation_token(&compositor)));
+            let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -793,6 +808,9 @@ mod tests {
             json!({"op":"launch_action","desktop":desktop,"action":"new"}),
             json!({"op":"open_folder","folder":folder}),
             json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
+            json!({"op":"customize_theme","trial_id":"1"}),
+            json!({"op":"launch","desktop":crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP}),
         ];
         for (replies, token) in [(TOLD, Some("0123456789abcdef")), (REFUSED, None)] {
             if let Some(token) = token {
@@ -820,7 +838,7 @@ mod tests {
                     (&stream).write_all(b"{\"ok\":true}\n").unwrap();
                 }
             });
-            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 4]);
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 7]);
             let compositor = CompositorClient::from_adapter(Arc::new(compositor));
             let client = LauncherClient::with_socket(path);
             let (tx, rx) = crate::channel::channel();
@@ -831,8 +849,12 @@ mod tests {
             assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(Some(_))))));
             client.open_folder(7, folder.clone(), compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
-            client.open_terminal(compositor, tx);
+            client.open_terminal(compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+            client.open_browser(compositor.clone(), tx);
+            assert!(matches!(rx.recv_blocking(), Ok(Event::BrowserLaunch(Ok(())))));
+            client.customize(Some("1".into()), &compositor).unwrap();
+            client.customize(None, &compositor).unwrap();
             service.join().unwrap();
             fulcrum.join().unwrap();
         }

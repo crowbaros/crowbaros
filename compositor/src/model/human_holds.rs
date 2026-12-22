@@ -33,6 +33,8 @@ pub(crate) struct HumanHolds {
     /// The app process each key or button the person holds down went to, so
     /// its release starts the quiet period there however long it was held.
     presses: HashMap<HumanInput, ProcessKey>,
+    /// When a thread's Agent last pressed a key or a button in each process.
+    agent_presses: HashMap<ProcessKey, Instant>,
     /// Quiet period duration for human-input holds (defaults to [`HUMAN_HOLD_DURATION`]).
     duration: Duration,
 }
@@ -42,6 +44,7 @@ impl Default for HumanHolds {
         Self {
             holds: HashMap::new(),
             presses: HashMap::new(),
+            agent_presses: HashMap::new(),
             duration: HUMAN_HOLD_DURATION,
         }
     }
@@ -73,6 +76,19 @@ impl HumanHolds {
         self.holds.insert(pkey, now + self.duration);
     }
 
+    /// An Agent pressed a key or a button in `pkey`.
+    pub(crate) fn agent_pressed(&mut self, pkey: ProcessKey, now: Instant) {
+        self.agent_presses.insert(pkey, now);
+    }
+
+    /// Whether an Agent pressed a key or a button in `pkey` within the quiet
+    /// period.
+    pub(crate) fn agent_pressed_lately(&self, pkey: ProcessKey, now: Instant) -> bool {
+        self.agent_presses
+            .get(&pkey)
+            .is_some_and(|at| now.saturating_duration_since(*at) < self.duration)
+    }
+
     /// Stops tracking `input` as held in any app process.
     pub(crate) fn forget_press(&mut self, input: HumanInput) {
         self.presses.remove(&input);
@@ -101,6 +117,7 @@ impl HumanHolds {
     pub(crate) fn retain_processes(&mut self, live: &HashSet<ProcessKey>) {
         self.holds.retain(|pk, _| live.contains(pk));
         self.presses.retain(|_, pk| live.contains(pk));
+        self.agent_presses.retain(|pk, _| live.contains(pk));
     }
 
     /// Overrides the quiet period duration (for tests).
@@ -129,5 +146,25 @@ impl HumanHolds {
             .filter(|(pkey, _)| !pressed.contains(pkey))
             .map(|(_, until)| *until)
             .min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_press_counts_in_its_own_process_until_the_quiet_period_ends() {
+        let start = Instant::now();
+        let mut holds = HumanHolds::default();
+        holds.agent_pressed(ProcessKey::Pid(1), start);
+        for tenth in 0..=2 * HUMAN_HOLD_DURATION.as_millis() / 100 {
+            let after = Duration::from_millis(100 * tenth as u64);
+            assert_eq!(
+                holds.agent_pressed_lately(ProcessKey::Pid(1), start + after),
+                after < HUMAN_HOLD_DURATION
+            );
+            assert!(!holds.agent_pressed_lately(ProcessKey::Pid(2), start + after));
+        }
     }
 }

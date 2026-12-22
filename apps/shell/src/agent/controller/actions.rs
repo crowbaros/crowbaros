@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::RequestLink;
+use crowbar_protocol::lever::{RequestLink, TaskSummary};
 
 use super::super::types::{AgentCommand, RequestView, request_view};
 use super::*;
@@ -1645,8 +1645,50 @@ impl AgentController {
     }
 
     pub(super) fn stop_work(&mut self, thread: String, turn: Option<u64>, effects: &mut Vec<AgentEffect>) {
+        if self.in_hand.review.repeat.as_ref().is_some_and(|r| r.thread == thread) {
+            self.apply_action(ThreadAction::CancelRepeat, effects);
+        }
         self.in_hand.stop(&self.state, &thread, turn);
-        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop { thread, turn }));
+        self.send_stop(AgentCommand::Stop { thread, turn }, effects);
+    }
+
+    pub(super) fn stop_group(&mut self, thread: String, group: String, effects: &mut Vec<AgentEffect>) {
+        let beside = self.in_hand.review.parent(&self.state);
+        let Some(record) = [Some(&self.state), beside.as_deref()]
+            .into_iter()
+            .flatten()
+            .find(|record| record.thread() == Some(thread.as_str()))
+        else {
+            return;
+        };
+        let members = record
+            .earlier_tasks()
+            .iter()
+            .chain(record.turns().iter().flat_map(|turn| &turn.tasks))
+            .filter(|task| task.group == group);
+        if members.clone().any(|task| task.group_stopped) || !members.clone().any(TaskSummary::can_stop_group) {
+            return;
+        }
+        for child in members
+            .filter(|task| task.active_and_attached())
+            .filter_map(|task| task.child.as_ref())
+        {
+            self.in_hand.stop(&self.state, &child.thread, Some(child.turn));
+        }
+        if self
+            .in_hand
+            .review
+            .repeat
+            .as_ref()
+            .is_some_and(|r| r.thread == thread && r.group == group)
+        {
+            self.apply_action(ThreadAction::CancelRepeat, effects);
+        }
+        self.send_stop(AgentCommand::StopGroup { thread, group }, effects);
+    }
+
+    fn send_stop(&mut self, command: AgentCommand, effects: &mut Vec<AgentEffect>) {
+        effects.push(AgentEffect::SendLeverCommand(command));
         self.sync_stopping(effects);
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);

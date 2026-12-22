@@ -500,6 +500,7 @@ impl Service {
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
+        effects.broadcasts.extend(self.record().changed_returns(log));
         let previous = effects.broadcasts.len();
         for change in self.recorded().recovery_changes(log) {
             if !effects.broadcasts[..previous]

@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 47;
+pub(super) const SCHEMA_VERSION: u32 = 48;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -510,6 +510,12 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     )?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
+    ensure_column(
+        &migration,
+        "task_groups",
+        "stopped",
+        "INTEGER NOT NULL DEFAULT 0 CHECK(stopped=0 OR (stopped=1 AND delivery='suppressed'))",
+    )?;
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
     ensure_column(
@@ -523,6 +529,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "turns", "stop_when", "TEXT")?;
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
+    ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
@@ -548,7 +555,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     }
     migration
         .execute_batch(
-            "CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
+            "CREATE INDEX IF NOT EXISTS ready_task_groups ON task_groups(parent_thread,id) WHERE delivery='ready';
+         CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;
          CREATE INDEX IF NOT EXISTS task_child_history ON tasks(child_thread);
          CREATE UNIQUE INDEX IF NOT EXISTS active_child ON tasks(child_thread) WHERE ended_at IS NULL;",
         )
@@ -792,6 +800,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not commit the schema upgrade: {e}"))?;
 
     recover_tasks(conn, now)?;
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
+         WHEN NEW.origin='task-result' AND NEW.state='interrupted'
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE parent_thread=NEW.thread_id AND return_turn=NEW.turn_number;
+         END;",
+    )
+    .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(
@@ -872,12 +889,6 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              UPDATE task_groups SET recovery_version=recovery_version+1
              WHERE delivery='held' AND id=OLD.group_id;
          END;
-         CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
-         WHEN NEW.origin='task-result' AND NEW.state='interrupted'
-         BEGIN
-             UPDATE task_groups SET recovery_version=recovery_version+1
-             WHERE parent_thread=NEW.thread_id AND return_turn=NEW.turn_number;
-         END;
          CREATE TEMP TRIGGER recovery_change AFTER UPDATE OF recovery_version ON main.task_groups
          BEGIN
              INSERT OR IGNORE INTO changed_recoveries VALUES (NEW.id);
@@ -913,9 +924,11 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     tx.execute(
         &format!(
             "WITH RECURSIVE roots(id,turn) AS (SELECT id,NULL FROM threads WHERE archived=1), {ATTACHED_BRANCH}
-             UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
-                (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
-                 UNION ALL SELECT b.child FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1)"
+             UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND (
+                 thread_id IN (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_scope='thread'
+                     UNION ALL SELECT b.child FROM branch b JOIN threads c ON c.id=b.child WHERE c.waits_stopped=1)
+                 OR seq IN (SELECT q.seq FROM tasks t JOIN queued q ON q.thread_id=t.child_thread
+                     WHERE t.ended_at IS NULL AND t.stop_queue_through IS NOT NULL AND q.seq<=t.stop_queue_through))"
         ),
         [],
     )

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentEffect, AgentState};
+use super::{AgentEffect, AgentState, FocusTarget};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
 use crowbar_protocol::lever::{RecoverTasks, RecoveryAction, ReviewEvidence, ReviewSource, ReviewTurn, TaskSummary};
 use std::sync::Arc;
@@ -264,19 +264,11 @@ impl Review {
     pub(super) fn update(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
         let settled = match event {
             AgentEvent::Task { thread, task } => {
-                let changed = |r: &RecoverTasks| {
-                    &r.thread == thread
-                        && r.group == task.group
-                        && task.recovery.is_none_or(|next| next.revision > r.revision)
-                };
-                let cancelled = self
-                    .repeat
-                    .take_if(|r| {
-                        changed(r)
-                            || (&r.thread == thread && r.action.task() == Some(&task.id) && !r.action.selects(task))
-                    })
-                    .is_some();
-                self.recovering.take_if(|r| changed(r)).is_some() || cancelled
+                let cancelled = self.repeat.take_if(|r| r.invalidated_by(thread, task)).is_some();
+                if cancelled {
+                    effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                }
+                self.recovering.take_if(|r| r.invalidated_by(thread, task)).is_some() || cancelled
             }
             AgentEvent::Error {
                 request: Some(group), ..

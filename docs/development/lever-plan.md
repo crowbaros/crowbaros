@@ -118,6 +118,10 @@ can pass one check without passing the other. The person can also
   [change harness](../../lever/README.md#moving-a-parent) while the children
   work. The new session must confirm access in the same folder before
   it gets the assignments, progress, answers and open questions.
+- **[Stop a group][L13].** The person or an authorized parent can stop
+  unfinished attached assignments and cancel that group's automatic
+  return. Completed answers remain readable. Other groups and independent
+  threads keep working.
 - **Read the answer.** When the group settles, Lever can start one parent
   turn with the outcomes in request order. Each answer contributes up to
   4,096 bytes of untrusted evidence. The person can open the assigned
@@ -139,8 +143,7 @@ can pass one check without passing the other. The person can also
 
 A parent can [read more of an answer][L43], open a [topic guide][L44],
 [continue work after research][L45] and [check capacity][L46] before
-delegating. The next coordination work covers [group Stop][L13] and
-[safe retries][L15].
+delegating. The next coordination work covers [safe retries][L15].
 
 ### Carry the defaults into later work
 
@@ -165,7 +168,7 @@ goal is complete.
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | L01–L10 are complete. A parent can reuse a child or move while children work. The [system skill][L44] links to separate guides. [Research and reviews][L45] return with distinct instructions. | Q1–13, Q19, Q21–22, Q26, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | [Follow and answer a review](lever-drawer-2026-12-14.md) beside its parent, [inspect the evidence](../../lever/README.md#review-evidence) and request a fresh check. The parent can [read the full assigned answer][L43]. | Q4–5, Q18–19, Q38–44, Q50–51, Q60 |
-| [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. The person can [recover interrupted work][L14]. Group controls, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
+| [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. [Assignment conditions][L47] survive a move and restart. The person or parent can [stop a group][L13]. The person can [recover interrupted work][L14]. Dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. A parent can [check capacity][L46] before delegating. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
 | [6. Working alongside the Agent](lever-issues.md#6-working-alongside-the-agent) | Ordinary threads can use windows. [L48] is complete with [checks of action discovery in a large catalog](lever-action-discovery-2026-12-15.md). Desktop assignments, visits and live previews remain. | Q14–15, Q19, Q40–41 |
@@ -257,7 +260,7 @@ Keep these numbers stable when updating status.
 | **Q16** | Let collaborators send direct messages across harnesses and share a discussion visible to the parent and the person. | **Planned** · Independent reviews cannot use the Crowbar bridge. Continue to block communication between them when other groups gain it. [L17] |
 | **Q17** | Use declared work and observed file activity to warn about overlapping edits. Explain uncertainty and offer a separate copy. | **Planned** · Keep ordinary filesystem operations available. Never promise isolation in a shared folder. [L31] [L33] |
 | **Q18** | A result links to findings, decisions, files, tests, captures, open questions and recommendations where available. The parent weighs the evidence. | **In use** · A finding links to the assigned turn and the parent’s work. Inspect recorded edits, test commands and permitted captures alongside the revision when available. The bridge [checks each answer page](lever-result-pages-2026-12-15.md) against the assignment. [B3] [C1] [L12] [L43] |
-| **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, parent and global Stop follow the new ownership after promotion. Group control, nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
+| **Q19** | Let the person redirect or stop work at any level, visit it or make an attached branch independent. Keep emergency Stop available. | **Partial** · Child, group, parent and global Stop follow the new ownership after promotion. Nesting and visits remain. [B5] [C5] [L09] [L13] [L18] [L29] |
 | **Q20** | Keep the record and policy on each thread’s own machine. Hand work across paired machines and let the person answer remote requests. | **Planned** · Start with a single remote task. Prove ownership on reconnect before distributing a group. [L40] [L41] |
 | **Q21** | Rework the parts of Lever that block a safe assignment. Preserve ordinary thread and harness behavior. The drawer, terminal and bridge share Lever operations. | **In use** · Turn preparation, the durable write and launch are separate. The caller’s authority is distinct from the message origin. [A1] [A2] [A4] [C2] |
 
@@ -266,10 +269,10 @@ Keep these numbers stable when updating status.
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
 | **Q22** | A task ends while its thread can live on. Let the parent use an idle child again or choose a fresh one. | **In use** · Research can continue an idle child. Each assignment keeps its own answer through follow-ups and restart. Independent reviews start fresh. [B3] [C5] [L08] |
-| **Q23** | Group related tasks by purpose, with progress, results, communication and Stop. A single assignment needs no team setup. | **Partial** · Groups have labels and ordered results. Group Stop and discussion remain. [C3] [C4] [L13] [L17] |
+| **Q23** | Group related tasks by purpose, with progress, results, communication and Stop. A single assignment needs no team setup. | **Partial** · Groups have labels, ordered results and Stop. Discussion remains. [C3] [C4] [L13] [L17] |
 | **Q24** | Default to independent work. Let collaborators communicate, or run tasks in sequence as prerequisites finish. Enforce the chosen mode on reads and messages. | **Partial** · Review groups have fixed membership and independent sessions. [C3] [L16] [L17] |
 | **Q25** | Let Lever start a task once its prerequisites succeed without keeping a Model running to coordinate it. | **Planned** · Reject cycles and explain blocked dependents. Recheck permission before launch. [L16] |
-| **Q26** | Stop a task and its descendants, a group and its members, or a thread and its attached branch. Promotion ends the former parent’s control. Super+Escape reaches all work. | **Partial** · Stop follows attached work, spares promoted branches and preserves recorded results. Store fixtures cover deeper branches. Group Stop and nested assignments remain. [B5] [C1] [L09] [L13] [L18] |
+| **Q26** | Stop a task and its descendants, a group and its members, or a thread and its attached branch. Promotion ends the former parent’s control. Super+Escape reaches all work. | **Partial** · Group Stop spares sibling groups, promoted branches and recorded results. Store fixtures cover deeper branches. Nested assignments remain. [B5] [C1] [L09] [L13] [L18] |
 | **Q27** | Preserve relationships, pending work, dependencies and outcomes across restart. Offer individual or collective recovery without blindly repeating an effect. | **Partial** · A person can resume one unsent assignment or the remainder, confirm an uncertain prompt individually or return saved progress once. Dependencies remain. [B5] [C1] [L14] [L16] |
 | **Q28** | Change a parent’s harness or Model while compatible children continue. Hand over assignments, progress, available results and pending decisions. | **In use** · The [handoff check](lever-parent-handoff-2026-12-15.md) follows the same children across a verified move, cancellation, Stop and restart. The parent keeps ownership and can read the [conditions for each assignment](lever-assignment-goals-2026-12-15.md). [B6] [L10] [L47] |
 | **Q29** | Keep a teammate’s role and project thread when its process shuts down. Resume that member on demand. | **Partial** · A parent can resume an idle child after restart. Saved roles and project membership remain. [L08] [L21] |
@@ -296,7 +299,7 @@ Keep these numbers stable when updating status.
 | **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. The [desktop walkthrough](lever-drawer-2026-12-14.md) covers navigation, drafts, earlier turns and reconnect. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
 | **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The council skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. The council asks for scores only on request. [C1] [C6] [L06] [L45] |
-| **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
+| **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations and group Stop. Apply the same rule to each new control, including teams and workspace visits. [C2] [L13] [L20] [L29] |
 | **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · Test first use and explicit choices. Apply the same principle to skills and tools the Agent can discover. [C4] [C5] [L11] [L22] [L44] [L48] |
 
 ### Q45 to Q52. Limits, trust and recovery

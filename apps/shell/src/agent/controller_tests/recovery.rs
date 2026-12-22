@@ -142,3 +142,36 @@ fn the_beside_view_uses_the_parent_and_never_substitutes_the_open_child() {
     assert!(sent.contains(&AgentEffect::SendLeverCommand(AgentCommand::RecoverTasks(report))));
     assert_eq!(ctrl.state().thread(), Some("two"));
 }
+
+#[test]
+fn group_stop_closes_the_repeat_warning_before_a_late_confirmation_can_act() {
+    for from_drawer in [true, false] {
+        let mut ctrl = open_parent();
+        let repeat = request(RecoveryAction::SendAgain { task: "two".into() });
+        act(&mut ctrl, ThreadAction::AskRepeat(repeat.clone()));
+        assert!(ctrl.confirming_repeat());
+        if from_drawer {
+            let effects = ctrl.handle_intent(AgentIntent::StopGroup {
+                parent: "parent".into(),
+                group: "check".into(),
+            });
+            assert!(
+                effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::StopGroup {
+                    thread: "parent".into(),
+                    group: "check".into(),
+                }))
+            );
+            assert!(!ctrl.confirming_repeat());
+            assert!(act(&mut ctrl, ThreadAction::RecoverTasks(repeat.clone())).is_empty());
+        }
+        let mut stopped = assignment("one", 0, "suppressed");
+        stopped["group_stopped"] = json!(true);
+        stopped["recovery"]["revision"] = json!(5);
+        ctrl.handle_event(changed(stopped));
+        assert!(!ctrl.confirming_repeat());
+        ctrl.handle_event(changed(assignment("one", 0, "unsent")));
+        assert!(act(&mut ctrl, ThreadAction::AskRepeat(repeat.clone())).is_empty());
+        assert!(act(&mut ctrl, ThreadAction::RecoverTasks(repeat)).is_empty());
+        assert_eq!(ctrl.render_snapshot().draft, "Keep this draft");
+    }
+}

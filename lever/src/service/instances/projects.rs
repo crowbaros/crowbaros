@@ -937,7 +937,29 @@ impl Service {
         settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
+    pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {
+        let mut replies = Vec::new();
+        for pending in &mut self.instances.projects {
+            if let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
+                && thread.is_none_or(|id| id == request.thread)
+                && group.is_none_or(|id| id == request.group)
+            {
+                replies.push(PeerReply {
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "The assignments were stopped before recovery.")
+                        .for_request(request.group.clone()),
+                    subscribe: None,
+                });
+                pending.request = None;
+            }
+        }
+        self.reply_later_all(replies);
+    }
+
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        if turn.is_none() {
+            self.cancel_recoveries(thread, None);
+        }
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
             if turn.is_none()
@@ -995,19 +1017,6 @@ impl Service {
                     peer_id: *peer,
                     message: error_reply(ErrorCode::Refused, "Side was stopped before it began.")
                         .for_draft(Some(request.draft_key.clone())),
-                    subscribe: None,
-                });
-                pending.request = None;
-                continue;
-            }
-            if turn.is_none()
-                && let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
-                && thread.is_none_or(|id| id == request.thread)
-            {
-                replies.push(PeerReply {
-                    peer_id: *peer,
-                    message: error_reply(ErrorCode::Refused, "The parent was stopped before recovery.")
-                        .for_request(request.group.clone()),
                     subscribe: None,
                 });
                 pending.request = None;

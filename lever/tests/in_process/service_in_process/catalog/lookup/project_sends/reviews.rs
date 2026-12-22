@@ -270,3 +270,142 @@ fn the_review_prompt_rechecks_the_offer_returned_by_the_child_session() {
     assert_eq!(record["turns"][0]["state"], "failed", "{record}");
     check_offers(&mut svc, &mut log, &book, "replacement", "replacement", "medium");
 }
+
+fn interrupted_review(dir: &TempDir, book: &TempDir) -> (Service, FakeHarnessHandle, Log, String, Value) {
+    let (svc, _, _, child) = reviewer(dir, book, book);
+    drop(svc);
+    let config = HarnessConfig {
+        kind: HarnessKind::Codex,
+        ..fake_config()
+    };
+    let (mut svc, handle, mut log, _) = build_with_config(dir, full_capabilities(), None, config);
+    let previous = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}));
+    assert_eq!(previous["turns"][0]["state"], "interrupted", "{previous}");
+    let parent = &previous["parent"]["thread"];
+    let history = send_reply(&mut svc, &mut log, &json!({"op":"tasks","thread":parent}));
+    let task = &history["tasks"][0];
+    assert_eq!(task["recovery"]["state"], "unsent", "{task}");
+    let recover = json!({"op":"recover-tasks","thread":parent,"group":task["group"],
+        "revision":task["recovery"]["revision"],"action":{"kind":"resume","task":task["id"]}});
+    handle.take_calls();
+    (svc, handle, log, child, recover)
+}
+
+#[test]
+fn group_stop_closes_a_pending_recovery_during_the_folder_check() {
+    let dir = TempDir::new();
+    let book = TempDir::new();
+    let (mut svc, handle, mut log, _, recover) = interrupted_review(&dir, &book);
+    let parent = &recover["thread"];
+    let check = svc.handle_request(3, true, false, &recover, &mut log);
+    assert!(check.reply.is_none(), "{:?}", check.reply);
+    let stop = json!({"op":"stop-group","thread":parent,"group":recover["group"]});
+    let stopped = svc.handle_request(4, true, false, &stop, &mut log);
+    assert_eq!(stopped.reply.unwrap()["reply"], "ok");
+    let (cancelled, later) = project_result(&mut svc, &mut log, 3);
+    let notices = stopped
+        .broadcasts
+        .iter()
+        .chain(&later)
+        .filter(|b| b.message["task"]["group_stopped"] == true)
+        .count();
+    assert_eq!(notices, 1);
+    assert_eq!(cancelled["code"], "refused", "{cancelled}");
+    assert_eq!(cancelled["request"], recover["group"]);
+    let history = send_reply(&mut svc, &mut log, &json!({"op":"tasks","thread":parent}));
+    assert_eq!(history["tasks"][0]["group_stopped"], true);
+    assert_eq!(history["tasks"][0]["child"]["turn"], 1);
+    assert_eq!(send_reply(&mut svc, &mut log, &recover)["code"], "refused");
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
+fn recovered_work_holds_the_queue_through_an_outliving_helper_and_a_harness_turn_until_settled_or_stopped() {
+    for stop_during in ["helper", "continuation", "neither"] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, child, recover) = interrupted_review(&dir, &book);
+        let parent = &recover["thread"];
+        let stop = json!({"op":"stop-group","thread":parent,"group":recover["group"]});
+        let history = json!({"op":"tasks","thread":parent});
+        let reply = send_reply(&mut svc, &mut log, &recover);
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        drive_harness_start(&mut svc, &mut log, &child);
+        handle.push_event(HarnessEvent::Initialized);
+        svc.on_harness_readable(&mut log);
+        ready(&mut svc, &handle, &mut log, &child, neon());
+        wait_for_project_prompt(&mut svc, &handle, &mut log, &child, 2);
+        handle.take_calls();
+        handle.push_event(task_helper(&child, "working"));
+        svc.on_harness_readable(&mut log);
+        finish_turn(&mut svc, &handle, &mut log, &child, 2);
+        svc.on_wake(&mut log);
+        let follow = json!({"op":"send","thread":child,"text":"Follow up"});
+        let queued = send_reply(&mut svc, &mut log, &follow);
+        assert_eq!(queued["reply"], "queued", "{queued}");
+        let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+        let queue_state = || {
+            db.query_row("SELECT state FROM queued WHERE thread_id=?1", [&child], |row| {
+                row.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        svc.on_wake(&mut log);
+        assert_eq!(queue_state(), "queued");
+        assert!(task_cancellations(&handle).is_empty());
+        if stop_during == "helper" {
+            assert_eq!(send_reply(&mut svc, &mut log, &stop)["reply"], "ok");
+            assert!(task_cancellations(&handle).contains(&"helper".to_owned()));
+        }
+        handle.push_events([
+            task_helper(&child, "done"),
+            HarnessEvent::TextChunk {
+                thread_id: child.clone(),
+                text: "Continuation".into(),
+            },
+        ]);
+        svc.on_harness_readable(&mut log);
+        svc.on_wake(&mut log);
+        let record = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}));
+        assert_eq!(record["turns"][2]["origin"], "harness", "{record}");
+        if stop_during == "continuation" {
+            assert_eq!(queue_state(), "queued");
+            assert_eq!(send_reply(&mut svc, &mut log, &stop)["reply"], "ok");
+        }
+        if stop_during == "neither" {
+            assert_eq!(queue_state(), "queued");
+            assert!(task_cancellations(&handle).is_empty());
+            finish_turn(&mut svc, &handle, &mut log, &child, 3);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !svc.on_wake(&mut log).broadcasts.iter().any(|b| {
+                b.thread_id == child && b.message["queued"] == queued["queued"] && b.message["state"] == "sent"
+            }) {
+                assert!(Instant::now() < deadline, "the follow-up stayed queued");
+                std::thread::yield_now();
+            }
+            let current = send_reply(&mut svc, &mut log, &json!({"op":"resume","thread":child}));
+            assert_eq!(current["turns"][3]["message"], "Follow up", "{current}");
+            assert_eq!(current["turns"].as_array().unwrap().len(), 4);
+        } else {
+            assert_eq!(task_cancellations(&handle), ["review"]);
+            assert_eq!(queue_state(), "dropped");
+            handle.push_event(HarnessEvent::PromptFinished {
+                thread_id: child.clone(),
+                turn: 3,
+                outcome: TurnOutcome::Stopped,
+            });
+            svc.on_harness_readable(&mut log);
+            svc.on_wake(&mut log);
+        }
+        let tasks = send_reply(&mut svc, &mut log, &history);
+        let result = &tasks["tasks"][0];
+        assert_eq!(result["child"]["turn"], 2, "{result}");
+        assert_eq!(result["group_stopped"] == true, stop_during != "neither", "{result}");
+        assert_eq!(
+            result["state"],
+            if stop_during == "neither" { "done" } else { "stopped" },
+            "{result}"
+        );
+        svc.shutdown(&mut log).unwrap();
+    }
+}

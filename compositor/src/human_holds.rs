@@ -49,6 +49,19 @@ impl State {
         self.human_holds.is_held(pkey, Instant::now())
     }
 
+    /// An Agent's key or button goes to this client.
+    pub(crate) fn note_agent_press(&mut self, client: ClientId) {
+        let pkey = self.process_key_for_client(client);
+        self.human_holds.agent_pressed(pkey, Instant::now());
+    }
+
+    /// Whether the person holds this client's process and no Agent pressed
+    /// anything there a moment before.
+    pub(crate) fn is_held_by_human_alone(&mut self, client: ClientId) -> bool {
+        let pkey = self.process_key_for_client(client);
+        self.is_process_held_by_human(pkey) && !self.human_holds.agent_pressed_lately(pkey, Instant::now())
+    }
+
     /// Holds the app process of `surface` for the person's press there, and
     /// returns that process. A surface that is no app's window holds
     /// nothing, and `input` is no longer counted as held anywhere.

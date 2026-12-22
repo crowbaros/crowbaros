@@ -455,7 +455,7 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
         let Screen::Edit(e) = &view.read(cx).screen else {
             panic!("not editing")
         };
-        let viewport = e.viewport(canvas(super::input::window_size(w), Default::default()));
+        let viewport = e.viewport(canvas(crate::capture_ui::window_size(w), Default::default()));
         for (handle, _) in e.crop_handles(viewport) {
             assert!(
                 px(handle.y - 5.) > top && px(handle.y + 5.) < bottom,

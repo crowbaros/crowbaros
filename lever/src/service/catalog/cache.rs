@@ -387,7 +387,7 @@ impl Service {
         self.catalog.checking.push((client, request));
     }
 
-    pub(in super::super) fn cancel_saved_starts(&mut self, thread: Option<&str>) {
+    pub(in super::super) fn cancel_saved_starts(&mut self, thread: Option<&str>, group: Option<&str>) {
         let mut stopped = Vec::new();
         self.catalog.checking.retain_mut(|(client, request)| {
             let message = match request {
@@ -395,8 +395,10 @@ impl Service {
                     super::error_reply(ErrorCode::Refused, "The new thread was stopped before it began.")
                         .for_draft(draft_key.take())
                 }
-                ClientRequest::RecoverTasks(recovery) if thread.is_none_or(|id| id == recovery.thread) => {
-                    super::error_reply(ErrorCode::Refused, "The parent was stopped before recovery.")
+                ClientRequest::RecoverTasks(recovery)
+                    if thread.is_none_or(|id| id == recovery.thread) && group.is_none_or(|id| id == recovery.group) =>
+                {
+                    super::error_reply(ErrorCode::Refused, "The assignments were stopped before recovery.")
                         .for_request(recovery.group.clone())
                 }
                 _ => return true,

@@ -725,6 +725,16 @@ fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
 
 #[test]
 fn stop_from_the_terminal_reaches_an_idle_parents_child() {
+    check_terminal_stop(&["--stop", "parent"], false);
+    check_terminal_stop(&["stop-group", "parent", "group"], false);
+}
+
+#[test]
+fn the_terminal_can_suppress_a_promoted_childs_return_while_it_keeps_working() {
+    check_terminal_stop(&["stop-group", "parent", "group"], true);
+}
+
+fn check_terminal_stop(command: &[&str], independent: bool) {
     let lab = Lab::with_script(json!({
         "turns": [{"steps":[{"kind":"text","text":"Private answer"}],"stall":true}]
     }));
@@ -748,24 +758,56 @@ fn stop_from_the_terminal_reaches_an_idle_parents_child() {
     )
     .unwrap();
     tx.execute_batch(
-        "UPDATE task_groups SET purpose='Reviewing the change' WHERE id='group';
+        "UPDATE task_groups SET purpose='Reviewing the change',delivery='collecting' WHERE id='group';
          UPDATE tasks SET purpose='Checking recovery' WHERE id='check';",
     )
     .unwrap();
+    if independent {
+        tx.execute_batch(
+            "INSERT INTO promotions (child_thread,parent_thread,parent_turn,group_id,task_id,kind,instance,model,effort,cwd,access)
+             SELECT t.child_thread,g.parent_thread,g.parent_turn,g.id,t.id,g.kind,t.instance,t.model,'high',t.cwd,t.access
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id",
+        )
+        .unwrap();
+    }
     tx.commit().unwrap();
     let listed = lab.run(&["tasks", "parent"], "");
     assert!(listed.out.contains("Reviewing the change"), "{listed:?}");
     assert!(listed.out.contains("Checking recovery"), "{listed:?}");
+    assert_eq!(listed.out.contains("Return pending"), independent, "{listed:?}");
     assert!(!listed.out.contains("Private"));
-    let stopped = lab.run(&["--stop", "parent"], "");
+    let group = command[0] == "stop-group";
+    if group {
+        let missing = lab.run(&["stop-group", "parent", "check"], "");
+        assert_eq!(missing.status, 1, "{missing:?}");
+        assert!(lab.run(&["tasks", "parent"], "").out.contains("working"));
+    }
+    let stopped = lab.run(command, "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert_eq!(stopped.err.contains("stop group group"), group, "{stopped:?}");
+    if independent {
+        let tasks = lab.run(&["tasks", "parent"], "");
+        assert!(
+            tasks.out.contains("Group stopped") && tasks.out.contains("working"),
+            "{tasks:?}"
+        );
+        assert!(!tasks.out.contains("Return pending"));
+        assert!(review.child.try_wait().unwrap().is_none());
+        assert_eq!(lab.run(&["--stop", &child], "").status, 0);
+    }
     review.wait_for_err("Stopped.");
     assert_eq!(review.ended(), 130);
     wait_for("the saved Stop on the parent", || {
         let tasks = lab.run(&["tasks", "parent"], "");
         assert!(!tasks.out.contains("Private"));
-        tasks.out.contains(&child) && tasks.out.contains("stopped")
+        tasks.out.contains(&child) && tasks.out.contains("stopped") && tasks.out.contains("Group stopped") == group
     });
+    let resumed = lab.run(&["--resume", "parent"], "");
+    assert_eq!(resumed.err.contains("Group Stop requested"), group, "{resumed:?}");
+    assert!(
+        resumed.err.contains("Checking recovery") && resumed.err.contains(&child),
+        "{resumed:?}"
+    );
 }
 
 #[test]
@@ -1252,6 +1294,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
     let recovery = blocks.iter().find(|v| v["op"] == "recover-tasks").unwrap().clone();
+    let stop_group = blocks.iter().find(|v| v["op"] == "stop-group").unwrap().clone();
     let promotion = blocks.iter().find(|v| v["op"] == "promote").unwrap().clone();
     let receipt = find_reply("review-accepted");
     let research_receipt = find_reply("research-accepted");
@@ -1300,7 +1343,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..36 {
+        for turn_case in 0..37 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1432,26 +1475,13 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
                 }
-                (33, "agent-home") => {
+                (33, "stop-group") => {
+                    assert_eq!(req, stop_group);
+                    write_framed(&mut stream, &reply_ok);
+                }
+                (34, "agent-home") => {
                     assert_eq!(req, resolve);
                     write_framed(&mut stream, &reply_home);
-                }
-                (35, "tasks") => {
-                    assert_eq!(req, json!({"op":"tasks","thread":recovery["thread"]}));
-                    write_framed(
-                        &mut stream,
-                        &json!({"reply":"tasks","thread":recovery["thread"],"tasks":[],"before":3}),
-                    );
-                    assert_eq!(
-                        read_framed(&mut stream),
-                        json!({"op":"tasks","thread":recovery["thread"],"before":3})
-                    );
-                    let mut page = reply_tasks.clone();
-                    page["tasks"][0]["recovery"] = json!({"revision":1,"state":"held"});
-                    write_framed(&mut stream, &page);
-                    assert_eq!(read_framed(&mut stream), recovery);
-                    ops_ref.lock().unwrap().insert("recover-tasks".into());
-                    write_framed(&mut stream, &reply_ok);
                 }
                 (32, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":receipt["child"]}));
@@ -1466,7 +1496,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     ops_ref.lock().unwrap().insert("promote".into());
                     write_framed(&mut stream, &reply_ok);
                 }
-                (34, "launch-thread") => {
+                (35, "launch-thread") => {
                     assert_eq!(
                         req,
                         json!({"op":"launch-thread","project":"Book","title":"Proof","request_id":"proof-1"})
@@ -1497,6 +1527,23 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                 (28, "review-targets") => {
                     assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
                     write_framed(&mut stream, &reply_targets);
+                }
+                (36, "tasks") => {
+                    assert_eq!(req, json!({"op":"tasks","thread":recovery["thread"]}));
+                    write_framed(
+                        &mut stream,
+                        &json!({"reply":"tasks","thread":recovery["thread"],"tasks":[],"before":3}),
+                    );
+                    assert_eq!(
+                        read_framed(&mut stream),
+                        json!({"op":"tasks","thread":recovery["thread"],"before":3})
+                    );
+                    let mut page = reply_tasks.clone();
+                    page["tasks"][0]["recovery"] = json!({"revision":1,"state":"held"});
+                    write_framed(&mut stream, &page);
+                    assert_eq!(read_framed(&mut stream), recovery);
+                    ops_ref.lock().unwrap().insert("recover-tasks".into());
+                    write_framed(&mut stream, &reply_ok);
                 }
                 other => panic!("unexpected connection {other:?}"),
             }
@@ -1756,6 +1803,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         independent.out.contains("t-abcdef012345 is independent"),
         "{independent:?}"
     );
+    let stopped = lab.run(&["stop-group", "t-01a2b3c4d5e6", "group-a"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    assert!(stopped.err.contains("stop group group-a"), "{stopped:?}");
     let home = lab.run(&["home", "resolve", "--harness", "one", "--project", "p-a"], "");
     assert_eq!(home.status, 0, "{home:?}");
     assert!(home.out.contains("No personal definitions match"));

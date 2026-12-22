@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+use crowbar_markup::Point as Pt;
+use crowbar_theme::typography::TextSize;
+use crowbar_ui::Icon;
+use gpui::{prelude::*, *};
+
+use crate::{
+    capture::PixelRect,
+    capture_ui::{button, card, cramped, fresh, help_button, strip},
+    picker::{Event, Host, Look, Mode, Picker, Switch, input::act},
+    theme::Palette,
+    ui::{hint, palette_keycap},
+};
+
+fn controls(p: Palette, small: bool) -> Div {
+    card(p)
+        .p(px(if small { 3. } else { 5. }))
+        .gap(px(if small { 2. } else { 5. }))
+        .rounded(px(if small { 9. } else { 11. }))
+        .text_size(p.interface.px(if small { 12. } else { 13. }))
+}
+
+fn pressed<H: Host>(
+    cx: &Context<H>,
+    run: impl Fn(&mut Picker) -> Option<Event> + 'static,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    cx.listener(move |host: &mut H, event, w, cx| {
+        if fresh(event) {
+            act(host, w, cx, |picker, _| run(picker));
+        }
+    })
+}
+
+impl Picker {
+    pub(super) fn tools<H: Host>(&self, size: Pt, pixels: Option<PixelRect>, p: Palette, cx: &mut Context<H>) -> Div {
+        let small = size.x < f32::from(p.grow(380.)) || size.y < f32::from(p.grow(260.));
+        let side = px(if small { 24. } else { 28. });
+        let height = p.grow(if small { 24. } else { 28. });
+        let compact = size.x < f32::from(p.grow(258.));
+        let mode = button("capture-mode", "Capture mode", p, false)
+            .aria_description(self.mode().name())
+            .aria_keyshortcuts("M")
+            .w(p.grow(88.))
+            .px(px(if small { 2. } else { 8. }))
+            .when(small, |el| el.w(p.grow(70.)).whitespace_nowrap())
+            .when(cramped(size, p), |el| el.flex_shrink_1().min_w_0())
+            .gap(px(4.))
+            .h(height)
+            .child(div().min_w_0().truncate().child(self.mode().name()))
+            .child(p.icon(Icon::ChevronDown, p.muted, 12.).flex_none())
+            .on_click(pressed(cx, |picker| {
+                picker.show_modes();
+                None
+            }));
+        let switches = self.setup.switches.iter().zip(&self.on).enumerate();
+        let switches = switches.map(|(index, (switch, &on))| {
+            let control = match switch.look {
+                Look::Check { width, small: narrow } => {
+                    checkbox(switch, on, if small { narrow } else { width }, small, p)
+                        .when(compact, |el| el.w(side).px_0())
+                        .when(!compact, |el| el.child(if small { switch.short } else { switch.label }))
+                }
+                Look::Button => button(switch.id, switch.name, p, on)
+                    .px(px(if small { 4. } else { 8. }))
+                    .whitespace_nowrap()
+                    .child(if small { switch.short } else { switch.label }),
+            };
+            let control = control
+                .h(height)
+                .aria_toggled(on.into())
+                .aria_keyshortcuts(switch.keys)
+                .on_click(pressed(cx, move |picker| picker.switch(index)));
+            hint(control, switch.hint.into(), p)
+        });
+        let help = help_button(p).on_click(pressed(cx, |picker| {
+            picker.toggle_shortcuts();
+            None
+        }));
+        let cancel = button("capture-cancel", "Cancel", p, false)
+            .aria_keyshortcuts("Escape")
+            .h(height)
+            .when(small, |el| el.w(side).px_0().child(p.icon(Icon::Close, p.text, 14.)))
+            .when(!small, |el| el.child("Cancel"))
+            .on_click(pressed(cx, |_| Some(Event::Cancelled)));
+        let main = div()
+            .flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(px(if small { 2. } else { 5. }))
+            .cursor_default()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(mode)
+            .children(switches)
+            .child(hint(help.w(side).h(height).px_0(), "Shortcuts".into(), p))
+            .child(cancel);
+        let inset = px(4.);
+        let at_top = self.tools_at_top();
+        strip(at_top)
+            .when(at_top, |el| el.top(inset))
+            .when(!at_top, |el| el.bottom(inset))
+            .child(
+                controls(p, small)
+                    .id("capture-controls")
+                    .role(Role::Group)
+                    .aria_label(self.setup.name)
+                    .w(px(
+                        (size.x - 10.).clamp(1., p.grow(if small { 284. } else { 436. }).into())
+                    ))
+                    .flex_col()
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .on_any_mouse_down(cx.listener(|host: &mut H, event: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        if event.button == MouseButton::Left && event.click_count == 1 {
+                            act(host, w, cx, |picker, w| picker.press_guide(event.position, w));
+                        }
+                    }))
+                    .child(main)
+                    .child(self.guide(pixels, small, p, cx)),
+            )
+    }
+
+    fn prompt(&self, pixels: Option<PixelRect>, small: bool, p: Palette) -> SharedString {
+        if let Some(prompt) = (self.setup.prompt)(self, small, p.text_size() > TextSize::DEFAULT) {
+            return prompt.into();
+        }
+        match self.mode() {
+            Mode::Smart => "Drag or click".into(),
+            Mode::Region if pixels.is_none() && !small => "Drag or press Enter to set a corner".into(),
+            Mode::Region if pixels.is_none() => "Drag a region".into(),
+            Mode::Window if self.target().windows.is_empty() => "No windows here".into(),
+            Mode::Window if pixels.is_none() => "Point at a window".into(),
+            Mode::Window if !small => "Use ← or → to choose".into(),
+            Mode::Region if small => SharedString::default(),
+            _ => pixels.map_or_default(|b| format!("{} × {}", b.width, b.height)).into(),
+        }
+    }
+
+    fn guide<H: Host>(&self, pixels: Option<PixelRect>, small: bool, p: Palette, cx: &mut Context<H>) -> Div {
+        let height = p.grow(if small { 24. } else { 28. });
+        let selection = self.aim.selection();
+        let prompt = self.prompt(pixels, small, p);
+        let confirm = (self.setup.confirm)(self);
+        div()
+            .flex()
+            .w_full()
+            .h(height)
+            .items_center()
+            .justify_between()
+            .gap(px(4.))
+            .when(!prompt.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("capture-guide")
+                        .role(Role::Status)
+                        .aria_label(prompt.clone())
+                        .mx(px(if small { 1. } else { 6. }))
+                        .text_color(rgb(p.muted))
+                        .min_w_0()
+                        .truncate()
+                        .child(prompt),
+                )
+            })
+            .when(matches!(self.mode(), Mode::Smart | Mode::Region), |el| {
+                let aspect = button("aspect", "Region aspect ratio", p, false)
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .aria_description(self.aim.aspect.label())
+                    .aria_keyshortcuts("Tab")
+                    .px(px(if small { 4. } else { 6. }))
+                    .h(height)
+                    .bg(rgb(p.surface))
+                    .when(!small, |el| el.child(palette_keycap("Tab", p)))
+                    .child(self.aim.aspect.label())
+                    .on_click(cx.listener(|host: &mut H, event: &ClickEvent, w, cx| {
+                        if !event.is_keyboard() {
+                            act(host, w, cx, |picker, _| {
+                                picker.cycle_aspect(false);
+                                None
+                            });
+                        }
+                    }));
+                el.child(hint(aspect, "Region aspect ratio · Tab".into(), p))
+            })
+            .when(self.mode() != Mode::Smart && pixels.is_some(), |el| {
+                el.child(
+                    button((confirm.id, self.mode() as usize), confirm.name, p, true)
+                        .aria_description(confirm.description)
+                        .h(height)
+                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                        .aria_keyshortcuts("Enter")
+                        .child(confirm.label)
+                        .on_click(pressed(cx, move |picker| {
+                            if (picker.setup.confirm)(picker) == confirm && picker.aim.selection() == selection {
+                                picker.enter()
+                            } else {
+                                None
+                            }
+                        })),
+                )
+            })
+    }
+}
+
+fn checkbox(switch: &Switch, on: bool, width: f32, small: bool, p: Palette) -> Stateful<Div> {
+    button(switch.id, switch.name, p, false)
+        .role(Role::CheckBox)
+        .w(p.grow(width))
+        .gap(px(4.))
+        .px(px(if small { 2. } else { 8. }))
+        .when(small, Styled::whitespace_nowrap)
+        .child(
+            div()
+                .size(px(if small { 13. } else { 15. }))
+                .flex_none()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if on { p.accent } else { p.muted }))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(on, |el| {
+                    el.bg(rgb(p.accent)).child(p.icon(Icon::Check, p.on_accent, 12.))
+                }),
+        )
+}

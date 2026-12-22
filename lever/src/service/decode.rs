@@ -245,6 +245,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::OpenGeneratedImage(_)
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
         | ClientRequest::AnswerSecret { .. }
@@ -532,6 +533,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     Ok(match op {
         "status" => ClientRequest::Status,
         "watch" => ClientRequest::Watch,
+        "stop" | "stop-all" if value.get("group").is_some() => return refused("Use stop-group to stop a task group."),
         "stop-all" => ClientRequest::StopAll,
         "instances" => ClientRequest::Instances,
         "agent-home" => match serde_json::from_value::<ClientRequest>(value.clone()) {
@@ -738,6 +740,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             key: draft_key(&value["key"])?,
         },
         "send" => send(value)?.into(),
+        "stop-group" => {
+            let Some(group) = filled(value, "group").filter(|_| value.as_object().is_some_and(|v| v.len() == 3)) else {
+                return refused("Choose one group ID and its parent thread.");
+            };
+            ClientRequest::StopGroup {
+                thread: thread(value)?,
+                group: group.into(),
+            }
+        }
         "stop" => ClientRequest::Stop {
             thread: thread(value)?,
             turn: match value.get("turn") {
@@ -1726,6 +1737,10 @@ mod tests {
             ClientRequest::Stop {
                 thread: thread(),
                 turn: None,
+            },
+            ClientRequest::StopGroup {
+                thread: thread(),
+                group: "g-1".into(),
             },
             ClientRequest::StopAll,
             ClientRequest::Answer {

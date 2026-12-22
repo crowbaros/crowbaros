@@ -12,9 +12,9 @@ pub mod crowbar_windows_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_windows_v1";
-    pub const VERSION: u32 = 7;
+    pub const VERSION: u32 = 8;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "list", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_list_v1") }, ] }, MessageInfo { name: "show_workspace", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "move_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "close_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "starting_app", since: 2, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ] }, MessageInfo { name: "minimize_window", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "unminimize_window", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "inhibit_idle", since: 5, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ] }, ], events: &[] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "list", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_list_v1") }, ] }, MessageInfo { name: "show_workspace", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "move_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "focus_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "close_window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "starting_app", since: 2, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ] }, MessageInfo { name: "minimize_window", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "unminimize_window", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "inhibit_idle", since: 5, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ] }, MessageInfo { name: "activate_window", since: 8, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_windows_op_v1") }, ArgInfo { name: "window", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "token", kind: ArgKind::String, nullable: false, interface: None }, ] }, ], events: &[] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -64,6 +64,12 @@ pub mod crowbar_windows_v1 {
         InhibitIdle {
             id: NewId,
         },
+        /// answer the person's launch with a window
+        ActivateWindow {
+            id: NewId,
+            window: String,
+            token: String,
+        },
     }
 
     impl Request {
@@ -79,6 +85,7 @@ pub mod crowbar_windows_v1 {
                 Self::MinimizeWindow { .. } => 7,
                 Self::UnminimizeWindow { .. } => 8,
                 Self::InhibitIdle { .. } => 9,
+                Self::ActivateWindow { .. } => 10,
             }
         }
 
@@ -118,6 +125,11 @@ pub mod crowbar_windows_v1 {
                 },
                 9 => Self::InhibitIdle {
                     id: args.new_id()?,
+                },
+                10 => Self::ActivateWindow {
+                    id: args.new_id()?,
+                    window: args.string()?,
+                    token: args.string()?,
                 },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
@@ -161,6 +173,11 @@ pub mod crowbar_windows_v1 {
                 }
                 Self::InhibitIdle { id } => {
                     out.new_id(id);
+                }
+                Self::ActivateWindow { id, window, token } => {
+                    out.new_id(id);
+                    out.string(&window);
+                    out.string(&token);
                 }
             }
         }
@@ -213,7 +230,7 @@ pub mod crowbar_windows_list_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_windows_list_v1";
-    pub const VERSION: u32 = 7;
+    pub const VERSION: u32 = 8;
 
     pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "window", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "app_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "title", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "display", kind: ArgKind::String, nullable: true, interface: None }, ArgInfo { name: "focused", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "workspace", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "window_minimized", since: 4, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "minimized", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "window_owned", since: 6, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "window_geometry", since: 7, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "usable_width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "usable_height", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "x_bp", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "y_bp", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "width_bp", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "height_bp", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
@@ -424,7 +441,7 @@ pub mod crowbar_windows_op_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_windows_op_v1";
-    pub const VERSION: u32 = 7;
+    pub const VERSION: u32 = 8;
 
     pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "done", since: 1, destructor: false, args: &[] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "closed", since: 3, destructor: false, args: &[] }, MessageInfo { name: "still_open", since: 3, destructor: false, args: &[ArgInfo { name: "dialog", kind: ArgKind::String, nullable: true, interface: None }, ] }, ] };
 

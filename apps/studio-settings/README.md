@@ -724,7 +724,9 @@ For an app it has yet to see, it uses the desktop file name without
 the same visit restores that app's custom frame if it had one.
 Otherwise the row stays open
 while you choose a frame. **Remove override** returns the app to the global
-rule. Lever Settings always opens beside the drawer and has no override.
+rule. **Lever** in the picker is the Agent's surface popped out into a
+window of its own. Set its placement with the guide. Lever Settings always
+opens beside the drawer and has no override.
 Tab or use the arrow keys to move through controls, Home and End to reach
 the first or last, Enter or Space to choose and Escape to leave a picker.
 F5 refreshes the placement and available windows.
@@ -877,7 +879,8 @@ time it starts. In a small window, look for this status beside **Refresh**.
 
 Choose which apps open web links, folders, text files, images, PDFs,
 audio and video. **Terminal** sets the app that opens with
-**Super+Enter**. With no terminal set, the shortcut opens foot. The
+**Super+Enter**. With no terminal set, the shortcut opens foot.
+**Web Browser** sets the one **Super+Shift+Enter** opens a new window of. The
 Agent can read text in foot. In other terminals it sees pictures.
 
 Click a row with a chevron, or Tab to it and press Enter or Space.

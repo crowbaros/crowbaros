@@ -41,6 +41,7 @@ impl Activity {
         }
         match task.state {
             TaskState::Refused => Self::Refused,
+            TaskState::Stopped if task.group_stopped => Self::Stopped,
             _ if task.child.is_none() => Self::Unavailable,
             TaskState::Done => Self::Done,
             TaskState::Stopped => Self::Stopped,
@@ -103,7 +104,8 @@ fn has_result(task: &TaskSummary) -> bool {
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
     match task.state {
         TaskState::Refused => "Refused",
-        _ if task.child.is_none() => "Child unavailable",
+        TaskState::Stopped if task.group_stopped => "Stopped",
+        _ if task.child.is_none() && task.state != TaskState::Starting => "Child unavailable",
         TaskState::Starting | TaskState::Working if !online => "Offline",
         TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
         TaskState::Starting => "Starting",
@@ -581,20 +583,87 @@ impl AgentSurface {
     pub(super) fn inline_task_group(
         &self,
         controller: &AgentRenderSnapshot,
+        parent: &agent::AgentState,
         tasks: &[TaskSummary],
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        if tasks.iter().any(|t| t.recovery.is_some()) {
-            return self.recovery_group(controller, tasks, p, now, cx);
+        let first = &tasks[0];
+        let name = first.group_purpose.as_deref().unwrap_or(&first.group);
+        let label = first
+            .group_purpose
+            .as_ref()
+            .map_or_else(|| first.group.clone(), |purpose| format!("{purpose} · {}", first.group));
+        let status = TaskSummary::group_status(tasks);
+        let mut heading = div()
+            .w_full()
+            .min_w_0()
+            .px(px(6.))
+            .py(px(4.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(p.interface.px(style::SMALL))
+            .text_color(rgb(p.muted))
+            .child(
+                div()
+                    .id(SharedString::from(format!("task-group:{}", first.group)))
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name.to_owned()),
+                    )
+                    .when(first.group_purpose.is_some(), |d| {
+                        d.child(div().w_full().min_w_0().text_ellipsis().child(first.group.clone()))
+                    })
+                    .tooltip({
+                        let label = label.clone();
+                        move |_, cx| cx.new(|_| style::Tip::new(label.clone(), p)).into()
+                    }),
+            )
+            .children(status.map(|text| {
+                div()
+                    .debug_selector(|| "task-group-status".into())
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(text)
+            }));
+        if state.connected()
+            && state.configured()
+            && !tasks.iter().any(|t| t.group_stopped)
+            && tasks.iter().any(TaskSummary::can_stop_group)
+            && let Some(thread) = parent.thread()
+        {
+            heading = heading.child(
+                self.stop_button(
+                    Some("Stop group"),
+                    "Stop unfinished work in this group and cancel its report. Independent threads keep working.",
+                    AgentIntent::StopGroup {
+                        parent: thread.into(),
+                        group: first.group.clone(),
+                    },
+                    p,
+                    cx,
+                )
+                .aria_label(format!("Stop group {label}")),
+            );
         }
-        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.));
+        let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
+        if tasks.iter().any(|t| t.recovery.is_some()) {
+            return col.child(self.recovery_group(controller, parent, tasks, p, now, cx));
+        }
         for task in tasks {
             col = col.child(self.inline_task_row(controller, task, p, now, cx));
         }
-        let first = &tasks[0];
         let incomplete = tasks.len() > 1
             && first.kind.is_review()
             && !tasks.iter().any(|t| t.state.is_active())
@@ -651,14 +720,15 @@ impl AgentSurface {
     fn recovery_group(
         &self,
         controller: &AgentRenderSnapshot,
+        parent: &agent::AgentState,
         tasks: &[TaskSummary],
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let parent = controller.review_parent.as_deref().unwrap_or(state);
         let thread = parent.thread().unwrap_or_default();
+        let stopped = tasks.iter().any(|t| t.group_stopped);
         let first = &tasks[0];
         let checking = controller.recovering_group.as_ref() == Some(&first.group);
         let enabled = state.connected()
@@ -678,6 +748,9 @@ impl AgentSurface {
             .text_color(rgb(p.muted));
         for task in tasks {
             column = column.child(self.inline_task_row(controller, task, p, now, cx));
+            if stopped {
+                continue;
+            }
             let Some(recovery) = task.recovery else { continue };
             if recovery.state == RecoveryState::Held && task.state == TaskState::Interrupted && task.child.is_some() {
                 let reason = if task.independent {
@@ -770,6 +843,12 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(2.));
+        if stopped {
+            return column.child(footer.child("No report will be sent."));
+        }
+        if recovery.state == RecoveryState::Returning && first.return_pending {
+            return column;
+        }
         if !recovery.state.held() {
             return column.child(footer.child(recovery.state.label()));
         }
@@ -852,11 +931,12 @@ impl AgentSurface {
         let preview = task_preview(task, child, state.connected());
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
-            Activity::Working | Activity::Waiting | Activity::Independent => {
+            Activity::Independent => format!("Independent · {elapsed}"),
+            Activity::Working | Activity::Waiting => {
                 if task.ended.is_some() {
                     "Working".into()
                 } else {
-                    elapsed.clone()
+                    elapsed
                 }
             }
             Activity::Done if task.recovery.is_some() => "Answer saved".into(),
@@ -991,6 +1071,7 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .when(!right_text.is_empty() && is_active, |status| status.gap(px(6.)))
+                        .when(is_active, |status| status.font(tabular_font(p.interface)))
                         .text_size(p.interface.px(style::SMALL))
                         .text_color(rgb(right_color))
                         .when(!right_text.is_empty(), |status| status.child(right_text))

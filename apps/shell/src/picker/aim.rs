@@ -37,8 +37,10 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Mode {
+/// How a selection is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// A click takes the window or the display under it, and a drag takes a region.
     Smart,
     Region,
     Window,
@@ -46,8 +48,6 @@ pub(super) enum Mode {
 }
 
 impl Mode {
-    pub(super) const ALL: [Self; 4] = [Self::Smart, Self::Region, Self::Window, Self::Display];
-
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Smart => "Smart",
@@ -55,10 +55,6 @@ impl Mode {
             Self::Window => "Window",
             Self::Display => "Display",
         }
-    }
-
-    pub(super) fn step(self, offset: usize) -> Self {
-        Self::ALL[(self as usize + offset) % Self::ALL.len()]
     }
 }
 
@@ -161,11 +157,10 @@ impl Loupe {
     }
 }
 
-pub(super) struct Picker {
+/// Where the person aims and what that selects.
+pub(super) struct Aim {
     pub target: Target,
     pub mode: Mode,
-    pub annotate: bool,
-    pub ask: bool,
     pub tools_at_top: bool,
     pub aspect: Aspect,
     pub pointer: Position,
@@ -176,15 +171,13 @@ pub(super) struct Picker {
     region: Option<Selection>,
 }
 
-impl Picker {
-    pub(super) fn new(target: Target, pointer: Position) -> Self {
+impl Aim {
+    pub(super) fn new(target: Target, mode: Mode, pointer: Position) -> Self {
         let (width, height) = target.logical_size();
         let pointer = (pointer.0.clamp(0., width), pointer.1.clamp(0., height));
-        Self {
+        let mut aim = Self {
             target,
-            mode: Mode::Smart,
-            annotate: false,
-            ask: false,
+            mode,
             tools_at_top: false,
             aspect: Aspect::Free,
             pointer,
@@ -193,12 +186,9 @@ impl Picker {
             keyboard_window: None,
             pressed: None,
             region: None,
-        }
-    }
-
-    pub(super) fn toggle_edit(&mut self) {
-        self.annotate = !self.annotate;
-        self.ask = false;
+        };
+        aim.set_mode(mode);
+        aim
     }
 
     pub(super) fn set_mode(&mut self, mode: Mode) {
@@ -439,8 +429,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn picker() -> Picker {
-        Picker::new(
+    fn picker() -> Aim {
+        Aim::new(
             Target {
                 output: "Virtual-1".into(),
                 width: 800,
@@ -449,6 +439,7 @@ mod tests {
                 pointer: None,
                 windows: vec![[20, 20, 100, 80], [0, 0, 200, 200]],
             },
+            Mode::Smart,
             (20., 20.),
         )
     }

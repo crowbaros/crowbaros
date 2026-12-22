@@ -165,7 +165,11 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     };
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
-        None if task.state == TaskState::Refused => String::new(),
+        None if matches!(task.state, TaskState::Refused | TaskState::Starting)
+            || (task.group_stopped && task.state == TaskState::Stopped) =>
+        {
+            String::new()
+        }
         None => " · child unavailable".into(),
     };
     let purpose = task
@@ -212,6 +216,22 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
     line
 }
 
+fn task_update(task: &TaskSummary) -> String {
+    let (label, status) = if task.group_stopped {
+        (" · Group Stop requested", Some(RecoveryState::Suppressed))
+    } else if task.return_pending {
+        (" · Return pending", Some(RecoveryState::Returning))
+    } else {
+        ("", None)
+    };
+    format!(
+        "[task] turn {} · {} · {}{label}",
+        task.turn,
+        task_line(task, status),
+        plain(&task.group)
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct ThreadActivity {
     tasks: HashMap<String, TaskSummary>,
@@ -233,9 +253,7 @@ impl ThreadActivity {
     fn should_print_task(&self, task: &TaskSummary) -> bool {
         match self.tasks.get(&task.id) {
             None => true,
-            Some(old) => {
-                task.supersedes(old) && (old.turn != task.turn || task_line(old, None) != task_line(task, None))
-            }
+            Some(old) => task.supersedes(old) && task_update(old) != task_update(task),
         }
     }
 
@@ -251,7 +269,7 @@ impl ThreadActivity {
             return Ok(());
         }
         answer.make_way()?;
-        eprintln!("[task] turn {} · {}", task.turn, task_line(task, None));
+        eprintln!("{}", task_update(task));
         Ok(())
     }
 
@@ -897,6 +915,19 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_start_stopped_before_launch_has_no_missing_child() {
+        let mut task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"starting",
+            "instance":"work","model":"example","started":1
+        }))
+        .unwrap();
+        assert!(super::task_line(&task, None).ends_with(" · starting"));
+        task.state = super::TaskState::Stopped;
+        task.group_stopped = true;
+        assert!(super::task_line(&task, None).ends_with(" · stopped"));
+    }
+
+    #[test]
     fn show_task_skips_reprinting_when_only_activity_changes() {
         use super::{Answer, TaskState, TaskSummary, ThreadActivity};
         let mut activity = ThreadActivity::default();
@@ -904,6 +935,8 @@ mod tests {
         let base = TaskSummary {
             recovery: None,
             waiting: false,
+            group_stopped: false,
+            return_pending: false,
             id: "t-1".into(),
             group: "g-1".into(),
             kind: crowbar_protocol::lever::TaskKind::Review,

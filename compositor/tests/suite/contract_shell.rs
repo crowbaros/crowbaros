@@ -242,6 +242,7 @@ fn keys_and_displays(contract: &mut Contract) {
         (&[KEY_LEFTMETA, KEY_V][..], "clipboard"),
         (&[KEY_LEFTMETA, KEY_DOT][..], "characters"),
         (&[KEY_LEFTMETA, KEY_ENTER][..], "terminal"),
+        (&[KEY_LEFTMETA, 42, KEY_ENTER][..], "browser"),
         (&[KEY_LEFTMETA, 42, 20][..], "theme_switcher"),
         (&[KEY_LEFTMETA, 42, 48][..], "background_switcher"),
         (&[KEY_LEFTMETA, 42, 30][..], "appearance_settings"),

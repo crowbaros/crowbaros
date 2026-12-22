@@ -7,6 +7,9 @@ use super::types::DesktopEntry;
 /// The MIME type whose default app is the person's terminal.
 pub const TERMINAL_HANDLER: &str = "x-scheme-handler/terminal";
 
+/// The MIME type whose default app is the person's web browser.
+const BROWSER_HANDLER: &str = "x-scheme-handler/https";
+
 /// The terminal started when `mimeapps.list` names none that is installed.
 pub const FALLBACK_TERMINAL: &str = "foot.desktop";
 
@@ -46,13 +49,31 @@ pub fn default_terminal<'a>(
     system_mimeapps: Option<&str>,
     entries: &'a [DesktopEntry],
 ) -> Option<&'a DesktopEntry> {
-    let find = |id: &str| entries.iter().find(|entry| entry.id == id);
+    default_app(TERMINAL_HANDLER, personal_mimeapps, system_mimeapps, entries)
+        .or_else(|| entries.iter().find(|entry| entry.id == FALLBACK_TERMINAL))
+}
+
+/// The web browser to start among the installed `entries`: the first default
+/// that the person's `mimeapps.list` names and then the system's.
+pub fn default_browser<'a>(
+    personal_mimeapps: Option<&str>,
+    system_mimeapps: Option<&str>,
+    entries: &'a [DesktopEntry],
+) -> Option<&'a DesktopEntry> {
+    default_app(BROWSER_HANDLER, personal_mimeapps, system_mimeapps, entries)
+}
+
+fn default_app<'a>(
+    mime: &str,
+    personal_mimeapps: Option<&str>,
+    system_mimeapps: Option<&str>,
+    entries: &'a [DesktopEntry],
+) -> Option<&'a DesktopEntry> {
     [personal_mimeapps, system_mimeapps]
         .into_iter()
         .flatten()
-        .flat_map(|text| default_apps_for(text, TERMINAL_HANDLER))
-        .find_map(find)
-        .or_else(|| find(FALLBACK_TERMINAL))
+        .flat_map(|text| default_apps_for(text, mime))
+        .find_map(|id| entries.iter().find(|entry| entry.id == id))
 }
 
 #[cfg(test)]
@@ -144,5 +165,21 @@ mod tests {
     #[test]
     fn with_no_terminal_installed_there_is_none_to_start() {
         assert_eq!(chosen(None, None, &[]), None);
+    }
+
+    #[test]
+    fn the_browser_is_the_persons_choice_then_the_systems_among_those_installed() {
+        const CHROME: &str = "google-chrome.desktop";
+        const CHROMIUM: &str = "chromium.desktop";
+        let chosen = |personal: Option<&str>, installed: &[&str]| {
+            let entries: Vec<_> = installed.iter().map(|id| entry(id)).collect();
+            let list = |id: &str| format!("[Default Applications]\n{BROWSER_HANDLER}={id}\n");
+            let personal = personal.map(list);
+            default_browser(personal.as_deref(), Some(&list(CHROMIUM)), &entries).map(|e| e.id.clone())
+        };
+        assert_eq!(chosen(Some(CHROME), &[CHROMIUM, CHROME]), Some(CHROME.into()));
+        assert_eq!(chosen(None, &[CHROMIUM, CHROME]), Some(CHROMIUM.into()));
+        assert_eq!(chosen(Some(CHROME), &[CHROMIUM]), Some(CHROMIUM.into()));
+        assert_eq!(chosen(Some(CHROME), &[FALLBACK_TERMINAL]), None);
     }
 }

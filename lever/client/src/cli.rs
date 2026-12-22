@@ -45,6 +45,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
+       crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent recover THREAD --task TASK
                                               resume one unsent assignment
        crowbar-agent recover THREAD --remaining GROUP
@@ -162,6 +163,10 @@ pub(crate) enum Command {
     },
     Stop {
         thread: String,
+    },
+    StopGroup {
+        thread: String,
+        group: String,
     },
     Modes {
         instance: Option<String>,
@@ -717,6 +722,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 group,
                 action,
             });
+        }
+        if first == "stop-group" {
+            let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
+            return match &args[1..] {
+                [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
+                    thread: thread.clone(),
+                    group: group.clone(),
+                }),
+                _ => Err("Use stop-group THREAD GROUP with the group ID from tasks THREAD.".into()),
+            };
         }
         if matches!(first, "tasks" | "promote") {
             return match &args[1..] {
@@ -1533,6 +1548,22 @@ mod tests {
                 thread: "t-k3f9q2xz".into()
             })
         );
+        assert_eq!(
+            read(&["stop-group", "parent", "g-1"]),
+            Ok(Command::StopGroup {
+                thread: "parent".into(),
+                group: "g-1".into(),
+            })
+        );
+        for args in [
+            &["stop-group"][..],
+            &["stop-group", "parent"],
+            &["stop-group", "parent", ""],
+            &["stop-group", "parent", "--stop"],
+            &["stop-group", "parent", "one", "two"],
+        ] {
+            assert!(read(args).is_err());
+        }
         assert_eq!(read(&["modes"]), Ok(Command::Modes { instance: None }));
         assert_eq!(
             read(&["modes", "--harness", "work"]),

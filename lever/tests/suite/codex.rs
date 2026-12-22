@@ -2084,6 +2084,12 @@ fn bridge_cancellation_stops_only_the_named_assignment() {
 
 #[test]
 fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
+    for scope in ["task", "group"] {
+        check_bridge_cancellation(scope);
+    }
+}
+
+fn check_bridge_cancellation(scope: &str) {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let hold = dir.0.join("hold-review");
@@ -2099,7 +2105,7 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
     assert_eq!(queued["reply"], "queued", "{queued}");
     let (other, first) = send(&mut person, None, "Another parent");
     turn_events(&mut person, &other, first);
-    let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+    let cancel = json!({"name":"cancel_task","arguments":{(scope):receipt[scope]}});
     let attempt = send_calls(&dir.0, &mut person, &other, json!([cancel]));
     let denied = tool_results(&mut person, &other, attempt);
     assert!(denied["replies"][0]["error"].is_string(), "{denied}");
@@ -2108,7 +2114,13 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
     let stopped = tool_results(&mut peer, &parent, n);
     assert_eq!(stopped["replies"][0]["reply"], "ok", "{stopped}");
     std::fs::remove_file(hold).unwrap();
-    turn_events(&mut peer, &parent, n + 1);
+    if scope == "task" {
+        turn_events(&mut peer, &parent, n + 1);
+    } else {
+        crate::common::wait_until("the stopped group", || {
+            call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"] == "stopped"
+        });
+    }
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let state: String = db
         .query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r.get(0))
@@ -2120,7 +2132,12 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
     );
     let again = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
     let reply = tool_results(&mut peer, &parent, again);
-    assert!(reply["replies"][0]["error"].is_string(), "{reply}");
+    if scope == "task" {
+        assert!(reply["replies"][0]["error"].is_string(), "{reply}");
+    } else {
+        assert_eq!(reply["replies"][0]["reply"], "ok", "{reply}");
+        assert_eq!(again, n + 1);
+    }
     assert_eq!(
         db.query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r
             .get::<_, String>(0))

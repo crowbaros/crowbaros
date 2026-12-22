@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::{LauncherClient, Overlay, Screen, click, drag, show, test_model};
-use crate::screenshot::{
-    editor::{Tool, canvas},
+use crate::{
     picker::Mode,
+    screenshot::{
+        choose::EDIT,
+        editor::{Tool, canvas},
+    },
 };
 use gpui::{MouseButton, TestAppContext, VisualTestContext, point, px, size};
 
@@ -33,11 +36,11 @@ fn inside(win: &mut VisualTestContext, label: &'static str) -> gpui::Bounds<gpui
 fn picking(win: &mut VisualTestContext, mode: Mode, edit: bool) {
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("unexpected capture")
         };
-        assert!(picker.mode == mode);
-        assert_eq!(picker.annotate, edit);
+        assert!(picker.mode() == mode);
+        assert_eq!(picker.is_on(EDIT), edit);
         assert!(!picker.dragging());
     });
 }
@@ -504,7 +507,7 @@ fn a_double_click_on_hide_shortcuts_does_not_place_a_mark_open_text_or_sample(cx
             let Screen::Edit(e) = &view.read(cx).screen else {
                 panic!("not editing")
             };
-            let viewport = e.viewport(canvas(super::super::input::window_size(w), Default::default()));
+            let viewport = e.viewport(canvas(crate::capture_ui::window_size(w), Default::default()));
             assert!(viewport.contains(super::Pt::from_xy(position.x.into(), position.y.into())));
             assert!(
                 e.picture().layers.is_empty() && e.label.is_none() && !e.dragging(),

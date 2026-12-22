@@ -1237,6 +1237,11 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopGroup { parent, group } => {
+                if self.drawer_up && self.state.connected() && self.state.configured() && !self.state.list_view() {
+                    self.stop_group(parent, group, &mut effects);
+                }
+            }
             AgentIntent::StopParent { child, parent } => {
                 if self.composer.active_key(&self.state) == child
                     && let Some(record) = self.in_hand.review.parent(&self.state)
@@ -1253,6 +1258,9 @@ impl AgentController {
                         "The Agent was stopped before sending. Send this message again to carry on.",
                         &mut effects,
                     );
+                }
+                if self.confirming_repeat() {
+                    self.apply_action(ThreadAction::CancelRepeat, &mut effects);
                 }
                 self.in_hand.stop_all();
                 self.sync_stopping(&mut effects);

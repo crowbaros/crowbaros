@@ -418,7 +418,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         Action::WindowsPlacementSet => placement_descriptor(id, "Set", "Supply all four outer-frame coordinates in basis points of the usable display (10000 is 100%). Left plus width and top plus height cannot exceed 10000. Set apply_size alone to change an existing rule. For one app, mode app_default opts out of the global rule and takes no rectangle or size switch.", true, placement_set_schema()),
         Action::WindowsPlacementCapture => placement_descriptor(id, "Capture", "Save a floating or snapped window's visible outer frame as the global opening default. Include its exact app_id to save an override for that app. Float or snap a minimized, maximized or fullscreen window first.", true, json!({
             "type":"object","required":["window"],"additionalProperties":false,
-            "properties":{"window":window_id_schema("The eligible window's ID."),"app_id":placement_app_schema()}
+            "properties":{"window":window_id_schema("The eligible window's ID."),"app_id":captured_app_schema()}
         })),
         Action::WindowsPlacementReset => placement_descriptor(id, "Reset", "Remove the global opening default. Supply only app_id to restore inheritance for one app, or only all=true to remove every rule.", true, json!({
             "type":"object","additionalProperties":false,
@@ -427,8 +427,16 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     }
 }
 
+fn captured_app_schema() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":255,"description":"The selected window's app_id from windows list. Use printable ASCII without spaces, quotes or backslashes."})
+}
+
 fn placement_app_schema() -> Value {
-    json!({"type":"string","minLength":1,"maxLength":255,"description":"Wayland app_id from windows list. Use printable ASCII without spaces, quotes or backslashes."})
+    let mut schema = captured_app_schema();
+    schema["description"] = json!(
+        "Wayland app_id from windows list, or com.crowbaros.Agent for Lever, the Agent's surface popped out into a window, which the list omits. Use printable ASCII without spaces, quotes or backslashes."
+    );
+    schema
 }
 
 fn placement_properties() -> Value {

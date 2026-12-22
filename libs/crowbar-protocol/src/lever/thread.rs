@@ -159,6 +159,10 @@ pub struct TaskSummary {
     pub kind: TaskKind,
     pub id: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub group_stopped: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub return_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group_purpose: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -205,6 +209,28 @@ pub fn task_result_heading(message: &str) -> &str {
 }
 
 impl TaskSummary {
+    pub fn active_and_attached(&self) -> bool {
+        !self.independent && self.state.is_active()
+    }
+
+    pub fn can_stop_group(&self) -> bool {
+        !self.group_stopped
+            && (self.active_and_attached() || self.return_pending || self.recovery.is_some_and(|r| r.state.held()))
+    }
+
+    pub fn group_status(tasks: &[Self]) -> Option<&'static str> {
+        let attached = tasks.iter().any(Self::active_and_attached);
+        if tasks.iter().any(|task| task.group_stopped) {
+            if attached {
+                Some("Stopping group")
+            } else {
+                Some("Group stopped")
+            }
+        } else {
+            (!attached && tasks.iter().any(|task| task.return_pending)).then_some("Return pending")
+        }
+    }
+
     pub fn active_groups(tasks: &[Self]) -> impl Iterator<Item = &Self> {
         tasks
             .chunk_by(|a, b| a.group == b.group)
@@ -216,6 +242,8 @@ impl TaskSummary {
         let revision = self.recovery.map_or(0, |r| r.revision);
         let before = previous.recovery.map_or(0, |r| r.revision);
         let resumed = revision > before
+            && !previous.group_stopped
+            && !previous.return_pending
             && previous.state == TaskState::Interrupted
             && previous
                 .recovery
@@ -232,6 +260,8 @@ impl TaskSummary {
             && self.turn == previous.turn
             && self.position == previous.position
             && self != previous
+            && (!previous.group_stopped || self.group_stopped)
+            && !(self.group_stopped && self.return_pending)
             && (self.child.is_none() || self.child == previous.child || resumed)
             && (!previous.independent || self.independent || self.child.is_none())
             && if previous.state.is_active() {
@@ -240,6 +270,8 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || self.group_stopped != previous.group_stopped
+                            || self.return_pending != previous.return_pending
                             || previous.child.is_some()
                                 && (self.child.is_none() || (self.independent && !previous.independent)))
             }

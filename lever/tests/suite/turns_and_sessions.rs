@@ -952,6 +952,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "set-project-start",
                 "status",
                 "stop",
+                "stop-group",
                 "unqueue",
                 "watch",
                 "waits",
@@ -1450,6 +1451,7 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     let group_fixture = TempDir::new();
     let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
+    std::fs::write(group_fixture.0.join("hold-review"), "").unwrap();
     let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
     for assignment in group["assignments"].as_array_mut().unwrap() {
         assignment["instance"] = json!("fixture");
@@ -1464,6 +1466,12 @@ fn lever_speaks_every_message_documented_in_readme() {
     let results = crate::codex::tool_results(&mut caller, &parent_id, n);
     let group_receipt = &results["replies"][0];
     assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
+    let mut stop = blocks.iter().find(|b| b["op"] == "stop-group").unwrap().clone();
+    stop["thread"] = json!(parent_id);
+    stop["group"] = group_receipt["group"].clone();
+    let stopped = ask_lever(&mut caller, stop);
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    std::fs::remove_file(group_fixture.0.join("hold-review")).unwrap();
     let book = TempDir::new();
     std::fs::create_dir(book.0.join("notes")).unwrap();
     std::fs::write(book.0.join("notes/private"), "skip").unwrap();

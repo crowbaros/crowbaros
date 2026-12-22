@@ -10,6 +10,7 @@ use crate::error::ErrorKind;
 struct FakeWindows {
     list: Result<Answer<WindowList>, ActionError>,
     op: Result<Answer<()>, ActionError>,
+    activate: Result<Answer<()>, ActionError>,
     close: Result<Answer<CloseOutcome>, ActionError>,
     seen: RefCell<Vec<WindowOp>>,
     closed: RefCell<Vec<String>>,
@@ -21,6 +22,7 @@ impl FakeWindows {
         Self {
             list: Ok(Answer::Done(sample_list())),
             op: Ok(op),
+            activate: Ok(Answer::Done(())),
             close: Ok(Answer::Done(CloseOutcome::Closed)),
             seen: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
@@ -37,7 +39,10 @@ impl WindowsPort for FakeWindows {
 
     fn perform(&self, op: &WindowOp) -> Result<Answer<()>, ActionError> {
         self.seen.borrow_mut().push(op.clone());
-        self.op.clone()
+        match op {
+            WindowOp::ActivateWindow { .. } => self.activate.clone(),
+            _ => self.op.clone(),
+        }
     }
 
     fn close(&self, window: &str) -> Result<Answer<CloseOutcome>, ActionError> {
@@ -157,7 +162,7 @@ fn each_action_sends_one_request_and_echoes_what_it_did() {
 }
 
 #[test]
-fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
+fn a_running_app_shows_its_window_on_a_person_workspace_before_an_agents() {
     let mut port = FakeWindows::answering(Answer::Done(()));
     port.list = Ok(Answer::Done(WindowList {
         workspace: 1,
@@ -185,7 +190,7 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
         ],
     }));
 
-    let focused = focus_app_window(&port, "com.crowbaros.StudioSettings").unwrap();
+    let focused = show_running_app(&port, "com.crowbaros.StudioSettings", None).unwrap();
     assert_eq!(
         focused,
         Some(WindowFocused {
@@ -193,7 +198,42 @@ fn focus_app_window_prefers_person_workspace_and_returns_none_when_absent() {
             focused: true,
         })
     );
-    assert_eq!(focus_app_window(&port, "com.crowbaros.LeverSettings").unwrap(), None);
+    assert_eq!(
+        show_running_app(&port, "com.crowbaros.LeverSettings", None).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_running_app_answers_a_launch_with_its_token_and_is_focused_where_fulcrum_does_not_take_one() {
+    let activate = |token: &str| WindowOp::ActivateWindow {
+        window: "0x2a".into(),
+        token: token.into(),
+    };
+    let focus = WindowOp::FocusWindow { window: "0x2a".into() };
+    let long = "a".repeat(129);
+    let refused = Ok(Answer::Refused(Refusal {
+        reason: crowbar_windows_op_v1::reason::INVALID_REQUEST,
+        message: "no".into(),
+    }));
+    let too_old = Err(ActionError::unavailable("too old"));
+    let taken = Ok(Answer::Done(()));
+    for (token, answer, seen) in [
+        (Some("0123abcd"), &taken, vec![activate("0123abcd")]),
+        (Some("0123abcd"), &refused, vec![activate("0123abcd"), focus.clone()]),
+        (Some("0123abcd"), &too_old, vec![activate("0123abcd"), focus.clone()]),
+        (Some("not a token"), &taken, vec![focus.clone()]),
+        (Some(long.as_str()), &taken, vec![focus.clone()]),
+        (Some(""), &taken, vec![focus.clone()]),
+        (None, &taken, vec![focus.clone()]),
+    ] {
+        let mut port = FakeWindows::answering(Answer::Done(()));
+        port.activate.clone_from(answer);
+        let shown = show_running_app(&port, "foot", token.map(OsString::from)).unwrap();
+        assert_eq!(shown.unwrap().window, "0x2a");
+        assert_eq!(*port.seen.borrow(), seen, "{token:?} {answer:?}");
+        assert_eq!(*port.listed.borrow(), 1);
+    }
 }
 
 #[test]

@@ -10,6 +10,21 @@ pub struct RecoverTasks {
     pub action: RecoveryAction,
 }
 
+impl RecoverTasks {
+    pub fn invalidated_by(&self, thread: &str, task: &TaskSummary) -> bool {
+        self.thread == thread
+            && self.group == task.group
+            && (task.group_stopped
+                || task.recovery.is_none_or(|r| {
+                    r.revision > self.revision
+                        || r.revision == self.revision
+                            && (!r.state.held()
+                                || task.return_pending
+                                || self.action.task() == Some(&task.id) && !self.action.selects(task))
+                }))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum RecoveryAction {
@@ -41,7 +56,9 @@ impl RecoveryAction {
         let revision = first.recovery?.revision;
         if revision == 0
             || tasks.iter().any(|t| {
-                t.group != first.group
+                t.group_stopped
+                    || t.return_pending
+                    || t.group != first.group
                     || t.turn != first.turn
                     || t.kind != first.kind
                     || matches!(t.kind, TaskKind::Other(_))
@@ -64,7 +81,13 @@ impl RecoveryAction {
     }
 
     pub fn selects(&self, task: &TaskSummary) -> bool {
-        if task.state != TaskState::Interrupted || task.ended.is_none() || task.independent || task.child.is_none() {
+        if task.group_stopped
+            || task.return_pending
+            || task.state != TaskState::Interrupted
+            || task.ended.is_none()
+            || task.independent
+            || task.child.is_none()
+        {
             return false;
         }
         match (self, task.recovery.map(|r| r.state)) {
@@ -84,9 +107,9 @@ mod proofs {
     use crate::lever::{TaskChild, TaskRecovery};
 
     /// A batch can select only an unsent interruption. Uncertain work requires
-    /// Send again for that task. An independent, missing or unfinished child
-    /// can never be selected. Covers every task and recovery state, absent
-    /// recovery, all attachment and ending flags, and matching or different
+    /// Send again for that task. Stopped groups, pending returns, independent,
+    /// missing and unfinished children are ineligible. Covers all task and
+    /// recovery states, absent recovery, every flag and matching or different
     /// single-byte IDs. Other metadata is fixed. No assumptions or stubs.
     #[kani::proof]
     fn each_recovery_choice_only_selects_its_own_interrupted_work() {
@@ -115,8 +138,17 @@ mod proofs {
         let ended: bool = kani::any();
         let independent: bool = kani::any();
         let same: bool = kani::any();
-        let eligible = attached && ended && !independent && matches!(state, TaskState::Interrupted);
+        let group_stopped: bool = kani::any();
+        let return_pending: bool = kani::any();
+        let eligible = attached
+            && ended
+            && !independent
+            && !group_stopped
+            && !return_pending
+            && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            group_stopped,
+            return_pending,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             waiting: false,
             independent,

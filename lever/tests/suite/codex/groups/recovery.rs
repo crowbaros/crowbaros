@@ -350,6 +350,7 @@ fn a_saved_answer_can_be_reported_once_and_a_claimed_parent_turn_is_never_replay
     let ended = tasks(&mut peer, &parent);
     assert_eq!(ended[0]["recovery"]["state"], "return-interrupted", "{ended}");
     assert_eq!(ended[0]["recovery"]["turn"], 2);
+    assert!(ended[0]["recovery"]["revision"].as_u64().unwrap() > claimed[0]["recovery"]["revision"].as_u64().unwrap());
     let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
     assert!(
         listed.contains("Parent turn 2 was interrupted") && !listed.contains("crowbar-agent recover"),
@@ -369,8 +370,7 @@ fn a_saved_answer_can_be_reported_once_and_a_claimed_parent_turn_is_never_replay
     );
 }
 
-fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, success: bool) -> String {
-    use std::io::Write;
+fn start_terminal(dir: &Path, lever: &RunningLever, args: &[&str]) -> std::process::Child {
     use std::process::{Command, Stdio};
 
     let sockets = dir.join("crowbar-lever");
@@ -378,7 +378,7 @@ fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, succes
         std::fs::create_dir(&sockets).unwrap();
         std::os::unix::fs::symlink(&lever.person, sockets.join("person")).unwrap();
     }
-    let mut cmd = Command::new(crate::common::built_example("terminal-client"))
+    Command::new(crate::common::built_example("terminal-client"))
         .env("XDG_RUNTIME_DIR", dir)
         .current_dir(dir)
         .args(args)
@@ -386,7 +386,12 @@ fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, succes
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .unwrap();
+        .unwrap()
+}
+
+fn terminal(dir: &Path, lever: &RunningLever, args: &[&str], input: &str, success: bool) -> String {
+    use std::io::Write;
+    let mut cmd = start_terminal(dir, lever, args);
     cmd.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let output = cmd.wait_with_output().unwrap();
     assert_eq!(output.status.success(), success, "{output:?}");
@@ -465,11 +470,11 @@ fn the_terminal_requires_a_new_decision_to_repeat_each_uncertain_attempt() {
 
 #[test]
 fn policy_and_stop_are_checked_before_resuming_and_again_before_the_prompt() {
-    for change in ["policy", "project", "stop", "all"] {
+    for change in ["policy", "project", "stop", "group", "all"] {
         let dir = TempDir::new();
         let (mut lever, mut peer, parent, held) = before_dispatch(&dir.0);
         let all = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
-        let stop = matches!(change, "stop" | "all");
+        let stop = matches!(change, "stop" | "group" | "all");
         if stop {
             std::fs::remove_file(dir.0.join("checking-review")).unwrap();
             std::fs::write(dir.0.join("hold-review"), "").unwrap();
@@ -482,6 +487,7 @@ fn policy_and_stop_are_checked_before_resuming_and_again_before_the_prompt() {
                 json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"/tmp","allowed":[]}]})
             }
             "stop" => json!({"op":"stop","thread":parent}),
+            "group" => json!({"op":"stop-group","thread":parent,"group":held[0]["group"]}),
             _ => json!({"op":"stop-all"}),
         };
         let changed = call(&mut peer, op);
@@ -512,10 +518,18 @@ fn policy_and_stop_are_checked_before_resuming_and_again_before_the_prompt() {
             assert_eq!(call(&mut peer, stale)["code"], "refused");
             let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
             assert_eq!(
-                listed.matches("Stopped. No report will be sent.").count(),
+                listed
+                    .matches(if change == "group" {
+                        "Group stopped"
+                    } else {
+                        "Stopped. No report will be sent."
+                    })
+                    .count(),
                 1,
                 "{listed}"
             );
+            assert!(!listed.contains("crowbar-agent recover"), "{listed}");
+            assert_eq!(stopped[0]["group_stopped"] == true, change == "group");
             expect_delivery(&store(&lever), "suppressed");
         } else {
             assert_eq!(tasks(&mut peer, &parent), held);
@@ -988,6 +1002,7 @@ fn a_held_group_stays_stopped_after_a_new_parent_message_and_restart() {
     assert_eq!(listed.matches("Prompt not sent").count(), 3, "{listed}");
     assert_eq!(listed.matches("--task ").count(), 3, "{listed}");
     assert_eq!(listed.matches("--remaining ").count(), 1, "{listed}");
+    assert_eq!(listed.matches("crowbar-agent stop-group ").count(), 1, "{listed}");
     let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
     assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
     let (_, turn) = send(&mut peer, Some(&parent), "A new question");
@@ -1085,4 +1100,188 @@ fn a_late_session_check_cannot_apply_the_parents_recovery_after_detaching_and_de
     let events = turn_events(&mut watcher, child, 2);
     assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
     assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn group_stop_closes_a_held_group_with_no_live_child_and_survives_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let stale = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+    let stop = json!({"op":"stop-group","thread":parent,"group":held[0]["group"]});
+    let reply = call(&mut peer, stop.clone());
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    assert_eq!(call(&mut peer, stale.clone())["code"], "refused");
+    let stopped = tasks(&mut peer, &parent);
+    for task in stopped.as_array().unwrap() {
+        assert_eq!(task["group_stopped"], true);
+        assert_eq!(task["recovery"]["state"], "suppressed");
+        assert!(task.get("return_pending").is_none());
+    }
+    let (_lever, mut peer) = restart(&dir.0, &mut lever);
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    assert_eq!(tasks(&mut peer, &parent), stopped);
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn group_stop_closes_recovery_while_the_stop_is_waiting_for_storage() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let db = store(&lever);
+    crate::common::refuse_writes(&db, "UPDATE OF stopped ON task_groups");
+    let stop = json!({"op":"stop-group","thread":parent,"group":held[0]["group"]});
+    let reply = call(&mut peer, stop);
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    for action in [json!({"kind":"resume-remaining"}), json!({"kind":"return-results"})] {
+        let reply = call(&mut peer, decision(&parent, &held[0], action));
+        assert_eq!(reply["code"], "refused", "{reply}");
+    }
+    db.execute_batch("DROP TRIGGER refused").unwrap();
+    wait_until("the group Stop saved on retry", || {
+        tasks(&mut peer, &parent)[0]["group_stopped"] == true
+    });
+    assert!(!dir.0.join("reviews").exists());
+    expect_delivery(&db, "suppressed");
+}
+
+#[test]
+fn group_stop_closes_the_terminal_warning_without_waiting_for_a_late_yes() {
+    use std::io::{BufRead, BufReader};
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let accepted = call(&mut peer, review(&parent, "wait", "wait"));
+    let child = accepted["child"].as_str().unwrap();
+    let task = accepted["task"].as_str().unwrap();
+    wait_until("the partial answer", || {
+        resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+    });
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    let held = tasks(&mut peer, &parent);
+    let stale = decision(&parent, &held[0], json!({"kind":"send-again","task":task}));
+    let mut client = start_terminal(&dir.0, &lever, &["recover", &parent, "--send-again", task]);
+    let mut output = BufReader::new(client.stderr.take().unwrap());
+    let mut warning = Vec::new();
+    output.read_until(b':', &mut warning).unwrap();
+    assert!(
+        String::from_utf8(warning)
+            .unwrap()
+            .contains("repeat an action or charge")
+    );
+    let stop = json!({"op":"stop-group","thread":parent,"group":accepted["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    wait_until("the cancelled terminal confirmation", || {
+        client.try_wait().unwrap().is_some()
+    });
+    assert!(!client.wait().unwrap().success());
+    let mut message = String::new();
+    output.read_line(&mut message).unwrap();
+    assert!(message.contains("Cancelled"), "{message}");
+    assert_eq!(call(&mut peer, stale.clone())["code"], "refused");
+    let (_lever, mut peer) = restart(&dir.0, &mut lever);
+    assert_eq!(call(&mut peer, stale)["code"], "refused");
+    assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], "waiting");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+}
+
+#[test]
+fn stopping_a_partial_group_preserves_its_answer_and_only_the_other_group_resumes_and_reports() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let saved = held[1]["child"]["thread"].as_str().unwrap();
+    let one = decision(&parent, &held[1], json!({"kind":"resume","task":held[1]["id"]}));
+    std::fs::write(dir.0.join("release-2"), "").unwrap();
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    wait_until("the saved result", || tasks(&mut peer, &parent)[1]["state"] == "done");
+    let original = resume(&mut peer, saved)["turns"].clone();
+    std::fs::remove_file(dir.0.join("checking-review")).unwrap();
+    std::fs::write(dir.0.join("hold-review"), "").unwrap();
+    let other = call(&mut peer, review(&parent, "other", "Private review"));
+    assert_eq!(other["reply"], "review-accepted", "{other}");
+    wait_until("the second group", || dir.0.join("checking-review").exists());
+    let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    let both = tasks(&mut peer, &parent);
+    assert_eq!(both[0]["group"], other["group"]);
+    assert_eq!(both[1]["group"], held[0]["group"]);
+    let sibling = decision(&parent, &both[0], json!({"kind":"resume-remaining"}));
+    let rest = decision(&parent, &both[1], json!({"kind":"resume-remaining"}));
+    let close = decision(&parent, &both[1], json!({"kind":"return-results"}));
+    let group = held[0]["group"].as_str().unwrap();
+    terminal(&dir.0, &lever, &["stop-group", &parent, group], "", true);
+    for request in [rest.clone(), close.clone()] {
+        assert_eq!(call(&mut peer, request)["code"], "refused");
+    }
+    let listed = terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+    for label in [
+        "Group stopped",
+        "Answer saved",
+        "Finding 2",
+        "Report on hold",
+        "--task ",
+        "--return ",
+    ] {
+        assert_eq!(listed.matches(label).count(), 1, "{listed}");
+    }
+    assert!(!listed.contains("--remaining"), "{listed}");
+    assert_eq!(listed.matches("crowbar-agent stop-group ").count(), 1, "{listed}");
+    assert!(
+        listed.contains(&format!(
+            "crowbar-agent stop-group {parent} {}",
+            other["group"].as_str().unwrap()
+        )),
+        "{listed}"
+    );
+    let mut drawer = handshake(&lever.surface);
+    resume(&mut drawer, &parent);
+    let reply = call(&mut peer, sibling);
+    assert_eq!(reply["reply"], "ok", "{reply}");
+    let result = report(&mut drawer, &parent, 2);
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0]["id"], other["task"]);
+    assert_eq!(result[0]["answer"], "Independent answer");
+    assert!(result[0].get("return_pending").is_none());
+    assert!(result[0].get("recovery").is_none());
+    let (_lever, mut peer) = restart(&dir.0, &mut lever);
+    for request in [rest, close] {
+        assert_eq!(call(&mut peer, request)["code"], "refused");
+    }
+    let stopped = tasks(&mut peer, &parent);
+    assert_eq!(stopped[2]["excerpt"], "Finding 2");
+    assert_eq!(stopped[2]["group_stopped"], true);
+    assert_eq!(resume(&mut peer, saved)["turns"], original);
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "part 2\nPrivate review\n"
+    );
+}
+
+#[test]
+fn stopping_a_group_after_promotion_spares_the_resumed_child_but_closes_the_report() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+    let child = held[0]["child"]["thread"].as_str().unwrap();
+    let one = decision(&parent, &held[0], json!({"kind":"resume","task":held[0]["id"]}));
+    assert_eq!(call(&mut peer, one)["reply"], "ok");
+    wait_until("the continued prompt", || dir.0.join("ready-1").exists());
+    let promoted = call(&mut peer, json!({"op":"promote","thread":child,"task":held[0]["id"]}));
+    assert_eq!(promoted["reply"], "ok", "{promoted}");
+    let current = tasks(&mut peer, &parent);
+    let rest = decision(&parent, &current[1], json!({"kind":"resume-remaining"}));
+    let stop = json!({"op":"stop-group","thread":parent,"group":held[0]["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    let stopped = tasks(&mut peer, &parent);
+    assert_eq!(stopped[0]["independent"], true);
+    assert_eq!(stopped[0]["group_stopped"], true);
+    assert_eq!(stopped[0]["state"], "working");
+    assert_eq!(call(&mut peer, rest)["code"], "refused");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    wait_until("the independent answer", || {
+        tasks(&mut peer, &parent)[0]["state"] == "done"
+    });
+    assert_eq!(resume(&mut peer, child)["turns"][1]["answer"], "Finding 1");
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 2);
+    expect_delivery(&store(&lever), "suppressed");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "part 1\n");
 }

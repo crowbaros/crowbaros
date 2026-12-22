@@ -9164,6 +9164,98 @@ fn promotion_leaves_the_activity_of_an_independent_thread_out_of_its_former_pare
 }
 
 #[test]
+fn group_stop_only_targets_work_shown_in_the_parent_or_beside_an_assignment() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("parent".into()));
+    let mut task = json!({"id":"child","group":"check","position":0,"turn":1,"instance":"work","model":"example",
+        "state":"done","started":1,"ended":2,"child":{"thread":"child","turn":1},"excerpt":"Finding"});
+    let mut sibling = task.clone();
+    sibling["id"] = json!("other");
+    sibling["group"] = json!("another");
+    sibling["child"]["thread"] = json!("sibling");
+    sibling["state"] = json!("working");
+    sibling["ended"] = json!(null);
+    ctrl.handle_event(
+        parse_agent_event(
+            &json!({"reply":"resumed","thread":"parent","earlier_tasks":[task, sibling],
+        "turns":[{"turn":2,"message":"Other work","state":"working"}]}),
+        )
+        .unwrap(),
+    );
+    let stop = |ctrl: &mut AgentController, parent: &str, group: &str| {
+        ctrl.handle_intent(AgentIntent::StopGroup {
+            parent: parent.into(),
+            group: group.into(),
+        })
+        .into_iter()
+        .filter_map(|effect| match effect {
+            AgentEffect::SendLeverCommand(command) => Some(command),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let command = |group: &str| {
+        vec![AgentCommand::StopGroup {
+            thread: "parent".into(),
+            group: group.into(),
+        }]
+    };
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    assert!(stop(&mut ctrl, "child", "another").is_empty());
+    let update =
+        |task: &serde_json::Value| parse_agent_event(&json!({"event":"task","thread":"parent","task":task})).unwrap();
+    task["return_pending"] = json!(true);
+    ctrl.handle_event(update(&task));
+    assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));
+    let late = update(&task);
+    task["return_pending"] = json!(false);
+    task["group_stopped"] = json!(true);
+    ctrl.handle_event(update(&task));
+    ctrl.handle_event(late);
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    let mut unfinished = sibling.clone();
+    unfinished["id"] = json!("unfinished");
+    unfinished["group"] = json!("check");
+    unfinished["position"] = json!(1);
+    unfinished["child"]["thread"] = json!("unfinished");
+    ctrl.handle_event(update(&unfinished));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    assert_eq!(ctrl.state().earlier_tasks()[0].excerpt.as_deref(), Some("Finding"));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    sibling["independent"] = json!(true);
+    ctrl.handle_event(update(&sibling));
+    assert!(stop(&mut ctrl, "parent", "another").is_empty());
+    ctrl.handle_event(AgentEvent::Activity {
+        working: vec!["sibling".into()],
+        waiting: Vec::new(),
+    });
+    sibling["return_pending"] = json!(true);
+    ctrl.handle_event(update(&sibling));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    assert!(!ctrl.stopping_threads().contains("sibling"));
+    sibling["return_pending"] = json!(false);
+    ctrl.handle_event(update(&sibling));
+    assert!(stop(&mut ctrl, "parent", "another").is_empty());
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(waiting_review("child"));
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+    ctrl.handle_event(review_parent_reply("child", "parent"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    sibling["independent"] = json!(false);
+    ctrl.handle_event(update(&sibling));
+    assert_eq!(stop(&mut ctrl, "parent", "another"), command("another"));
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    assert_eq!(stop(&mut ctrl, "parent", "check"), command("check"));
+    assert!(ctrl.pending_question().is_none());
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(stop(&mut ctrl, "parent", "check").is_empty());
+}
+
+#[test]
 fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

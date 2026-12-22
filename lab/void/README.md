@@ -24,6 +24,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
+| [Stop a task group](#review-stopping-a-task-group) | `lab/void/desktop_check.py --only group-stop` | Seven `drawer-group-*.png` frames, sibling groups, a restart and an independent reviewer |
 | [Ask in Side](#review-side) | `lab/void/desktop_check.py --only side` | Ten `drawer-side-*.png` frames, quoted text, parent and Side, Stop, promotion, search and a refused start |
 | [Project organization](#review-project-organization) | `lab/void/desktop_check.py --only project-organization` | 12 `organize-*.png` frames, project menus, ordering, search, paging, restart and a request elsewhere |
 | [Fork and Branch from here](#review-a-fork) | `lab/void/desktop_check.py --only forks` | Ten `drawer-forks-*.png` frames, a live source, two pinned histories, a separate copy and both links after restart |
@@ -448,6 +449,25 @@ choices with `crowbar-agent tasks` in `desktop.log`.
 | Resume both unsent prompts. Let them finish out of order. | 03–04 | The parent receives one report with all three results in assignment order. |
 | Interrupt a fourth assignment after a partial reply. Choose **Send again…** | 05–06 | The last progress and warning about repeating an action or charge are readable. No prompt repeats. |
 | Cancel, then stop the parent. | 07 | The interrupted assignment offers no retry. The first three answers remain available. |
+
+### Review stopping a task group
+
+Run `lab/void/desktop_check.py --only group-stop` on its own. The
+[scenario](scenarios/group_stop.py) uses a scripted Codex harness in
+the disposable guest. It needs no account or live Model.
+
+Open `drawer-group-*.png` in order. In 01, find **Stop group** beside
+the review of the draft. In 02, check the completed answer and the
+stopped review. The other group keeps working. In 03, check its one
+return. In 04, compare the same answers after restarting Lever and
+repeating Stop. Check `results.json` for the matching terminal outcomes.
+
+The last three captures show a second parent with one reviewer. In 05,
+the person has made that reviewer independent. **Return pending** and
+**Stop group** refer to the report. In 06, the group has stopped and the
+reviewer is still working. In 07, the reviewer has finished. The parent
+has no new turn. In the terminal, `tasks` lists the completed child.
+Opening it with `--resume` shows the answer from 07.
 
 ### Review Side
 

@@ -341,6 +341,13 @@ pub enum Request {
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
     CustomizeTheme {
         trial_id: String,
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
     },
     /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
@@ -500,6 +507,18 @@ pub enum Request {
     /// names for `x-scheme-handler/terminal`, or `foot.desktop` when it names
     /// none that is installed. Replies with [`Done`].
     OpenTerminal {
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
+    },
+    /// Open a new window of the person's default web browser: the app their
+    /// `mimeapps.list` names for `x-scheme-handler/https`, or the system's.
+    /// Replies with [`Done`].
+    OpenBrowser {
         /// Fulcrum's token for this launch, when the shell has one.
         #[serde(
             default,
@@ -1237,7 +1256,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 52;
+    const REQUEST_VARIANTS: usize = 53;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1293,6 +1312,7 @@ mod tests {
             Request::CaptureWindowPlacement { .. } => 49,
             Request::SetTextSize { .. } => 50,
             Request::OpenUrl { .. } => 51,
+            Request::OpenBrowser { .. } => 52,
         }
     }
 
@@ -1374,8 +1394,9 @@ mod tests {
             (
                 Request::CustomizeTheme {
                     trial_id: REVISION.into(),
+                    activation_token: Some(token()),
                 },
-                json!({"op":"customize_theme","trial_id":REVISION}),
+                json!({"op":"customize_theme","trial_id":REVISION,"activation_token":TOKEN}),
             ),
             (Request::BrowseThemes {}, json!({"op": "browse_themes"})),
             (
@@ -1520,6 +1541,12 @@ mod tests {
                     activation_token: Some(token()),
                 },
                 json!({"op": "open_terminal", "activation_token":TOKEN}),
+            ),
+            (
+                Request::OpenBrowser {
+                    activation_token: Some(token()),
+                },
+                json!({"op": "open_browser", "activation_token":TOKEN}),
             ),
             (
                 Request::SaveScreenshot {
@@ -1991,7 +2018,9 @@ mod tests {
             json!({"op": "launch", "desktop": FOOT}),
             json!({"op": "launch_action", "desktop": FOOT, "action": "new"}),
             json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
             json!({"op": "open_folder", "folder": selected_folder()}),
+            json!({"op": "customize_theme", "trial_id": REVISION}),
         ] {
             assert!(serde_json::from_value::<Request>(line.clone()).is_ok(), "{line}");
             line["activation_token"] = json!(TOKEN);

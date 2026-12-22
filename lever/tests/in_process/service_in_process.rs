@@ -14907,7 +14907,7 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
 }
 
 fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
-    assigned_turn_with_desktop(dir, None)
+    assigned_turn_with(|caps| build_service(dir, caps, None))
 }
 
 fn folder_identity(path: &std::path::Path) -> String {
@@ -14923,16 +14923,12 @@ fn folder_identity(path: &std::path::Path) -> String {
     identity
 }
 
-fn assigned_turn_with_desktop(
-    dir: &TempDir,
-    desktop: Option<PathBuf>,
+fn assigned_turn_with(
+    build: impl FnOnce(HarnessCapabilities) -> (Service, FakeHarnessHandle, Log, PathBuf),
 ) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
     let mut caps = full_capabilities();
     caps.supports_steering = false;
-    let (mut svc, handle, mut log, db_path) = match desktop {
-        Some(socket) => build_service_with_fulcrum(dir, caps, socket),
-        None => build_service(dir, caps, None),
-    };
+    let (mut svc, handle, mut log, db_path) = build(caps);
     let thread = svc
         .handle_request(1, true, false, &json!({"op":"send","text":"Private brief"}), &mut log)
         .reply
@@ -15126,39 +15122,40 @@ fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
     svc.shutdown(&mut log).unwrap();
 }
 
-#[test]
-fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assigned_turn() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+fn buffer_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
     let worker = |state: &str| HarnessEvent::SubagentUpdated {
-        thread_id: thread.clone(),
-        harness_subagent_id: "helper".into(),
+        thread_id: thread.into(),
+        harness_subagent_id: "review-helper".into(),
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
         from_launcher: false,
     };
     handle.push_event(worker("working"));
-    svc.on_harness_readable(&mut log);
-    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    svc.on_harness_readable(log);
+    finish_turn(svc, handle, log, thread, 1);
+    assert!(task_events(svc, log).is_empty());
     let titles = (0..7).map(|i| HarnessEvent::TitleUpdated {
-        thread_id: thread.clone(),
+        thread_id: thread.into(),
         title: format!("Review {i}"),
     });
     handle.buffer_events(
-        &thread,
+        thread,
         titles.chain([
             worker("done"),
             HarnessEvent::TextChunk {
-                thread_id: thread.clone(),
+                thread_id: thread.into(),
                 text: "Private continuation".into(),
             },
         ]),
     );
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!(task_events(svc, log).is_empty());
     assert_eq!(svc.poll_timeout_ms(), 0);
-    let effects = svc.on_wake(&mut log);
+}
+
+fn queued_behind_continuation(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log, thread: &str) {
+    buffer_continuation(svc, handle, log, thread);
+    let effects = svc.on_wake(log);
     assert!(
         effects
             .broadcasts
@@ -15171,12 +15168,19 @@ fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assign
             true,
             false,
             &json!({"op":"send","thread":thread,"text":"Follow up"}),
-            &mut log,
+            log,
         )
         .reply
         .unwrap();
     assert_eq!(queued["reply"], "queued", "{queued}");
-    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!(task_events(svc, log).is_empty());
+}
+
+#[test]
+fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assigned_turn() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+    queued_behind_continuation(&mut svc, &handle, &mut log, &thread);
     assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
     let _ = handle.take_calls();
     finish_turn(&mut svc, &handle, &mut log, &thread, 2);
