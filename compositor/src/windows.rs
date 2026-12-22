@@ -181,31 +181,26 @@ impl State {
         self.outputs_meeting(surface, self.tree_rect(surface, rect))
     }
 
-    /// The outputs a window draws on with its frame and shadow, whose client
-    /// hears only of those its own tree is on, or as
-    /// [`State::outputs_showing`] for any other surface.
+    /// The outputs a window and its frame draw on. A floating window's frame
+    /// can reach one its client's surface is not on; in any other mode the
+    /// frame stays on the window's own.
     pub(crate) fn outputs_drawing(&self, surface: SurfaceId) -> Vec<u64> {
         let Some(window) = self.windows.iter().find(|window| window.surface == surface) else {
             return self.outputs_showing(surface);
         };
         let content = window.tile().unwrap_or_else(|| self.window_rect(window));
-        let margin = match window.mode {
-            Mode::Fullscreen => 0,
-            Mode::Floating => FRAME_WIDTH + self.theme_colors.style().shadow,
-            _ => FRAME_WIDTH,
-        };
-        let bar = if window.mode == Mode::Fullscreen {
-            0
+        let frame = if window.mode == Mode::Floating {
+            let outer = crate::model::frame::outer(content, self.bar_height(surface));
+            let margin = FRAME_WIDTH + self.theme_colors.style().shadow;
+            Rect::new(
+                outer.x - margin,
+                outer.y - margin,
+                outer.width + 2 * margin,
+                outer.height + 2 * margin,
+            )
         } else {
-            self.bar_height(surface)
+            content
         };
-        let outer = crate::model::frame::outer(content, bar);
-        let frame = Rect::new(
-            outer.x - margin,
-            outer.y - margin,
-            outer.width + 2 * margin,
-            outer.height + 2 * margin,
-        );
         self.outputs_meeting(surface, self.tree_rect(surface, content).union(&frame))
     }
 

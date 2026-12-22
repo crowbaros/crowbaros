@@ -2,7 +2,10 @@
 //! it goes and whoever holds the keyboard, and only the person's display and
 //! the shell's picture of it show them.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use super::{
     agent_workspaces::{entry, id_of, open_drawer, open_threads_window_and_toplevel, reply, snapshot},
@@ -13,8 +16,10 @@ use crate::common::{
     Compositor, OUTPUT_SIZE, agent_ops::LeverOpsHarness, capture::ThreadWayland, control::Control, own_uid,
 };
 use crowbar_compositor::{
-    CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, InputSource,
-    geometry::Rect, image::Image,
+    CAPTURE_OUTLINE_INNER, FRAME_AGENT, FRAME_AGENT_ON_LIGHT, FRAME_FOCUSED, FRAME_UNFOCUSED, InputSource, State,
+    backend::{Backend, Drawn},
+    geometry::Rect,
+    image::Image,
 };
 use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
@@ -45,7 +50,24 @@ const OK: &str = r#"{"reply":"ok"}"#;
 const PERSON: u32 = 0xff20_4080;
 const MENU: u32 = 0xff12_ab34;
 
+type Shown = Arc<Mutex<HashMap<u64, Image>>>;
+
+struct Displays(Shown);
+
+impl Backend for Displays {
+    fn draw(&mut self, state: &State, output: u64) -> Drawn {
+        let image = state.render_output(output).unwrap();
+        let mut shown = self.0.lock().unwrap();
+        if shown.get(&output) == Some(&image) {
+            return Drawn::Nothing;
+        }
+        shown.insert(output, image);
+        Drawn::Sent
+    }
+}
+
 struct Desk {
+    shown: Shown,
     compositor: Compositor,
     control: Control,
     lever: LeverOpsHarness,
@@ -68,11 +90,13 @@ impl Desk {
     }
 
     fn on(displays: u32) -> Self {
+        let shown = Shown::default();
+        let backend = Displays(shown.clone());
         let compositor = Compositor::start_with(own_uid(), own_uid(), move |state| {
             for number in 1..=displays {
                 state.add_output(&format!("TEST-{number}"), OUTPUT_SIZE, 60_000);
             }
-            state.set_backend(crowbar_compositor::backend::headless::Headless::default());
+            state.set_backend(backend);
         });
         let mut control = Control::connect(&compositor);
         let mut lever = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
@@ -82,6 +106,7 @@ impl Desk {
         let (agents, window) = open_threads_window_and_toplevel(&mut lever, "t-agent", "Page");
         let page = id_of(&snapshot(&mut control), "Page");
         let mut desk = Self {
+            shown,
             compositor,
             control,
             lever,
@@ -147,16 +172,24 @@ impl Desk {
         rings(&self.compositor.screen(display as usize), rect)
     }
 
+    fn settled(&self) {
+        self.compositor.wait_until_still();
+        let current = self.compositor.with(|state| {
+            let numbers: Vec<u64> = state.outputs().iter().map(|output| output.number).collect();
+            numbers
+                .into_iter()
+                .map(|number| (number, state.render_output(number).unwrap()))
+                .collect::<HashMap<_, _>>()
+        });
+        for (number, image) in &*self.shown.lock().unwrap() {
+            assert!(current[number] == *image, "display {number} shows an old frame");
+        }
+    }
+
     fn reframed(&mut self, titles: &[&'static str], agent: bool, change: impl FnOnce(&mut Self)) {
-        let (before, _) = self.compositor.wait_until_still();
+        self.settled();
         change(self);
-        let (after, _) = self.compositor.wait_until_still();
-        let displays: BTreeSet<i32> = titles.iter().map(|title| self.rect(title).x / OUTPUT_SIZE.0).collect();
-        assert!(
-            after - before >= displays.len() as u64,
-            "{titles:?} drew {}",
-            after - before
-        );
+        self.settled();
         let told = snapshot(&mut self.control);
         for title in titles {
             let outer = if agent { FRAME_AGENT } else { FRAME_UNFOCUSED };
@@ -482,18 +515,11 @@ fn a_dialog_on_another_display_loses_the_ring_with_the_window_it_belonged_to() {
     desk.drag_bar("Picker", (1500, 300));
     desk.focus("Mine");
     assert_eq!(desk.rings("Picker"), [FRAME_AGENT, FRAME_UNFOCUSED]);
-    let (before, _) = desk.compositor.wait_until_still();
+    desk.settled();
     desk.agents.show(desk.window.surface, None).unwrap();
     desk.agents.roundtrip().unwrap();
-    let (after, _) = desk.compositor.wait_until_still();
+    desk.settled();
     assert_eq!(desk.rings("Picker"), [FRAME_UNFOCUSED; 2]);
-    assert!(after - before >= 2, "both displays are drawn: {}", after - before);
-}
-
-fn drawn(desk: &Desk, change: impl FnOnce()) -> u64 {
-    let (before, _) = desk.compositor.wait_until_still();
-    change();
-    desk.compositor.wait_until_still().0 - before
 }
 
 fn stacked() -> (Desk, Client, u32, Toplevel) {
@@ -504,7 +530,7 @@ fn stacked() -> (Desk, Client, u32, Toplevel) {
     });
     let (mut portal, import) = portal(&mut desk);
     let picker = plain(&mut portal, "Picker");
-    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1));
+    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1 + 10));
     (desk, portal, import, picker)
 }
 
@@ -512,14 +538,15 @@ fn stacked() -> (Desk, Client, u32, Toplevel) {
 fn a_titlebar_alone_on_the_display_above_is_drawn_again_with_its_dialog() {
     let (mut desk, mut portal, import, picker) = stacked();
     desk.focus("Mine");
-    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 32);
+    desk.settled();
+    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 22);
     assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
-    let displays = drawn(&desk, || import_as_parent(&mut portal, import, &picker));
+    import_as_parent(&mut portal, import, &picker);
+    desk.settled();
     assert_eq!(above(&desk), Some(FRAME_AGENT));
-    assert!(displays >= 2, "{displays}");
-    let displays = drawn(&desk, || forget_import(&mut portal, import));
+    forget_import(&mut portal, import);
+    desk.settled();
     assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
-    assert!(displays >= 2, "{displays}");
 }
 
 #[test]
@@ -529,17 +556,16 @@ fn a_border_alone_on_the_display_beside_is_drawn_again_with_its_dialog() {
     let picker = plain(&mut portal, "Picker");
     desk.drag_bar("Picker", (OUTPUT_SIZE.0, 300));
     desk.focus("Mine");
+    desk.settled();
     let beside = |desk: &Desk| desk.compositor.screen(0).pixel(OUTPUT_SIZE.0 - 2, 350);
     for (agent, outer) in [(true, FRAME_AGENT), (false, FRAME_UNFOCUSED)] {
-        let displays = drawn(&desk, || {
-            if agent {
-                import_as_parent(&mut portal, import, &picker);
-            } else {
-                forget_import(&mut portal, import);
-            }
-        });
+        if agent {
+            import_as_parent(&mut portal, import, &picker);
+        } else {
+            forget_import(&mut portal, import);
+        }
+        desk.settled();
         assert_eq!(beside(&desk), Some(outer));
-        assert!(displays >= 2, "{displays}");
     }
 }
 
@@ -548,11 +574,30 @@ fn a_titlebar_is_drawn_again_when_its_app_is_off_every_display() {
     let mut desk = Desk::new();
     let (mut portal, import) = portal(&mut desk);
     let picker = plain(&mut portal, "Picker");
-    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1));
+    desk.drag_bar("Picker", (300, OUTPUT_SIZE.1 + 10));
     desk.focus("Mine");
-    let displays = drawn(&desk, || import_as_parent(&mut portal, import, &picker));
-    assert_eq!(desk.screen().pixel(400, OUTPUT_SIZE.1 - 32), Some(FRAME_AGENT));
-    assert!(displays >= 1);
+    desk.settled();
+    import_as_parent(&mut portal, import, &picker);
+    desk.settled();
+    assert_eq!(desk.screen().pixel(400, OUTPUT_SIZE.1 - 22), Some(FRAME_AGENT));
+}
+
+#[test]
+fn a_minimized_or_closed_window_leaves_the_display_its_titlebar_alone_was_on() {
+    let (mut desk, mut portal, _, picker) = stacked();
+    desk.focus("Mine");
+    desk.settled();
+    let id = desk.id("Picker");
+    desk.ask(&format!(r#"{{"op":"minimize_window","id":"{id}"}}"#));
+    desk.settled();
+    desk.ask(&format!(r#"{{"op":"focus_window","id":"{id}"}}"#));
+    desk.focus("Mine");
+    desk.settled();
+    portal.show(picker.surface, None).unwrap();
+    portal.roundtrip().unwrap();
+    desk.settled();
+    let above = desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 22);
+    assert_eq!(above, Some(crowbar_compositor::BACKGROUND));
 }
 
 #[test]
@@ -560,28 +605,26 @@ fn focus_and_a_resize_draw_the_display_a_titlebar_alone_is_on_or_leaves() {
     let (mut desk, mut portal, _, picker) = stacked();
     desk.focus("Mine");
     desk.drag_bar("Mine", (700, 1000));
-    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 32);
+    let above = |desk: &Desk| desk.compositor.screen(0).pixel(400, OUTPUT_SIZE.1 - 22);
     assert_eq!(above(&desk), Some(FRAME_UNFOCUSED));
     let id = desk.id("Picker");
-    let (before, _) = desk.compositor.wait_until_still();
+    desk.settled();
     desk.ask(&format!(r#"{{"op":"focus_window","id":"{id}"}}"#));
-    let (after, _) = desk.compositor.wait_until_still();
+    desk.settled();
     assert_eq!(above(&desk), Some(FRAME_FOCUSED));
-    assert!(after - before >= 2, "{}", after - before);
 
     const BTN_RIGHT: u32 = 0x111;
-    desk.compositor.pointer(310, 810);
+    desk.compositor.pointer(310, 820);
     desk.compositor.key(SUPER, true);
     desk.compositor.with(|state| state.pointer_button(BTN_RIGHT, true, 0));
-    desk.compositor.pointer(360, 880);
+    desk.compositor.pointer(360, 890);
     portal.roundtrip().unwrap();
-    let displays = drawn(&desk, || {
-        portal.redraw(&picker, (1, 1), PERSON).unwrap();
-        portal.roundtrip().unwrap();
-    });
-    assert_eq!(desk.rect("Picker"), Rect::new(350, 870, 150, 80));
+    desk.settled();
+    portal.redraw(&picker, (1, 1), PERSON).unwrap();
+    portal.roundtrip().unwrap();
+    desk.settled();
+    assert_eq!(desk.rect("Picker"), Rect::new(350, 880, 150, 80));
     assert_eq!(above(&desk), Some(crowbar_compositor::BACKGROUND));
-    assert!(displays >= 2, "{displays}");
 }
 
 #[test]
