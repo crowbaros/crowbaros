@@ -5,6 +5,7 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod cursor;
+mod default_apps;
 mod displays;
 mod drafts;
 mod export;
@@ -151,11 +152,13 @@ pub enum ActionId {
     TimeFormatSet,
     ZoneSuggestionsGet,
     ZoneSuggestionsSet,
+    DefaultAppsGet,
+    DefaultAppsSet,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 108;
+    pub const COUNT: usize = 110;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -267,6 +270,8 @@ impl ActionId {
         Self::TimeFormatSet,
         Self::ZoneSuggestionsGet,
         Self::ZoneSuggestionsSet,
+        Self::DefaultAppsGet,
+        Self::DefaultAppsSet,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -380,6 +385,8 @@ impl ActionId {
             Self::TimeFormatSet => 105,
             Self::ZoneSuggestionsGet => 106,
             Self::ZoneSuggestionsSet => 107,
+            Self::DefaultAppsGet => 108,
+            Self::DefaultAppsSet => 109,
         }
     }
 
@@ -407,6 +414,7 @@ impl ActionId {
             | Self::AppearanceRestore
             | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart | Self::AppsOpenFolder => "apps",
+            Self::DefaultAppsGet | Self::DefaultAppsSet => "default-apps",
             Self::ViewerInfo
             | Self::ViewerFrame
             | Self::ViewerPage
@@ -552,8 +560,8 @@ impl ActionId {
             Self::TimeZoneList => "list",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
-            Self::IdleArtGet | Self::TimeFormatGet => "get",
-            Self::IdleArtSet | Self::TimeFormatSet => "set",
+            Self::IdleArtGet | Self::TimeFormatGet | Self::DefaultAppsGet => "get",
+            Self::IdleArtSet | Self::TimeFormatSet | Self::DefaultAppsSet => "set",
             Self::IdleArtDisable => "disable",
             Self::DisplaysConfigure => "configure",
             Self::DisplaysKeep => "keep",
@@ -660,6 +668,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::IdleArtSet => settings::describe(id, settings::Action::IdleArtSet),
         ActionId::IdleArtDisable => settings::describe(id, settings::Action::IdleArtDisable),
         ActionId::AppsList => apps_windows::describe(id, apps_windows::Action::AppsList),
+        ActionId::DefaultAppsGet | ActionId::DefaultAppsSet => default_apps::describe(id),
         ActionId::AppsStart => apps_windows::describe(id, apps_windows::Action::AppsStart),
         ActionId::AppsOpenFolder => apps_windows::describe(id, apps_windows::Action::AppsOpenFolder),
         ActionId::TransferStatus => transfer::describe(id, transfer::Action::Status),

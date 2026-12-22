@@ -209,6 +209,14 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
             desc.description
         ),
+        ActionId::DefaultAppsGet => format!(
+            "Usage: crowbar default-apps get [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::DefaultAppsSet => format!(
+            "Usage: crowbar default-apps set <browser|terminal|file-manager|text-editor|viewer|media-player> <id> [--json]\n       crowbar default-apps set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppsList => format!(
             "Usage: crowbar apps list [--json] [--input <json|->]\n\n{}\n",
             desc.description

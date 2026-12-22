@@ -10,6 +10,7 @@ use crate::appearance::{
     ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
+use crate::default_apps::{DefaultAppsGetArgs, DefaultAppsSetArgs};
 use crate::diagnostics::CoreNameArgs;
 use crate::displays::{DisplayTrialArgs, DisplaysConfigureArgs, DisplaysListArgs};
 use crate::git::GitCloneArgs;
@@ -61,6 +62,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::AppearanceRestore | ActionId::AppearanceRemove => args_type::<HistoryTargetArgs>(),
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
+        ActionId::DefaultAppsGet => args_type::<DefaultAppsGetArgs>(),
+        ActionId::DefaultAppsSet => args_type::<DefaultAppsSetArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
         ActionId::AppsOpenFolder => args_type::<crate::apps::OpenFolderArgs>(),
         ActionId::TransferStatus => args_type::<TransferStatusArgs>(),
