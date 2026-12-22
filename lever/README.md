@@ -1635,12 +1635,13 @@ ACP today:
     arrives as Lever collects its result. Even after the delayed pass,
     these writes can start another short run without renewing the
     delayed pass or the export's deadline.
-    A failed pass brings at most one follow-up. A listing that fails
-    while a session waits to be tried again or to be written, or a session a
-    pass found and could not write, brings another pass after a wait that
-    doubles from 1 s to 60 s and starts again once a pass's writes all
-    succeed; such a pass is a follow-up, and brings no run of its own. A
-    change seen once a pass has ended always brings a pass. What a pass
+    A failed pass brings at most one follow-up. Lever retries a failed
+    write, or a failed listing with a session waiting for another try
+    or a write, after a delay that doubles from 1 s to 60 s. After a
+    failed write, the delay returns to 1 s once all writes succeed and
+    no export is pending, even for another session. A retry counts as a
+    follow-up and brings no run of its own. A change seen once a pass
+    has ended always brings a pass. What a pass
     cannot always tell from its own writes is another change that Linux
     combines with one of them, or one during the last check of a store
     that keeps changing. A session's next write brings it. Opening or
