@@ -6,11 +6,12 @@ import shlex
 import time
 
 import guest
+from desktop_session import service_log
 from scenarios import screenshot
 
 SCREEN = (1280, 960)
 FOLDER = 'Videos/Recordings'
-COVERED, ABOVE = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop'
+COVERED, ABOVE, ANIMATED = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop', 'org.crowbaros.Probe'
 
 
 class Recordings:
@@ -220,6 +221,35 @@ def windows(session, recordings):
     session.wait('the window says why it ended', lambda: 'ending=WindowClosed' in session.shell_log())
 
 
+def cost(session, recordings, seconds=10):
+    """What a recording of a window that keeps drawing takes from the guest's processors."""
+    session.probe_window('crowbar-probe animate "Recorded animation"', ANIMATED, '/tmp/animate.log')
+    before = recordings.files()
+    recordings.crowbar('start')
+    used = json.loads(session.python(
+        'import json,time\n'
+        'def used():\n'
+        ' found={}\n'
+        ' import glob\n'
+        ' for path in glob.glob("/proc/[0-9]*/stat"):\n'
+        '  try: text=open(path).read()\n'
+        '  except OSError: continue\n'
+        '  name=text[text.index("(")+1:text.rindex(")")]; row=text[text.rindex(")")+2:].split()\n'
+        '  found[name]=found.get(name,0)+int(row[11])+int(row[12])\n'
+        ' return found\n'
+        f'a=used(); time.sleep({seconds}); b=used()\n'
+        'names=("crowbar-recorde","ffmpeg","crowbar-composi")\n'
+        f'print(json.dumps({{n: round((b.get(n,0)-a.get(n,0))/{seconds},1) for n in names}}))'))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a busy window is recorded')
+    seen = recordings.plays(path, 'a recording of a busy window', SCREEN)
+    session.check('a busy window keeps the recording on time', seen >= seconds, f'{seen} s')
+    tally = [line for line in session.run(service_log('recorder')).splitlines() if 'Recorded ' in line]
+    session.log(f'Percent of one processor while recording: {json.dumps(used)}')
+    session.log(tally[-1])
+    session.run('pkill -f "crowbar-probe animate"')
+
+
 def lock(session, recordings):
     before = recordings.files()
     recordings.crowbar('start')
@@ -335,6 +365,7 @@ def endings(session, path, mark):
     region(session, recordings)
     windows(session, recordings)
     fullscreen(session, recordings)
+    cost(session, recordings)
     lock(session, recordings)
     killed(session, recordings, mark)
     full_disk(session, recordings)
