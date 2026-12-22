@@ -31,23 +31,23 @@ diff --git a/gpui/src/window.rs b/gpui/src/window.rs
 diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
 --- a/gpui/src/platform/test/window.rs
 +++ b/gpui/src/platform/test/window.rs
-@@ -69,6 +69,7 @@
-     last_a11y_tree_update: Option<accesskit::TreeUpdate>,
+@@ -70,6 +70,7 @@
+     pub(crate) a11y_commands: Vec<&'static str>,
      layer_pixels: Option<Size<DevicePixels>>,
      layer_mapped: bool,
 +    presentations: usize,
      layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
  }
  
-@@ -156,6 +157,7 @@
-             last_a11y_tree_update: None,
+@@ -158,6 +159,7 @@
+             a11y_commands: Vec::new(),
              layer_pixels: None,
              layer_mapped: true,
 +            presentations: 0,
              layer_margin: None,
          })))
      }
-@@ -717,6 +719,7 @@
+@@ -719,6 +721,7 @@
      fn draw(&self, scene: &Scene) {
          let scale_factor = self.scale_factor();
          let mut state = self.0.lock();
@@ -55,8 +55,8 @@ diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
          state.frame_callback_pending = true;
          state.frame_scheduled = true;
          let device_size: Size<DevicePixels> = state.bounds.size.to_device_pixels(scale_factor);
-@@ -791,6 +794,10 @@
-         self.0.lock().last_a11y_tree_update = Some(tree_update);
+@@ -799,6 +802,10 @@
+         state.a11y_commands = commands();
      }
  
 +    fn presentations(&self) -> usize {
@@ -90,7 +90,7 @@ diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
 diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
 --- a/gpui_linux/src/linux/wayland/window.rs
 +++ b/gpui_linux/src/linux/wayland/window.rs
-@@ -137,6 +137,7 @@
+@@ -138,6 +138,7 @@
      hovered: bool,
      redraw_requested: bool,
      presentation: PresentationState,
@@ -98,7 +98,7 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
      pending_frame_callback: Option<wl_callback::WlCallback>,
      in_progress_configure: Option<InProgressConfigure>,
      resize_throttle: bool,
-@@ -706,6 +707,7 @@
+@@ -707,6 +708,7 @@
              hovered: false,
              redraw_requested: false,
              presentation: PresentationState::Unpresented,
@@ -106,15 +106,15 @@ diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayla
              pending_frame_callback: None,
              in_progress_window_controls: None,
              window_controls: WindowControls::default(),
-@@ -2234,6 +2236,7 @@
-         }
-         if renderer.draw(scene) {
+@@ -2240,6 +2242,7 @@
+             }
+         }) {
              state.presentation = PresentationState::Presented;
 +            state.presentations += 1;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
              state.presentation = state.presentation.failed();
-@@ -2353,6 +2356,10 @@
+@@ -2359,6 +2362,10 @@
          state.surface.commit();
      }
  
