@@ -161,7 +161,7 @@ pub(crate) fn menu_entries(snapshot: &Snapshot, thread: &str) -> Vec<MenuEntry> 
         .filter(|client| client.thread.as_deref() == Some(thread))
         .map(|client| {
             let title = client.title.trim();
-            let label = match (client.class.trim(), title) {
+            let label = match (crate::catalog::unlisted_name(&client.class), title) {
                 (app, "") => app.to_string(),
                 ("", title) => title.to_string(),
                 (app, title) => format!("{app} — {title}"),

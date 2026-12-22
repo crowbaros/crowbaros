@@ -133,7 +133,7 @@ impl Action {
                         let name = app
                             .as_ref()
                             .and_then(|id| m.apps.iter().find(|entry| entry.id == *id))
-                            .map_or(&client.class, |entry| &entry.name);
+                            .map_or_else(|| crate::catalog::unlisted_name(&client.class), |entry| &entry.name);
                         actions.push(Self::Placement {
                             label: format!("Set as default for {name}"),
                             app_id: Some(client.class.clone()),
