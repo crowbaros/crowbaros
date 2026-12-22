@@ -1,8 +1,8 @@
-use super::{Controls, Target};
+use super::{Controls, Target, device_label};
 use crate::Settings;
 use crate::pages::choices;
-use crate::sound::AudioEndpoint;
 use crate::theme::Palette;
+use crowbar_actions::sound::AudioEndpoint;
 use crowbar_ui::compact::signal;
 use gpui::{
     Bounds, Context, DispatchPhase, Div, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -133,7 +133,7 @@ impl Controls {
         choices::control(&self.volume, p, window, enabled)
             .role(Role::Slider)
             .aria_label(format!("{} volume", endpoint.name))
-            .aria_description(target.kind.label(endpoint.is_default))
+            .aria_description(device_label(target.kind, endpoint.is_default))
             .aria_value(value)
             .aria_numeric_value(f64::from(level))
             .aria_min_numeric_value(0.)

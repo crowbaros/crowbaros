@@ -231,7 +231,7 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
     OutsideInterface {
         name: "wpctl",
         spelled_by: &["libs/crowbar-actions"],
-        started_by: &["apps/studio-settings", "base/launcher"],
+        started_by: &["libs/crowbar-actions", "base/launcher"],
     },
     OutsideInterface {
         name: "pw-mon",

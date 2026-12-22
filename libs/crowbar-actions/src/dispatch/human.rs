@@ -18,6 +18,7 @@ use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
+use crate::sound::SoundSnapshot;
 use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppCheckResult, VendorAppCheckStatus, VendorAppDetails, VendorAppInstallResult, VendorAppList,
@@ -558,6 +559,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::SoundGet | ActionId::SoundSet => serde_json::from_value::<SoundSnapshot>(output.clone())
+            .map_or_else(|_| output.to_string(), |state| format_sound(&state)),
         ActionId::DisplaysList => serde_json::from_value::<DisplayList>(output.clone()).map_or_else(
             |_| serde_json::to_string_pretty(output).unwrap_or_default(),
             |list| format_displays(&list),
@@ -1003,6 +1006,28 @@ fn printable(text: &str) -> String {
             }
         })
         .collect()
+}
+
+fn format_sound(state: &SoundSnapshot) -> String {
+    let mut lines = Vec::new();
+    for (label, devices) in [("Outputs", &state.outputs), ("Inputs", &state.inputs)] {
+        if devices.is_empty() {
+            lines.push(format!("{label}: none"));
+            continue;
+        }
+        lines.push(format!("{label}:"));
+        for device in devices {
+            let default = if device.is_default { " · default" } else { "" };
+            let mute = if device.muted { "muted" } else { "unmuted" };
+            lines.push(format!(
+                "  {}  {} · {}% · {mute}{default}",
+                device.id,
+                printable(&device.name),
+                device.volume_percent
+            ));
+        }
+    }
+    lines.join("\n")
 }
 
 fn hertz(refresh: i32) -> String {

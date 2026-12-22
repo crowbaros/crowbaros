@@ -42,6 +42,7 @@ use crate::snapshots::{self, SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     self, SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::sound::{self, SoundGetArgs, SoundSetArgs};
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
 use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
@@ -172,6 +173,8 @@ pub fn run_json_streaming_in(
             | ActionId::SpellingRemove
             | ActionId::TimeFormatGet
             | ActionId::TimeFormatSet
+            | ActionId::SoundGet
+            | ActionId::SoundSet
             | ActionId::ThemeDrafts
             | ActionId::ThemeCreate
             | ActionId::ThemeEdit
@@ -604,6 +607,16 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for input set: {e}")))?;
             let result = input::set_with(paths, &parsed, ctx.fulcrum)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::SoundGet => {
+            let _: SoundGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for sound get: {e}")))?;
+            serde_json::json!(sound::get()?)
+        }
+        ActionId::SoundSet => {
+            let parsed: SoundSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for sound set: {e}")))?;
+            serde_json::json!(sound::set(&parsed)?)
         }
         ActionId::DisplaysList => {
             let _: DisplaysListArgs = serde_json::from_value(args)

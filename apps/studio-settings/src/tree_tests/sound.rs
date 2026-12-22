@@ -1,7 +1,9 @@
 use super::compact::{focused, resize, visible, wheel};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
-use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
+use crate::sound::AudioBackend;
+use crowbar_actions::ActionError;
+use crowbar_actions::sound::{self, AudioEndpoint, SoundSetArgs, SoundSnapshot};
 use crowbar_ui::assert_window_tree;
 use gpui::{
     Entity, Modifiers, MouseButton, Pixels, Point, Role, TestAppContext, Toggled, VisualTestContext, point, px,
@@ -18,12 +20,12 @@ enum Change {
 struct Devices {
     snapshot: Mutex<SoundSnapshot>,
     changes: Mutex<Vec<Change>>,
-    failure: Mutex<Option<SoundError>>,
-    read_failure: Mutex<Option<SoundError>>,
+    failure: Mutex<Option<ActionError>>,
+    read_failure: Mutex<Option<ActionError>>,
 }
 
 impl Devices {
-    fn record(&self, change: Change) -> Result<(), SoundError> {
+    fn record(&self, change: Change) -> Result<(), ActionError> {
         self.changes.lock().unwrap().push(change);
         if let Some(error) = self.failure.lock().unwrap().take() {
             return Err(error);
@@ -33,8 +35,8 @@ impl Devices {
 
     fn update(&self, id: u32, update: impl FnOnce(&mut AudioEndpoint)) {
         let mut state = self.snapshot.lock().unwrap();
-        let SoundSnapshot { sinks, sources } = &mut *state;
-        update(sinks.iter_mut().chain(sources).find(|ep| ep.id == id).unwrap());
+        let SoundSnapshot { outputs, inputs } = &mut *state;
+        update(outputs.iter_mut().chain(inputs).find(|ep| ep.id == id).unwrap());
     }
 
     fn sync(&self, view: &Entity<Settings>, cx: &mut VisualTestContext) {
@@ -49,38 +51,42 @@ impl Devices {
 }
 
 impl AudioBackend for Devices {
-    fn fetch(&self) -> Result<SoundSnapshot, SoundError> {
+    fn fetch(&self) -> Result<SoundSnapshot, ActionError> {
         if let Some(error) = self.read_failure.lock().unwrap().take() {
             return Err(error);
         }
         Ok(self.snapshot.lock().unwrap().clone())
     }
 
-    fn set_default(&self, id: u32) -> Result<(), SoundError> {
-        self.record(Change::Default(id))?;
-        let mut snapshot = self.snapshot.lock().unwrap();
-        let SoundSnapshot { sinks, sources } = &mut *snapshot;
-        let endpoints = if sinks.iter().any(|e| e.id == id) {
-            sinks
-        } else {
-            sources
-        };
-        for device in endpoints {
-            device.is_default = device.id == id;
-        }
-        Ok(())
-    }
-
-    fn set_volume(&self, id: u32, volume: f32) -> Result<(), SoundError> {
-        self.record(Change::Volume(id, (volume * 100.).round() as u32))?;
-        self.update(id, |ep| ep.volume = volume);
-        Ok(())
-    }
-
-    fn set_mute(&self, id: u32, muted: bool) -> Result<(), SoundError> {
-        self.record(Change::Mute(id, muted))?;
-        self.update(id, |ep| ep.muted = muted);
-        Ok(())
+    fn set(&self, args: &SoundSetArgs) -> Result<SoundSnapshot, ActionError> {
+        sound::set_with(
+            args,
+            || self.fetch(),
+            |id, change| {
+                match change {
+                    sound::Change::Default {} => {
+                        self.record(Change::Default(id))?;
+                        let mut snapshot = self.snapshot.lock().unwrap();
+                        let endpoints = match args.target.kind {
+                            sound::EndpointKind::Output => &mut snapshot.outputs,
+                            sound::EndpointKind::Input => &mut snapshot.inputs,
+                        };
+                        for device in endpoints {
+                            device.is_default = device.id == id;
+                        }
+                    }
+                    sound::Change::Volume { percent } => {
+                        self.record(Change::Volume(id, percent))?;
+                        self.update(id, |ep| ep.volume_percent = percent);
+                    }
+                    sound::Change::Mute { muted } => {
+                        self.record(Change::Mute(id, muted))?;
+                        self.update(id, |ep| ep.muted = muted);
+                    }
+                }
+                Ok(())
+            },
+        )
     }
 
     fn spawn_watcher(&self, _: Sender<SoundSnapshot>) {}
@@ -96,7 +102,7 @@ fn open<'a>(
 fn open_with<'a>(
     app: &'a mut TestAppContext,
     dir: &tempfile::TempDir,
-    read_failure: Option<SoundError>,
+    read_failure: Option<ActionError>,
 ) -> (Arc<Devices>, Entity<Settings>, &'a mut VisualTestContext) {
     let (paths, mut backends) = fake_backends(dir);
     let devices = Arc::new(Devices {
@@ -254,10 +260,10 @@ fn a_replacement_device_cannot_inherit_a_drag_or_a_focused_switch(cx: &mut TestA
     assert!(devices.changes().is_empty());
     click_control(cx, Role::Switch, "Mute Headphones");
     focused(cx, Role::Switch, "Mute Headphones");
-    devices.snapshot.lock().unwrap().sinks.swap(0, 1);
+    devices.snapshot.lock().unwrap().outputs.swap(0, 1);
     devices.sync(&view, cx);
     focused(cx, Role::Switch, "Mute Headphones");
-    devices.snapshot.lock().unwrap().sinks.pop();
+    devices.snapshot.lock().unwrap().outputs.pop();
     devices.sync(&view, cx);
     focused(cx, Role::Button, "Refresh");
     keypress(cx, "space");
@@ -282,10 +288,10 @@ fn a_reused_audio_id_is_checked_before_a_watch_update_arrives(cx: &mut TestAppCo
 fn a_failed_mute_can_be_retried_and_a_watch_update_does_not_discard_the_error(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (devices, view, cx) = open(cx, &dir);
-    *devices.failure.lock().unwrap() = Some(SoundError::Failed("Could not mute the microphone.".into()));
+    *devices.failure.lock().unwrap() = Some(ActionError::io("Could not mute the microphone."));
     click_control(cx, Role::Switch, "Mute USB Mic");
     focused(cx, Role::Switch, "Mute USB Mic");
-    devices.update(3, |ep| ep.volume = 0.35);
+    devices.update(3, |ep| ep.volume_percent = 35);
     devices.sync(&view, cx);
     visible(cx, Role::Status, "Could not mute the microphone.");
     assert_eq!(volume(cx, "USB Mic"), 35.);
@@ -309,11 +315,11 @@ fn empty_audio_lists_and_scrolling_off_a_slider_leave_no_hidden_actions(cx: &mut
     wheel(cx, -50.);
     keypress(cx, "up");
     assert!(devices.changes().is_empty());
-    devices.snapshot.lock().unwrap().sinks.clear();
+    devices.snapshot.lock().unwrap().outputs.clear();
     devices.sync(&view, cx);
     keypress(cx, "home");
     visible(cx, Role::Slider, "USB Mic volume");
-    devices.snapshot.lock().unwrap().sources.clear();
+    devices.snapshot.lock().unwrap().inputs.clear();
     devices.sync(&view, cx);
     resize(cx, 980., 720.);
     visible(cx, Role::Status, "No outputs or microphones connected.");
@@ -362,12 +368,12 @@ fn moving_focus_and_refresh_both_cancel_an_unfinished_drag(cx: &mut TestAppConte
 fn a_microphone_can_be_selected_without_changing_the_default_output(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (devices, view, cx) = open(cx, &dir);
-    devices.snapshot.lock().unwrap().sources.push(AudioEndpoint {
+    devices.snapshot.lock().unwrap().inputs.push(AudioEndpoint {
         id: 4,
         name: "Headset mic".into(),
         muted: true,
         is_default: false,
-        volume: 0.45,
+        volume_percent: 45,
     });
     devices.sync(&view, cx);
     click_control(cx, Role::Button, "Set Headset mic as default");
@@ -380,7 +386,17 @@ fn a_microphone_can_be_selected_without_changing_the_default_output(cx: &mut Tes
         devices.changes(),
         vec![Change::Default(4), Change::Volume(4, 50), Change::Mute(4, false)]
     );
-    assert_eq!(devices.fetch().unwrap().default_sink().unwrap().id, 1);
+    assert_eq!(
+        devices
+            .fetch()
+            .unwrap()
+            .outputs
+            .iter()
+            .find(|e| e.is_default)
+            .unwrap()
+            .id,
+        1
+    );
 }
 
 #[test]
@@ -441,7 +457,7 @@ fn long_device_names_wrap_and_the_focused_controls_fit_above_refresh() {
 fn the_sidebar_reaches_output_volume_and_mute_in_order(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (devices, view, cx) = open(cx, &dir);
-    devices.update(1, |ep| ep.volume = 0.65);
+    devices.update(1, |ep| ep.volume_percent = 65);
     devices.sync(&view, cx);
     focused(cx, Role::Tab, "Sound");
     for page in [
@@ -475,7 +491,7 @@ fn a_live_device_update_replaces_the_last_completed_action_in_the_footer(cx: &mu
     assert_eq!(status(cx), "Mute state updated.");
     devices.update(1, |ep| {
         ep.muted = false;
-        ep.volume = 0.45;
+        ep.volume_percent = 45;
     });
     devices.sync(&view, cx);
     assert_eq!(status(cx), "Output: Speakers · 45%");
@@ -509,9 +525,9 @@ fn the_focused_output_stays_in_view_when_another_becomes_default(cx: &mut TestAp
 #[gpui::test]
 fn audio_read_errors_offer_a_retry_and_keep_loaded_devices_visible(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let failure = SoundError::Failed("Could not read the device list.".into());
+    let failure = ActionError::io("Could not read the device list.");
     let (devices, _, cx) = open_with(cx, &dir, Some(failure.clone()));
-    visible(cx, Role::Status, failure.message());
+    visible(cx, Role::Status, &failure.message);
     assert!(assert_window_tree(cx).find(Role::Slider, "Speakers volume").is_none());
     resize(cx, 213., 133.);
     click_control(cx, Role::Button, "Error details");
@@ -523,7 +539,7 @@ fn audio_read_errors_offer_a_retry_and_keep_loaded_devices_visible(cx: &mut Test
     keypress(cx, "f5");
     visible(cx, Role::Button, "Error details");
     visible(cx, Role::Switch, "Mute Speakers");
-    *devices.read_failure.lock().unwrap() = Some(SoundError::Unavailable("PipeWire is offline.".into()));
+    *devices.read_failure.lock().unwrap() = Some(ActionError::unavailable("PipeWire is offline."));
     keypress(cx, "f5");
     visible(cx, Role::Status, "Unavailable");
     assert!(assert_window_tree(cx).find(Role::Slider, "Speakers volume").is_none());
@@ -543,7 +559,7 @@ fn disappearing_audio_controls_during_close_return_to_keep_editing(cx: &mut Test
     focused(cx, Role::Button, "Keep editing");
     click_control(cx, Role::Switch, "Mute Speakers");
     focused(cx, Role::Switch, "Mute Speakers");
-    devices.snapshot.lock().unwrap().sinks.remove(0);
+    devices.snapshot.lock().unwrap().outputs.remove(0);
     devices.sync(&view, cx);
     focused(cx, Role::Button, "Keep editing");
     keypress(cx, "enter");
@@ -585,12 +601,12 @@ fn reversing_through_audio_devices_keeps_the_name_with_the_controls() {
 
 fn add_usb_mic(devices: &Devices, view: &Entity<Settings>, cx: &mut VisualTestContext) -> &'static str {
     let name = "USB Conference Microphone with Echo Cancellation";
-    devices.snapshot.lock().unwrap().sources.push(AudioEndpoint {
+    devices.snapshot.lock().unwrap().inputs.push(AudioEndpoint {
         id: 4,
         name: name.into(),
         muted: false,
         is_default: false,
-        volume: 0.32,
+        volume_percent: 32,
     });
     devices.sync(view, cx);
     name
@@ -735,7 +751,7 @@ fn a_reorder_reveals_the_whole_device_after_a_click_but_a_volume_update_keeps_th
     focused(cx, Role::Switch, "Mute HDMI Output");
     let offset = scroll.offset();
     assert!(offset.y < px(0.));
-    devices.update(2, |ep| ep.volume = 0.45);
+    devices.update(2, |ep| ep.volume_percent = 45);
     devices.sync(&view, cx);
     assert_eq!(scroll.offset(), offset);
     assert_eq!(volume(cx, "HDMI Output"), 45.);

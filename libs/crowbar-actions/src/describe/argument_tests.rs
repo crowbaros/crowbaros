@@ -21,6 +21,7 @@ use crate::snapshots::{SnapshotLabelArgs, SnapshotsListArgs};
 use crate::software::{
     SoftwareInstallArgs, SoftwareRemoveArgs, SoftwareSearchArgs, SoftwareShowArgs, SoftwareUpdateArgs,
 };
+use crate::sound::{SoundGetArgs, SoundSetArgs};
 use crate::spelling::{SpellingGetArgs, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::ThemeValidateArgs;
 use crate::time_format::{TimeFormatChoice, TimeFormatGetArgs};
@@ -82,6 +83,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::TimeFormatSet => args_type::<TimeFormatChoice>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),
         ActionId::InputSet => args_type::<InputSetArgs>(),
+        ActionId::SoundGet => args_type::<SoundGetArgs>(),
+        ActionId::SoundSet => args_type::<SoundSetArgs>(),
         ActionId::DisplaysList => args_type::<DisplaysListArgs>(),
         ActionId::DisplaysConfigure => args_type::<DisplaysConfigureArgs>(),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => args_type::<DisplayTrialArgs>(),

@@ -9,6 +9,7 @@ mod imports;
 mod placement;
 mod record;
 mod releases;
+mod sound;
 mod spelling;
 mod suggestions;
 mod theme;

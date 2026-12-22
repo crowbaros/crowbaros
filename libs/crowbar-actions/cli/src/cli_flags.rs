@@ -5,6 +5,7 @@ use super::MAX_INPUT_BYTES;
 use crowbar_actions::appearance::{TextSize, Theme, Wallpaper};
 use crowbar_actions::describe::ActionId;
 use crowbar_actions::error::ActionError;
+use crowbar_actions::sound::{Change, EndpointKind, SoundSetArgs, Target};
 use crowbar_actions::transfer::item_from_path;
 use crowbar_actions::{apps, input, power, software};
 use crowbar_protocol::transfer::TransferItem;
@@ -65,6 +66,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::WallpaperFollow
         | ActionId::AppsList
         | ActionId::InputGet
+        | ActionId::SoundGet
         | ActionId::DisplaysList
         | ActionId::PowerGet
         | ActionId::IdleArtGet
@@ -656,6 +658,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
         ActionId::RecordStart => record::start_flags(flags),
+        ActionId::SoundSet => parse_sound_set_flags(flags),
         ActionId::DisplaysConfigure => displays::configure_flags(flags),
         ActionId::DisplaysKeep | ActionId::DisplaysRevert => displays::trial_flags(id, flags),
         ActionId::PowerSet => {
@@ -698,6 +701,46 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
         ActionId::IdleArtSet => parse_idle_art_set_flags(flags),
+    }
+}
+
+fn parse_sound_set_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(ActionId::SoundSet).trim_end());
+    let [kind, id, name, option, rest @ ..] = flags else {
+        return Err(usage());
+    };
+    let target = Target {
+        kind: match kind.as_str() {
+            "output" => EndpointKind::Output,
+            "input" => EndpointKind::Input,
+            _ => {
+                return Err(ActionError::invalid_input(
+                    "Choose an output or input from 'crowbar sound get'.",
+                ));
+            }
+        },
+        id: parse_u32("device ID", id)?,
+        name: name.clone(),
+    };
+    let (flag, inline) = split_flag(option);
+    let change = match (flag, inline, rest) {
+        ("--default", None, []) => Change::Default {},
+        ("--volume" | "--mute", Some(value), []) => sound_value(flag, value)?,
+        ("--volume" | "--mute", None, [value]) => sound_value(flag, value)?,
+        _ => return Err(usage()),
+    };
+    Ok(json!(SoundSetArgs { target, change }))
+}
+
+fn sound_value(flag: &str, value: &str) -> Result<Change, ActionError> {
+    if flag == "--mute" {
+        Ok(Change::Mute {
+            muted: parse_bool(flag, value)?,
+        })
+    } else {
+        Ok(Change::Volume {
+            percent: parse_u32(flag, value.strip_suffix('%').unwrap_or(value))?,
+        })
     }
 }
 

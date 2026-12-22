@@ -987,6 +987,28 @@ def pipewire_audio_ready(out):
             and "WirePlumber" in out)
 
 
+def crowbar_sound_ready(out):
+    try:
+        state = json.loads(out)
+    except ValueError:
+        return False
+    if not isinstance(state, dict):
+        return False
+    for group in ("outputs", "inputs"):
+        devices = state.get(group)
+        if not isinstance(devices, list):
+            return False
+        for device in devices:
+            if not (isinstance(device, dict)
+                    and type(device.get("id")) is int and 0 <= device["id"] <= 2**32 - 1
+                    and isinstance(device.get("name"), str)
+                    and type(device.get("volume_percent")) is int and 0 <= device["volume_percent"] <= 150
+                    and isinstance(device.get("muted"), bool)
+                    and isinstance(device.get("is_default"), bool)):
+                return False
+    return True
+
+
 def pipewire_runs_realtime(out):
     """Whether PipeWire and pipewire-pulse, as the person, each run a thread
     under a realtime scheduling policy, and PipeWire has logged no RTKit
@@ -1176,7 +1198,7 @@ def vendor_apps_refuse_root(out):
 def crowbar_describes_its_actions(out):
     """Whether `crowbar` is installed at `/usr/local/bin/crowbar` and
     `crowbar describe` prints a valid schema-1 catalog containing the
-    appearance, apps, input, displays, power, snapshot listing, software, window and
+    appearance, apps, input, sound, displays, power, snapshot listing, software, window and
     workspace, and service actions with their types and mutation/root flags."""
     first, sep, body = out.partition("\n")
     if first.strip() != "path /usr/local/bin/crowbar" or not sep:
@@ -1202,6 +1224,8 @@ def crowbar_describes_its_actions(out):
         (("apps", "start"), True, False),
         (("input", "get"), False, False),
         (("input", "set"), True, False),
+        (("sound", "get"), False, False),
+        (("sound", "set"), True, False),
         (("displays", "list"), False, False),
         (("displays", "configure"), True, False),
         (("displays", "keep"), True, False),
@@ -2119,6 +2143,9 @@ CHECKS = [
     ("crowbar is on PATH and describes its actions",
      "echo \"path $(command -v crowbar)\"; crowbar describe",
      lambda out: crowbar_describes_its_actions(out), "person"),
+    ("crowbar sound get reads the audio graph as the person",
+     f"XDG_RUNTIME_DIR=/run/user/{image.PERSON_UID} crowbar sound get --json",
+     lambda out: crowbar_sound_ready(out), "person"),
     # Intentionally omits CROWBAR_THREAD_ID; thread-scoped launches route via Fulcrum and are tested there.
     ("crowbar apps list and start run an app through the launcher outside a thread's control group",
      PERSON_IN_GUEST + LAUNCHER_PERSON_IN_GUEST

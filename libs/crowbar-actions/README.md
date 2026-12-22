@@ -87,6 +87,9 @@ conventions:
        strictly against Fulcrum's bounds, applies live via Fulcrum's settings
        bridge when configured, and saves `input.json` atomically under
        `input.lock`.
+   - [Sound actions](#sound) run as the person and need no root.
+     `sound get` lists outputs and inputs. `sound set` picks a default
+     device, changes a volume or mutes or unmutes one device.
    - [Display actions](#displays) go to Fulcrum and need no root.
      `displays list` reads each connected display. `displays configure`
      sets one display's mode, place or scale. `displays keep` and
@@ -264,7 +267,7 @@ conventions:
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
-     `apps_list`, `apps_start`, `git_clone`,
+     `apps_list`, `apps_start`, `git_clone`, `sound_get`, `sound_set`,
      `displays_list`, `displays_configure`, `displays_keep`, `displays_revert`,
      `record_start`, `record_stop`, `record_status`,
      `record_pause`, `record_resume`, `record_discard`,
@@ -609,6 +612,47 @@ atomically under `input.lock` / `power.lock`).
   `CROWBAR_DISPLAY_SOCKET=""` forces offline mode). Changes are staged in a
   private temp file before calling Fulcrum, and Fulcrum is restored if the
   atomic rename fails.
+
+## Sound
+
+Run `crowbar sound get` to choose an output or input. Use the ID and exact
+name it gives for that device. For example, on a system with these devices,
+each command changes one setting.
+
+```sh
+crowbar sound get --json
+crowbar sound set output 32 'Studio Speakers' --volume 65
+crowbar sound set input 68 'USB Mic' --mute true
+crowbar sound set output 45 'HDMI Output' --default
+```
+
+Both actions return `outputs` and `inputs` in PipeWire's order. Each device
+has an `id`, `name`, `volume_percent`, `muted` and `is_default`. Either list
+can be empty or have no default. Setting the default for one group leaves
+the other group alone. Muting keeps the volume. Use `--mute false` to unmute.
+
+The Agent calls `sound_get` with `{}`. The first volume change above takes
+this input through `sound_set` or `crowbar sound set --json --input -`.
+
+```json
+{
+  "target": {"kind": "output", "id": 32, "name": "Studio Speakers"},
+  "change": {"type": "volume", "percent": 65}
+}
+```
+
+For the other changes, use `{"type":"mute","muted":true}` or
+`{"type":"default"}` in `change`. Volume is a whole percentage from 0 to
+150. A value outside that range gives `invalid-input`. Levels above 100%
+amplify the sound. The [Sound page](../../apps/studio-settings/README.md#sound)
+shows levels up to 150% and raises the level only up to 100%.
+
+The [actions](src/sound.rs) and the Sound page check the kind, ID and name
+against a fresh device list before writing. If the device is gone, the ID
+is ambiguous or the name has changed, the result is `conflict`. Read the
+list again and choose a device. A setting already in effect needs no write.
+After a change, the actions read both lists back from PipeWire. If the
+audio service is down, `sound get` gives `unavailable`.
 
 ## Displays
 
@@ -1106,7 +1150,7 @@ that is no variant. `xtask` links no crate of the desktop, so the rules read
 this crate and never build it.
 
 When a later slice moves another page or app onto `crowbar-actions` (default
-apps, sound, network, Bluetooth, apps, windows/workspaces, services, or
+apps, network, Bluetooth, apps, windows/workspaces, services, or
 software):
 
 1. Add the new `ActionId` variants to `src/describe/` and `src/dispatch/`,

@@ -34,6 +34,7 @@ pub(crate) mod settings_model;
 pub(crate) mod settings_store;
 pub mod snapshots;
 pub mod software;
+pub mod sound;
 pub mod spelling;
 pub mod theme;
 pub mod time_format;
