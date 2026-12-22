@@ -300,6 +300,42 @@ fn the_next_review_honors_limits_on_the_destination_and_its_enclosing_folder() {
 }
 
 #[test]
+fn a_move_in_progress_blocks_archiving_either_project_and_invalidates_both_reviews() {
+    let mut h = History::start();
+    let request = h.move_request();
+    h.settle();
+    let confirmations = ["from", "to"].map(|side| {
+        let project = &request[side]["project"];
+        let preview = h.person(json!({"op":"preview-project-archive","project":project}));
+        assert_eq!(preview["reply"], "project-archive-preview", "{preview}");
+        json!({"op":"archive-project","project":project,"revision":preview["revision"]})
+    });
+    let pending = h.svc.handle_request(4, true, false, &request, &mut h.log);
+    assert!(pending.reply.is_none());
+    for confirm in &confirmations {
+        let refusal = h.person(confirm.clone());
+        assert_eq!(refusal["code"], "project-error", "{refusal}");
+        assert!(refusal["message"].as_str().unwrap().contains("in progress"));
+    }
+    assert_eq!(project_reply(&mut h.svc, &mut h.log, 4)["reply"], "project-saved");
+    for confirm in confirmations {
+        let refusal = h.person(confirm);
+        assert_eq!(refusal["code"], "project-error", "{refusal}");
+        assert!(refusal["message"].as_str().unwrap().contains("changed"));
+    }
+    h.assert_at(&request["to"]);
+    let list = h.person(json!({"op":"list"}));
+    assert!(
+        list["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["thread"] == h.caller && row["working"] == true)
+    );
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn messages_queued_while_checking_the_folder_block_the_move_without_losing_work() {
     let mut h = History::start();
     let request = h.move_request();
