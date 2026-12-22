@@ -234,10 +234,11 @@ fn read_with(mut command: Command, request: &Read, wait: Option<Duration>) -> Re
 mod tests {
     use super::*;
 
-    /// A shell script in Viewer's place, given `--headless` as `$0`.
+    /// A shell script in Viewer's place, given `--headless` as `$0`. It reads its
+    /// request first, as Viewer does.
     fn stand_in(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
-        command.arg("-c").arg(script);
+        command.arg("-c").arg(format!("cat > /dev/null; {script}"));
         command
     }
 
