@@ -1,3 +1,4 @@
+use super::desktop_entry::parse_installed_entry;
 use super::launch::{launch_for_thread, notify_start, request_launch, start_for};
 use super::{
     Caller, DesktopEntry, Launch, MAX_DESKTOP_ENTRY_BYTES, MAX_START_ARG_BYTES, PERSONAL_APPLICATIONS,
@@ -102,6 +103,14 @@ impl FolderApps {
             system_terminal: default_terminal(None, None, &system).cloned(),
             entries: merge_entries(&personal, system, locale),
         }
+    }
+
+    /// An installed app by its ID, whether or not the launcher lists it.
+    pub(crate) fn installed(&self, id: &str, path: &OsStr, locale: &str) -> Option<DesktopEntry> {
+        let (file, text) = super::catalog::entry_text(&self.home, &self.system_applications, self.uid, id)?;
+        parse_installed_entry(id.into(), file, &text, locale, |program| {
+            try_exec_runs(program, path, Some(&self.home))
+        })
     }
 
     fn mimeapps(&self) -> [Option<String>; 2] {

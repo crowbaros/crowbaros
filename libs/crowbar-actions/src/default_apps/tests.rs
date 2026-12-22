@@ -209,6 +209,7 @@ fn a_personal_terminal_mask_changes_both_the_choice_and_the_launchers_fallback()
     fs::write(personal.join(apps::FALLBACK_TERMINAL), "[Desktop Entry]\nHidden=true\n").unwrap();
     let hidden = get(&desktop.paths).unwrap();
     assert!(hidden.row(category).candidates.is_empty());
+    assert_eq!(hidden.row(category).current_label(), "Foot");
     assert_eq!(hidden.row(category).current.as_deref(), Some(apps::FALLBACK_TERMINAL));
     assert_eq!(
         desktop.paths.terminal("".as_ref(), "en").unwrap(),
@@ -281,6 +282,63 @@ fn the_current_browser_is_the_one_the_launcher_opens() {
             ErrorKind::InvalidInput
         );
     }
+}
+
+#[test]
+fn a_default_the_launcher_hides_is_shown_and_can_be_changed() {
+    let desktop = Desktop::new();
+    let category = AppCategory::Browser;
+    let list = |id: &str| {
+        let entries: String = category.mimes().iter().map(|mime| format!("{mime}={id}\n")).collect();
+        format!("[Default Applications]\n{entries}")
+    };
+    desktop.install("chromium.desktop", "Name=Chromium\nCategories=WebBrowser;");
+    fs::write(&desktop.paths.system_mimeapps, list("chromium.desktop")).unwrap();
+    desktop.personal(list("hidden.desktop"));
+    for (fields, label) in [
+        ("Name=Firefox\nNoDisplay=true", "Firefox"),
+        ("Name=Firefox\nOnlyShowIn=GNOME;", "Firefox"),
+        ("Name=Firefox\nNotShowIn=CrowbarOS;", "Firefox"),
+        ("Name=chromium\nNoDisplay=true", "chromium (hidden.desktop)"),
+        ("Name=Not set\nNoDisplay=true", "Not set (hidden.desktop)"),
+    ] {
+        desktop.install("hidden.desktop", fields);
+        let state = get(&desktop.paths).unwrap();
+        let row = state.row(category);
+        assert_eq!(row.current.as_deref(), Some("hidden.desktop"), "{fields}");
+        assert_eq!(row.current_label(), label, "{fields}");
+        assert!(row.has_alternatives(), "{fields}");
+    }
+    for fields in [
+        "Hidden=true",
+        "NoDisplay=true\nTryExec=missing/program",
+        "Type=Link",
+        "Exec=",
+    ] {
+        desktop.install("hidden.desktop", fields);
+        let state = get(&desktop.paths).unwrap();
+        assert_eq!(
+            state.row(category).current.as_deref(),
+            Some("chromium.desktop"),
+            "{fields}"
+        );
+    }
+    desktop.install("hidden.desktop", "NoDisplay=true");
+    let personal = apps::personal_application_dir_in(&desktop.paths.home);
+    fs::create_dir_all(&personal).unwrap();
+    fs::write(personal.join("hidden.desktop"), "[Desktop Entry]\nHidden=true\n").unwrap();
+    assert_eq!(
+        get(&desktop.paths).unwrap().row(category).current.as_deref(),
+        Some("chromium.desktop")
+    );
+    fs::write(
+        personal.join("hidden.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Mine\nExec=mine\nNoDisplay=true\n",
+    )
+    .unwrap();
+    assert_eq!(get(&desktop.paths).unwrap().row(category).current_label(), "Mine");
+    let saved = desktop.choose(category, "chromium.desktop").unwrap();
+    assert_eq!(saved.row(category).current_label(), "Chromium");
 }
 
 #[test]

@@ -122,8 +122,13 @@ impl CategoryState {
             "Varies by type".into()
         } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
             app.name.clone()
-        } else if let Some(name) = &self.current_name {
-            name.clone()
+        } else if let (Some(id), Some(name)) = (&self.current, &self.current_name) {
+            let shared = |app: &AppCandidate| app.name.to_lowercase() == name.to_lowercase();
+            if RESERVED_NAMES.contains(&name.as_str()) || self.candidates.iter().any(shared) {
+                format!("{name} ({id})")
+            } else {
+                name.clone()
+            }
         } else if let Some(id) = &self.current {
             format!("{} (unavailable)", id.trim_end_matches(".desktop"))
         } else {
@@ -137,6 +142,8 @@ pub struct DefaultApps {
     pub categories: Vec<CategoryState>,
 }
 
+const RESERVED_NAMES: [&str; 3] = ["Not set", "No apps available", "Varies by type"];
+
 fn valid_id(id: &str) -> bool {
     id.ends_with(".desktop")
         && !id.starts_with('.')
@@ -147,6 +154,14 @@ fn valid_id(id: &str) -> bool {
 
 fn catalog(paths: &FolderApps) -> apps::Catalog {
     paths.catalog(&std::env::var_os("PATH").unwrap_or_default(), &apps::current_locale())
+}
+
+fn installed_name(paths: &FolderApps, catalog: &apps::Catalog, id: &str) -> Option<String> {
+    if let Some(app) = catalog.entries.iter().find(|app| app.id == id) {
+        return Some(app.name.clone());
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    paths.installed(id, &path, &apps::current_locale()).map(|app| app.name)
 }
 
 fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidate> {
@@ -161,7 +176,7 @@ fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidat
     for group in choices.chunk_by_mut(|a, b| a.name.to_lowercase() == b.name.to_lowercase()) {
         let ambiguous = group.len() > 1;
         for app in group {
-            if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available" | "Varies by type") {
+            if ambiguous || RESERVED_NAMES.contains(&app.name.as_str()) {
                 app.name = format!("{} ({})", app.name, app.id);
             }
         }
@@ -169,7 +184,7 @@ fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidat
     choices
 }
 
-fn snapshot(catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultApps {
+fn snapshot(paths: &FolderApps, catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultApps {
     let categories = AppCategory::ALL
         .into_iter()
         .map(|category| {
@@ -178,26 +193,27 @@ fn snapshot(catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultA
                 if category == AppCategory::Terminal
                     && let Some(terminal) = catalog.terminal(Some(personal), Some(defaults))
                 {
-                    return Some(terminal.id.as_str());
+                    return Some((terminal.id.clone(), Some(terminal.name.clone())));
                 }
-                apps::default_app(mime, Some(personal), Some(defaults), &catalog.entries)
-                    .map(|app| app.id.as_str())
-                    .or_else(|| {
-                        [personal, defaults]
-                            .into_iter()
-                            .find_map(|list| apps::default_apps_for(list, mime).first().copied())
-                    })
+                let listed: Vec<_> = [personal, defaults]
+                    .into_iter()
+                    .flat_map(|list| apps::default_apps_for(list, mime))
+                    .collect();
+                listed
+                    .iter()
+                    .find_map(|id| installed_name(paths, catalog, id).map(|name| ((*id).to_owned(), Some(name))))
+                    .or_else(|| listed.first().map(|id| ((*id).to_owned(), None)))
             });
             let first = handlers.next().flatten();
             let varies_by_type = handlers.any(|id| id != first);
-            let current = first.filter(|_| !varies_by_type);
+            let (current, name) = first.filter(|_| !varies_by_type).unzip();
+            let current_name = name
+                .flatten()
+                .filter(|_| !candidates.iter().any(|app| Some(&app.id) == current.as_ref()));
             CategoryState {
                 category,
-                current: current.map(str::to_owned),
-                current_name: current
-                    .filter(|id| !candidates.iter().any(|app| app.id == *id))
-                    .and_then(|id| catalog.entries.iter().find(|app| app.id == id))
-                    .map(|app| app.name.clone()),
+                current,
+                current_name,
                 varies_by_type,
                 candidates,
             }
@@ -210,7 +226,7 @@ fn snapshot(catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultA
 pub fn get(paths: &FolderApps) -> Result<DefaultApps, ActionError> {
     let personal = store::personal(paths)?;
     let defaults = store::system(paths)?;
-    Ok(snapshot(&catalog(paths), &personal, &defaults))
+    Ok(snapshot(paths, &catalog(paths), &personal, &defaults))
 }
 
 /// Check the desktop entry again and save every type in one category together.
@@ -240,5 +256,5 @@ pub fn set(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<DefaultApps,
     }
     let defaults = store::system(paths)?;
     let personal = store::save(paths, args)?;
-    Ok(snapshot(&catalog, &personal, &defaults))
+    Ok(snapshot(paths, &catalog, &personal, &defaults))
 }

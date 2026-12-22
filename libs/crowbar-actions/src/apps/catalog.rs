@@ -222,6 +222,30 @@ pub fn discover_system_in(
     apps
 }
 
+/// The file that decides what an app ID starts: the person's own, then the
+/// first system directory's.
+pub(crate) fn entry_text(home: &Path, system_dirs: &[PathBuf], owner_uid: u32, id: &str) -> Option<(PathBuf, String)> {
+    if id.contains('/') {
+        return None;
+    }
+    let personal = Path::new(PERSONAL_APPLICATIONS).join(id);
+    if let Some(text) = read_personal_entry_text(home, &personal, owner_uid) {
+        return Some((home.join(personal), text));
+    }
+    system_dirs.iter().find_map(|root| {
+        let mut entries = Vec::new();
+        collect_desktop_files(root, root, 0, &mut entries);
+        entries.sort();
+        entries
+            .into_iter()
+            .filter(|(name, _)| name == id)
+            .find_map(|(_, file)| {
+                let text = crowbar_fs::read_regular_bounded(&file, MAX_DESKTOP_ENTRY_BYTES).ok()?;
+                Some((file, String::from_utf8(text).ok()?))
+            })
+    })
+}
+
 /// Discovers startable desktop entries across the person's applications
 /// directory (if any) and system `applications` directories in XDG precedence
 /// order, sharing the same personal-entry selection, `TryExec`, and merge

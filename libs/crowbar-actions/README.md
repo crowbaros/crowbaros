@@ -866,11 +866,13 @@ Both `get` and `set` return the six categories. With `--json`, each row in
 `categories` has a `category`, a `current` desktop ID and a list of
 `candidates` with an `id` and a display `name`. If `current` is null,
 `varies_by_type` distinguishes a category with different defaults
-(`true`) from one with none (`false`). `current` is the app the desktop
-opens: the first installed default in the person's list, then in the
-system's. If none of them is installed, it is the first ID listed. When an
-installed app is the default but does not declare the category, it is
-missing from the candidates and `current_name` gives its name.
+(`true`) from one with none (`false`). `current` is the app that opens
+files and links: the first installed default in the person's list, then in
+the system's. If none of them is installed, it is the first ID listed. An
+installed default that does not declare the category or that its entry
+hides from the launcher is missing from the candidates, and
+`current_name` gives its name. The launcher's browser shortcut skips a
+hidden default and opens the next one.
 Terminal follows the [launcher's Super+Enter choice](../../base/launcher/README.md#the-shells-open_terminal-request),
 including its fallback to foot.
 

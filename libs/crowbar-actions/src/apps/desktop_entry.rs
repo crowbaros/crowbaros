@@ -403,13 +403,30 @@ pub fn parse_desktop_entry_with(
 ) -> Option<DesktopEntry> {
     let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
     let get = |key: &str| fields.get(key).copied().unwrap_or("");
-    if get("Type") != "Application" || get("Hidden") == "true" || get("NoDisplay") == "true" {
+    if get("NoDisplay") == "true" {
         return None;
     }
     if !get("OnlyShowIn").is_empty() && !get("OnlyShowIn").split(';').any(|x| x == DESKTOP_NAME) {
         return None;
     }
     if get("NotShowIn").split(';').any(|x| x == DESKTOP_NAME) {
+        return None;
+    }
+    parse_installed_entry(id, path, text, locale, runs_try_exec)
+}
+
+/// Reads an installed app's entry, including one its launcher rules keep off
+/// the list of apps.
+pub(crate) fn parse_installed_entry(
+    id: String,
+    path: PathBuf,
+    text: &str,
+    locale: &str,
+    runs_try_exec: impl Fn(&str) -> bool,
+) -> Option<DesktopEntry> {
+    let fields: BTreeMap<&str, &str> = main_group_pairs(text).collect();
+    let get = |key: &str| fields.get(key).copied().unwrap_or("");
+    if get("Type") != "Application" || get("Hidden") == "true" {
         return None;
     }
     if !get("TryExec").is_empty() && !runs_try_exec(get("TryExec")) {
