@@ -297,6 +297,29 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_picture_is_drawn_when_due_or_changed_and_again_after_it_failed() {
+        let state = State::new().unwrap();
+        let mut tracker = DamageTracker::default();
+        let scene = |background| Scene {
+            output: None,
+            size: (4, 4),
+            background,
+            elements: Vec::new(),
+        };
+        let mut drawn = |background, due, works: bool| {
+            let picture = tracker.picture(&state, &scene(background), due, |_| works.then(|| Image::new(4, 4)));
+            picture.is_some()
+        };
+        assert!(!drawn(1, false, false), "the first draw fails");
+        assert!(drawn(1, false, true), "and is made again");
+        assert!(!drawn(1, false, true), "nothing changed");
+        assert!(drawn(1, true, true), "nothing changed, but one is due");
+        assert!(!drawn(2, false, false), "a change fails to draw");
+        assert!(drawn(2, false, true), "and is made again");
+        assert!(!drawn(2, false, true), "nothing changed since");
+    }
+
+    #[test]
     fn a_tile_limits_whole_surface_and_partial_damage() {
         let tile = Rect::new(20, 20, 150, 150);
         let element = Element::Surface {
