@@ -560,7 +560,7 @@ impl Navigation {
         let state = agent.state();
         let open = self.search_open();
         let Some(search) = &mut self.search else { return };
-        if !open && (!agent.visiting_activity() || search.visit.is_none()) {
+        if !open && (!agent.visiting_history() || search.visit.is_none()) {
             self.search = None;
             return;
         }
@@ -691,7 +691,7 @@ impl Navigation {
                 let (_, link) = search.opening.take()?;
                 if !open {
                     let visit = search.visit.as_ref()?;
-                    if !visit.is_current(state) || !agent.visiting_activity() {
+                    if !visit.is_current(state) || !agent.visiting_history() {
                         return None;
                     }
                     return Some(AgentIntent::ReturnHistory(source.filter(|source| {

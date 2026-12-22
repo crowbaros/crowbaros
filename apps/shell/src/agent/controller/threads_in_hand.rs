@@ -62,6 +62,25 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
     active
 }
 
+type Origin = (ThreadAction, Option<ReadingPlace>);
+
+#[derive(Debug)]
+pub(super) enum Visit {
+    Activity(Origin),
+    Search {
+        origin: Origin,
+        activity: Option<Box<Origin>>,
+    },
+}
+
+impl Visit {
+    pub(super) fn origin(&self) -> &Origin {
+        match self {
+            Self::Activity(origin) | Self::Search { origin, .. } => origin,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
@@ -69,7 +88,7 @@ pub(super) struct ThreadsInHand {
     pub(super) launch: super::launch::Launch,
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
-    pub(super) before_visit: Option<(ThreadAction, Option<ReadingPlace>)>,
+    pub(super) before_visit: Option<Visit>,
     pub(super) before_list: Option<ThreadAction>,
     pub(super) covered: bool,
     confirm_delete: bool,

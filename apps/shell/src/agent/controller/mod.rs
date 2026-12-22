@@ -52,7 +52,7 @@ use slash_menu::SlashMenu;
 #[cfg(test)]
 pub(crate) use slash_menu::list_for_key;
 pub(crate) use snapshot::AgentRenderSnapshot;
-use threads_in_hand::ThreadsInHand;
+use threads_in_hand::{ThreadsInHand, Visit};
 pub(crate) use types::*;
 use unfolded::Unfolded;
 pub(crate) use unfolded::{ChangeRead, OpenChanges};
@@ -228,6 +228,10 @@ impl AgentController {
 
     pub(crate) fn visiting_activity(&self) -> bool {
         self.in_hand.before_visit.is_some()
+    }
+
+    pub(crate) fn visiting_history(&self) -> bool {
+        matches!(self.in_hand.before_visit, Some(Visit::Search { .. }))
     }
 
     pub(crate) fn manual_order(&self) -> bool {

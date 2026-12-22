@@ -1508,7 +1508,12 @@ historical behavior evidence, not a current Fedora workflow.
   closes search and puts the keyboard back where you started. It keeps
   your draft and text selection. If a result moves or disappears, choose
   another result or edit the search. When Lever reconnects, the drawer
-  repeats the current search. Opening a result from a second search
+  repeats the current search and follows a selected passage onto later
+  pages. If you go back to a saved thread while Lever is offline, the
+  drawer shows the search over the thread list. Reopen the thread once
+  Lever reconnects.
+  After searching from a waiting request, you can still go back from
+  that request to your original draft. Opening a result from a second search
   replaces the first set of results. Closing the drawer or popping it
   out clears the results.
 - You can search and read saved messages without starting a Model.

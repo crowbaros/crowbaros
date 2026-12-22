@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-use super::{AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, draft_key};
+use super::{
+    AgentController, AgentEffect, AgentIntent, FocusTarget, QuoteTarget, RootOp, ThreadAction, Visit, draft_key,
+};
 use crate::agent::types::{AgentCommand, AgentEvent, ErrorCode, HistoryDelivery, RequestState};
 
 impl AgentController {
@@ -311,19 +313,26 @@ impl AgentController {
         source: Option<Box<super::super::types::ResumedThread>>,
         effects: &mut Vec<AgentEffect>,
     ) {
-        let Some((_, place)) = self.in_hand.before_visit.as_ref() else {
+        let source = source.filter(|s| self.history_return().is_some_and(|link| link.thread == s.thread));
+        let Some(Visit::Search {
+            origin: (_, place),
+            activity,
+        }) = self.in_hand.before_visit.as_mut()
+        else {
             return;
         };
-        let Some(source) = source.filter(|s| self.history_return().is_some_and(|link| link.thread == s.thread)) else {
+        let Some(source) = source else {
             self.apply_action(ThreadAction::List, effects);
             self.in_hand.before_list = None;
             return;
         };
+        let activity = activity.take();
         if let Some(place) = *place {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
         self.show_thread(source.thread.clone(), true, effects);
+        self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
         self.asks.choose(None);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
         effects.extend(self.update_event(AgentEvent::Resumed(*source)));

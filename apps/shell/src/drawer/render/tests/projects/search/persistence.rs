@@ -385,6 +385,123 @@ fn from_thread(cx: &mut TestAppContext, thread: &str) -> Entity<crate::model::Mo
     model
 }
 
+fn with_waiting_request(view: &Entity<AgentSurface>, win: &mut VisualTestContext) {
+    let mut rows = waiting_threads(false, true);
+    rows["threads"]
+        .as_array_mut()
+        .unwrap()
+        .push(threads()["threads"][1].clone());
+    deliver(view, win, rows);
+}
+
+fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, commands: &Receiver<AgentCommand>) {
+    win.simulate_keystrokes("ctrl-k");
+    win.simulate_input("blue heron");
+    deliver(view, win, results(query(commands).request, &[old()]));
+    win.simulate_keystrokes("enter");
+    let (request, link) = open(commands);
+    assert_eq!(link.thread, "old");
+    deliver(
+        view,
+        win,
+        json!({"reply":"history-source","request":request,
+               "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
+    );
+    assert!(has(win, Role::Button, "Back to results"));
+}
+
+#[gpui::test]
+fn back_to_a_saved_thread_while_offline_keeps_search_over_the_list(cx: &mut TestAppContext) {
+    let model = from_thread(cx, "parent");
+    let (view, win, commands) = setup(cx, model, 360.);
+    visit_old_reply(&view, win, &commands);
+    deliver_event(&view, win, AgentEvent::Disconnected);
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Find work or a command");
+    assert!(has(
+        win,
+        Role::Status,
+        "Saved messages are unavailable on this machine."
+    ));
+    assert!(view.read_with(win, |v, cx| v.model.read(cx).agent.state().list_view()));
+    assert!(
+        !commands
+            .try_iter()
+            .any(|cmd| matches!(cmd, AgentCommand::OpenHistory { .. }))
+    );
+    deliver_event(&view, win, connected_before_first_model());
+    deliver(&view, win, threads());
+    let scan = query(&commands);
+    assert_eq!(scan.text, "blue heron");
+    deliver(&view, win, results(scan.request, &[old()]));
+    assert!(selected(win).contains(EXCERPT));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    view.read_with(win, |v, cx| {
+        let agent = &v.model.read(cx).agent;
+        assert!(agent.state().list_view());
+    });
+}
+
+#[gpui::test]
+fn a_search_inside_a_waiting_request_preserves_back_to_the_original_draft(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    with_waiting_request(&view, win);
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, request_source("second"));
+    assert!(control_bounds(&view, win, "request-back").is_some());
+    let sent: Vec<_> = commands.try_iter().collect();
+    assert!(
+        sent.iter()
+            .any(|command| matches!(command, AgentCommand::OpenRequest(_)))
+    );
+    visit_old_reply(&view, win, &commands);
+    win.simulate_keystrokes("alt-left");
+    let (request, link) = open(&commands);
+    assert_eq!(link.thread, "second");
+    deliver(
+        &view,
+        win,
+        json!({"reply":"history-source","request":request,"source":request_source("second")["source"]}),
+    );
+    assert!(selected(win).contains(EXCERPT));
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    assert!(has(win, Role::Button, "Back to where you left off"));
+    win.simulate_keystrokes("alt-left");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.model.read(cx).agent.state().thread().is_none());
+        assert_eq!(v.input.read(cx).text(), DRAFT);
+        assert!(v.input.focus_handle(cx).is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn leaving_a_match_to_visit_a_request_retires_back_to_results(cx: &mut TestAppContext) {
+    let model = model(cx);
+    let (view, win, commands) = setup(cx, model, 360.);
+    with_waiting_request(&view, win);
+    visit_old_reply(&view, win, &commands);
+    win.simulate_keystrokes("ctrl-shift-l");
+    deliver(&view, win, request_source("second"));
+    assert!(has(win, Role::Button, "Back to where you left off"));
+    deliver_event(
+        &view,
+        win,
+        AgentEvent::Lifecycle {
+            thread: "second".into(),
+            deleted: true,
+            announced: true,
+            warning: None,
+        },
+    );
+    assert!(!has(win, Role::Button, "Back to results"));
+}
+
 #[gpui::test]
 fn removing_the_visited_match_keeps_back_to_the_other_results(cx: &mut TestAppContext) {
     for deleted in [false, true] {

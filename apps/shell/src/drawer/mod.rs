@@ -1522,7 +1522,7 @@ impl AgentSurface {
     }
 
     fn finish_search_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.model.read(cx).agent.visiting_activity()
+        if !self.model.read(cx).agent.visiting_history()
             && let Some((draft, selection)) = self.navigation_mut().return_to_search(window, cx)
             && self.input.read(cx).text() == draft
         {
