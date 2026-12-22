@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::AgentSurface;
+use crate::agent::types::ThreadSummary;
 use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
 use std::{
@@ -68,34 +69,55 @@ struct StopControl {
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
+pub(super) struct ListedWork {
+    turns: BTreeSet<(String, u64)>,
+    queued: BTreeSet<(String, u64)>,
+}
+
+impl ListedWork {
+    pub(super) fn current(threads: &[ThreadSummary], owner: Option<&str>) -> Self {
+        let mut work = Self::default();
+        for thread in threads
+            .iter()
+            .filter(|thread| !thread.archived && (thread.working || thread.waiting || thread.queued))
+        {
+            if let Some(id) = owner
+                && id != thread.thread
+                && crate::agent::types::attached_to(thread) != Some(id)
+            {
+                continue;
+            }
+            if thread.working || thread.waiting {
+                work.turns.insert((thread.thread.clone(), thread.turns));
+            }
+            if thread.queued {
+                work.queued.insert((thread.thread.clone(), thread.turns));
+            }
+        }
+        work
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
 struct StopWork {
     turn: Option<u64>,
     tasks: BTreeSet<(String, String, i64)>,
-    children: BTreeSet<(String, u64)>,
+    listed: ListedWork,
 }
 
 impl StopWork {
-    fn current(state: &crate::agent::AgentState) -> Self {
+    fn current(state: &crate::agent::AgentState, threads: &[ThreadSummary]) -> Self {
         let tasks = state
             .active_tasks()
             .filter(|task| !task.independent)
             .map(|task| (task.group.clone(), task.id.clone(), task.started))
             .collect();
-        let children = state
-            .threads()
-            .iter()
-            .filter(|child| child.working || child.waiting)
-            .filter(|child| {
-                state
-                    .thread()
-                    .is_some_and(|owner| crate::agent::types::attached_to(child) == Some(owner))
-            })
-            .map(|child| (child.thread.clone(), child.turns))
-            .collect();
         Self {
             turn: state.current_turn(),
             tasks,
-            children,
+            listed: state
+                .thread()
+                .map_or_else(ListedWork::default, |id| ListedWork::current(threads, Some(id))),
         }
     }
 }
@@ -117,6 +139,7 @@ impl StopFocus {
     pub(super) fn button(
         &self,
         state: &crate::agent::AgentState,
+        threads: &[ThreadSummary],
         element: &str,
         control: &str,
         cx: &App,
@@ -130,7 +153,7 @@ impl StopFocus {
         let (current, handle) = buttons
             .entry(control)
             .or_insert_with(|| (StopWork::default(), cx.focus_handle().tab_stop(true)));
-        *current = StopWork::current(state);
+        *current = StopWork::current(state, threads);
         handle.clone()
     }
 

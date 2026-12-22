@@ -1584,12 +1584,12 @@ exercise the choices and verify which prompts reach the harness.
   If you go back to a saved thread while Lever is offline, the
   drawer shows the search over the thread list. Reopen the thread once
   Lever reconnects.
-  If you search while answering a request, Back keeps your answer and
+  If you search while answering a request, Back keeps your partial answer and
   selection while the same request still waits. You can then go back
   from that request to your original draft. Escape returns to a
   request control only while the same request waits. If the request
   changes, check its heading before choosing an answer. If you started
-  on **Stop**, Escape returns to it only for the same work. When a
+  on **Stop** or **Stop all**, Escape returns to it only for the same work. When a
   request or the work you meant to stop has ended, press Tab to choose
   where to continue. Enter leaves your draft unsent.
   If the folder for a new thread

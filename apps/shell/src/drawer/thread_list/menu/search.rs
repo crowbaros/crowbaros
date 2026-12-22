@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::types::{AgentCommand, HistoryDelivery, ThreadSummary};
-use crate::drawer::focus::{DecisionButton, StopTarget};
+use crate::drawer::focus::{DecisionButton, ListedWork, StopTarget};
 use crowbar_protocol::lever::{
     HistoryCursor, HistoryLink, HistoryPage, HistoryPassage, HistoryPosition, HistoryQuery, ProjectSummary,
 };
@@ -102,7 +102,9 @@ pub(in crate::drawer::thread_list) struct ReturnFocus {
 #[derive(Clone)]
 enum SearchFocus {
     Control(FocusHandle),
+    ListStop(Option<String>, ListedWork),
     Stop(StopTarget),
+    Answer(Arc<agent::PendingAskSnapshot>),
     Heading(Arc<agent::PendingAskSnapshot>),
     Review(Arc<agent::PendingAskSnapshot>),
     Details(Arc<agent::PendingAskSnapshot>),
@@ -111,11 +113,27 @@ enum SearchFocus {
 }
 
 impl SearchFocus {
-    fn capture(view: &AgentSurface, w: &Window, cx: &App) -> Self {
+    fn capture(view: &AgentSurface, row: Option<&str>, w: &Window, cx: &App) -> Self {
+        let owner = row.and_then(|id| id.strip_prefix("stop-thread:"));
+        if owner.is_some()
+            || view
+                .navigation()
+                .stop_all_focus
+                .as_ref()
+                .is_some_and(|h| h.is_focused(w))
+        {
+            let work = ListedWork::current(view.model.read(cx).agent.state().threads(), owner);
+            return Self::ListStop(owner.map(str::to_owned), work);
+        }
         if let Some(target) = view.stop_focus().focused(w) {
             return Self::Stop(target);
         }
         if let Some(focus) = view.decision_focus() {
+            if matches!(focus.shown.kind, agent::PendingAskKind::Question(_))
+                && view.input.focus_handle(cx).is_focused(w)
+            {
+                return Self::Answer(focus.shown.clone());
+            }
             if focus.heading.is_focused(w) {
                 return Self::Heading(focus.shown.clone());
             }
@@ -143,7 +161,26 @@ impl SearchFocus {
         let current = |saved: &agent::PendingAskSnapshot| waiting.filter(|focus| focus.shown.same_request(saved));
         let (ask, target) = match self {
             Self::Control(handle) => return Some(handle.clone()),
+            Self::ListStop(owner, work) => {
+                if !state.connected() || ListedWork::current(state.threads(), owner.as_deref()) != *work {
+                    return None;
+                }
+                let nav = view.navigation();
+                return match owner {
+                    Some(id) => nav
+                        .rows
+                        .iter()
+                        .find(|row| row.id.strip_prefix("stop-thread:") == Some(id))
+                        .map(|row| row.focus.clone()),
+                    None => nav.stop_all_focus.clone(),
+                };
+            }
             Self::Stop(target) => return view.stop_focus().resolve(target),
+            Self::Answer(ask) => {
+                return waiting
+                    .filter(|focus| focus.same_panel(ask))
+                    .map(|_| view.input.focus_handle(cx));
+            }
             Self::Private(ask, index) => {
                 return Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx));
             }
@@ -378,7 +415,7 @@ impl AgentSurface {
             .or_else(|| agent.selected_project())
             .filter(|id| agent.project().get(id).is_some())
             .map(str::to_owned);
-        let previous = SearchFocus::capture(self, w, cx);
+        let previous = SearchFocus::capture(self, row.as_deref(), w, cx);
         let from_list = state.list_view();
         if from_list {
             self.remember_list(Some(w), cx);
@@ -444,7 +481,9 @@ impl AgentSurface {
 
     pub(in crate::drawer) fn dismiss_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(search) = &self.navigation().search {
-            if let Some(row) = &search.row {
+            if let Some(row) = &search.row
+                && !matches!(search.previous, SearchFocus::ListStop(..))
+            {
                 self.restore_row(row, w, cx);
             } else if !search.from_list && self.model.read(cx).agent.state().list_view() {
                 self.navigation_mut().focus_first = true;
@@ -902,6 +941,9 @@ impl Navigation {
     ) -> Option<(String, (usize, usize))> {
         let search = self.search.as_mut()?;
         let visit = search.visit.take()?;
+        if matches!(search.previous, SearchFocus::ListStop(..)) {
+            self.restore_focus = None;
+        }
         search.opening = None;
         w.focus(&search.field.focus_handle(cx), cx);
         self.thread_menu = Some(visit.menu);

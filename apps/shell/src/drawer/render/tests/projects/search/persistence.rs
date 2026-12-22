@@ -1050,24 +1050,34 @@ fn a_question_arriving_during_a_visit_leaves_an_existing_follow_up_in_front(cx: 
     }
 }
 
+fn visit_from_question(
+    view: &Entity<AgentSurface>,
+    win: &mut VisualTestContext,
+    commands: &Receiver<AgentCommand>,
+    mut parent: Value,
+    state: &str,
+) {
+    visit_old_reply(view, win, commands);
+    if state == "gone" {
+        deliver(view, win, threads());
+        parent["working"] = json!(false);
+        parent["turns"] = json!(turns(1, 3));
+    } else if state == "changed" {
+        parent["turns"][2]["requests"][0]["questions"][0]["prompt"] = json!("Which page?");
+    }
+    return_to_waiting_parent(view, win, commands, parent);
+}
+
 #[gpui::test]
 fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAppContext) {
     for state in ["waiting", "gone", "changed"] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 360.);
-        let mut parent = question_during_draft(&view, win);
+        let parent = question_during_draft(&view, win);
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         assert_eq!(focused(win), "Answer question");
-        visit_old_reply(&view, win, &commands);
-        if state == "gone" {
-            deliver(&view, win, threads());
-            parent["working"] = json!(false);
-            parent["turns"] = json!(turns(1, 3));
-        } else if state == "changed" {
-            parent["turns"][2]["requests"][0]["questions"][0]["prompt"] = json!("Which page?");
-        }
-        return_to_waiting_parent(&view, win, &commands, parent);
+        visit_from_question(&view, win, &commands, parent, state);
         if state == "waiting" {
             assert_eq!(focused(win), "Answer question");
         } else {
@@ -1087,6 +1097,58 @@ fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAp
             cmd,
             AgentCommand::Answer { .. } | AgentCommand::AnswerQuestion { .. } | AgentCommand::Send { .. }
         )));
+    }
+}
+
+#[gpui::test]
+fn search_returns_to_a_partial_answer_only_while_the_same_question_waits(cx: &mut TestAppContext) {
+    for state in ["waiting", "gone", "changed"] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        let parent = question_during_draft(&view, win);
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Answer question");
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        win.simulate_input("Tomorrow");
+        win.simulate_keystrokes("end shift-left");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(v.input.focus_handle(cx).is_focused(w));
+            assert_eq!(v.input.read(cx).text(), "Tomorrow");
+            assert_eq!(v.input.read(cx).selection(), (8, 7));
+        });
+        visit_from_question(&view, win, &commands, parent, state);
+        assert!(request_choices(&commands).is_empty());
+        if state == "waiting" {
+            win.update(|w, cx| {
+                let v = view.read(cx);
+                assert!(v.input.focus_handle(cx).is_focused(w));
+                assert_eq!(v.input.read(cx).text(), "Tomorrow");
+                assert_eq!(v.input.read(cx).selection(), (8, 7));
+            });
+            win.simulate_input("w morning");
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            let sent = request_choices(&commands);
+            assert!(
+                matches!(sent.as_slice(), [AgentCommand::AnswerQuestion { thread, request, responses }]
+                if thread == "parent" && request == "same" && responses["part"] == "Tomorrow morning"),
+                "{sent:?}"
+            );
+        } else {
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            let sent = request_choices(&commands);
+            assert!(sent.is_empty(), "{state}: {sent:?}");
+            win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w), "{state}"));
+        }
+        view.read_with(win, |v, cx| {
+            assert_eq!(v.model.read(cx).agent.draft_for("parent"), Some(DRAFT));
+        });
+        assert!(request_choices(&commands).is_empty());
     }
 }
 
@@ -1126,6 +1188,8 @@ fn request_choices(commands: &Receiver<AgentCommand>) -> Vec<AgentCommand> {
                     | AgentCommand::AnswerShare { .. }
                     | AgentCommand::AnswerSecret { .. }
                     | AgentCommand::Stop { .. }
+                    | AgentCommand::StopGroup { .. }
+                    | AgentCommand::StopAll
                     | AgentCommand::Send { .. }
             )
         })
@@ -1227,6 +1291,152 @@ fn returning_to_stop_all_checks_which_children_are_still_working(cx: &mut TestAp
             assert!(sent.is_empty(), "{child} {turn}: {sent:?}");
         }
         view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+    }
+}
+
+#[gpui::test]
+fn search_returns_to_stop_in_the_parent_pane_only_for_the_same_attached_work(cx: &mut TestAppContext) {
+    for (child, turn) in [("second", 1), ("another", 1), ("second", 2)] {
+        let model = from_thread(cx, "parent");
+        let side = json!({"thread":"parent","turn":1,"independent":false,"context":"handoff"});
+        let rows = |child: &str, turn: u64| {
+            json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Plan","turns":1,"working":true},
+                {"thread":"one","title":"First","turns":1,"side":side,"working":true},
+                {"thread":child,"title":"Second","turns":turn,"side":side,"working":true}
+            ]})
+        };
+        model.update(cx, |m, _| {
+            m.agent.handle_event(parse_agent_event(&rows("second", 1)).unwrap());
+            m.agent
+                .handle_intent(AgentIntent::Action(ThreadAction::Open("one".into())));
+        });
+        let (view, win, commands) = setup(cx, model, 900.);
+        deliver(
+            &view,
+            win,
+            json!({"reply":"resumed","thread":"one","working":true,"side":side,
+            "turns":[{"turn":1,"state":"working","message":"Which date?"}]}),
+        );
+        deliver(
+            &view,
+            win,
+            json!({"reply":"review-parent","thread":"parent","parent":{
+                "thread":"parent","working":true,"turns":[{"turn":1,"state":"working","message":"When?"}]
+            }}),
+        );
+        let label = "Stop all work in the parent and its attached threads";
+        assert!(control_bounds(&view, win, "stop-parent").is_some());
+        crate::drawer::render::tests::focus_button(win, label);
+        assert_eq!(focused(win), label);
+        win.simulate_keystrokes("ctrl-k");
+        win.run_until_parked();
+        assert_eq!(focused(win), "Find work or a command");
+        deliver(&view, win, rows(child, turn));
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        let same = child == "second" && turn == 1;
+        assert!(request_choices(&commands).is_empty());
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        if same {
+            assert!(
+                matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: None }] if thread == "parent"),
+                "{sent:?}"
+            );
+        } else {
+            assert!(sent.is_empty(), "{child} {turn}: {sent:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn search_restores_a_list_stop_button_only_for_the_same_work(cx: &mut TestAppContext) {
+    for visit in [false, true] {
+        check_list_stop_return(cx, visit);
+    }
+}
+
+fn check_list_stop_return(cx: &mut TestAppContext, visit: bool) {
+    for (all, change) in [
+        (false, "same"),
+        (true, "same"),
+        (false, "turn"),
+        (true, "turn"),
+        (false, "child"),
+        (true, "more"),
+        (true, "queue"),
+        (false, "more"),
+        (true, "reordered"),
+    ] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let rows = |change: &str| {
+            let mut rows = json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Plan","turns":if change == "turn" { 2 } else { 1 },"working":true},
+                {"thread":"other","title":"Garden","turns":1,"queued":change == "queue","working":change == "more"},
+                threads()["threads"][1]
+            ]});
+            if change == "child" {
+                rows["threads"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"thread":"extra","title":"Side","turns":1,
+                    "working":true,"side":{"thread":"parent","turn":1,"independent":false,"context":"handoff"}}));
+            }
+            if change == "reordered" {
+                rows["threads"].as_array_mut().unwrap().reverse();
+            }
+            rows
+        };
+        deliver(&view, win, rows("same"));
+        deliver(
+            &view,
+            win,
+            json!({"event":"activity","working":["parent"],"waiting":[]}),
+        );
+        win.simulate_keystrokes("ctrl-l");
+        win.run_until_parked();
+        let label = if all { "Stop all work" } else { "Stop Plan" };
+        crate::drawer::render::tests::focus_button(win, label);
+        if visit {
+            visit_old_reply(&view, win, &commands);
+        } else {
+            win.simulate_keystrokes("ctrl-k");
+            win.run_until_parked();
+        }
+        deliver(&view, win, rows(change));
+        if visit {
+            win.simulate_keystrokes("alt-left");
+            win.run_until_parked();
+            assert!(selected(win).contains(EXCERPT));
+        }
+        assert_eq!(focused(win), "Find work or a command");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        let focus = focused(win);
+        assert!(request_choices(&commands).is_empty());
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        if matches!(change, "same" | "reordered") || !all && change == "more" {
+            assert_eq!(focus, label);
+            if all {
+                assert!(
+                    sent.contains(&AgentCommand::StopAll) && sent.iter().all(|c| *c == AgentCommand::StopAll),
+                    "{sent:?}"
+                );
+            } else {
+                assert!(
+                    matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: None }] if thread == "parent"),
+                    "{sent:?}"
+                );
+            }
+        } else {
+            assert!(sent.is_empty(), "{label} {change}: {sent:?}");
+            assert_ne!(focus, label);
+        }
     }
 }
 
