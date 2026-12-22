@@ -385,6 +385,10 @@ impl AppearancePage {
     }
 
     pub(crate) fn prepare_gallery(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Settings>) {
+        if let Some(profiles) = &mut self.profiles {
+            profiles.prepare(&self.state, &mut self.inspector.choices, palette, window, cx);
+            return;
+        }
         if let Some(history) = &mut self.history {
             history.prepare(&self.state, window, cx);
             return;
@@ -717,18 +721,6 @@ impl AppearancePage {
                         .min_w_0(),
                 )
             })
-            .when(themes && !small, |d| {
-                let label = match count {
-                    1 => "1 theme".to_owned(),
-                    _ => format!("{count} themes"),
-                };
-                d.child(
-                    div()
-                        .text_size(p.interface.px(13.))
-                        .text_color(rgb(p.muted))
-                        .child(label),
-                )
-            })
             .when(!themes && paged, |d| {
                 d.child(
                     div()
@@ -741,6 +733,19 @@ impl AppearancePage {
             .when(paged && row.uses_arrows(&self.state, window), |d| {
                 d.child(self.pager(row, false, p, window, cx))
                     .child(self.pager(row, true, p, window, cx))
+            })
+            .when(themes, |d| d.child(super::profiles::link(self, &tools)))
+            .when(themes && !small && tools.width() >= p.text_size().grow(544.), |d| {
+                let label = match count {
+                    1 => "1 theme".to_owned(),
+                    _ => format!("{count} themes"),
+                };
+                d.child(
+                    div()
+                        .text_size(p.interface.px(13.))
+                        .text_color(rgb(p.muted))
+                        .child(label),
+                )
             })
     }
 

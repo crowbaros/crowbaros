@@ -120,8 +120,13 @@ Print opens for a screenshot. **Record Screen** in the launcher and
 `crowbar record` do the same. A countdown gives the person time to get
 ready, and a red mark shows the elapsed time and Stop until the recording
 ends. The video goes to `Videos/Recordings`. A card then offers to open it,
-copy the file, ask the Agent about it or move it to the Trash. Asking shows
-the person what the Agent would get before anything is sent.
+copy the file, trim it, ask the Agent about it or move it to the Trash. Asking
+shows the person what the Agent would get before anything is sent.
+
+Trim opens the video in Viewer to cut off its start and end, frame by frame.
+Viewer does the same for any other video it plays. It saves a new file beside
+the original, or puts the new one in its place and the original in the Trash.
+Nothing of what was cut is in the new file.
 
 A recording has what the desktop plays unless the person turns that off. The
 microphone starts off every time, and the mark shows whenever it hears. The
@@ -129,13 +134,20 @@ mark's menu pauses, turns the microphone on or off, and discards. A pause
 leaves no trace in the video and lets go of the microphone. Recording changes
 no device and no other program's sound.
 
-Fulcrum decides what a recording can show. Asks, the lock screen,
-notification cards, Screenshot's controls and the recording's own are
-never in it.
-Locking the desktop ends a recording and saves it, and the microphone is let go
-of before the lock screen appears. A recording is the
-person's to start: the Agent has no tool for one, and the recorder refuses
-a thread.
+The person can be in the video too, in a round bubble that they move and resize
+on the desktop while they record. The camera starts off every time and stays
+inside what is recorded. It is open only while the person sees themselves or is
+about to, and the mark says so for all of that time. A pause, a lock, the switch
+and the end each let go of it. A camera that goes away takes the bubble along,
+and the recording goes on.
+
+Fulcrum decides what a recording can show. Asks, the lock screen, notification
+cards, Screenshot's controls and the recording's own are never in it. Locking
+the desktop ends a recording and saves it, and the microphone and the camera are
+let go of before the lock screen appears. A recording is the person's to start:
+the Agent has no tool for one, and the recorder refuses a thread. The camera is
+never the Agent's, whoever starts a recording, and a display shared with a
+thread leaves the bubble out.
 
 ## The time zone
 

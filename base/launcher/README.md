@@ -390,11 +390,12 @@ trial ID and personal paths.
 
 ## What it serves the shell
 
-`find_recording`, `recording_stills` and `trash_recording`
+`find_recording`, `recording_stills`, `trim_recording` and `trash_recording`
 ([`recordings.rs`](src/recordings.rs)) take the file name of a recording in
 `~/Videos/Recordings` and never a path. The first says whether it is still
 there. The second has Viewer read its length and up to four stills, and says
-so when the file is missing. The third moves it to the person's Trash. A
+so when the file is missing. The third opens it in Viewer with Trim on, and the
+last moves it to the person's Trash. A
 refusal is a failure, and never means that the file is gone.
 
 The shell opens one `watch_appearance` connection. The launcher arms a

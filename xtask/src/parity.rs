@@ -271,6 +271,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearancePin",
             "AppearanceRemove",
             "AppearanceRestore",
+            "ProfileList",
+            "ProfileSave",
+            "ProfileCompare",
+            "ProfileApply",
             "ThemeUndo",
             "ThemeList",
             "ThemeApply",
@@ -284,6 +288,15 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "crowbar_actions::appearance::save_checked",
                     "crowbar_actions::appearance::theme_catalog",
                     "crowbar_actions::appearance::save_catalog_checked",
+                ],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/profiles.rs",
+                &[
+                    "crowbar_actions::appearance::profiles::list",
+                    "crowbar_actions::appearance::profiles::save",
+                    "crowbar_actions::appearance::profiles::compare",
+                    "crowbar_actions::appearance::profiles::apply",
                 ],
             ),
             (
@@ -319,6 +332,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "APPEARANCE_LOCK",
                     "active.json",
                     "appearance.lock",
+                    "appearance-profiles.json",
+                    "save_profile(",
+                    "apply_profile(",
+                    "ThemeStore::appearance_profiles",
                 ],
             ),
             (
@@ -1859,6 +1876,13 @@ mod tests {
             "fn browse() { appearance::history(); appearance::history_scene(); }\n",
             "fn edit() { appearance::pin(); appearance::remove_history(); appearance::restore(); appearance::undo(); }\n",
         );
+        let profiles = "apps/studio-settings/src/pages/appearance/profiles.rs";
+        let profile_calls = concat!(
+            "use crowbar_actions::appearance::profiles;\n",
+            "fn browse() { profiles::list(); profiles::compare(); }\n",
+            "fn edit() { profiles::save(); profiles::apply(); }\n",
+        );
+        fake.write(profiles, profile_calls);
         fake.write(history, history_calls);
         fake.write(page, delegating);
         fake.write(
@@ -1871,6 +1895,14 @@ mod tests {
         fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
         let rule = rule_for("AppearanceSet");
         assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in ["list", "compare", "save", "apply"] {
+            let token = format!("profiles::{call}()");
+            fake.write(profiles, &profile_calls.replace(&token, "local_change()"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
+            assert!(violations[0].contains(&format!("crowbar_actions::appearance::profiles::{call}")));
+        }
+        fake.write(profiles, profile_calls);
         for call in ["history", "history_scene", "pin", "remove_history", "restore", "undo"] {
             let token = format!("appearance::{call}()");
             fake.write(history, &history_calls.replace(&token, "local_change()"));

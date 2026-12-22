@@ -350,6 +350,23 @@ pub(super) fn remove_original(src: &Path, was: &Snapshot) -> io::Result<()> {
     Ok(())
 }
 
+/// Writes everything on the disk that holds `folder` out to it, names too.
+pub(super) fn sync_disk(folder: &Path) -> io::Result<()> {
+    rustix::fs::syncfs(fs::File::open(folder)?).map_err(Into::into)
+}
+
+/// Removes the original once its copy in `folder`, with all that was written beside it, is safe
+/// from a loss of power. An original whose copy may not be stays.
+pub(super) fn replace_original(
+    src: &Path,
+    was: &Snapshot,
+    folder: &Path,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    sync(folder)?;
+    remove_original(src, was)
+}
+
 /// Moves `src` into `dir` under a free name and never replaces anything. Between filesystems it
 /// copies to staging and publishes the whole copy; it then returns the original's snapshot, and the
 /// caller removes the original last. `reserve` runs before each name is tried, and `release` after
@@ -439,27 +456,80 @@ impl From<String> for MoveFailure {
     }
 }
 
-pub fn move_entry(src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
-    if is_real_folder(src) && is_ancestor(src, dst_dir) {
-        return Err(String::from("Cannot move a folder into itself.").into());
+/// Several moves that end together. What goes to another disk is copied, and its
+/// originals stay until [`Moves::finish`], which writes that disk out once for all.
+#[derive(Default)]
+pub struct Moves {
+    copied: Vec<Moved>,
+}
+
+struct Moved {
+    src: PathBuf,
+    was: Snapshot,
+    dst: PathBuf,
+}
+
+impl Moves {
+    /// Moves one more. One that was copied has its original until the end.
+    pub fn add(&mut self, src: &Path, dst_dir: &Path) -> Result<PathBuf, MoveFailure> {
+        if is_real_folder(src) && is_ancestor(src, dst_dir) {
+            return Err(String::from("Cannot move a folder into itself.").into());
+        }
+        let name = file_name_of(src)?;
+        if src.parent().is_some_and(|parent| same_folder(parent, dst_dir)) {
+            return Ok(src.to_path_buf());
+        }
+        let (dst, copied) = move_into(src, None, dst_dir, name, |_| Ok(()), |_| {})
+            .map_err(|e| format!("Could not move “{}”: {e}", name.to_string_lossy()))?;
+        if let Some(was) = copied {
+            self.copied.push(Moved {
+                src: src.to_path_buf(),
+                was,
+                dst: dst.clone(),
+            });
+        }
+        Ok(dst)
     }
-    let name = file_name_of(src)?;
-    if src.parent().is_some_and(|parent| same_folder(parent, dst_dir)) {
-        return Ok(src.to_path_buf());
+
+    /// Removes the originals of what was copied. The failure is the first one's, and
+    /// those after it are still removed.
+    pub fn finish(self) -> Result<(), MoveFailure> {
+        self.finish_with(sync_disk)
     }
-    let (dst, copied) = move_into(src, None, dst_dir, name, |_| Ok(()), |_| {})
-        .map_err(|e| format!("Could not move “{}”: {e}", name.to_string_lossy()))?;
-    if let Some(was) = copied {
-        remove_original(src, &was).map_err(|e| MoveFailure {
-            message: format!(
-                "Copied “{}” to {}, but did not remove the original: {e}",
-                name.to_string_lossy(),
-                dst.display()
-            ),
-            copied: true,
-        })?;
+
+    fn finish_with(self, mut sync: impl FnMut(&Path) -> io::Result<()>) -> Result<(), MoveFailure> {
+        let mut written_out: Vec<(Option<u64>, Result<(), String>)> = Vec::new();
+        let mut first = Ok(());
+        for Moved { src, was, dst } in self.copied {
+            let folder = dst.parent().unwrap_or(Path::new("/"));
+            let disk = identity(folder).ok().map(|(disk, _)| disk);
+            let known = written_out
+                .iter()
+                .find(|(known, _)| known.is_some() && *known == disk)
+                .map(|(_, safe)| safe.clone());
+            let safe = if let Some(safe) = known {
+                safe
+            } else {
+                let safe = sync(folder).map_err(|error| error.to_string());
+                written_out.push((disk, safe.clone()));
+                safe
+            };
+            let removed = safe
+                .map_err(io::Error::other)
+                .and_then(|()| remove_original(&src, &was));
+            if let (Err(error), Ok(())) = (removed, &first) {
+                first = Err(MoveFailure {
+                    message: format!(
+                        "Copied “{}” to {}, but did not remove the original: {error}",
+                        src.file_name().unwrap_or_default().to_string_lossy(),
+                        dst.display()
+                    ),
+                    copied: true,
+                });
+            }
+        }
+        first
     }
-    Ok(dst)
 }
 
 pub fn duplicate_entry(src: &Path) -> Result<PathBuf, String> {
@@ -560,6 +630,73 @@ mod tests {
         assert!(!src.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moves_that_end_together_write_the_disk_out_once_and_keep_every_original_until_then() {
+        use std::os::unix::fs::MetadataExt;
+        let home = tempfile::tempdir().unwrap();
+        let Some(other) = tempfile::tempdir_in("/dev/shm")
+            .ok()
+            .filter(|dir| dir.path().metadata().unwrap().dev() != home.path().metadata().unwrap().dev())
+        else {
+            return;
+        };
+        for works in [false, true] {
+            let dst = tempfile::tempdir_in(other.path()).unwrap();
+            let sources: Vec<_> = (0..20).map(|n| home.path().join(format!("{n}.jpg"))).collect();
+            let mut moves = Moves::default();
+            for src in &sources {
+                fs::write(src, b"picture").unwrap();
+                moves.add(src, dst.path()).unwrap();
+            }
+            let mut syncs = 0;
+            let done = moves.finish_with(|folder| {
+                syncs += 1;
+                assert_eq!(folder, dst.path());
+                assert!(
+                    sources.iter().all(|src| src.exists()),
+                    "none goes before the disk is written out"
+                );
+                if works {
+                    sync_disk(folder)
+                } else {
+                    Err(io::Error::other("no power"))
+                }
+            });
+            assert_eq!((syncs, done.is_ok()), (1, works));
+            assert!(sources.iter().all(|src| src.exists() != works));
+            assert_eq!(fs::read_dir(dst.path()).unwrap().count(), 20);
+        }
+    }
+
+    #[test]
+    fn an_original_goes_only_after_its_copy_is_written_out_and_stays_if_that_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        let src = root.path().join("clip.mp4");
+        fs::write(&src, b"original").unwrap();
+        let was = Snapshot::take(&src).unwrap();
+        let failed = replace_original(&src, &was, &folder, |_| Err(io::Error::other("no power")));
+        assert_eq!(failed.unwrap_err().to_string(), "no power");
+        assert_eq!(fs::read(&src).unwrap(), b"original");
+
+        let mut written_out = None;
+        replace_original(&src, &was, &folder, |folder| {
+            assert!(src.exists(), "the original is still there");
+            written_out = Some(folder.to_owned());
+            sync_disk(folder)
+        })
+        .unwrap();
+        assert_eq!(written_out, Some(folder));
+        assert!(!src.exists());
+
+        fs::write(&src, b"original").unwrap();
+        let was = Snapshot::take(&src).unwrap();
+        let changed = replace_original(&src, &was, root.path(), |_| fs::write(&src, b"changed meanwhile"));
+        assert!(changed.is_err());
+        assert_eq!(fs::read(&src).unwrap(), b"changed meanwhile");
     }
 
     #[test]

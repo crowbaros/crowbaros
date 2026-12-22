@@ -4,6 +4,7 @@ use crate::appearance::drafts::{
 };
 use crate::appearance::export::ThemeExportArgs;
 use crate::appearance::install::{ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
+use crate::appearance::profiles::{ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceSetArgs,
     AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
@@ -139,6 +140,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
         ActionId::ThemeList => args_type::<ThemeListArgs>(),
+        ActionId::ProfileList => args_type::<ProfileListArgs>(),
+        ActionId::ProfileSave => args_type::<ProfileSaveArgs>(),
+        ActionId::ProfileCompare => args_type::<ProfileCompareArgs>(),
+        ActionId::ProfileApply => args_type::<ProfileApplyArgs>(),
         ActionId::ThemeDrafts => args_type::<ThemeDraftsArgs>(),
         ActionId::ThemeCreate => args_type::<ThemeCreateArgs>(),
         ActionId::ThemeEdit => args_type::<ThemeEditArgs>(),

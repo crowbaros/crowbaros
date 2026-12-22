@@ -23,7 +23,7 @@
 //! `share_take` for single takes. What the recorder takes is the person's own:
 //! it needs and spends no share, and draws and reports nothing. Its frames
 //! hold what the display shows, less the asks and the layers
-//! `kept_out_of_recordings` names. A lock stops each of its sessions at once.
+//! `model::layer` keeps from a recording. A lock stops each of its sessions at once.
 
 use std::time::Duration;
 

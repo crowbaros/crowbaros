@@ -1,4 +1,5 @@
 mod history;
+mod profiles;
 mod record;
 mod time_zone;
 mod transfer;
@@ -185,6 +186,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceReset
+        | ActionId::ProfileApply
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
         | ActionId::WallpaperPin
@@ -384,6 +386,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 }
             },
         ),
+        ActionId::ProfileList | ActionId::ProfileSave | ActionId::ProfileCompare => {
+            profiles::format(id, output).unwrap_or_else(|| serde_json::to_string_pretty(output).unwrap_or_default())
+        }
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(

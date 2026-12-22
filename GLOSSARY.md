@@ -230,16 +230,24 @@ _Avoid_: Agent settings, preferences
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
 **Recording**:
-A video of a display, a window or a region, with desktop sound and the microphone where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
+A video of a display, a window or a region, with desktop sound, the microphone and the camera bubble where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
 _Avoid_: Screencast, capture (which is one picture)
 
 **Recording mark**:
-The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears. It is apart from the Agent's mark.
+The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears or the camera is on. It is apart from the Agent's mark.
 _Avoid_: Recording indicator
+
+**Camera bubble**:
+The person's own picture from their camera, round, in a recording and on the desktop while they record. They move and resize it, and it stays inside what is recorded. It is mirrored on the desktop and not in the video. The camera is never the Agent's.
+_Avoid_: Webcam overlay, facecam, picture in picture
 
 **Result card**:
 The small card above the dock that shows what a capture made, with what can be done with it. A screenshot's and a finished recording's are the same card. It takes no keyboard focus and leaves on its own.
 _Avoid_: Toast, preview window, notification card (which an app sends)
+
+**Trim**:
+Cutting the start and end off a video in Viewer, with a handle at each end of what is kept. **Save** makes a new file beside the original. **Replace original** gives the new file its name and moves the original to the Trash.
+_Avoid_: Crop (which cuts the edges off a picture), clip, edit
 
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.

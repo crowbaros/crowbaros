@@ -1192,6 +1192,24 @@ class Desktop(BuildFixture):
         self.assertIn('delegation target', entry)
         self.assertIn('Hone', entry)
 
+    def test_installed_guide_covers_visible_edits_with_and_without_viewer(self):
+        self.install_skills()
+        guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros'
+        entry = (guide / 'SKILL.md').read_text()
+        description = entry.split('---', 2)[1]
+        for phrase in ('UI, image, document or video', 'rendered result', 'opts out'):
+            self.assertIn(phrase, description)
+        self.assertIn('[System](system.md) — check visible work', entry)
+        system = (guide / 'system.md').read_text()
+        section = system.split('## Check visible work\n', 1)[1].split('\n## ', 1)[0]
+        text = ' '.join(section.split())
+        for phrase in ('UI, image, document or video', 'opts out', 'nonvisual', 'required tests',
+                       'before and after', 'Agent workspace', 'focus or pointer', 'use share', 'protected asks',
+                       '`capture_window`', '`fresh: true`', 'same detail', 'two corrections', 'Stop', 'Inspect in Viewer',
+                       'cannot see images', 'access is denied', 'dimensions', 'text bounds', 'visually unverified',
+                       'widen access', 'switch Models'):
+            self.assertIn(phrase, text)
+
     def test_installed_viewer_guide_pairs_every_tool_with_its_command_and_explains_offers(self):
         self.install_skills()
         guide = self.work / 'staging/usr/share/crowbaros/skills/crowbaros/system.md'
@@ -1199,7 +1217,7 @@ class Desktop(BuildFixture):
         actions = {'info', 'page', 'frame', 'text', 'open', 'compare', 'jump'}
         self.assertEqual(set(re.findall(r'^crowbar viewer (\w+)', section, re.M)), actions)
         self.assertEqual(set(re.findall(r'`viewer_(\w+)`', section)), actions)
-        for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone'):
+        for phrase in ('Inspect in Viewer', '"for":"person"', 'offered', 'focus alone', 'Space', 'blink'):
             self.assertIn(phrase, ' '.join(section.split()))
 
     def test_wallpaper_guide_uses_the_threads_generator_and_returns_one_result_for_review(self):
@@ -1943,7 +1961,7 @@ class DesktopServicesCheck(unittest.TestCase):
         run = (rootfs.HERE / 'desktop/recorder-run').read_text()
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
         self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
-        self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" """, run)
+        self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder:video" """, run)
         self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/empty \\\n'
                       '  /usr/local/bin/crowbar-recorder \\\n', run)
         contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
@@ -1955,7 +1973,9 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
         self.assertEqual(boot_checks.FULCRUM_RECORDER_SOCKET, fulcrum)
         self.assertIn('chroot "$R" groupadd -r crowbar-recorder\n', (rootfs.HERE / 'host/image.sh').read_text())
-        self.assertNotIn('crowbar-recorder', re.search(r'useradd .*\$PERSON_UID.*', (rootfs.HERE / 'host/image.sh').read_text()).group())
+        person = re.search(r'useradd .*\$PERSON_UID.*', (rootfs.HERE / 'host/image.sh').read_text()).group()
+        self.assertNotIn('crowbar-recorder', person)
+        self.assertNotIn('video', person)
         self.assertFalse(self.passes(self.status(crowbar_recorder='down: {}: 12s')))
 
     def test_the_recorder_does_not_start_without_its_group_and_says_how_to_add_it(self):
@@ -1991,6 +2011,19 @@ class DesktopServicesCheck(unittest.TestCase):
                              ('/var/empty', '/home/alex'), ('root 755', 'alex 755'), ('755 0', '777 0'), ('755 0', '755 1'),
                              ('path ', 'path /home/alex/.local/bin:'), ('path ', 'path :'), ('path ', 'path /usr/../tmp:'),
                              ('path /usr/local/bin:/usr/bin:/bin\n', '')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
+    def test_the_boot_check_wants_a_camera_refused_to_the_persons_groups_and_opened_with_the_recorders(self):
+        command, passes = next((command, ok) for name, command, ok, *_ in boot_checks.CHECKS
+                               if name == 'only the recorder opens a camera')
+        self.assertEqual(subprocess.run(['sh', '-n'], input=command, text=True).returncode, 0)
+        compile(boot_checks.USB_CAMERA, 'usb_camera.py', 'exec')
+        good = 'person PermissionError\nrecorder opened\nnode root video 660\nmembers 0\nprocess has the group\n'
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('person PermissionError', 'person opened'), ('person PermissionError', 'person FileNotFoundError'),
+                             ('recorder opened', 'recorder PermissionError'), ('video 660', 'video 666'),
+                             ('root video', 'root root'), ('members 0', 'members 1'), ('process has', 'process lacks')):
             self.assertFalse(passes(good.replace(right, wrong)), wrong)
 
     def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):

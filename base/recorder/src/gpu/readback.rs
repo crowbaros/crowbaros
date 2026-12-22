@@ -5,6 +5,7 @@ use super::{
     egl::{Context, Fence, GL_PIXEL_PACK_BUFFER, GL_RED, GL_RG, GL_UNSIGNED_BYTE, Texture, signed},
     error::Error,
 };
+use crate::bubble::Worn;
 use crate::picture::Size;
 use std::{collections::VecDeque, ffi::c_void, ptr::null, rc::Rc, slice};
 
@@ -61,25 +62,45 @@ impl PictureReader {
     }
 
     pub(super) fn draw_texture(&mut self, picture: &Texture) -> Result<Reading, Error> {
-        let free = loop {
+        let free = self.free()?;
+        let reading = self.converter.draw(picture)?;
+        self.send(free)?;
+        Ok(reading)
+    }
+
+    /// Has the camera's bubble in the frames from here on, or none.
+    pub(crate) fn wear(&mut self, bubble: Option<Worn>) {
+        self.converter.wear(bubble);
+    }
+
+    /// A buffer that holds no frame.
+    fn free(&mut self) -> Result<usize, Error> {
+        loop {
             let unused = (0..self.pixels.len())
                 .find(|place| self.shown != Some(*place) && self.pending.iter().all(|(pending, _)| pending != place));
             if let Some(place) = unused {
-                break place;
+                return Ok(place);
             }
             self.settle(true)?;
-        };
-        let reading = self.converter.draw(picture)?;
+        }
+    }
+
+    /// Puts what the converter holds on its way.
+    fn send(&mut self, free: usize) -> Result<(), Error> {
         if let Some(pixels) = self.pixels.get(free) {
             self.read_into(pixels)?;
             self.pending.push_back((free, Fence::after_work(&self.context)?));
         }
-        Ok(reading)
+        Ok(())
     }
 
     /// The bytes of one frame: the newest picture that is read back. It is
     /// waited for only when there is no earlier one.
     pub(crate) fn tick(&mut self) -> Result<&[u8], Error> {
+        if self.converter.dress()? {
+            let free = self.free()?;
+            self.send(free)?;
+        }
         while self.settle(self.shown.is_none())? {}
         let pixels = self.shown.and_then(|place| self.pixels.get(place));
         let mapped = pixels.map_or(null(), |pixels| pixels.mapped);

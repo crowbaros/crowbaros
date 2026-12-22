@@ -127,6 +127,22 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar theme save <draft-id> --expected-revision <number> [--name <name>] [--json]\n       crowbar theme save --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::ProfileList => format!(
+            "Usage: crowbar profile list [--json]\n       crowbar profile list --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ProfileSave => format!(
+            "Usage: crowbar profile save <name> [--expected-revision <number>] [--json]\n       crowbar profile save --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ProfileCompare => format!(
+            "Usage: crowbar profile compare [<from>] <to> [--json]\n       crowbar profile compare --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ProfileApply => format!(
+            "Usage: crowbar profile apply <name> [--review <code>] [--json]\n       crowbar profile apply --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeFavorite => format!(
             "Usage: crowbar theme favorite <id> [--remove] [--json]\n       crowbar theme favorite --input <json|-> [--json]\n\n{}\n",
             desc.description

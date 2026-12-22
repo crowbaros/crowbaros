@@ -14,6 +14,7 @@ use crate::appearance::drafts::{
 };
 use crate::appearance::export::{self, ThemeExportArgs};
 use crate::appearance::install::{self, ThemeDownloadArgs, ThemeInstallArgs, ThemeUpdateArgs};
+use crate::appearance::profiles::{self, ProfileApplyArgs, ProfileCompareArgs, ProfileListArgs, ProfileSaveArgs};
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
@@ -194,6 +195,10 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeSuggest
             | ActionId::ThemeArtwork
             | ActionId::ThemeList
+            | ActionId::ProfileList
+            | ActionId::ProfileSave
+            | ActionId::ProfileCompare
+            | ActionId::ProfileApply
             | ActionId::ThemeFavorite
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
@@ -429,6 +434,26 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme favorite: {e}")))?;
             let result = appearance::favorite_theme(appearance_paths()?, &parsed, None)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ProfileList => {
+            let _: ProfileListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile list: {e}")))?;
+            serde_json::json!(profiles::list(appearance_paths()?)?)
+        }
+        ActionId::ProfileSave => {
+            let parsed: ProfileSaveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile save: {e}")))?;
+            serde_json::json!(profiles::save(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ProfileCompare => {
+            let parsed: ProfileCompareArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile compare: {e}")))?;
+            serde_json::json!(profiles::compare(appearance_paths()?, &parsed)?)
+        }
+        ActionId::ProfileApply => {
+            let parsed: ProfileApplyArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for profile apply: {e}")))?;
+            saved_appearance(profiles::apply(appearance_paths()?, &parsed)?)?
         }
         ActionId::ThemeList => {
             let parsed: ThemeListArgs = serde_json::from_value(args)
