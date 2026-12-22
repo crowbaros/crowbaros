@@ -266,11 +266,24 @@ process in this section before the first installable image is published.
 Issues live in GitHub Issues on `crowbaros/crowbaros`, through the `gh` CLI. See
 `docs/agents/issue-tracker.md`.
 
-### Triage labels
+### Issue status and labels
 
-The five default roles, each label named after its role: `needs-triage`,
-`needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See
-`docs/agents/triage-labels.md`.
+The CrowbarOS project board's **Status** field is the workflow record. Use
+`Backlog` for remaining work that is not scheduled, `Ready` for one of the
+small number of unassigned issues that can be claimed, `In progress` for work
+with a current owner, `In review` when an open pull request carries the work,
+and `Done` when the issue is complete and closed.
+
+Labels describe durable facts about an issue, such as `bug`, `enhancement`,
+`documentation`, `accessibility`, `question`, `tracker`, `deferred`, an area,
+or a Wayfinder type. They do not describe who should work on an issue or what
+stage it is in. Use assignees for ownership, linked pull requests for review,
+and native issue dependencies for blockers.
+
+Do not add or restore workflow labels such as `needs-triage`, `needs-info`,
+`ready-for-agent`, `ready-for-human`, `human-review`, or `wontfix`. Use the
+project status, an issue comment when context is needed, and GitHub's close
+reason instead. See `docs/agents/issue-workflow.md`.
 
 ### Domain docs
 
