@@ -3,7 +3,7 @@
 use super::{ItemKind, LauncherItem};
 use crate::{
     agent_workspaces::agent_chips,
-    catalog::AppEntry,
+    catalog::{AppEntry, unlisted_name},
     compositor::{AGENT_WORKSPACE, Client},
     dock,
     model::Model,
@@ -12,7 +12,7 @@ use crate::{
 pub(super) fn identity<'a>(model: &'a Model, client: &'a Client) -> (Option<&'a AppEntry>, &'a str, &'a str) {
     let app = dock::app_for(&model.dock.pins, &model.apps, client)
         .or_else(|| model.apps.iter().find(|app| app.matches_class(&client.class)));
-    let name = app.map_or(client.class.trim(), |a| a.name.as_str());
+    let name = app.map_or_else(|| unlisted_name(&client.class), |a| a.name.as_str());
     let title = match (client.title.trim(), name) {
         ("", "") => "Untitled window",
         ("", name) => name,

@@ -7,6 +7,7 @@ mod git;
 mod history;
 mod imports;
 mod placement;
+mod record;
 mod releases;
 mod spelling;
 mod suggestions;

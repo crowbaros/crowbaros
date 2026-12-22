@@ -131,6 +131,7 @@ impl Picker {
                 Selection::Window {
                     top_left: start,
                     bottom_right: end,
+                    ..
                 }
                 | Selection::Region { start, end },
             ) => view.bounds(Region { start, end }),
@@ -256,7 +257,7 @@ impl Picker {
         match sheet {
             Sheet::Shortcuts(shortcuts) => shortcuts.sheet((self.setup.shortcuts)(room.narrow), size, p),
             Sheet::Modes(highlighted) => capture_ui::Sheet::new(
-                "Capture mode",
+                self.setup.mode_name,
                 "Close modes",
                 p.grow(252.),
                 self.modes(*highlighted, focus, room.compact, p, cx),
@@ -276,7 +277,7 @@ impl Picker {
         div()
             .id("capture-modes")
             .role(Role::Menu)
-            .aria_label("Capture mode")
+            .aria_label(self.setup.mode_name)
             .w_full()
             .flex()
             .flex_col()

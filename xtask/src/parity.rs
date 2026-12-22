@@ -208,6 +208,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Screen recording",
+        actions: &["RecordStart", "RecordStop", "RecordStatus"],
+        required_calls: &[],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["Command::new(\"crowbar-recorder\")"])],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
         required_calls: &[

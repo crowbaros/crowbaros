@@ -1,16 +1,18 @@
 //! What each client is offered.
 //!
 //! This is the one place that decides it: the shell, the person's apps, Lever's manager connection,
-//! clients of a thread's Wayland socket, and the person's `crowbar` command
-//! on the person's actions socket. The registry advertises a global to a
+//! clients of a thread's Wayland socket, the person's `crowbar` command
+//! on the person's actions socket, and the person's screen recorder on the
+//! recorder's socket. The registry advertises a global to a
 //! client, and lets the client bind it, only if [`offers`] says so.
 //!
 //! The shell, the person's apps, and a thread's clients are each offered every
 //! global the compositor has, less a short list. A global the compositor gains
 //! later is offered to them unless it is added to a list here. Lever's manager
 //! connection is offered only `crowbar_agent_manager_v1`,
-//! `crowbar_agent_context_v1`, and `crowbar_agent_tree_bridge_v1`, and the person's actions socket only
-//! `crowbar_windows_v1`.
+//! `crowbar_agent_context_v1`, and `crowbar_agent_tree_bridge_v1`, the person's actions socket only
+//! `crowbar_windows_v1`, and the recorder's socket only what [`RECORDER_OFFERED`]
+//! lists.
 //!
 //! A list can name a global the compositor does not create yet.
 
@@ -30,8 +32,9 @@ pub const THREAD_ONLY_INPUT: [&str; 3] = [
 /// bar, the dock, the launcher, the wallpaper, and the lock screen; session
 /// lock, so that no app can lock the desktop or draw its lock screen;
 /// security contexts, with which a client could make another way in; the
-/// share-gated capture and foreign toplevel list globals, which are offered only on a
-/// thread's Wayland socket; every `crowbar_agent_v1` global; and
+/// capture and foreign toplevel list globals, which are offered only on a
+/// thread's Wayland socket, gated by its shares, and on the recorder's; every
+/// `crowbar_agent_v1` global; and
 /// the actions on windows and workspaces, which an app reaches only through
 /// the `crowbar` command; and the virtual keyboard, the virtual
 /// pointer, and the wlr list of windows, which are a thread's alone.
@@ -43,6 +46,7 @@ pub const APPS_REFUSED: &[&str] = &[
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_recorder_source_manager_v1",
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
@@ -53,8 +57,8 @@ pub const APPS_REFUSED: &[&str] = &[
     "zwlr_foreign_toplevel_manager_v1",
 ];
 
-/// What the shell is refused: security contexts, the thread-only capture and
-/// foreign toplevel list globals, all Agent globals, the actions on windows
+/// What the shell is refused: security contexts, the capture and foreign
+/// toplevel list globals, which are a thread's and the recorder's, all Agent globals, the actions on windows
 /// and workspaces (the shell arranges windows over its own control channel), and the thread-only
 /// virtual input and wlr list of windows.
 pub const SHELL_REFUSED: &[&str] = &[
@@ -63,6 +67,7 @@ pub const SHELL_REFUSED: &[&str] = &[
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_recorder_source_manager_v1",
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
@@ -74,7 +79,7 @@ pub const SHELL_REFUSED: &[&str] = &[
 ];
 
 /// What a client of a thread's Wayland socket is refused: layer shell, session
-/// lock, security contexts, and Lever's manager global. It is offered every
+/// lock, security contexts, the recorder's capture sources, and Lever's manager global. It is offered every
 /// standard desktop global except ordinary screencopy, plus the capture, foreign toplevel list, desktop
 /// context, per-thread ops, window action, virtual keyboard, virtual pointer,
 /// and wlr toplevel manager globals.
@@ -83,6 +88,7 @@ pub const THREAD_REFUSED: &[&str] = &[
     "zwlr_layer_shell_v1",
     "ext_session_lock_manager_v1",
     "wp_security_context_manager_v1",
+    "crowbar_recorder_source_manager_v1",
     "crowbar_agent_manager_v1",
     "crowbar_agent_tree_bridge_v1",
 ];
@@ -113,6 +119,20 @@ pub const IDLE_ART_OFFERED: &[&str] = &[
 /// The globals offered on the person's actions socket.
 pub const PERSON_OFFERED: &[&str] = &["crowbar_windows_v1"];
 
+/// The globals offered on the recorder's socket: buffers to capture into, the
+/// displays, the list of windows, and capture of either or of a region.
+pub const RECORDER_OFFERED: &[&str] = &[
+    "crowbar_recorder_source_manager_v1",
+    "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "ext_foreign_toplevel_list_v1",
+    "ext_image_copy_capture_manager_v1",
+    "ext_output_image_capture_source_manager_v1",
+    "wl_output",
+    "wl_shm",
+    "zwp_linux_dmabuf_v1",
+    "zxdg_output_manager_v1",
+];
+
 /// Whether a client with this identity is offered the global with this
 /// interface name.
 pub fn offers(identity: &Identity, interface: &str) -> bool {
@@ -123,6 +143,7 @@ pub fn offers(identity: &Identity, interface: &str) -> bool {
         Identity::Thread(_) => !THREAD_REFUSED.contains(&interface),
         Identity::Lever => LEVER_OFFERED.contains(&interface),
         Identity::Person => PERSON_OFFERED.contains(&interface),
+        Identity::Recorder => RECORDER_OFFERED.contains(&interface),
     }
 }
 
@@ -170,9 +191,13 @@ mod tests {
     }
 
     #[test]
-    fn share_gated_capture_and_toplevel_list_globals_are_for_a_threads_socket_alone() {
+    fn capture_and_toplevel_list_globals_are_for_a_threads_socket_and_the_recorders_alone() {
         for interface in CAPTURE_GLOBALS {
             assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
+            assert!(
+                offers(&Identity::Recorder, interface),
+                "recorder should get {interface}"
+            );
             assert!(!offers(&Identity::App, interface), "app must be refused {interface}");
             assert!(
                 !offers(&Identity::Shell, interface),
@@ -183,6 +208,42 @@ mod tests {
                 "lever must be refused {interface}"
             );
         }
+    }
+
+    #[test]
+    fn the_recorders_sources_are_for_its_own_socket_alone() {
+        let interface = "crowbar_recorder_source_manager_v1";
+        assert!(offers(&Identity::Recorder, interface));
+        for identity in [
+            Identity::Shell,
+            Identity::App,
+            Identity::IdleArt,
+            Identity::Thread(1),
+            Identity::Lever,
+            Identity::Person,
+        ] {
+            assert!(!offers(&identity, interface), "{identity:?}");
+        }
+    }
+
+    #[test]
+    fn the_recorder_is_offered_nothing_it_could_act_with_or_a_global_gained_later() {
+        for interface in APPS_REFUSED.iter().chain(&[
+            "wl_compositor",
+            "wl_seat",
+            "wl_data_device_manager",
+            "xdg_wm_base",
+            "zwlr_screencopy_manager_v1",
+            "a_global_the_compositor_gains_later",
+        ]) {
+            assert_eq!(
+                offers(&Identity::Recorder, interface),
+                RECORDER_OFFERED.contains(interface),
+                "{interface}"
+            );
+        }
+        assert!(!offers(&Identity::Recorder, "crowbar_windows_v1"));
+        assert!(!offers(&Identity::Recorder, "wl_seat"));
     }
 
     #[test]
@@ -236,7 +297,13 @@ mod tests {
     fn virtual_input_and_the_wlr_list_are_for_a_threads_socket_alone() {
         for interface in THREAD_ONLY_INPUT {
             assert!(offers(&Identity::Thread(1), interface), "thread should get {interface}");
-            for identity in [Identity::App, Identity::Shell, Identity::Lever, Identity::Person] {
+            for identity in [
+                Identity::App,
+                Identity::Shell,
+                Identity::Lever,
+                Identity::Person,
+                Identity::Recorder,
+            ] {
                 assert!(
                     !offers(&identity, interface),
                     "{identity:?} must be refused {interface}"
@@ -253,6 +320,7 @@ mod tests {
             Identity::Thread(1),
             Identity::Lever,
             Identity::Person,
+            Identity::Recorder,
         ] {
             assert!(!offers(&identity, "wp_security_context_manager_v1"), "{identity:?}");
         }

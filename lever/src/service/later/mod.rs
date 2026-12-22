@@ -566,6 +566,20 @@ impl Service {
         )
     }
 
+    /// Whether the thread waits on something a program in its windows may
+    /// bring about, a window, a process, a notification or a file, and not
+    /// the clock or a service, or a wait of any kind is about to start a
+    /// turn. Waits that cannot be read count as such.
+    pub(super) fn waits_on_its_windows(&self, thread: &str) -> bool {
+        self.store.waits(Some(thread)).map_or(true, |waits| {
+            waits.iter().any(|wait| {
+                wait.held.is_none()
+                    && (wait.pending.is_some()
+                        || !matches!(wait.kind.as_str(), "time" | "service_started" | "service_failed"))
+            })
+        })
+    }
+
     pub(super) fn allows_machine_turns(&self, thread: &str) -> bool {
         !self.machine_turns_stopped(thread) && self.store.waits_allowed(thread).unwrap_or(false)
     }

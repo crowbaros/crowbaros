@@ -33,6 +33,7 @@ pub(super) enum Action {
         app_id: Option<String>,
     },
     Theme(super::themes::Command),
+    ShowWindows(String),
     Close,
     Move(i32),
     Folder {
@@ -68,6 +69,7 @@ impl Action {
             Self::Focus => "Focus window",
             Self::Placement { label, .. } => label,
             Self::Theme(command) => command.label(),
+            Self::ShowWindows(_) => "Show windows",
             Self::Close => "Close window",
             Self::Move(_) => "Move to current workspace",
             Self::Folder { label, .. } | Self::Scale { label, .. } | Self::TextSize { label, .. } => label,
@@ -131,7 +133,7 @@ impl Action {
                         let name = app
                             .as_ref()
                             .and_then(|id| m.apps.iter().find(|entry| entry.id == *id))
-                            .map_or(&client.class, |entry| &entry.name);
+                            .map_or_else(|| crate::catalog::unlisted_name(&client.class), |entry| &entry.name);
                         actions.push(Self::Placement {
                             label: format!("Set as default for {name}"),
                             app_id: Some(client.class.clone()),
@@ -160,7 +162,10 @@ impl Action {
                 actions
             }
             ItemKind::ProjectAction(_) => Vec::new(),
-            ItemKind::Workspace(_) | ItemKind::AgentWorkspace(_) => vec![Self::Primary("Switch workspace")],
+            ItemKind::Workspace(_) => vec![Self::Primary("Switch workspace")],
+            ItemKind::AgentWorkspace(thread) => {
+                vec![Self::Primary("Switch workspace"), Self::ShowWindows(thread.clone())]
+            }
             ItemKind::Setting(page) => vec![
                 Self::Primary("Open page"),
                 Self::CopyUri(page.uri),
@@ -667,6 +672,10 @@ impl Launcher {
                 } else {
                     close_window(&self.model, &address, drawer::put_agent_surface_away, cx);
                 }
+            }
+            Action::ShowWindows(thread) => {
+                self.close(w, cx);
+                agent_workspaces::toggle_menu(self.model.clone(), thread, 0., cx);
             }
             Action::Scale { output, scale_120, .. } => self.set_scale(output, scale_120, w, cx),
             Action::TextSize { size, .. } => self.set_text_size(size, w, cx),

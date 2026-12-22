@@ -161,7 +161,7 @@ fn the_shell_sends_each_request_of_fulcrums_control_contract_and_reads_each_repl
     assert_eq!(compositor.snapshot().unwrap(), the_desk());
     assert_eq!(
         format!("{:?}", compositor.prepare_screenshot().unwrap()),
-        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]] }"#
+        r#"Target { output: "DP-1", width: 1280, height: 800, scale_120: 120, pointer: Some((97.0, 83.0)), windows: [[48, 48, 400, 300]], window_ids: ["0x1"] }"#
     );
     compositor.focus_workspace(2).unwrap();
     compositor.focus_window(PERSONS_WINDOW).unwrap();
@@ -256,6 +256,7 @@ fn is_the_event_written(event: &str, read: &Event) -> bool {
         | ("unlocked", Event::Lock(false))
         | ("screenshot", Event::Screenshot)
         | ("edit_last_screenshot", Event::EditLastScreenshot)
+        | ("record_screen", Event::RecordScreen)
         | ("clipboard", Event::Picker(Kind::History))
         | ("characters", Event::Picker(Kind::Characters))
         | ("terminal", Event::Terminal)
@@ -350,6 +351,7 @@ fn the_shell_reads_each_event_of_fulcrums_control_contract_as_what_it_tells_of()
         "unlocked",
         "screenshot",
         "edit_last_screenshot",
+        "record_screen",
         "clipboard",
         "characters",
         "terminal",

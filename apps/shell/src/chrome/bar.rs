@@ -24,6 +24,17 @@ const CONTROL: f32 = 20.;
 const CLOCK_EMS: f32 = 3.4;
 const TIMER_EMS: f32 = 3.2;
 
+pub(crate) use layout::recording_width;
+
+/// The space a bar keeps for the recording mark.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Slot {
+    pub(crate) left: f32,
+    pub(crate) width: f32,
+    pub(crate) height: Pixels,
+    pub(crate) small: bool,
+}
+
 /// Whether a numbered workspace has visible windows, only minimized windows, or none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceOccupancy {
@@ -434,6 +445,18 @@ impl Bar {
         px(fit.pad + fit.left - SHIELD / 2.)
     }
 
+    /// Where a bar `width` wide keeps the space for the recording mark, if it has the room.
+    pub(crate) fn recording_slot(m: &Model, width: Pixels) -> Option<Slot> {
+        let fit = Workspaces::read(m).layout(m, f32::from(width));
+        let p = display_palette(m.palette(), width.into());
+        (fit.record > 0.).then(|| Slot {
+            left: fit.pad + fit.left + fit.gap + fit.clock + fit.gap,
+            width: fit.record,
+            height: p.grow(f32::from(m.surface_style().bar_height)),
+            small: fit.small_record,
+        })
+    }
+
     fn tools(&self, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
         let m = self.model.read(cx);
         let state = m.agent.state();
@@ -455,6 +478,16 @@ impl Bar {
             .items_center()
             .justify_end()
             .gap(px(fit.tools_gap))
+            .when(fit.record > 0., |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "Recording space".into())
+                        .flex_none()
+                        .w(px(fit.record))
+                        .h(p.grow(CONTROL))
+                        .when(after.is_none(), Styled::mr_auto),
+                )
+            })
             .when_some(after, |d, timer| d.child(timer.mr_auto()))
             .when_some(sign, |d, sign| {
                 d.child(

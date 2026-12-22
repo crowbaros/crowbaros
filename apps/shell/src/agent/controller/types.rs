@@ -455,6 +455,9 @@ impl QuoteSource {
             return None;
         }
         let lower = raw.to_ascii_lowercase();
+        if lower == crate::catalog::AGENT_CHROME {
+            return Some(crate::catalog::unlisted_name(&lower).to_string());
+        }
         if lower.starts_with("google-chrome") || lower == "chrome" {
             return Some("Chrome".to_string());
         }

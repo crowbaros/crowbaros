@@ -15,6 +15,12 @@
 //! ```sh
 //! crowbaros-shell --bar-gallery agent-workspaces [--theme light] [--display-width 1280]
 //! ```
+//!
+//! The recording gallery shows the picker in Record mode, the countdown and the mark:
+//!
+//! ```sh
+//! crowbaros-shell --record-gallery recording [--theme light] [--text large]
+//! ```
 
 use anyhow::{Context as _, bail};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
@@ -43,6 +49,7 @@ use crate::{
 mod bar;
 mod dock;
 mod fixtures;
+mod record;
 mod scenes;
 
 /// A view that draws nothing.
@@ -61,6 +68,7 @@ use bar::{BAR_SCENES, bar_options, bar_snapshot, bar_theme_catalog};
 pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
+pub(crate) use record::run_record;
 
 pub(crate) const SCENES: [&str; 87] = [
     "thread",

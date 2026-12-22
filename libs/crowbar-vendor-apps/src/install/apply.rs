@@ -1,7 +1,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use super::{Context, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts};
+use super::{
+    Context, START_FILE, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts,
+    write_start,
+};
 use crate::format::appimage::{self, AppImage};
 use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
@@ -130,7 +133,10 @@ fn stage_deb_launcher(cx: &Context, found: &Found, staged: &Path) -> Result<laun
     let (entry, text) = format::deb::entry(staged, desktop.entry.as_deref())?;
     let icons = format::deb::icons(staged, desktop_entry::value(&text, "Icon"), desktop.icons.as_deref());
     let icon = (!icons.is_empty()).then_some(name.as_str());
-    let rewritten = desktop_entry::rewrite(&text, &kept_program(cx, found)?, icon)
+    let kept = kept_program(cx, found)?;
+    let actions = found.recipe.start.as_ref().map_or(&[][..], |start| &start.actions);
+    let rewritten = desktop_entry::rewrite(&text, &kept, icon)
+        .and_then(|entry| desktop_entry::add_actions(&entry, &kept, actions))
         .map_err(|e| format!("the package's launcher entry {entry} is refused: {e}"))?;
     Ok(launcher::files(&cx.home, name, rewritten, icons))
 }
@@ -285,7 +291,14 @@ pub(super) fn put_in_place(
     let ours = replacing.as_ref().map_or(&[][..], |old| &old.desktop[..]);
     launcher::check_free(&cx.home, &desktop, ours)?;
     let desktop_paths: Vec<_> = desktop.iter().map(|(path, _)| path.clone()).collect();
-    let links = recipe.links_for(cx.arch);
+    let mut links = recipe.links_for(cx.arch);
+    if let Some(start) = &recipe.start
+        && let Some(target) = links.get_mut(&recipe.version[0])
+    {
+        check_program(&staged, target).map_err(|e| format!("cannot start {name}: {e}"))?;
+        write_start(cx, found, start, &staged)?;
+        *target = START_FILE.into();
+    }
     for (link, target) in &links {
         check_program(&staged, target).map_err(|e| format!("cannot link {link}: {e}"))?;
         cx.home.link_is_free(link, name)?;

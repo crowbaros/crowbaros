@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+use crowbar_theme::typography::TextSize;
+
 use crate::{
     agent::{Mark, RootSign},
     model::Model,
+    recorder,
 };
 
 pub(super) const SHIELD: f32 = 22.;
@@ -37,21 +40,53 @@ pub(super) struct Layout {
     pub root: f32,
     pub stop: f32,
     pub agent: f32,
+    pub record: f32,
+    pub small_record: bool,
+    fits: bool,
+}
+
+/// How wide the recording mark is, `small` where a bar has little room.
+pub(crate) fn recording_width(mark: recorder::Mark, small: bool, text: TextSize) -> f32 {
+    let hours = matches!(mark, recorder::Mark::Recording(seconds) if seconds >= 3600);
+    text.grow(match (small, hours) {
+        (false, _) => 118.,
+        (true, false) => 74.,
+        (true, true) => 92.,
+    })
 }
 
 impl Layout {
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
-        let preferred = Self::measure(m, width, numbers, threads, timer, width < 600.);
-        if width >= 600. && preferred.group != Group::None {
-            let compact = Self::measure(m, width, numbers, threads, timer, true);
-            if compact.group < preferred.group {
-                return compact;
+        let sized = |record| {
+            let preferred = Self::measure(m, width, numbers, threads, timer, width < 600., record);
+            if width >= 600. && preferred.group != Group::None {
+                let compact = Self::measure(m, width, numbers, threads, timer, true, record);
+                if compact.group < preferred.group {
+                    return compact;
+                }
+            }
+            preferred
+        };
+        if let Some(mark) = m.recording.in_bar() {
+            let text = crate::ui::display_palette(m.palette(), width).text_size();
+            let whole = sized(recording_width(mark, false, text));
+            let small = Self {
+                small_record: true,
+                ..sized(recording_width(mark, true, text))
+            };
+            let best = if width < 600. || !whole.fits || small.group < whole.group {
+                small
+            } else {
+                whole
+            };
+            if best.fits {
+                return best;
             }
         }
-        preferred
+        sized(0.)
     }
 
-    fn measure(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, narrow: bool) -> Self {
+    fn measure(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, narrow: bool, record: f32) -> Self {
         let state = m.agent.state();
         let marked = state.mark() != Mark::Idle || state.mark_highlighted();
         let access = state.root_sign() == Some(RootSign::Allowance);
@@ -83,7 +118,7 @@ impl Layout {
         let stop = status_width(stop, text.grow(38.), text.grow(50.));
         let agent = if quotes { text.grow(50.) } else { APP };
         let chip = text.grow(CHIP);
-        let status: f32 = [root, mark, stop]
+        let status: f32 = [root, mark, stop, record]
             .into_iter()
             .filter(|w| *w > 0.)
             .map(|w| w + tools_gap)
@@ -112,6 +147,9 @@ impl Layout {
             root,
             stop,
             agent,
+            record,
+            small_record: false,
+            fits: false,
         };
         for group in [Group::None, Group::Workspaces, Group::Tools, Group::All] {
             let mut left = SHIELD + space + if group == Group::None { chips } else { menu };
@@ -134,6 +172,7 @@ impl Layout {
                     left -= timer + space;
                     layout.timer = 0.;
                 }
+                layout.fits = left + right <= available;
                 layout.left = (available / 2.).min(available - right).max(left);
                 layout.title = group == Group::None && layout.left - left >= 68.;
                 break;

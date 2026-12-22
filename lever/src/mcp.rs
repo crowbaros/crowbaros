@@ -745,7 +745,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_DESKTOP_CONTEXT,
-            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only.",
+            "description": "List windows and their IDs, workspaces, displays, keyboard focus and lock state. Returns metadata only. closed_while_idle lists your windows that closed after Lever asked them to while this thread was idle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {},

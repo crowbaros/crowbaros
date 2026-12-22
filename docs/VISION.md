@@ -114,6 +114,21 @@ Asking about an app, window or Settings page prepares a draft with
 its name. Sharing the screen, clipboard or controls takes a separate
 choice in the Agent's surface.
 
+## Screen recording
+
+Super+Print records a display, a window or a region, from the picker that
+Print opens for a screenshot. **Record Screen** in the launcher and
+`crowbar record` do the same. A countdown gives the person time to get
+ready, and a red mark shows the elapsed time and Stop until the recording
+ends. The video goes to `Videos/Recordings`.
+
+Fulcrum decides what a recording can show. Asks, the lock screen,
+notification cards, Screenshot's controls and the recording's own are
+never in it.
+Locking the desktop ends a recording and saves it. A recording is the
+person's to start: the Agent has no tool for one, and the recorder refuses
+a thread.
+
 ## The Agent
 
 1. **Always reachable.** One gesture, Super+L, brings the Agent up over
@@ -203,6 +218,9 @@ choice in the Agent's surface.
    it has the use of, and the person sees its pointer go there.
    An Agent's workspace needs no display, so the Agent has hands on a
    machine with no monitor.
+   Windows nobody can see do not pile up. When a thread has long been idle,
+   the windows left in its Agent's workspace are asked to close. An app may
+   ask first, and a window the person brought to their own workspace stays.
 8. **One home.** What the person has given the Agent is kept once, in the
    Agent's home: their instructions, skills, roles, teams and tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one

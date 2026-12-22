@@ -56,6 +56,7 @@ mod presentation;
 mod primary_selection;
 mod probe_apps;
 mod protocol;
+mod recorder;
 mod redraw;
 mod root;
 mod scale;

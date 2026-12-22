@@ -132,8 +132,9 @@ fn a_global_the_compositor_gains_later_is_bound_by_every_client() {
 /// A program that is neither the shell nor the person looks for any Wayland
 /// socket. It finds none it can use.
 ///
-/// The compositor makes five sockets: the shell's, the apps', the shell's
-/// control channel, Lever's, and the person's actions socket. Each refuses a peer by its user ID. Here neither
+/// The compositor makes six sockets: the shell's, the apps', the shell's
+/// control channel, Lever's, the person's actions socket, and the recorder's.
+/// Each refuses a peer by its user ID. Here neither
 /// the shell nor the person has this process's user ID, and this process is
 /// given every path on purpose.
 #[test]
@@ -149,17 +150,22 @@ fn a_program_that_is_neither_the_shell_nor_the_person_finds_no_wayland_socket() 
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     made.sort();
-    assert_eq!(made, ["actions", "agent-wl", "apps", "control", "shell", "threads"]);
+    assert_eq!(
+        made,
+        ["actions", "agent-wl", "apps", "control", "recorder", "shell", "threads"]
+    );
 
     let control = compositor.dir.join("control");
     let agent_wl = compositor.agent_wayland_socket();
     let actions = compositor.person_actions_socket();
+    let recorder = compositor.recorder_socket();
     for socket in [
         &compositor.parts.shell.socket,
         &compositor.parts.apps.socket,
         &control,
         &agent_wl,
         &actions,
+        &recorder,
     ] {
         assert!(
             connect(socket).is_err(),

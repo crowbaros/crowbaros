@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Save captures of the screen in the person's folders: whole or not at all, and
 //! never over a file that is already there.
+use rustix::fs::{FlockOperation, OFlags, flock};
 use std::{
-    fs::{self, File},
-    io::{self, Read, Write},
+    fmt,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 
@@ -12,6 +15,7 @@ pub const MAX_SCREENSHOT_BYTES: u64 = 512 << 20;
 
 const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
 const NAMES_PER_STAMP: usize = 1000;
+const COPY_MARK: &str = "-copy";
 
 /// What was captured, which decides its folder and its file names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,14 +85,123 @@ impl Kind {
         }
         let dir = self.dir(home);
         crate::ensure_dir(&dir, 0o700)?;
-        let (temp, file) = crate::create_private_temp(&dir, self.noun(), 0o600)?;
-        Ok(Draft {
-            kind: self,
-            dir,
-            stamp: stamp.to_owned(),
-            temp,
+        Draft::create(self, dir, stamp, "")
+    }
+
+    /// The drafts of this kind under `home` that no [`Draft`] removed, oldest
+    /// first, as a program that was killed leaves them. A copy left by
+    /// [`Draft::copy`] is removed instead, because the draft it was made from
+    /// is there and whole. Call it before this process makes a draft.
+    pub fn abandoned(self, home: &Path) -> io::Result<Vec<Abandoned>> {
+        let dir = self.dir(home);
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let mut found = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some((stamp, copy)) = name.to_str().and_then(|name| self.draft_stamp(name)) else {
+                continue;
+            };
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if copy {
+                let _ = fs::remove_file(entry.path());
+            } else {
+                found.push(Abandoned {
+                    kind: self,
+                    dir: dir.clone(),
+                    stamp: stamp.to_owned(),
+                    temp: entry.path(),
+                });
+            }
+        }
+        found.sort_by(|a, b| (&a.stamp, &a.temp).cmp(&(&b.stamp, &b.temp)));
+        Ok(found)
+    }
+
+    /// The stamp in a draft's own name, and whether it is a copy's.
+    fn draft_stamp(self, name: &str) -> Option<(&str, bool)> {
+        let (head, rest) = name
+            .strip_prefix('.')?
+            .strip_prefix(self.noun())?
+            .strip_prefix('-')?
+            .strip_suffix(".tmp")?
+            .split_once('.')?;
+        let numbers = rest
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+        let (stamp, copy) = head
+            .strip_suffix(COPY_MARK)
+            .map_or((head, false), |stamp| (stamp, true));
+        (numbers && valid_stamp(stamp)).then_some((stamp, copy))
+    }
+}
+
+/// A draft whose program may be gone, found by [`Kind::abandoned`].
+#[derive(Debug)]
+pub struct Abandoned {
+    kind: Kind,
+    dir: PathBuf,
+    stamp: String,
+    temp: PathBuf,
+}
+
+/// What became of an [`Abandoned`] draft.
+#[derive(Debug)]
+pub enum Claim {
+    /// It is the caller's to publish or drop. Writing adds to its end.
+    Draft(Draft),
+    /// A process still has it open to write.
+    Busy,
+    /// It is gone, or already has its name.
+    Gone,
+}
+
+impl Abandoned {
+    /// Take the draft over, unless a process still holds [`Draft::file`].
+    pub fn claim(&self) -> io::Result<Claim> {
+        let mut file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+            .open(&self.temp)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Claim::Gone),
+            Err(err) => return Err(err),
+        };
+        match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(rustix::io::Errno::WOULDBLOCK) => return Ok(Claim::Busy),
+            Err(err) => return Err(err.into()),
+        }
+        let held = file.metadata()?;
+        let named = match fs::symlink_metadata(&self.temp) {
+            Ok(named) => named,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Claim::Gone),
+            Err(err) => return Err(err),
+        };
+        if !held.is_file() || (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+            return Ok(Claim::Gone);
+        }
+        if held.nlink() > 1 {
+            fs::remove_file(&self.temp)?;
+            return Ok(Claim::Gone);
+        }
+        file.seek(SeekFrom::End(0))?;
+        Ok(Claim::Draft(Draft {
+            kind: self.kind,
+            dir: self.dir.clone(),
+            stamp: self.stamp.clone(),
+            temp: self.temp.clone(),
             file,
-        })
+            left: false,
+        }))
     }
 }
 
@@ -103,8 +216,13 @@ fn valid_stamp(stamp: &str) -> bool {
 /// A capture being written to a private temporary file in its kind's folder.
 ///
 /// It appears under its own name only through [`Draft::publish`]. Dropping it,
-/// published or not, removes the temporary file. A capture that has its name is
-/// saved even when that removal fails.
+/// published or not, removes the temporary file, and [`Draft::leave`] is what
+/// keeps an unpublished one. A recording's is kept too when a panic drops it.
+/// A capture that has its name is saved even when that removal fails.
+///
+/// The file stays locked while this or any descriptor made from
+/// [`Draft::file`] is open, in this process or a child, so
+/// [`Abandoned::claim`] never takes a draft that is still written.
 #[derive(Debug)]
 pub struct Draft {
     kind: Kind,
@@ -112,13 +230,83 @@ pub struct Draft {
     stamp: String,
     temp: PathBuf,
     file: File,
+    left: bool,
+}
+
+/// A draft that could not be given its name, and why. Dropping it removes the
+/// draft, as does turning it into the error alone.
+#[derive(Debug)]
+pub struct Unpublished {
+    pub draft: Draft,
+    pub error: io::Error,
+}
+
+impl fmt::Display for Unpublished {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.error.fmt(f)
+    }
+}
+
+impl std::error::Error for Unpublished {}
+
+impl From<Unpublished> for io::Error {
+    fn from(unpublished: Unpublished) -> Self {
+        unpublished.error
+    }
 }
 
 impl Draft {
+    fn create(kind: Kind, dir: PathBuf, stamp: &str, mark: &str) -> io::Result<Self> {
+        let (temp, file) = crate::create_private_temp(&dir, &format!("{}-{stamp}{mark}", kind.noun()), 0o600)?;
+        let draft = Self {
+            kind,
+            dir,
+            stamp: stamp.to_owned(),
+            temp,
+            file,
+            left: false,
+        };
+        flock(&draft.file, FlockOperation::NonBlockingLockExclusive)?;
+        Ok(draft)
+    }
+
+    /// The open file, to hand a program that writes the capture itself.
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// The draft opened again, to read from its start.
+    pub fn reader(&self) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            .open(&self.temp)
+    }
+
+    /// An empty draft of the same capture, to write in another form and publish
+    /// in place of this one.
+    pub fn copy(&self) -> io::Result<Self> {
+        Self::create(self.kind, self.dir.clone(), &self.stamp, COPY_MARK)
+    }
+
+    /// The folder the capture is published in.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Leave the temporary file for a later [`Kind::abandoned`] to find.
+    pub fn leave(mut self) {
+        self.left = true;
+    }
+
     /// Sync what was written and give it the first free name for its time, which
     /// is returned. An entry that already has a name keeps it. On an error nothing
-    /// is published.
-    pub fn publish(self) -> io::Result<String> {
+    /// is published, and the draft is given back.
+    pub fn publish(self) -> Result<String, Unpublished> {
+        self.link().map_err(|error| Unpublished { draft: self, error })
+    }
+
+    fn link(&self) -> io::Result<String> {
         self.file.sync_all()?;
         for n in 0..NAMES_PER_STAMP {
             let name = self.kind.filename(&self.stamp, n);
@@ -151,7 +339,10 @@ impl Write for Draft {
 
 impl Drop for Draft {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temp);
+        let lost_in_a_panic = self.kind == Kind::Recording && std::thread::panicking();
+        if !self.left && !lost_in_a_panic {
+            let _ = fs::remove_file(&self.temp);
+        }
     }
 }
 
@@ -175,7 +366,7 @@ pub fn save_screenshot(home: &Path, stamp: &str, len: u64, input: &mut impl Read
     if io::copy(&mut input.take(rest), &mut draft)? != rest {
         return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Incomplete screenshot"));
     }
-    draft.publish()
+    Ok(draft.publish()?)
 }
 
 #[cfg(test)]
@@ -183,6 +374,7 @@ mod tests {
     use super::*;
     use proptest::{collection::vec, prelude::*, sample::Index};
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::time::{Duration, Instant};
 
     const STAMP: &str = "20261204-203040";
     const KINDS: [Kind; 2] = [Kind::Screenshot, Kind::Recording];
@@ -250,6 +442,27 @@ mod tests {
             Just(Taken::DanglingSymlink),
         ];
         vec(prop::option::weighted(0.8, entry), 0..12)
+    }
+
+    /// Leaves a draft as a killed program does: on disk, and open nowhere.
+    fn abandon(draft: Draft) -> PathBuf {
+        let temp = draft.temp.clone();
+        draft.leave();
+        temp
+    }
+
+    /// Claims a draft no holder keeps. Another test's child shares every open
+    /// file of this process until it runs its program, so a claim can find the
+    /// draft busy for a moment.
+    fn claimed(abandoned: &Abandoned) -> Draft {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            match abandoned.claim().unwrap() {
+                Claim::Draft(draft) => return draft,
+                Claim::Busy if Instant::now() < until => std::thread::sleep(Duration::from_millis(1)),
+                other => panic!("{abandoned:?} was not free: {other:?}"),
+            }
+        }
     }
 
     fn png(body: &[u8]) -> Vec<u8> {
@@ -349,6 +562,74 @@ mod tests {
         }
 
         #[test]
+        fn every_abandoned_draft_is_found_and_publishes_what_it_held(
+            kind in kinds(), drafts in vec((stamps(), vec(any::<u8>(), 0..300), any::<bool>()), 0..6),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let dir = kind.dir(home);
+            let mut expected = Vec::new();
+            let mut kept = 0;
+            for (stamp, bytes, copied) in &drafts {
+                let mut draft = kind.draft(home, stamp).unwrap();
+                draft.write_all(bytes).unwrap();
+                if *copied {
+                    abandon(draft.copy().unwrap());
+                }
+                abandon(draft);
+                abandon(other(kind).draft(home, stamp).unwrap());
+                expected.push((stamp.clone(), bytes.clone()));
+            }
+            for name in [".recording.1.2.3.tmp", ".screenshot-20261204-203040.tmp", "notes.txt"] {
+                if !drafts.is_empty() {
+                    fs::write(dir.join(name), b"kept").unwrap();
+                    kept += 1;
+                }
+            }
+            let mut found = Vec::new();
+            for abandoned in kind.abandoned(home).unwrap() {
+                let draft = claimed(&abandoned);
+                let mut bytes = Vec::new();
+                draft.reader().unwrap().read_to_end(&mut bytes).unwrap();
+                let name = draft.publish().unwrap();
+                prop_assert!(name.contains(&abandoned.stamp));
+                prop_assert_eq!(&fs::read(dir.join(name)).unwrap(), &bytes);
+                found.push((abandoned.stamp, bytes));
+            }
+            found.sort();
+            expected.sort();
+            prop_assert_eq!(found, expected);
+            prop_assert!(kind.abandoned(home).unwrap().is_empty());
+            if !drafts.is_empty() {
+                prop_assert_eq!(entries(&dir), drafts.len() + kept);
+            }
+        }
+
+        #[test]
+        fn a_draft_is_busy_until_every_holder_of_its_file_is_gone(
+            kind in kinds(), stamp in stamps(), holders in 1..4_usize, more in vec(any::<u8>(), 1..40),
+        ) {
+            let home = tempfile::tempdir().unwrap();
+            let mut draft = kind.draft(home.path(), &stamp).unwrap();
+            draft.write_all(b"first").unwrap();
+            let mut files: Vec<_> = (0..holders).map(|_| draft.file().try_clone().unwrap()).collect();
+            abandon(draft);
+            let abandoned = kind.abandoned(home.path()).unwrap().remove(0);
+            while let Some(file) = files.pop() {
+                prop_assert!(matches!(abandoned.claim().unwrap(), Claim::Busy));
+                drop(file);
+            }
+            let mut draft = claimed(&abandoned);
+            draft.write_all(&more).unwrap();
+            let name = draft.publish().unwrap();
+            prop_assert_eq!(
+                fs::read(kind.dir(home.path()).join(name)).unwrap(),
+                [b"first", &more[..]].concat()
+            );
+            prop_assert!(matches!(abandoned.claim().unwrap(), Claim::Gone));
+        }
+
+        #[test]
         fn a_saved_screenshot_is_exactly_the_announced_bytes(
             stamp in stamps(), body in vec(any::<u8>(), 0..2000), after in vec(any::<u8>(), 0..40),
         ) {
@@ -384,6 +665,35 @@ mod tests {
                 assert!(home.path().join(folder).join(name).is_file());
             }
         }
+    }
+
+    #[test]
+    fn a_draft_that_already_has_its_name_is_not_published_twice() {
+        let home = tempfile::tempdir().unwrap();
+        let mut draft = Kind::Recording.draft(home.path(), STAMP).unwrap();
+        draft.write_all(b"whole").unwrap();
+        let temp = draft.temp.clone();
+        let name = draft.publish().unwrap();
+        let dir = Kind::Recording.dir(home.path());
+        fs::hard_link(dir.join(&name), &temp).unwrap();
+        let abandoned = Kind::Recording.abandoned(home.path()).unwrap().remove(0);
+        assert!(matches!(abandoned.claim().unwrap(), Claim::Gone));
+        assert_eq!(fs::read(dir.join(name)).unwrap(), b"whole");
+        assert_eq!(entries(&dir), 1);
+    }
+
+    #[test]
+    fn a_link_with_a_drafts_name_is_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let temp = abandon(Kind::Recording.draft(home.path(), STAMP).unwrap());
+        let abandoned = Kind::Recording.abandoned(home.path()).unwrap().remove(0);
+        let target = home.path().join("target");
+        fs::write(&target, b"target").unwrap();
+        fs::remove_file(&temp).unwrap();
+        symlink(&target, &temp).unwrap();
+        assert!(abandoned.claim().is_err());
+        assert!(Kind::Recording.abandoned(home.path()).unwrap().is_empty());
+        assert_eq!(fs::read(target).unwrap(), b"target");
     }
 
     #[test]
@@ -448,9 +758,35 @@ mod tests {
             for n in 0..NAMES_PER_STAMP {
                 fs::write(dir.join(kind.filename(STAMP, n)), b"").unwrap();
             }
-            let error = kind.draft(home.path(), STAMP).unwrap().publish().unwrap_err();
-            assert_eq!(error.to_string(), message);
+            let mut draft = kind.draft(home.path(), STAMP).unwrap();
+            draft.write_all(b"whole").unwrap();
+            let unpublished = draft.publish().unwrap_err();
+            assert_eq!(unpublished.to_string(), message);
+            assert_eq!(entries(&dir), NAMES_PER_STAMP + 1);
+            unpublished.draft.leave();
+            let free = dir.join(kind.filename(STAMP, 7));
+            fs::remove_file(&free).unwrap();
+            let name = claimed(&kind.abandoned(home.path()).unwrap()[0]).publish().unwrap();
+            assert_eq!(dir.join(name), free);
+            assert_eq!(fs::read(free).unwrap(), b"whole");
             assert_eq!(entries(&dir), NAMES_PER_STAMP);
+        }
+    }
+
+    #[test]
+    fn a_panic_leaves_a_recording_to_be_found_and_no_screenshot() {
+        for (kind, found) in [(Kind::Recording, 1), (Kind::Screenshot, 0)] {
+            let home = tempfile::tempdir().unwrap();
+            let mut draft = kind.draft(home.path(), STAMP).unwrap();
+            draft.write_all(b"footage").unwrap();
+            std::thread::spawn(move || {
+                let _draft = draft;
+                panic!("the recording thread fails");
+            })
+            .join()
+            .unwrap_err();
+            assert_eq!(kind.abandoned(home.path()).unwrap().len(), found, "{kind:?}");
+            assert_eq!(fs::read_dir(kind.dir(home.path())).unwrap().count(), found, "{kind:?}");
         }
     }
 }

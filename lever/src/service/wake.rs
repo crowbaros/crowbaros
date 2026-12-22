@@ -117,6 +117,7 @@ impl Service {
             self.next_orphan_archive_wait(),
             self.next_secret_expiry(),
             self.next_secret_request(),
+            self.next_idle_windows_wait(),
         ]
         .into_iter()
         .flatten()
@@ -513,6 +514,7 @@ impl Service {
         effects.broadcasts.extend(self.take_deferred_broadcasts());
         effects.broadcasts.extend(self.activity_changed());
         effects.replies.extend(self.drain_peer_replies());
+        self.close_idle_windows(log);
         self.gather_departing();
         effects
     }

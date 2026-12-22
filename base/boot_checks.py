@@ -202,7 +202,7 @@ def desktop_oom_scores(out):
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
-                    "crowbar-vendor-updates")
+                    "crowbar-recorder", "crowbar-vendor-updates")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -217,6 +217,7 @@ LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
 SERVICES_REPORT = "/run/crowbar-monitor/services"
 LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
+FULCRUM_RECORDER_SOCKET = "/run/crowbar-trusted/recorder/wayland"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Idle RSS ceiling in MiB (issues #371, #373).
 LEVER_MEMORY_MIB = 50
@@ -305,6 +306,27 @@ def lever_status_ok(answer):
             and isinstance(harnesses[0], dict)
             and harnesses[0].get("id") == "opencode"
             and harnesses[0].get("name") == "OpenCode")
+
+
+def only_the_recorder_reaches_fulcrum(out):
+    """Whether the folder of Fulcrum's recorder socket is open to the recorder's
+    group alone, which has no member: the person's own groups are refused at
+    it, and the running recorder has the group and gets through. What that
+    process runs or loads comes from the system: its `PATH` has no folder
+    outside `/usr` and `/bin`, its `HOME` is an empty folder of root's, and no
+    variable names code to load but the system's own driver manifests."""
+    lines = labelled(out)
+    return (only(lines, "person") == "PermissionError"
+            and only(lines, "recorder") == "reached"
+            and only(lines, "directory") == "crowbar-compositor crowbar-recorder 2750"
+            and only(lines, "socket") == "crowbar-compositor crowbar-recorder 660"
+            and only(lines, "members") == "0"
+            and only(lines, "process") == "has the group"
+            and only(lines, "loads") == "0"
+            and only(lines, "home") == "/var/empty root 755 0"
+            and all(path.startswith("/usr/share/") and "/../" not in path
+                    for paths in lines.get("manifests", []) for path in paths.split(":"))
+            and all(re.fullmatch(r"/usr(/[^/.][^/]*)*|/bin", folder) for folder in (only(lines, "path") or "").split(":")))
 
 
 def lever_answers_surface(out):
@@ -1625,7 +1647,8 @@ def crowbaros_skill_installed(out):
 
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
-                   "lever", "pipewire", "monitor-status", "apps", "transfer", "vendor-updates")
+                   "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
+                   "vendor-updates")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"
@@ -1898,6 +1921,34 @@ CHECKS = [
      f"stat -c 'socket %u %g %a' {LEVER_SURFACE_SOCKET}; "
      "echo \"shell-account $(id -u crowbar-shell) $(id -g crowbar-shell)\"",
      lambda out: lever_answers_surface(out)),
+    ("only the recorder reaches Fulcrum's recorder socket",
+     PERSON_IN_GUEST
+     + "probe() { chpst -u \"$1\" python3 -c '\n"
+     "import socket, sys\n"
+     "try:\n"
+     "    socket.socket(socket.AF_UNIX).connect(sys.argv[1])\n"
+     "    print(\"reached\")\n"
+     "except OSError as error:\n"
+     "    print(type(error).__name__)\n"
+     f"' {FULCRUM_RECORDER_SOCKET}; }}; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; echo \"person $(probe \"$g\")\"; "
+     "echo \"recorder $(probe \"$g:crowbar-recorder\")\"; "
+     f"stat -c 'directory %U %G %a' {FULCRUM_RECORDER_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %U %G %a' {FULCRUM_RECORDER_SOCKET}; "
+     "echo \"members $(getent group crowbar-recorder | cut -d: -f4 | wc -w)\"; "
+     "gid=$(getent group crowbar-recorder | cut -d: -f3); "
+     "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
+     "|| echo 'process lacks the group'; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" > /tmp/recorder-environ; "
+     "sed -n 's/^PATH=/path /p' /tmp/recorder-environ; "
+     "echo \"loads $(grep -cE '^(LD_|XDG_[A-Z]*_HOME=|LIBVA_|GBM_BACKENDS|GCONV_PATH|FFMPEG_DATADIR|FREI0R_PATH|LADSPA_PATH|OPENSSL_"
+     "|__EGL_(VENDOR_LIBRARY_DIRS|EXTERNAL_PLATFORM)|VK_(ADD_|INSTANCE_|LAYER|DRIVER|ICD))' /tmp/recorder-environ)\"; "
+     "h=$(sed -n 's/^HOME=//p' /tmp/recorder-environ); "
+     "echo \"home $h $(stat -c '%U %a' \"$h\") $(ls -A \"$h\" | wc -l)\"; "
+     "sed -n 's/^\\(__EGL_VENDOR_LIBRARY_FILENAMES\\|VK_[A-Z_]*\\)=\\(.*\\/.*\\)/manifests \\2/p' /tmp/recorder-environ; "
+     "rm -f /tmp/recorder-environ",
+     lambda out: only_the_recorder_reaches_fulcrum(out)),
     ("Lever answers the person's account on its person socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
      + f"echo \"person $(probe {LEVER_PERSON_SOCKET} \"$u\")\"; "

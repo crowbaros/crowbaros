@@ -495,6 +495,22 @@ fn a_folded_bar_announces_attention_and_the_workspace_in_view(cx: &mut TestAppCo
     menu.simulate_mouse_move(point, None, Default::default());
     menu.simulate_mouse_down(point, gpui::MouseButton::Right, Default::default());
     assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
+    for key in ["menu", "shift-f10"] {
+        let mut menu = open_menu(&model, &mut bar, cx, 213.);
+        for _ in 0..12 {
+            let tree = crowbar_ui::capture_window_tree(&mut menu).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            if tree.focus == report.find(Role::MenuItemRadio, "Agent · Notes").unwrap().id {
+                break;
+            }
+            menu.simulate_keystrokes("tab");
+        }
+        menu.simulate_keystrokes(key);
+        assert!(
+            model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()),
+            "{key}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -581,12 +597,16 @@ fn thread_actions_stay_on_screen_from_the_far_edge_of_the_grid(cx: &mut TestAppC
             );
         });
         let report = assert_window_tree(&mut actions);
-        for label in ["Minimize Editor — Outline", "Bring here Editor — Outline"] {
+        for label in [
+            "Minimize Editor — Outline",
+            "Bring here Editor — Outline",
+            "Close Editor — Outline",
+        ] {
             let button = report.find(Role::Button, label).unwrap();
             let rect = button.bounds.unwrap();
             let scale = f64::from(actions.update(|w, _| w.scale_factor()));
             assert!(
-                !button.hidden && rect.width() / scale >= 57. && rect.height() / scale >= 20.,
+                !button.hidden && rect.width() / scale >= 40. && rect.height() / scale >= 20.,
                 "{button:?}"
             );
             assert!(
@@ -655,7 +675,12 @@ fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: 
     let mut actions = VisualTestContext::from_window(*handle, cx);
     actions.simulate_resize(size(px(213.), px(133.)));
     actions.run_until_parked();
-    for (key, label) in [("shift-tab", "Send back Draft 6"), ("shift-tab", "Restore Draft 6")] {
+    for (key, label) in [
+        ("shift-tab", "Close all windows of Notes"),
+        ("shift-tab", "Close Draft 6"),
+        ("shift-tab", "Send back Draft 6"),
+        ("shift-tab", "Restore Draft 6"),
+    ] {
         actions.simulate_keystrokes(key);
         let tree = crowbar_ui::capture_window_tree(&mut actions).unwrap();
         let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
@@ -673,6 +698,130 @@ fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: 
     assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
     actions.simulate_keystrokes("tab enter");
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn the_thread_window_menu_closes_one_window_or_every_one_of_the_threads(cx: &mut TestAppContext) {
+    use crate::compositor::{CompositorClient, test_support::scripted};
+    const OK: &[&str] = &[r#"{"reply":"ok"}"#];
+    const CLOSES: [(&str, &[&str]); 2] = [
+        (r#"{"op":"close_window","id":"0x1"}"#, OK),
+        (r#"{"op":"close_window","id":"0x2"}"#, OK),
+    ];
+    let (model, _) = bar(cx);
+    model.update(cx, |m, _| {
+        let window = |address: &str, workspace: i32, thread: &str| Client {
+            workspace: Workspace { id: workspace },
+            thread: Some(thread.into()),
+            address: address.into(),
+            title: format!("Draft {address}"),
+            ..Default::default()
+        };
+        m.snapshot.clients.extend([
+            window("0x1", 0, "Notes"),
+            window("0x2", 2, "Notes"),
+            window("0x3", 0, "Mail"),
+        ]);
+    });
+    let open = |cx: &mut TestAppContext, script: &[(&'static str, &'static [&'static str])]| {
+        let (compositor, fulcrum) = scripted(script.to_vec());
+        model.update(cx, |m, _| {
+            m.compositor = CompositorClient::from_adapter(std::sync::Arc::new(compositor));
+        });
+        cx.update(|cx| crate::agent_workspaces::toggle_menu(model.clone(), "Notes".into(), 150., cx));
+        let handle = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+        let menu = VisualTestContext::from_window(*handle, cx);
+        menu.simulate_resize(size(px(640.), px(400.)));
+        menu.run_until_parked();
+        (menu, fulcrum)
+    };
+
+    let on = |menu: &mut VisualTestContext, label: &str| {
+        menu.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(menu).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(tree.focus, report.find(Role::Button, label).unwrap().id, "{label}");
+        report
+    };
+    let (mut menu, fulcrum) = open(cx, &CLOSES);
+    menu.simulate_keystrokes("tab");
+    on(&mut menu, "Minimize Draft 0x1");
+    menu.simulate_keystrokes("shift-tab");
+    on(&mut menu, "Close all windows of Notes");
+    for cancel in ["enter", "escape"] {
+        menu.simulate_keystrokes("enter");
+        let report = on(&mut menu, "Cancel");
+        assert!(
+            report
+                .find(
+                    Role::Alert,
+                    "Close all 2 windows? One is on your workspaces. Commands in a terminal stop."
+                )
+                .is_some()
+        );
+        assert!(report.find(Role::Button, "Close Draft 0x1").is_none());
+        menu.simulate_keystrokes(cancel);
+        on(&mut menu, "Close all windows of Notes");
+    }
+    menu.simulate_keystrokes("enter tab");
+    for (width, height) in [(213., 133.), (320., 196.), (640., 400.)] {
+        menu.simulate_resize(size(px(width), px(height)));
+        menu.run_until_parked();
+        let scale = f64::from(menu.update(|w, _| w.scale_factor()));
+        let report = on(&mut menu, "Close all 2 windows");
+        for label in ["Cancel", "Close all 2 windows"] {
+            let rect = report.find(Role::Button, label).unwrap().bounds.unwrap();
+            assert!(
+                rect.y1 / scale <= f64::from(height) - 11.,
+                "{label} at {width}: {rect:?}"
+            );
+        }
+    }
+    let late = Client {
+        workspace: Workspace { id: 0 },
+        thread: Some("Notes".into()),
+        address: "0x9".into(),
+        ..Default::default()
+    };
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.push(late);
+        cx.refresh_windows();
+    });
+    menu.simulate_keystrokes("enter");
+    let report = assert_window_tree(&mut menu);
+    assert!(report.find(Role::Alert, "Close all 3 windows?").is_none());
+    assert!(
+        report.find(Role::Button, "Close Draft 0x1").is_some(),
+        "the question went with its windows"
+    );
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.pop();
+        cx.refresh_windows();
+    });
+    menu.run_until_parked();
+    menu.simulate_keystrokes("shift-tab enter tab enter");
+    fulcrum.join().unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+
+    let (mut menu, fulcrum) = open(cx, &CLOSES[1..]);
+    let scale = menu.update(|w, _| w.scale_factor());
+    let close = assert_window_tree(&mut menu)
+        .find(Role::Button, "Close Draft 0x2")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    menu.simulate_click(close, Default::default());
+    fulcrum.join().unwrap();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+
+    model.update(cx, |m, _| m.snapshot.clients.retain(|client| client.address != "0x2"));
+    let (mut menu, _fulcrum) = open(cx, &[]);
+    let report = assert_window_tree(&mut menu);
+    assert!(report.find(Role::Button, "Close Draft 0x1").is_some());
+    assert!(
+        report.find(Role::Button, "Close all windows of Notes").is_none(),
+        "one window needs no second way to close it"
+    );
 }
 
 #[gpui::test]

@@ -41,6 +41,9 @@ pub struct Recipe {
     /// What the app's launcher entry and icons are made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desktop: Option<Desktop>,
+    /// The program of Base's that starts the app, in place of the app's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     /// What removing the app runs first, and what the app keeps of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove: Option<Removal>,
@@ -181,6 +184,31 @@ pub struct Desktop {
     /// Square PNG beside an AppImage recipe to use as its launcher icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_file: Option<String>,
+}
+
+/// A program Base ships in `/usr/local/lib/crowbaros/start/` that starts the
+/// app. The app's link and launcher entry run it with the app's own program
+/// as its first argument, or the app's own program where Base has none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Start {
+    /// Its name in that folder.
+    pub with: String,
+    /// Actions it adds to the app's launcher entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<StartAction>,
+}
+
+/// One action a [`Start`] program adds to the launcher entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartAction {
+    /// Its ID in the entry: lowercase letters, digits and `-`.
+    pub id: String,
+    /// What the launcher calls it.
+    pub name: String,
+    /// The one argument the action starts the program with.
+    pub argument: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

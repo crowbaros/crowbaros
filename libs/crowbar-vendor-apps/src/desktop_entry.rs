@@ -3,6 +3,7 @@
 //! keeps it, and named for the icons the command writes beside it.
 
 use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, main_group_pairs};
+use crowbar_actions::vendor_apps::recipe::StartAction;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -118,6 +119,45 @@ pub(crate) fn rewrite(text: &str, kept: &Path, icon: Option<&str>) -> Result<Str
     Ok(out)
 }
 
+/// An entry [`rewrite`] made, with `actions` added after the vendor's own.
+/// Each starts the program at `kept` with its one argument.
+pub(crate) fn add_actions(entry: &str, kept: &Path, actions: &[StartAction]) -> Result<String, String> {
+    if actions.is_empty() {
+        return Ok(entry.to_string());
+    }
+    let program = exec_argument(kept)?;
+    let own = value(entry, "Actions").unwrap_or_default();
+    let mut ids: Vec<&str> = own.split(';').map(str::trim).filter(|id| !id.is_empty()).collect();
+    for action in actions {
+        if ids.contains(&action.id.as_str()) {
+            return Err(format!("its launcher entry has an action {} already", action.id));
+        }
+        ids.push(&action.id);
+    }
+    let mut out = String::with_capacity(entry.len() + 512);
+    let mut main = false;
+    for line in entry.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            main = trimmed == MAIN;
+        }
+        if main && trimmed.split_once('=').is_some_and(|(key, _)| key.trim() == "Actions") {
+            continue;
+        }
+        let _ = writeln!(out, "{line}");
+        if trimmed == MAIN {
+            let _ = writeln!(out, "Actions={};", ids.join(";"));
+        }
+    }
+    for StartAction { id, name, argument } in actions {
+        let _ = write!(out, "\n[Desktop Action {id}]\nName={name}\nExec={program} {argument}\n");
+    }
+    if out.len() > MAX_BYTES {
+        return Err(format!("its launcher entry is larger than {MAX_BYTES} bytes"));
+    }
+    Ok(out)
+}
+
 /// What the main group must hold that the vendor's did not.
 fn finish_main(out: &mut String, try_exec: &str, icon: Option<&str>, wrote_try_exec: bool, wrote_icon: bool) {
     if !wrote_try_exec {
@@ -213,6 +253,26 @@ Categories=Development;
              \nIcon=app\n[Desktop Action new]\nName=New window\nExec=\"/home/a b/app.AppImage\"\tnew-window\n\
              Icon=app\n"
         );
+    }
+
+    #[test]
+    fn added_actions_follow_the_vendor_s_and_an_id_is_never_used_twice() {
+        let action = |id: &str| StartAction {
+            id: id.into(),
+            name: "Sign in".into(),
+            argument: "--sign-in".into(),
+        };
+        let vendor = "[Desktop Entry]\nType=Application\nExec=a\nActions=new;\n\n[Desktop Action new]\nExec=a new\n";
+        let kept = Path::new("/home/a b/start");
+        assert_eq!(
+            add_actions(vendor, kept, &[action("sign-in")]).unwrap(),
+            "[Desktop Entry]\nActions=new;sign-in;\nType=Application\nExec=a\n\n[Desktop Action new]\nExec=a new\n\
+             \n[Desktop Action sign-in]\nName=Sign in\nExec=\"/home/a b/start\" --sign-in\n"
+        );
+        assert_eq!(add_actions(vendor, kept, &[]).unwrap(), vendor);
+        assert!(add_actions(vendor, kept, &[action("new")]).is_err());
+        let alone = add_actions("[Desktop Entry]\nExec=a\n", kept, &[action("sign-in")]).unwrap();
+        assert_eq!(value(&alone, "Actions"), Some("sign-in;"));
     }
 
     #[test]

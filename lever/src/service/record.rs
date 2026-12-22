@@ -1172,7 +1172,7 @@ impl<'a> Recorded<'a> {
 
     /// Whether a thread has messages that wait behind a turn.
     pub(super) fn has_queued(&self, thread_id: &str) -> bool {
-        self.store.queued_of(thread_id, false).is_ok_and(|q| !q.is_empty())
+        self.queued(thread_id).is_ok_and(|q| !q.is_empty())
     }
 
     pub(super) fn threads_for_instances(&self, ids: &HashSet<String>) -> Result<Vec<String>, String> {
