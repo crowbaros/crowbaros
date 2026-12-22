@@ -423,13 +423,15 @@ pub fn parse_desktop_entry_with(
     if name.is_empty() {
         return None;
     }
-    let mut seen_mimes = HashSet::new();
-    let mime_types = get("MimeType")
-        .split(';')
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && seen_mimes.insert(*m))
-        .map(str::to_string)
-        .collect();
+    let list = |key| {
+        let mut seen = HashSet::new();
+        get(key)
+            .split(';')
+            .map(str::trim)
+            .filter(|item| !item.is_empty() && seen.insert(*item))
+            .map(str::to_string)
+            .collect()
+    };
     Some(DesktopEntry {
         id,
         path,
@@ -438,7 +440,8 @@ pub fn parse_desktop_entry_with(
         wm_class: unescape(get("StartupWMClass")),
         keywords: localized(&fields, "Keywords", locale),
         icon_name: get("Icon").to_string(),
-        mime_types,
+        mime_types: list("MimeType"),
+        categories: list("Categories"),
         actions: desktop_actions(text, get("Actions"), locale),
     })
 }

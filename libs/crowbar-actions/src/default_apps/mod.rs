@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT
+
+mod store;
+#[cfg(test)]
+mod tests;
+
+use crate::ActionError;
+use crate::apps::{self, DesktopEntry, FolderApps};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppCategory {
+    Browser,
+    Terminal,
+    FileManager,
+    TextEditor,
+    Viewer,
+    MediaPlayer,
+}
+
+impl AppCategory {
+    pub const ALL: [Self; 6] = [
+        Self::Browser,
+        Self::Terminal,
+        Self::FileManager,
+        Self::TextEditor,
+        Self::Viewer,
+        Self::MediaPlayer,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Browser => "Web Browser",
+            Self::Terminal => "Terminal",
+            Self::FileManager => "File Manager",
+            Self::TextEditor => "Text Editor",
+            Self::Viewer => "Image & PDF Viewer",
+            Self::MediaPlayer => "Media Player",
+        }
+    }
+
+    pub fn mimes(self) -> &'static [&'static str] {
+        match self {
+            Self::Browser => &[
+                "x-scheme-handler/http",
+                "x-scheme-handler/https",
+                "text/html",
+                "application/xhtml+xml",
+            ],
+            Self::Terminal => &[apps::TERMINAL_HANDLER],
+            Self::FileManager => &["inode/directory"],
+            Self::TextEditor => &["text/plain", "text/markdown"],
+            Self::Viewer => &["image/png", "image/jpeg", "image/webp", "application/pdf"],
+            Self::MediaPlayer => &[
+                "video/mp4",
+                "video/x-matroska",
+                "video/webm",
+                "audio/mpeg",
+                "audio/flac",
+                "audio/ogg",
+                "audio/wav",
+            ],
+        }
+    }
+
+    fn accepts(self, app: &DesktopEntry) -> bool {
+        let category = match self {
+            Self::Browser => "WebBrowser",
+            Self::Terminal => "TerminalEmulator",
+            Self::FileManager => "FileManager",
+            Self::TextEditor => "TextEditor",
+            Self::Viewer => "Viewer",
+            Self::MediaPlayer => "AudioVideo",
+        };
+        app.categories.iter().any(|name| name == category)
+            || app.mime_types.iter().any(|mime| self.mimes().contains(&mime.as_str()))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultAppsGetArgs {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultAppsSetArgs {
+    pub category: AppCategory,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppCandidate {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CategoryState {
+    pub category: AppCategory,
+    pub current: Option<String>,
+    pub varies_by_type: bool,
+    pub candidates: Vec<AppCandidate>,
+}
+
+impl CategoryState {
+    pub fn selected(&self, app: &AppCandidate) -> bool {
+        !self.varies_by_type && self.current.as_ref() == Some(&app.id)
+    }
+
+    pub fn has_alternatives(&self) -> bool {
+        self.candidates.iter().any(|app| !self.selected(app))
+    }
+
+    pub fn current_label(&self) -> String {
+        if self.candidates.is_empty() && (self.current.is_none() || self.varies_by_type) {
+            "No apps available".into()
+        } else if self.varies_by_type {
+            "Varies by type".into()
+        } else if let Some(app) = self.candidates.iter().find(|app| self.selected(app)) {
+            app.name.clone()
+        } else if let Some(id) = &self.current {
+            format!("{} (unavailable)", id.trim_end_matches(".desktop"))
+        } else {
+            "Not set".into()
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefaultApps {
+    pub categories: Vec<CategoryState>,
+}
+
+fn valid_id(id: &str) -> bool {
+    id.ends_with(".desktop")
+        && !id.starts_with('.')
+        && id.trim() == id
+        && !id.contains([';', '/'])
+        && !id.chars().any(char::is_control)
+}
+
+fn installed(paths: &FolderApps) -> [Vec<DesktopEntry>; 2] {
+    paths.entries(&std::env::var_os("PATH").unwrap_or_default(), &apps::current_locale())
+}
+
+fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidate> {
+    let mut choices: Vec<_> = installed
+        .iter()
+        .filter(|app| valid_id(&app.id) && category.accepts(app))
+        .map(|app| AppCandidate {
+            id: app.id.clone(),
+            name: app.name.clone(),
+        })
+        .collect();
+    for group in choices.chunk_by_mut(|a, b| a.name.to_lowercase() == b.name.to_lowercase()) {
+        let ambiguous = group.len() > 1;
+        for app in group {
+            if ambiguous || matches!(app.name.as_str(), "Not set" | "No apps available" | "Varies by type") {
+                app.name = format!("{} ({})", app.name, app.id);
+            }
+        }
+    }
+    choices
+}
+
+fn snapshot([installed, system]: &[Vec<DesktopEntry>; 2], personal: &str, defaults: &str) -> DefaultApps {
+    let categories = AppCategory::ALL
+        .into_iter()
+        .map(|category| {
+            let candidates = choices(category, installed);
+            let mut handlers = category.mimes().iter().map(|mime| {
+                if category == AppCategory::Terminal
+                    && let Some(terminal) = apps::default_terminal(Some(personal), Some(defaults), installed)
+                        .or_else(|| apps::default_terminal(None, None, system))
+                {
+                    return Some(terminal.id.as_str());
+                }
+                let mut ids = apps::default_apps_for(personal, mime);
+                if ids.is_empty() {
+                    ids = apps::default_apps_for(defaults, mime);
+                }
+                ids.iter()
+                    .copied()
+                    .find(|id| candidates.iter().any(|app| app.id == *id))
+                    .or_else(|| ids.first().copied())
+            });
+            let first = handlers.next().flatten();
+            let varies_by_type = handlers.any(|id| id != first);
+            CategoryState {
+                category,
+                current: first.filter(|_| !varies_by_type).map(str::to_owned),
+                varies_by_type,
+                candidates,
+            }
+        })
+        .collect();
+    DefaultApps { categories }
+}
+
+/// Read the six default app choices and the installed apps eligible for each.
+pub fn get(paths: &FolderApps) -> Result<DefaultApps, ActionError> {
+    let personal = store::personal(paths)?;
+    let defaults = store::system(paths)?;
+    Ok(snapshot(&installed(paths), &personal, &defaults))
+}
+
+/// Check the desktop entry again and save every type in one category together.
+pub fn set(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<DefaultApps, ActionError> {
+    if !valid_id(&args.id) {
+        return Err(ActionError::invalid_input(
+            "Choose a desktop entry ID from default-apps get.",
+        ));
+    }
+    let installed = installed(paths);
+    let app = installed[0].iter().find(|entry| entry.id == args.id).ok_or_else(|| {
+        ActionError::unavailable(format!(
+            "{} is not installed or is unavailable. Refresh the list and choose another app.",
+            args.id
+        ))
+    })?;
+    if !args.category.accepts(app) {
+        return Err(ActionError::invalid_input(format!(
+            "{} cannot handle {}. Choose another app.",
+            args.id,
+            args.category.label()
+        )));
+    }
+    let defaults = store::system(paths)?;
+    let personal = store::save(paths, args)?;
+    Ok(snapshot(&installed, &personal, &defaults))
+}
