@@ -2,6 +2,7 @@ use super::compact::{focused, resize, visible};
 use super::tests::{click_control, fake_backends, keypress};
 use crate::Settings;
 use crate::date_time::ClockBackend;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_actions::time_zone::{ClockStatus, CurrentZone, Zone};
 use crowbar_protocol::settings::{ControlRequest, TIME_ZONE_PICKER};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys};
@@ -19,6 +20,7 @@ pub(super) struct Clock {
     asked: Mutex<Vec<String>>,
     later: AtomicI64,
     no_zones: AtomicBool,
+    format: Mutex<Option<async_channel::Sender<TimeFormat>>>,
 }
 
 impl Default for Clock {
@@ -34,6 +36,7 @@ impl Default for Clock {
             asked: Mutex::default(),
             later: AtomicI64::new(0),
             no_zones: AtomicBool::new(false),
+            format: Mutex::default(),
         }
     }
 }
@@ -98,6 +101,14 @@ impl ClockBackend for Clock {
         self.sync.lock().unwrap().clone()
     }
 
+    fn set_time_format(&self, format: TimeFormat) -> Result<(), String> {
+        if self.refuse {
+            return Err("The disk is full.".into());
+        }
+        let updates = self.format.lock().unwrap();
+        updates.as_ref().unwrap().try_send(format).map_err(|e| e.to_string())
+    }
+
     fn set_zone(&self, zone: &str) -> Result<(), String> {
         self.asked.lock().unwrap().push(zone.into());
         if self.refuse {
@@ -131,8 +142,8 @@ fn options(cx: &mut VisualTestContext) -> Vec<String> {
         .collect()
 }
 
-const UTC: &str = "Time zone: UTC · 12:00";
-const STOCKHOLM: &str = "Time zone: Stockholm · 13:00";
+const UTC: &str = "Time zone: UTC · 12:00 PM";
+const STOCKHOLM: &str = "Time zone: Stockholm · 1:00 PM";
 const SEARCH: &str = "Search time zones";
 
 #[gpui::test]
@@ -391,7 +402,7 @@ fn an_open_page_follows_a_zone_changed_elsewhere_and_summer_time_in_the_list(cx:
     click_control(cx, Role::Tab, "Date & Time");
     *clock.zone.lock().unwrap() = Some("Asia/Kolkata".into());
     later(&clock, cx);
-    let here = "Time zone: Kolkata · 18:30";
+    let here = "Time zone: Kolkata · 6:30 PM";
     visible(cx, Role::Button, here);
     click_control(cx, Role::Button, here);
     cx.simulate_input("sweden");
@@ -402,7 +413,7 @@ fn an_open_page_follows_a_zone_changed_elsewhere_and_summer_time_in_the_list(cx:
         .id;
     let tree = crowbar_ui::capture_window_tree(cx).unwrap();
     let (_, option) = tree.nodes.iter().find(|(node, _)| *node == id).unwrap();
-    assert_eq!(option.description(), Some("15:00 now"));
+    assert_eq!(option.description(), Some("3:00 PM now"));
 }
 
 #[gpui::test]
@@ -552,7 +563,49 @@ fn a_change_another_program_overtakes_shows_the_zone_the_machine_is_in(cx: &mut 
     click_control(cx, Role::Button, UTC);
     cx.simulate_input("sweden");
     keypress(cx, "enter");
-    focused(cx, Role::Button, "Time zone: Kolkata · 17:30");
+    focused(cx, Role::Button, "Time zone: Kolkata · 5:30 PM");
     let footer = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
     assert_eq!(footer, "The time zone is Kolkata.");
+}
+
+const TWENTY_FOUR: &str = "Use 24-hour time";
+
+fn twenty_four_hour(cx: &mut VisualTestContext) -> Option<gpui::Toggled> {
+    assert_window_tree(cx).find(Role::Switch, TWENTY_FOUR).unwrap().toggled
+}
+
+#[gpui::test]
+fn the_24_hour_switch_changes_every_time_on_the_page_by_click_or_key(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (sender, updates) = async_channel::unbounded();
+    *clock.format.lock().unwrap() = Some(sender);
+    cx.update(|cx| crowbar_ui::time_format::install((), updates, cx));
+    let (_, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    click_control(cx, Role::Switch, TWENTY_FOUR);
+    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::True));
+    visible(cx, Role::Button, "Time zone: UTC · 12:00");
+    focused(cx, Role::Switch, TWENTY_FOUR);
+    keypress(cx, "space");
+    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    visible(cx, Role::Button, UTC);
+    resize(cx, 213., 133.);
+    focused(cx, Role::Switch, TWENTY_FOUR);
+}
+
+#[gpui::test]
+fn a_time_format_that_cannot_be_saved_keeps_the_switch_and_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock {
+        refuse: true,
+        ..Default::default()
+    });
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Switch, TWENTY_FOUR);
+    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
+    let error = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).error());
+    assert_eq!(error.as_deref(), Some("The disk is full."));
 }

@@ -8,12 +8,13 @@ use crate::Settings;
 use crate::async_state::AsyncState;
 use crate::date_time::{ClockBackend, ago, time_at};
 use crate::pages::SettingsPage;
-use crate::pages::choices::{notice, stacked};
-use crate::pages::common::{message_card, page_header};
+use crate::pages::choices::{activate, control, notice, stacked};
+use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_actions::time_zone::{ClockStatus, CurrentZone, Zone, city};
-use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, card};
-use gpui::{Context, Div, FocusHandle, Role, Task, Window, div, prelude::*, px, rgb};
+use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, card, toggle_pill};
+use gpui::{Context, Div, FocusHandle, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use picker::{Choice, Picker};
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,6 +72,7 @@ pub(crate) struct DateTimePage {
     zones: Result<Arc<[Zone]>, String>,
     backend: Arc<dyn ClockBackend>,
     picker: Picker,
+    twenty_four_hour: FocusHandle,
     open_when_ready: bool,
     begun: u64,
     zones_read_at: i64,
@@ -84,6 +86,7 @@ impl DateTimePage {
             zones: Ok(Arc::from([])),
             backend,
             picker: Picker::new(window, cx),
+            twenty_four_hour: tab_focus(cx),
             open_when_ready: false,
             begun: 0,
             zones_read_at: 0,
@@ -116,16 +119,34 @@ impl DateTimePage {
             self.picker.close(window, cx);
             return;
         }
-        let place = city(zone);
-        if !self.state.begin_mutation(format!("Changing the time zone to {place}…")) {
-            return;
+        let zone = zone.to_owned();
+        let begun = self.change(
+            format!("Changing the time zone to {}…", city(&zone)),
+            move |backend| backend.set_zone(&zone),
+            |clock| format!("The time zone is {}.", clock.zone_label()),
+            "The time zone was not changed.",
+            cx,
+        );
+        if begun {
+            self.picker.close(window, cx);
         }
-        self.picker.close(window, cx);
+    }
+
+    fn change(
+        &mut self,
+        pending: String,
+        change: impl FnOnce(&dyn ClockBackend) -> Result<(), String> + Send + 'static,
+        done: impl FnOnce(&Clock) -> String + 'static,
+        failed: &'static str,
+        cx: &mut Context<Settings>,
+    ) -> bool {
+        if !self.state.begin_mutation(pending) {
+            return false;
+        }
         self.begun += 1;
         let backend = Arc::clone(&self.backend);
-        let zone = zone.to_owned();
         let task = cx.background_executor().spawn(async move {
-            let changed = backend.set_zone(&zone);
+            let changed = change(backend.as_ref());
             (changed, Clock::read(backend.as_ref()))
         });
         cx.spawn(async move |this, cx| {
@@ -134,14 +155,14 @@ impl DateTimePage {
                 let state = &mut this.pages.date_time.state;
                 match changed {
                     Ok(()) => {
-                        log::info!("STUDIO event=time-zone-changed");
-                        let status = format!("The time zone is {}.", clock.zone_label());
+                        log::info!("STUDIO event=date-time-changed");
+                        let status = done(&clock);
                         state.finish_mutation_ok(clock, status);
                     }
                     Err(error) => {
-                        log::warn!("STUDIO event=time-zone-failed {error}");
+                        log::warn!("STUDIO event=date-time-failed {error}");
                         state.sync_value(clock);
-                        state.finish_mutation_err(error, "The time zone was not changed.");
+                        state.finish_mutation_err(error, failed);
                     }
                 }
                 cx.notify();
@@ -149,6 +170,58 @@ impl DateTimePage {
         })
         .detach();
         cx.notify();
+        true
+    }
+
+    fn time_format_row(
+        &self,
+        format: TimeFormat,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Settings>,
+    ) -> Stateful<Div> {
+        const LABEL: &str = "Use 24-hour time";
+        let on = format == TimeFormat::TwentyFourHour;
+        let next = if on {
+            TimeFormat::TwelveHour
+        } else {
+            TimeFormat::TwentyFourHour
+        };
+        let enabled = self.state.can_refresh();
+        let row = control(&self.twenty_four_hour, p, window, enabled)
+            .role(Role::Switch)
+            .aria_label(LABEL)
+            .aria_toggled(toggled(on))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(p.interface.emphasis())
+                    .child(LABEL),
+            )
+            .when(!stacked(window), |row| {
+                row.child(div().text_color(rgb(p.muted)).child(if on { "On" } else { "Off" }))
+            })
+            .child(toggle_pill(on, p));
+        activate(row, enabled, cx, move |this, window, cx| {
+            let page = &mut this.pages.date_time;
+            window.focus(&page.twenty_four_hour, cx);
+            page.change(
+                "Saving…".to_owned(),
+                move |backend| backend.set_time_format(next),
+                move |_| {
+                    if on {
+                        "Times show in 12-hour."
+                    } else {
+                        "Times show in 24-hour."
+                    }
+                    .to_owned()
+                },
+                "The time format was not changed.",
+                cx,
+            );
+            this.navigation.reveal = true;
+        })
     }
 
     fn watch(cx: &mut Context<Settings>) -> Task<()> {
@@ -343,24 +416,32 @@ impl SettingsPage for DateTimePage {
             return page.child(message_card(p, "Reading the clock…"));
         };
         let now = self.backend.now();
+        let format = crowbar_ui::time_format::current(cx);
         let value = clock.zone.utc_offset_minutes.map_or_else(
             || clock.zone_label(),
-            |offset| format!("{} · {}", clock.zone_label(), time_at(now, offset)),
+            |offset| format!("{} · {}", clock.zone_label(), time_at(format, now, offset)),
         );
         let zones = self.zones.as_deref().unwrap_or_default();
         let enabled = self.state.can_refresh() && !zones.is_empty();
-        page.child(card(p).p_2().gap(px(2.)).child(self.picker.render(
-            Choice {
-                value,
-                zones,
-                current: clock.zone.zone.as_deref(),
-                now,
-                enabled,
-            },
-            p,
-            window,
-            cx,
-        )))
+        page.child(
+            card(p)
+                .p_2()
+                .gap(px(2.))
+                .child(self.picker.render(
+                    Choice {
+                        value,
+                        zones,
+                        current: clock.zone.zone.as_deref(),
+                        now,
+                        format,
+                        enabled,
+                    },
+                    p,
+                    window,
+                    cx,
+                ))
+                .child(self.time_format_row(format, p, window, cx)),
+        )
         .child(card(p).p_2().child(Self::sync_row(clock, now, p, window)))
     }
 }

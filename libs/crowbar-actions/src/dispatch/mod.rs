@@ -42,8 +42,8 @@ use crate::software::{
 };
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
-use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::time_format::{self, TimeFormatChoice, TimeFormatGetArgs, TimeFormatPaths};
+use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort,

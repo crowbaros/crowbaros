@@ -5,6 +5,7 @@ use crate::layout::{self, Layout};
 use crate::pages::choices::{activate, control, stacked};
 use crate::pages::common::{reveal_group, tab_focus};
 use crate::{Settings, scroll, theme::Palette};
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_actions::time_zone::{MAX_SEARCH_CHARS, Zone, search};
 use crowbar_ui::compact::{search_field, signal};
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, TextInput, TextInputEvent, TextInputStyle};
@@ -173,6 +174,7 @@ impl Picker {
             zones,
             current,
             now,
+            format,
             enabled,
         } = choice;
         let trigger = control(&self.trigger, p, window, enabled)
@@ -221,7 +223,7 @@ impl Picker {
                 .found
                 .iter()
                 .filter_map(|name| zones.iter().find(|zone| zone.zone == *name))
-                .map(|zone| Row::new(zone, now, current == Some(zone.zone.as_str())))
+                .map(|zone| Row::new(zone, now, format, current == Some(zone.zone.as_str())))
                 .collect();
             let highlight = self.highlight;
             let in_list = self.list.is_focused(window);
@@ -314,6 +316,7 @@ pub(super) struct Choice<'a> {
     pub(super) zones: &'a [Zone],
     pub(super) current: Option<&'a str>,
     pub(super) now: i64,
+    pub(super) format: TimeFormat,
     pub(super) enabled: bool,
 }
 
@@ -326,7 +329,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(zone: &Zone, now: i64, current: bool) -> Self {
+    fn new(zone: &Zone, now: i64, format: TimeFormat, current: bool) -> Self {
         let place = [zone.country.as_str(), zone.region.as_str()]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -336,7 +339,7 @@ impl Row {
             zone: zone.zone.clone(),
             city: zone.city.clone(),
             place,
-            time: time_at(now, zone.utc_offset_minutes),
+            time: time_at(format, now, zone.utc_offset_minutes),
             current,
         }
     }

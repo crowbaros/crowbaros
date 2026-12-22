@@ -32,7 +32,6 @@ pub(crate) fn subscribe(launcher: LauncherClient, updates: Updates) -> std::io::
         name: "shell-spelling",
         request: Request::WatchSpelling {},
         max_bytes: MAX_SPELLING_REPLY_BYTES,
-        refusal_needs_a_reason: false,
     };
     feed::subscribe(launcher, feed, move |next| updates.force_send(next).is_ok())
 }

@@ -22,7 +22,6 @@ fn subscribe(launcher: LauncherClient, updates: async_channel::Sender<TimeFormat
         name: "shell-time-format",
         request: Request::WatchTimeFormat {},
         max_bytes: MAX_TIME_FORMAT_REPLY_BYTES,
-        refusal_needs_a_reason: true,
     };
     feed::subscribe(launcher, feed, move |next: Option<TimeFormatSnapshot>| {
         next.map_or_else(

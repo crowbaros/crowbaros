@@ -378,6 +378,10 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
             ),
             (
+                "apps/studio-settings/src/date_time.rs",
+                &["crowbar_actions::time_format::set"],
+            ),
+            (
                 "apps/transfer/src/main.rs",
                 &["crowbar_actions::watch::TimeFormatWatcher::for_user"],
             ),

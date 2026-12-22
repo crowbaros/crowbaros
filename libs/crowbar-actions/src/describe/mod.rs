@@ -17,8 +17,8 @@ mod system;
 #[cfg(test)]
 mod tests;
 mod theme;
-mod time_zone;
 mod time_format;
+mod time_zone;
 mod transfer;
 mod typography;
 mod vendor_apps;

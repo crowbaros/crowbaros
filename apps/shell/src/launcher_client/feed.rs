@@ -18,7 +18,6 @@ pub(super) struct Feed {
     pub(super) name: &'static str,
     pub(super) request: Request,
     pub(super) max_bytes: usize,
-    pub(super) refusal_needs_a_reason: bool,
 }
 
 pub(super) fn subscribe<T: DeserializeOwned + 'static>(
@@ -66,7 +65,7 @@ fn follow<T: DeserializeOwned>(
                 *delay = RETRY;
                 Some(saved)
             }
-            Reply::Refused(Value::Null) if feed.refusal_needs_a_reason => anyhow::bail!("Not a reply"),
+            Reply::Refused(Value::Null) => anyhow::bail!("Not a reply"),
             Reply::Refused(_) => None,
         };
         if !publish(next) {
@@ -104,7 +103,6 @@ mod tests {
             name: "test",
             request: Request::WatchSpelling {},
             max_bytes: MAX_SPELLING_REPLY_BYTES,
-            refusal_needs_a_reason: false,
         };
         let mut heard = Vec::new();
         let mut publish = |next: Option<SpellingSnapshot>| {
@@ -119,13 +117,12 @@ mod tests {
     }
 
     #[test]
-    fn a_line_that_is_no_reply_reconnects_a_strict_feed_and_leaves_a_lenient_one_open() {
-        for (line, strict, reconnects) in [
-            (json!({}), true, true),
-            (json!([1]), true, true),
-            (json!({"ok":false}), true, true),
-            (json!({"ok":false,"error":"Damaged"}), true, false),
-            (json!({}), false, false),
+    fn a_line_that_is_no_reply_reconnects_and_a_refusal_with_a_reason_does_not() {
+        for (line, reconnects) in [
+            (json!({}), true),
+            (json!([1]), true),
+            (json!({"ok":false}), true),
+            (json!({"ok":false,"error":"Damaged"}), false),
         ] {
             let home = tempfile::tempdir().unwrap();
             let path = home.path().join("socket");
@@ -134,7 +131,6 @@ mod tests {
                 name: "test",
                 request: Request::WatchTimeFormat {},
                 max_bytes: MAX_TIME_FORMAT_REPLY_BYTES,
-                refusal_needs_a_reason: strict,
             };
             let (heard, updates) = std::sync::mpsc::channel();
             let publish = move |next: Option<TimeFormatSnapshot>| heard.send(next).is_ok();
@@ -144,7 +140,7 @@ mod tests {
             assert_eq!(updates.recv_timeout(TIMEOUT).unwrap(), None, "{line}");
             let wait = Timespec::try_from(RETRY * 4).unwrap();
             let again = poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&wait)).unwrap();
-            assert_eq!(again == 1, reconnects, "{line}, strict {strict}");
+            assert_eq!(again == 1, reconnects, "{line}");
         }
     }
 }
