@@ -21,6 +21,13 @@ const SMALL_STOP: f32 = 22.;
 /// The least a pointer target measures each way.
 const TARGET: f32 = 24.;
 
+/// How far up and how high a pointer reaches Stop, past the pill.
+#[derive(Clone, Copy)]
+struct Reach {
+    above: Pixels,
+    height: Pixels,
+}
+
 /// The recording mark: red, with the time recorded and Stop.
 pub(crate) struct MarkView {
     model: Entity<Model>,
@@ -191,7 +198,8 @@ impl MarkView {
     fn stop(
         small: bool,
         (ink, fill): (u32, u32),
-        (drawn, reach): (Pixels, Pixels),
+        drawn: Pixels,
+        reach: Reach,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -218,10 +226,13 @@ impl MarkView {
             .aria_label("Stop recording")
             .aria_keyshortcuts("Meta+Print")
             .flex_none()
-            .h(reach)
+            .self_start()
+            .h(reach.height)
+            .mt(-reach.above)
+            .pt(reach.above)
             .min_w(px(TARGET))
             .flex()
-            .items_center()
+            .items_start()
             .justify_end()
             .cursor_pointer()
             .child(pill)
@@ -233,13 +244,13 @@ impl MarkView {
             }))
     }
 
-    /// The pill, with `height` of its window to reach a pointer in.
+    /// The pill, whose Stop reaches a pointer in `reach`.
     fn chip(
         &self,
         mark: Mark,
         width: f32,
         small: bool,
-        height: Pixels,
+        reach: Reach,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -288,8 +299,12 @@ impl MarkView {
                     .whitespace_nowrap()
                     .child(words),
             );
-        let drawn = p.grow(CHIP) - px(if busy { 2. } else { 0. });
-        let reach = p.grow(CHIP).max(px(TARGET)).min(height);
+        let border = px(if busy { 1. } else { 0. });
+        let drawn = p.grow(CHIP) - 2. * border;
+        let reach = Reach {
+            above: reach.above + border,
+            ..reach
+        };
         div()
             .id("recording-mark")
             .debug_selector(|| "Recording mark".into())
@@ -308,12 +323,15 @@ impl MarkView {
             .line_height(p.interface.line(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .child(state)
-            .when(stops, |d| {
-                d.child(Self::stop(small, (ink, fill), (drawn, reach), p, cx))
-            })
+            .when(stops, |d| d.child(Self::stop(small, (ink, fill), drawn, reach, p, cx)))
     }
 
     fn card(&self, mark: Mark, width: f32, p: Palette, cx: &mut Context<Self>) -> Div {
+        let height = p.grow(CHIP).max(px(TARGET));
+        let reach = Reach {
+            above: (height - p.grow(CHIP)) / 2.,
+            height,
+        };
         div()
             .px(px(CARD.0))
             .py(px(CARD.1))
@@ -321,7 +339,7 @@ impl MarkView {
             .bg(rgb(p.canvas))
             .border_1()
             .border_color(rgb(p.line))
-            .child(self.chip(mark, width, false, card_size(px(width), p).height, p, cx))
+            .child(self.chip(mark, width, false, reach, p, cx))
     }
 }
 
@@ -354,9 +372,14 @@ impl Render for MarkView {
             return self.card(mark, width, p, cx);
         }
         let by_bar = m.recording.by_bar;
+        let strip = px(bar_strip(p.text_size(), across.into()));
         if let Some(slot) = Bar::recording_slot(m, across) {
-            let bounds = Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), slot.height));
-            fit(w, size(across, slot.height), cx);
+            let reach = Reach {
+                above: (slot.height - p.grow(CHIP)) / 2.,
+                height: strip,
+            };
+            let bounds = Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), strip));
+            fit(w, size(across, strip), cx);
             self.take_input(bounds, w);
             return div().size_full().relative().child(
                 div()
@@ -364,17 +387,13 @@ impl Render for MarkView {
                     .left(bounds.origin.x)
                     .top_0()
                     .w(bounds.size.width)
-                    .h(bounds.size.height)
+                    .h(slot.height)
                     .flex()
                     .items_center()
-                    .child(self.chip(mark, slot.width, slot.small, slot.height, p, cx)),
+                    .child(self.chip(mark, slot.width, slot.small, reach, p, cx)),
             );
         }
-        let top = px(if by_bar {
-            bar_strip(p.text_size(), across.into())
-        } else {
-            0.
-        } + EDGE);
+        let top = if by_bar { strip } else { px(0.) } + px(EDGE);
         let bounds = Bounds::new(point((across - card.width) / 2., top), card);
         fit(w, size(across, top + card.height), cx);
         self.take_input(bounds, w);

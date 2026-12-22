@@ -2522,13 +2522,13 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**. **Stop** takes a click in 24 by 24
-pixels, past the pill it is drawn as. In a bar set lower than that, it
-takes the bar's whole height. The mark says **Starting…** and
-**Saving…** in words, on a plain ground with a red edge. While the last
-recording is saved, Super+Print and **Record Screen** say so in the
-notice above the dock. Super+Print and **Stop** also end a recording
-that is still starting, without a message.
+command reads **Stop Recording**. **Stop** takes a click in at least 24
+by 24 pixels, past the pill it is drawn as. In the bar it takes the
+whole height of the strip the bar reserves, however low the bar. The
+mark says **Starting…** and **Saving…** in words, on a plain ground with
+a red edge. While the last recording is saved, Super+Print and **Record
+Screen** say so in the notice above the dock. Super+Print and **Stop**
+also end a recording that is still starting, without a message.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that

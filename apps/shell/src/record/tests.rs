@@ -605,7 +605,7 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
 
 #[gpui::test]
 fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestAppContext) {
-    use crowbar_theme::style::Size as Height;
+    use crowbar_theme::{style::Size as Height, typography::TextSize};
     let (mut small, mut whole, mut low) = (0, 0, 0);
     for (height, floats) in [
         (Height::Large, false),
@@ -664,10 +664,21 @@ fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestApp
                 let (mark, pill) = (of("Recording mark", &mut win), of("Stop pill", &mut win));
                 let window = win.update(|w, _| w.viewport_size());
                 let slack = px(0.1);
-                let least = px(24.).min(window.height);
                 assert!(stop.size.width >= px(24.) - slack, "{at}: {stop:?}");
-                assert!(stop.size.height >= least - slack, "{at}: {stop:?}");
-                low += usize::from(least < px(24.));
+                assert!(stop.size.height >= px(24.) - slack, "{at}: {stop:?}");
+                if let Some(space) = bar
+                    .clone()
+                    .filter(|_| !floats)
+                    .and_then(|mut bar| bar.debug_bounds("Recording space"))
+                {
+                    low += usize::from(height != Height::Large);
+                    let strip = px(bar_strip(TextSize::new(pixels).unwrap(), width));
+                    assert!((window.height - strip).abs() < slack, "{at}: {window:?}");
+                    assert!(
+                        (mark.center().y - space.center().y).abs() < px(0.6),
+                        "{at}: {mark:?} {space:?}"
+                    );
+                }
                 assert!(
                     stop.top() >= -slack && stop.bottom() <= window.height + slack,
                     "{at}: {stop:?}"
