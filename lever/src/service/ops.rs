@@ -2163,8 +2163,18 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let record = self.recorded();
-        let passage = link.point.and_then(|_| record.history_passage(&link).ok().flatten());
-        let source = if passage.is_some() || (link.point.is_none() && record.history_link_visible(&link) == Ok(true)) {
+        let check = if link.point.is_some() {
+            record
+                .history_passage(&link)
+                .map(|passage| (passage.is_some(), passage))
+        } else {
+            record.history_link_visible(&link).map(|visible| (visible, None))
+        };
+        let (visible, passage) = check.unwrap_or_else(|err| {
+            store_failed(log, &err);
+            (false, None)
+        });
+        let source = if visible {
             self.resume_snapshot(&link.thread).unwrap_or_else(|err| {
                 store_failed(log, &err);
                 None

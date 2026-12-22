@@ -372,6 +372,39 @@ fn an_unreadable_recheck_returns_an_unavailable_page_and_a_fresh_search_can_retr
 }
 
 #[test]
+fn failed_history_reads_log_one_storage_error_each_without_search_text_or_excerpts() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, path) = build_service(&dir, full_capabilities(), None);
+    let db = Connection::open(path).unwrap();
+    fixture(&db);
+    let query = |request| json!({"op":"search-history","request":request,"text":"heron rests"});
+    let link = search(&mut svc, &mut log, query(1))["matches"][0]["link"].clone();
+    let errors = || {
+        let lines = std::fs::read_to_string(dir.0.join("lever.log")).unwrap();
+        assert!(!lines.contains("heron") && !lines.contains("t-book") && !lines.contains("water"));
+        lines.matches(" error: storage: ").count()
+    };
+    assert_eq!(errors(), 0);
+    finish_scan(&mut svc, &mut log, &query(2));
+    db.execute_batch("ALTER TABLE turns RENAME COLUMN answer TO unavailable")
+        .unwrap();
+    assert!(project_reply(&mut svc, &mut log, 3)["page"].is_null());
+    assert_eq!(errors(), 1);
+    assert!(search(&mut svc, &mut log, query(3)).is_null());
+    assert_eq!(errors(), 2);
+    let open = json!({"op":"open-history","request":4,"link":link});
+    let outcome = svc.handle_request(3, false, false, &open, &mut log);
+    assert!(outcome.subscribe.is_none() && outcome.reply.unwrap()["source"].is_null());
+    assert_eq!(errors(), 3);
+    db.execute_batch("ALTER TABLE turns RENAME COLUMN unavailable TO answer; DELETE FROM turns")
+        .unwrap();
+    let outcome = svc.handle_request(3, false, false, &open, &mut log);
+    assert!(outcome.subscribe.is_none() && outcome.reply.unwrap()["source"].is_null());
+    assert_eq!(errors(), 3);
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn stale_pages_never_leave_an_empty_page_with_only_a_cursor() {
     for (older, project) in [
         (false, None),

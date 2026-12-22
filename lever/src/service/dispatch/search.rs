@@ -1,4 +1,5 @@
 use super::{Service, wire};
+use crate::log::Log;
 use crate::store::Store;
 use crowbar_protocol::lever::{HistoryPage, HistoryQuery, Reply};
 use std::os::fd::{AsRawFd, RawFd};
@@ -14,7 +15,7 @@ struct Job {
     peer: u64,
     request: u64,
     wake: UnixStream,
-    result: mpsc::Receiver<HistoryPage>,
+    result: mpsc::Receiver<Result<HistoryPage, String>>,
     resume: mpsc::Sender<UnixStream>,
     cancelled: Arc<AtomicBool>,
     next: Option<HistoryQuery>,
@@ -31,13 +32,13 @@ impl Job {
         let (resume, more) = mpsc::channel();
         std::thread::Builder::new().name("lever-search".into()).spawn(move || {
             let mut signal = Some(signal);
-            let _ = Store::search_history(
+            if let Err(err) = Store::search_history(
                 &path,
                 &query,
                 || stop.load(Ordering::Relaxed),
                 |page| {
                     let paused = page.next.is_some();
-                    if tx.send(page).is_err() {
+                    if tx.send(Ok(page)).is_err() {
                         return false;
                     }
                     drop(signal.take());
@@ -46,7 +47,9 @@ impl Job {
                     }
                     signal.is_some()
                 },
-            );
+            ) {
+                let _ = tx.send(Err(err.to_string()));
+            }
         })?;
         Ok(Self {
             peer,
@@ -126,7 +129,11 @@ impl Searches {
 }
 
 impl Service {
-    pub(in super::super) fn collect_searches(&mut self, mut ready: impl FnMut(u64) -> bool) -> Vec<wire::PeerReply> {
+    pub(in super::super) fn collect_searches(
+        &mut self,
+        log: &mut Log,
+        mut ready: impl FnMut(u64) -> bool,
+    ) -> Vec<wire::PeerReply> {
         let mut effects = wire::Effects::default();
         for mut job in std::mem::take(&mut self.peers.searches.0) {
             let pending = job.next.is_some() || !job.cancelled.load(Ordering::Relaxed);
@@ -152,7 +159,12 @@ impl Service {
             if job.cancelled.load(Ordering::Relaxed) {
                 continue;
             }
-            let mut page = page.and_then(|batch| self.recorded().recheck_history_page(batch));
+            let mut page = page.and_then(|result| {
+                result
+                    .and_then(|batch| self.recorded().recheck_history_page(batch))
+                    .inspect_err(|err| wire::store_failed(log, err))
+                    .ok()
+            });
             if page
                 .as_ref()
                 .is_some_and(|batch| batch.matches.is_empty() && batch.next.is_some())

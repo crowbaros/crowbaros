@@ -130,8 +130,8 @@ impl Service {
 
     /// Rechecks saved matches for peers ready to receive a page after
     /// ordinary replies and events have gone out.
-    pub fn search_replies(&mut self, peers: &mut [channel::Peer]) -> Vec<channel::PeerReply> {
-        self.collect_searches(|id| {
+    pub fn search_replies(&mut self, peers: &mut [channel::Peer], log: &mut Log) -> Vec<channel::PeerReply> {
+        self.collect_searches(log, |id| {
             peers
                 .iter_mut()
                 .find(|p| p.id() == id)

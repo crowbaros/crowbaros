@@ -73,7 +73,7 @@ impl Surface {
             assert_eq!(reply.peer_id, self.peer.id());
             self.peer.deliver_reply(&reply.message, reply.subscribe);
         }
-        for reply in svc.search_replies(std::slice::from_mut(&mut self.peer)) {
+        for reply in svc.search_replies(std::slice::from_mut(&mut self.peer), log) {
             assert_eq!(reply.peer_id, self.peer.id());
             self.peer.deliver_reply(&reply.message, reply.subscribe);
         }
@@ -125,7 +125,7 @@ impl Surface {
 
     fn deliver_last_search(&mut self, svc: &mut Service, log: &mut Log) -> Value {
         assert!(svc.frames_on_wake(log).replies.is_empty());
-        let replies = svc.search_replies(std::slice::from_mut(&mut self.peer));
+        let replies = svc.search_replies(std::slice::from_mut(&mut self.peer), log);
         let [reply] = replies.as_slice() else {
             panic!("expected one search reply")
         };
@@ -168,7 +168,10 @@ fn cancelling_a_scan_on_the_same_peer_does_not_keep_half_closed_input_alive() {
     assert_eq!(surface.read()["reply"], "status");
     assert!(!surface.finish(&mut svc, &mut log));
     assert!(svc.frames_on_wake(&mut log).replies.is_empty());
-    assert!(svc.search_replies(std::slice::from_mut(&mut surface.peer)).is_empty());
+    assert!(
+        svc.search_replies(std::slice::from_mut(&mut surface.peer), &mut log)
+            .is_empty()
+    );
     assert_eq!(svc.wait_poll_fds(), idle);
     assert_eq!(handle.spawns(), 0);
 }
@@ -265,7 +268,10 @@ fn repeated_searches_share_one_worker_and_leave_requests_and_stop_available() {
     assert!(calls.iter().any(|c| matches!(c, RecordedCall::CancelSession { .. })));
     assert!(surface.finish(&mut svc, &mut log));
     assert!(svc.frames_on_wake(&mut log).replies.is_empty());
-    assert!(svc.search_replies(std::slice::from_mut(&mut surface.peer)).is_empty());
+    assert!(
+        svc.search_replies(std::slice::from_mut(&mut surface.peer), &mut log)
+            .is_empty()
+    );
     wait_for_scan(&svc, &idle);
     let reply = surface.deliver_last_search(&mut svc, &mut log);
     assert_eq!(reply["reply"], "history-results");

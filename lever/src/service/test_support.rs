@@ -359,7 +359,7 @@ impl Service {
     /// As [`Service::frames_on_wake`] and [`Service::search_replies`] with every peer ready.
     pub fn on_wake(&mut self, log: &mut Log) -> Effects {
         let mut effects = self.wake(log);
-        effects.replies.extend(self.collect_searches(|_| true));
+        effects.replies.extend(self.collect_searches(log, |_| true));
         effects.into()
     }
 

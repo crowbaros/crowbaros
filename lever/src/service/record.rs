@@ -993,15 +993,15 @@ impl<'a> Recorded<'a> {
         self.store.history_passage(link).map_err(|err| err.to_string())
     }
 
-    pub(super) fn recheck_history_page(&self, mut page: HistoryPage) -> Option<HistoryPage> {
+    pub(super) fn recheck_history_page(&self, mut page: HistoryPage) -> Result<HistoryPage, String> {
         let mut visible = Vec::with_capacity(page.matches.len());
         for hit in page.matches {
-            if self.history_passage(&hit.link).ok()?.is_some() {
+            if self.history_passage(&hit.link)?.is_some() {
                 visible.push(hit);
             }
         }
         page.matches = visible;
-        Some(page)
+        Ok(page)
     }
 
     pub(super) fn agent_history_access(&self, caller: &str, target: &str) -> Option<crate::store::HistoryAccess> {
