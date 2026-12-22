@@ -885,6 +885,11 @@ The arrow keys move into the list, and typing goes back to the search.
 **Use 24-hour time** shows times as `15:05` in place of `3:05 PM`. The bar, the
 lock screen and open apps follow at once.
 
+**Suggest a new time zone when I travel** starts on. On a network in another
+time zone, a notification offers to switch. Each new network is looked up once
+at `ipapi.co`, which sees the machine's public address. With the switch off, no
+lookup is made ([time zone suggestions](../../base/README.md#time-zone-suggestions)).
+
 **Clock sync** says whether the clock follows a time server that still
 answers, and when it last synced. The page reads it again every 15 seconds while it is open.
 

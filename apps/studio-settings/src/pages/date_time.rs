@@ -13,6 +13,7 @@ use crate::pages::common::{message_card, page_header, tab_focus, toggled};
 use crate::theme::Palette;
 use crowbar_actions::time_format::TimeFormat;
 use crowbar_actions::time_zone::{ClockStatus, CurrentZone, Zone, city};
+use crowbar_actions::zone_suggestions::LOOKUP_SERVICE;
 use crowbar_ui::{TEXT_LABEL, TEXT_SUPPORTING, card, toggle_pill};
 use gpui::{Context, Div, FocusHandle, Role, Stateful, Task, Window, div, prelude::*, px, rgb};
 use picker::{Choice, Picker};
@@ -26,6 +27,7 @@ const ZONES_LAST: i64 = 1800;
 pub(crate) struct Clock {
     zone: CurrentZone,
     sync: Result<ClockStatus, String>,
+    suggestions: Result<bool, String>,
 }
 
 impl Clock {
@@ -33,11 +35,16 @@ impl Clock {
         Self {
             zone: backend.current(),
             sync: backend.sync(),
+            suggestions: backend.suggestions(),
         }
     }
 
     fn zone_label(&self) -> String {
         self.zone.zone.as_deref().map_or_else(|| "Not set".to_owned(), city)
+    }
+
+    fn suggestions_word(&self) -> &'static str {
+        if self.suggestions == Ok(true) { "On" } else { "Off" }
     }
 
     fn sync_words(&self, now: i64) -> (&'static str, String) {
@@ -73,6 +80,7 @@ pub(crate) struct DateTimePage {
     backend: Arc<dyn ClockBackend>,
     picker: Picker,
     twenty_four_hour: FocusHandle,
+    suggest: FocusHandle,
     open_when_ready: bool,
     begun: u64,
     zones_read_at: i64,
@@ -87,6 +95,7 @@ impl DateTimePage {
             backend,
             picker: Picker::new(window, cx),
             twenty_four_hour: tab_focus(cx),
+            suggest: tab_focus(cx),
             open_when_ready: false,
             begun: 0,
             zones_read_at: 0,
@@ -130,6 +139,16 @@ impl DateTimePage {
         if begun {
             self.picker.close(window, cx);
         }
+    }
+
+    fn suggest(&mut self, enabled: bool, cx: &mut Context<Settings>) {
+        self.change(
+            "Saving…".to_owned(),
+            move |backend| backend.set_suggestions(enabled),
+            |clock| format!("Time zone suggestions are {}.", clock.suggestions_word().to_lowercase()),
+            "Time zone suggestions were not changed.",
+            cx,
+        );
     }
 
     fn change(
@@ -215,6 +234,42 @@ impl DateTimePage {
             );
             this.navigation.reveal = true;
         })
+    }
+
+    fn suggestions_row(&self, clock: &Clock, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        const LABEL: &str = "Suggest a new time zone when I travel";
+        let on = clock.suggestions == Ok(true);
+        let detail = if clock.suggestions.is_err() {
+            "This setting could not be read, so suggestions are off. Turn them on to save it again.".to_owned()
+        } else {
+            format!("Each new network is looked up once at {LOOKUP_SERVICE}, which sees this machine's public address.")
+        };
+        let enabled = self.state.can_refresh();
+        let row = control(&self.suggest, p, window, enabled)
+            .role(Role::Switch)
+            .aria_label(LABEL)
+            .aria_toggled(toggled(on))
+            .aria_description(detail.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_weight(p.interface.emphasis())
+                    .child(LABEL),
+            )
+            .when(!stacked(window), |row| {
+                row.child(div().text_color(rgb(p.muted)).child(clock.suggestions_word()))
+            })
+            .child(toggle_pill(on, p));
+        div()
+            .flex()
+            .flex_col()
+            .child(activate(row, enabled, cx, move |this, window, cx| {
+                window.focus(&this.pages.date_time.suggest, cx);
+                this.navigation.reveal = true;
+                this.pages.date_time.suggest(!on, cx);
+            }))
+            .child(note(detail, p))
     }
 
     fn watch(cx: &mut Context<Settings>) -> Task<()> {
@@ -433,7 +488,8 @@ impl SettingsPage for DateTimePage {
                     window,
                     cx,
                 ))
-                .child(self.time_format_row(format, p, window, cx)),
+                .child(self.time_format_row(format, p, window, cx))
+                .child(self.suggestions_row(clock, p, window, cx)),
         )
         .child(card(p).p_2().child(Self::sync_row(clock, now, p, window)))
     }

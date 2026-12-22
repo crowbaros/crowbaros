@@ -23,6 +23,9 @@ pub const ZONE_SUGGESTIONS_FILE_NAME: &str = "zone-suggestions.json";
 /// alone, from the public address the request comes from.
 pub const LOOKUP_URL: &str = "https://ipapi.co/timezone/";
 
+/// The service at [`LOOKUP_URL`], as a person is told of it.
+pub const LOOKUP_SERVICE: &str = "ipapi.co";
+
 const STORE: StoreSpec = StoreSpec {
     title: "Zone suggestion settings",
     noun: "zone suggestion settings",

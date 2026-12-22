@@ -236,7 +236,13 @@ const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Time zone suggestions",
         actions: &["ZoneSuggestionsGet", "ZoneSuggestionsSet"],
-        required_calls: &[],
+        required_calls: &[(
+            "apps/studio-settings/src/date_time.rs",
+            &[
+                "crowbar_actions::zone_suggestions::get",
+                "crowbar_actions::zone_suggestions::set",
+            ],
+        )],
         forbidden_writes: &[(Scan::EveryDesktopSurface, &["zone-suggestions.json", "ipapi.co"])],
         forbidden_files: &[],
         only_options: &[],
