@@ -266,7 +266,11 @@ on the window's Wayland connection (#544). The Linux backend generates its
 client from that XML with `wayland-scanner`. A toplevel activates AccessKit
 on its first frame without waiting for the bus. Other surfaces, windows
 beyond the connection's limit and desktops without the protocol use the
-usual `accesskit_unix` adapter.
+usual `accesskit_unix` adapter. A connection can send trees directly for
+32 surfaces. A window beyond that limit can share a title with one of
+those windows in the same process. If the bus has fewer windows with
+that title than Fulcrum sees, Lever refuses the read to avoid giving
+the Agent a different window's controls.
 
 Each GPUI frame gives a full `TreeUpdate` and the names of commands
 available on its focused dispatch path or through app listeners. Looking
@@ -280,11 +284,13 @@ wait for a later commit.
 The adapter maps AccessKit IDs to stable nonzero wire IDs, clips controls
 to the window in logical coordinates, omits hidden subtrees and password
 values, and limits the tree in breadth-first order. Text runs stay out
-of the control tree. A field or document without a value can supply up
-to 2,048 bytes from its direct text runs. The adapter skips hidden runs
-and runs with bounds outside the window. It sends only changes since the
-last presentation, removing and shrinking nodes before growing others to
-stay within the bounds throughout.
+of the control tree. For an explicit value the adapter sends the first
+2,048 bytes, ending at a character boundary. Scrolling a document leaves
+that prefix unchanged. A field or document without a value can supply
+up to 2,048 bytes from its direct text runs. The adapter skips hidden
+runs and runs with bounds outside the window. It sends only changes
+since the last presentation, removing and shrinking nodes before growing
+others to stay within the bounds throughout.
 
 When updating GPUI, check that `end_frame` still supplies a full tree and
 that no surface commit can intervene between the callback and presentation.
