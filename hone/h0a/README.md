@@ -37,8 +37,9 @@ RUSTUP_TOOLCHAIN=1.100.1 python3 -m hone.h0a.verify
 ```
 
 The full command repeats the input check. It compares each of three
-`git archive` copies with the fixed tree's file list, prepares GPUI with
-the pinned script and patches, and runs the [exact shell test](verify.py)
+`git archive` copies with the fixed tree, including file contents,
+executable bits and symlink targets. It prepares GPUI with the
+pinned script and patches and runs the [exact shell test](verify.py)
 in each. Every build gets its own
 Cargo home and target directory. Cargo runs with `--locked --offline`,
 two build jobs and one test thread. The verifier requires one exact
@@ -73,8 +74,9 @@ before using the same isolation probe. Discard the directory afterwards.
 ## Private records
 
 Each invocation creates a fresh owner-only directory under `.lab/hone/`.
-Keep that parent private (mode 0700). Never mount the records in a trial,
-commit them or print them in CI.
+Keep that parent private (mode 0700) and allow only the owner to write
+to `.lab/`. Never mount the records in a trial, commit them or print
+them in CI.
 
 - `inputs.json` holds revisions, ranges, file digests, briefs and checks.
 - `mapping.json` links fresh opaque IDs to the expected outcomes.

@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -28,11 +29,10 @@ def record(path, data):
 
 
 def private_directory():
-    if LAB.parent.is_symlink() or LAB.is_symlink():
-        raise ValueError("expected private local storage")
-    LAB.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if LAB.stat().st_uid != os.getuid() or LAB.stat().st_mode & 0o077:
-        raise ValueError("expected private local storage")
+    for directory, forbidden in ((LAB.parent, 0o022), (LAB, 0o077)):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_uid != os.getuid() or directory.stat().st_mode & forbidden:
+            raise ValueError("expected private local storage")
     return Path(tempfile.mkdtemp(prefix="h0a-", dir=LAB))
 
 
@@ -73,16 +73,33 @@ def check(result, assertion, *, should_pass):
         raise ValueError("unexpected shell test result")
 
 
+def tree_entry(path):
+    if path.is_symlink():
+        mode = b"120000"
+        data = os.readlink(os.fsencode(path))
+    else:
+        mode = b"100755" if path.stat().st_mode & 0o100 else b"100644"
+        data = path.read_bytes()
+    blob = hashlib.sha1(b"blob %d\0" % len(data), usedforsecurity=False)
+    blob.update(data)
+    return mode + b" blob " + blob.hexdigest().encode()
+
+
 def extract(source):
     with tempfile.TemporaryFile(dir=source.parent) as archive:
         cases.git(cases.ROOT, "archive", "--format=tar", cases.FIXED, stdout=archive)
         archive.seek(0)
         with tarfile.open(fileobj=archive, mode="r|") as tree:
             tree.extractall(source, filter="data")
-    tracked = cases.git(cases.ROOT, "ls-tree", "-r", "-z", "--name-only", cases.FIXED)
-    paths = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file() or p.is_symlink()}
-    if paths != set(tracked.decode().removesuffix("\0").split("\0")):
-        raise ValueError("incomplete source archive")
+    tracked = cases.git(cases.ROOT, "ls-tree", "-r", "-z", cases.FIXED)
+    entries = (entry.split(b"\t", 1) for entry in tracked.removesuffix(b"\0").split(b"\0"))
+    expected = {name: identity for identity, name in entries}
+    actual = {
+        os.fsencode(path.relative_to(source)): tree_entry(path)
+        for path in source.rglob("*") if path.is_symlink() or path.is_file()
+    }
+    if actual != expected:
+        raise ValueError("source archive differs from the pinned tree")
 
 
 def prove(evidence, files, change, *, should_pass):

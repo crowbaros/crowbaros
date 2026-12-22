@@ -90,15 +90,36 @@ class RepositoryTests(unittest.TestCase):
             extra.unlink()
 
     def test_archive_must_include_every_tracked_path(self):
+        executable = self.repo / "program"
+        executable.write_bytes(bytes(range(256)))
+        executable.chmod(0o755)
+        (self.repo / "alias").symlink_to("program")
+        cases.git(self.repo, "add", "alias", "program")
+        cases.git(self.repo, "commit", "-qm", "Include a program and a link")
         with patch.object(cases, "ROOT", self.repo), patch.object(cases, "FIXED", "HEAD"):
             archive = self.root / "full"
             verify.extract(archive)
             self.assertEqual((archive / cases.FORMATTER).read_bytes(), b"change")
+            self.assertEqual((archive / "alias").readlink(), Path("program"))
+            self.assertTrue((archive / "program").stat().st_mode & 0o100)
+            self.assertEqual((archive / "program").read_bytes(), executable.read_bytes())
             (self.repo / ".gitattributes").write_text("AGENTS.md export-ignore\n")
             cases.git(self.repo, "add", ".gitattributes")
             cases.git(self.repo, "commit", "-qm", "Exclude a path from archives")
             with self.assertRaises(ValueError):
                 verify.extract(self.root / "partial")
+
+    def test_export_substitution_cannot_change_a_proof_input(self):
+        (self.repo / "version").write_text("$Format:%H$\n")
+        (self.repo / ".gitattributes").write_text("version export-subst\n")
+        cases.git(self.repo, "add", "version", ".gitattributes")
+        cases.git(self.repo, "commit", "-qm", "Expand the revision when archiving")
+        with (
+            patch.object(cases, "ROOT", self.repo),
+            patch.object(cases, "FIXED", "HEAD"),
+            self.assertRaises(ValueError),
+        ):
+            verify.extract(self.root / "substituted")
 
     def test_missing_isolation_never_falls_back_to_host_execution(self):
         with patch.object(subprocess, "run", side_effect=FileNotFoundError) as start:
@@ -122,6 +143,14 @@ class RepositoryTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_no_evidence_is_created_under_a_writable_shared_parent(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(verify, "LAB", Path(root) / ".lab/hone"):
+            verify.LAB.parent.mkdir()
+            verify.LAB.parent.chmod(0o775)
+            with self.assertRaises(ValueError):
+                verify.private_directory()
+            self.assertFalse(verify.LAB.exists())
+
     def test_rejects_public_storage_and_links(self):
         with tempfile.TemporaryDirectory() as root, patch.object(verify, "LAB", Path(root) / "private"):
             verify.LAB.mkdir()
