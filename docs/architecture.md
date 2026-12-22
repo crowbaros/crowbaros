@@ -152,8 +152,8 @@ them on a window a thread opened. An app's own window gains or loses them
 as the app makes it a dialog of a thread's window or stops. The ring wears
 the shell's color, or a built-in one until the shell sends it. The sign
 wears the ring's color, or the titlebar's own ink where that color would be
-lost on the bar. Both appear on the person's display and in the shell's own
-screencopy. Other apps' screencopy and every capture under a thread's shares
+lost on the bar. Both appear on the person's display, in the shell's own
+screencopy and in the person's recording of a display. Other apps' screencopy and every capture under a thread's shares
 show the plain frame, and leave out the screenshot picker with the person's
 own picture.
 

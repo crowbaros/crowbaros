@@ -708,13 +708,18 @@ fn screencopy(client: &mut Client) -> Vec<u32> {
 }
 
 #[test]
-fn only_the_person_and_the_shells_picture_learn_whose_window_it_is() {
+fn only_the_person_and_their_own_pictures_learn_whose_window_it_is() {
     let mut desk = Desk::new();
     let screen = desk.screen();
     assert!(screen.pixels.contains(&FRAME_AGENT));
     assert_eq!(screencopy(&mut desk.compositor.shell()), screen.pixels);
 
     let agents = desk.rect("Page");
+    let recorder = &mut desk.compositor.recorder().wayland;
+    let recorded = recorder.capture_display("TEST-1").unwrap();
+    let [_, r, g, b] = FRAME_AGENT.to_be_bytes();
+    let ring = recorded.pixel_rgba(agents.x as u32 - 2, agents.y as u32 + 150);
+    assert_eq!(ring, [r, g, b, 0xff], "a recording is the person's");
     let apps = screencopy(&mut desk.compositor.app());
     assert!(!apps.contains(&FRAME_AGENT), "an app is not told");
     let picture = Image {

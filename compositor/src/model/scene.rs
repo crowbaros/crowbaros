@@ -174,7 +174,7 @@ impl Element {
 /// Who a scene is drawn for, which decides what it says of the Agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Audience {
-    /// The person's display and the shell's picture of it: whose each window
+    /// The person's display, and their picture or recording of it: whose each window
     /// is, and which ones a thread is using.
     Person,
     /// An app's picture of a display: which windows a thread is using.

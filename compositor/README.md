@@ -152,8 +152,8 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   a 1px ring in the [Agent's color](../DESIGN.md#the-agents-color) outside the
   ring that shows keyboard focus, and the Agent's sign beside its icon. It
   keeps both when the person brings it to their workspace. An app that draws
-  its own titlebar gets the ring alone. The display and the shell's
-  `wlr-screencopy` show them. Another app's screencopy and a thread's
+  its own titlebar gets the ring alone. The display, the shell's
+  `wlr-screencopy` and a recording of the display show them. Another app's screencopy and a thread's
   captures do not. Those also leave out the screenshot picker, which holds
   the person's own picture, and show the desktop beneath it.
 - **Nine workspaces**, each spanning every output, one showing at a time. An idle window on a hidden workspace stays quiet: not drawn on
