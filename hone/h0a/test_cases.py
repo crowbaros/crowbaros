@@ -204,6 +204,40 @@ class BuildTests(unittest.TestCase):
         files = {path.name for path in (self.build / "cargo").rglob("*") if path.is_file()}
         self.assertEqual(files, {"config.json", "small", "small-1.crate"})
 
+    def test_missing_archive_or_ambiguous_registry_leaves_a_private_reason(self):
+        compiler = subprocess.CompletedProcess(["rustc", "-Vv"], 0, "rustc version\n", "")
+        for error, reason in ((FileNotFoundError, "gpui-pre-0.3.15.crate"), (ValueError, "registry/index")):
+            if error is ValueError:
+                (self.index.parent / "index.crates.io-other").mkdir()
+            evidence = self.root / f"{error.__name__}.json"
+            with patch.object(verify, "isolated", return_value=compiler) as run, self.assertRaises(error):
+                verify.run_test(self.project, self.build, evidence, {"source": "fixture"})
+            run.assert_called_once_with(self.project, compiler.args, build=self.build)
+            data = json.loads(evidence.read_text())
+            self.assertEqual(data["source"], "fixture")
+            self.assertEqual(data["rustc"], compiler.stdout)
+            self.assertIn(reason, data["error"])
+            self.assertNotIn("command", data)
+            self.assertNotIn("returncode", data)
+
+    def test_build_timeout_keeps_the_stage_without_recording_a_result(self):
+        compiler = subprocess.CompletedProcess(["rustc", "-Vv"], 0, "rustc version\n", "")
+        prepared = subprocess.CompletedProcess(isolation.PREPARE, 0, "ready", "")
+        timeout = subprocess.TimeoutExpired(["private-argument"], 1800)
+        evidence = self.root / "record.json"
+        with (
+            patch.object(verify, "isolated", side_effect=[compiler, timeout]),
+            patch.object(verify, "prepare_build", return_value=prepared),
+            self.assertRaises(subprocess.TimeoutExpired),
+        ):
+            verify.run_test(self.project, self.build, evidence, {})
+        data = json.loads(evidence.read_text())
+        self.assertEqual(data["preparation"], verify.observation(prepared))
+        self.assertEqual(data["command"], verify.COMMAND)
+        self.assertIn("1800", data["error"])
+        self.assertNotIn("private-argument", evidence.read_text())
+        self.assertNotIn("returncode", data)
+
     def test_failed_preparation_leaves_the_compiler_and_diagnostics_without_running_the_test(self):
         evidence = self.root / "record.json"
         for name in ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu"):

@@ -10,8 +10,10 @@ PREPARE = ["python3", "/build/gpui/packaging/prepare-gpui.py"]
 
 def registry(part):
     cargo_home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
-    path, = (cargo_home / "registry" / part).glob("index.crates.io-*")
-    return path
+    paths = list((cargo_home / "registry" / part).glob("index.crates.io-*"))
+    if len(paths) != 1:
+        raise ValueError(f"Expected one crates.io directory under registry/{part}, found {len(paths)}")
+    return paths[0]
 
 
 def prepare_build(project, build):

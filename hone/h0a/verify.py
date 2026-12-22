@@ -107,16 +107,30 @@ def observation(result):
 
 
 def run_test(source, build, evidence, revision):
-    compiler = isolated(source, ["rustc", "-Vv"], build=build)
-    compiler.check_returncode()
-    prepared = prepare_build(source, build)
-    data = {**revision, "rustc": compiler.stdout, "prepare": PREPARE, "preparation": observation(prepared)}
-    if prepared.returncode:
-        record(evidence, data)
+    data = dict(revision)
+    try:
+        compiler = isolated(source, ["rustc", "-Vv"], build=build)
+        data["rustc"] = compiler.stdout
+        compiler.check_returncode()
+        data["prepare"] = PREPARE
+        prepared = prepare_build(source, build)
+        data["preparation"] = observation(prepared)
         prepared.check_returncode()
-    result = isolated(source, COMMAND, build=build)
-    record(evidence, {**data, "command": COMMAND, **observation(result)})
-    return result
+        data["command"] = COMMAND
+        result = isolated(source, COMMAND, build=build)
+        data.update(observation(result))
+        return result
+    except subprocess.TimeoutExpired as error:
+        data["error"] = f"Timed out after {error.timeout} seconds"
+        raise
+    except subprocess.CalledProcessError as error:
+        data["error"] = f"Command exited with status {error.returncode}"
+        raise
+    except (OSError, ValueError) as error:
+        data["error"] = str(error)
+        raise
+    finally:
+        record(evidence, data)
 
 
 def prove(evidence, files, change, *, should_pass):

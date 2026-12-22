@@ -30,6 +30,10 @@ shell's native build dependencies, including `patch`. Start with one
 local crates.io sparse index and the archives the fixed lockfile needs
 for the shell in Cargo's registry cache. Cargo resolves the available
 entries offline and stops if a required dependency is missing.
+If Cargo has several crates.io indexes, set `CARGO_HOME` to a cache
+with one matching index and archive directory. The build tools must
+work without `/etc`. A compiler link through `/etc/alternatives`
+will not resolve in the build.
 
 The three upstream [GPUI archives](../../third_party/gpui/patches/README.md)
 are `gpui-pre`, `gpui-pre-linux` and `gpui-pre-wgpu` at 0.3.15. The
@@ -88,8 +92,9 @@ them in CI.
 - `inputs.json` holds revisions, ranges, file digests, briefs and checks.
 - `mapping.json` links fresh opaque IDs to the expected outcomes.
 - `proof/` holds the compiler version, commands, source digests, exit
-  statuses and original output separately from the mapping. A GPUI
-  preparation command that fails leaves its output there.
+  statuses and original output separately from the mapping. Check
+  `error` there if a build stops on a missing archive, an ambiguous
+  registry or a timeout. A failed GPUI command also leaves its output.
 - `verified.json` appears only after all three results match and the
   disposable directories have been removed.
 
