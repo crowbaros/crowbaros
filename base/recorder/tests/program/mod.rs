@@ -253,7 +253,9 @@ impl Recorder {
         let stream = UnixStream::connect(self.folder.path().join("surface")).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         write_json_line(&mut &stream, &Request::Subscribe).unwrap();
-        Follower(BufReader::new(stream))
+        let mut follower = Follower(BufReader::new(stream));
+        assert_eq!(follower.next(), Event::State { status: State::Idle });
+        follower
     }
 
     pub(crate) fn videos(&self) -> PathBuf {
