@@ -98,11 +98,8 @@ pub fn applied_release(paths: &AppearancePaths) -> Option<Theme> {
     let Some(name) = saved.background() else {
         return theme.backgrounds.is_empty().then_some(theme);
     };
-    let stored = saved.wallpaper_bytes(&store).ok()??;
     let shown = Background::stage(&store, &theme, name.to_owned()).ok()?;
-    let (a, old) = wallpaper::decode(&stored).ok()?;
-    let (b, new) = wallpaper::decode(&shown.pixels).ok()?;
-    (a.width == b.width && a.height == b.height && old == new).then_some(theme)
+    shown.is_displayed(&store, &saved).then_some(theme)
 }
 
 /// Advance from the starting background and refuse to overwrite a concurrent choice.
@@ -200,13 +197,10 @@ fn prepare_follow(
     };
     let name = name.to_owned();
     let prepared = PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?;
-    if !prepared.theme.builtin
-        && !prepared
-            .theme
-            .root_dir
-            .as_ref()
-            .zip(prepared.background.as_ref())
-            .is_some_and(|(root, picture)| picture.source.starts_with(root))
+    if prepared
+        .background
+        .as_ref()
+        .is_none_or(|picture| !picture.belongs_to(&prepared.theme))
     {
         return Err(ActionError::invalid_input(
             "The personal theme's own picture is missing. Restore it or choose a wallpaper explicitly.",
@@ -245,15 +239,15 @@ pub(super) fn preview_pixels(
     Ok((background.pixels, background.digest))
 }
 
-struct Background {
+pub(super) struct Background {
     name: String,
     source: PathBuf,
-    digest: [u8; 32],
-    pixels: Vec<u8>,
+    pub(super) digest: [u8; 32],
+    pub(super) pixels: Vec<u8>,
 }
 
 impl Background {
-    fn stage(store: &ThemeStore, theme: &Theme, name: String) -> Result<Self, ActionError> {
+    pub(super) fn stage(store: &ThemeStore, theme: &Theme, name: String) -> Result<Self, ActionError> {
         if !theme.backgrounds.contains(&name) {
             return Err(ActionError::invalid_input(
                 "This background does not belong to the theme.",
@@ -284,7 +278,25 @@ impl Background {
         })
     }
 
-    fn matches(&self, store: &ThemeStore, theme: &Theme) -> bool {
+    pub(super) fn is_displayed(&self, store: &ThemeStore, current: &crowbar_theme::store::SavedAppearance) -> bool {
+        let Ok(Some(bytes)) = current.wallpaper_bytes(store) else {
+            return false;
+        };
+        let (Ok((a, old)), Ok((b, new))) = (wallpaper::decode(&bytes), wallpaper::decode(&self.pixels)) else {
+            return false;
+        };
+        a.width == b.width && a.height == b.height && old == new
+    }
+
+    pub(super) fn belongs_to(&self, theme: &Theme) -> bool {
+        theme.builtin
+            || theme
+                .root_dir
+                .as_ref()
+                .is_some_and(|root| self.source.starts_with(root))
+    }
+
+    pub(super) fn matches(&self, store: &ThemeStore, theme: &Theme) -> bool {
         store.resolve_background_path(theme, Some(&self.name)).as_ref() == Some(&self.source)
             && pictures::read_background(&self.source)
                 .is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)

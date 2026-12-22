@@ -42,7 +42,7 @@ pub struct AppearanceProfile {
     pub icons: Adjustments,
     pub cursor: Choices,
     pub background: Option<String>,
-    pub wallpaper: Wallpaper,
+    pub wallpaper: Option<Wallpaper>,
 }
 
 /// The choices a profile would publish on this desktop, before loading any new pixels.
@@ -66,6 +66,7 @@ impl AppearanceProfile {
 
     fn validate(&self) -> io::Result<()> {
         if !Self::valid_name(&self.name)
+            || (self.wallpaper.is_none() && self.background.is_some())
             || validate_slug(&self.theme_id).is_err()
             || validate_label(&self.theme_name).is_err()
             || self
@@ -79,11 +80,15 @@ impl AppearanceProfile {
     }
 
     fn capture(name: String, saved: &SavedAppearance) -> Self {
-        let background = saved.wallpaper_info().and_then(|_| saved.background()).filter(|&name| {
-            !(saved.wallpaper_pinned()
-                && saved.background.revision.is_none()
-                && name == saved.artwork.wallpaper.background_filename()
-                && saved.matches_theme(&saved.preferences().theme.builtin()))
+        let separate = saved.wallpaper_info().is_some_and(|info| {
+            info.origin == wallpaper::Origin::Bundled && saved.background.revision.as_ref() != Some(&info.revision)
+        });
+        let background = saved.background().filter(|&name| {
+            !separate
+                && saved.wallpaper_info().is_some()
+                && (saved.background.revision.is_some()
+                    || name != saved.artwork.wallpaper.background_filename()
+                    || !saved.matches_theme(&saved.preferences().theme.builtin()))
         });
         Self {
             name,
@@ -97,7 +102,7 @@ impl AppearanceProfile {
             icons: saved.icons().adjustment,
             cursor: saved.cursor().adjustment,
             background: background.map(str::to_owned),
-            wallpaper: saved.artwork.wallpaper,
+            wallpaper: (!separate).then_some(saved.artwork.wallpaper),
         }
     }
 
@@ -151,17 +156,23 @@ impl AppearanceProfile {
         choices.validate()?;
         let switched = !next.same_design(current);
         next.resolve_apps(store, &Default::default(), |_| switched)?;
+        if !current.wallpaper_pinned()
+            && let Some(wallpaper) = self.wallpaper
+        {
+            next.artwork.picture = None;
+            next.artwork.wallpaper = wallpaper;
+        }
         next.background = CatalogBackground {
             filename: self.background.clone().or_else(|| {
-                next.matches_theme(&next.preferences().theme.builtin())
-                    .then(|| self.wallpaper.background_filename().to_owned())
+                next.matches_theme(&next.preferences().theme.builtin()).then(|| {
+                    self.wallpaper
+                        .unwrap_or(next.artwork.wallpaper)
+                        .background_filename()
+                        .to_owned()
+                })
             }),
             revision: None,
         };
-        if !current.wallpaper_pinned() {
-            next.artwork.picture = None;
-            next.artwork.wallpaper = self.wallpaper;
-        }
         Ok(ProfilePlan {
             profile: self.clone(),
             theme,
