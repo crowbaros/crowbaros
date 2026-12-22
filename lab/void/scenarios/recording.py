@@ -1,0 +1,325 @@
+"""Record the desktop from Super+Print and `crowbar record`, and read the files back."""
+import base64
+import json
+import shlex
+import subprocess
+import time
+
+import guest
+from scenarios import screenshot
+
+SCREEN = (1280, 960)
+FOLDER = 'Videos/Recordings'
+COVERED, ABOVE = 'org.crowbaros.ProbeCopy', 'org.crowbaros.ProbeDrop'
+
+
+class Recordings:
+    def __init__(self, session):
+        self.session = session
+        self.person, self.home = session.person()
+        self.folder = f'{self.home}/{FOLDER}'
+
+    def crowbar(self, arguments, *, check=True):
+        command = (f'chpst -u {self.person}:{self.person} env -i HOME={self.home} PATH=/usr/local/bin:/usr/bin:/bin '
+                   f'crowbar record {arguments} --json')
+        self.session.log('guest$ ' + command)
+        result = self.session.guest.ssh(command, check=False, timeout=90)
+        self.session.log((result.stdout + result.stderr).rstrip())
+        if check and result.returncode:
+            raise RuntimeError(f'crowbar record {arguments} exited {result.returncode}')
+        return result
+
+    def status(self):
+        return json.loads(self.crowbar('status').stdout)
+
+    def is_in(self, state):
+        return self.status()['state'] == state
+
+    def wait_for(self, state, name):
+        self.session.wait(name, lambda: self.is_in(state))
+
+    def files(self):
+        return set(self.session.run(f'ls -A {self.folder} 2>/dev/null || true').split())
+
+    def new_file(self, before, name, *, timeout=40):
+        found = self.session.wait(name, lambda: {f for f in self.files() - before if not f.startswith('.')},
+                                  timeout)
+        self.session.check(f'{name}: one file and no leftovers', len(found) == 1 and len(self.files() - before) == 1,
+                           str(sorted(self.files() - before)))
+        return f'{self.folder}/{found.pop()}'
+
+    def probe(self, path):
+        out = self.session.run('ffprobe -v error -count_frames -select_streams v -show_entries '
+                               'stream=codec_name,profile,width,height,pix_fmt,r_frame_rate,nb_read_frames:format=duration,nb_streams '
+                               f'-of json {shlex.quote(path)}', timeout=120)
+        document = json.loads(out)
+        return document['streams'][0] | document['format']
+
+    def frame(self, path, name, *, last=False):
+        """A frame from the first second of a recording, or its last, as a capture named `name`."""
+        seek = '-sseof -0.2' if last else '-ss 0.8'
+        encoded = self.session.run(f'ffmpeg -v error {seek} -i {shlex.quote(path)} -frames:v 1 '
+                                   '-f image2pipe -c:v png - | base64 -w0', timeout=60)
+        picture = self.session.work / f'{name}.png'
+        picture.write_bytes(base64.b64decode(encoded))
+        return guest.png_pixels(picture)
+
+    def plays(self, path, name, size):
+        found = self.probe(path)
+        self.session.check(f'{name}: H.264 at 60 fps, {size[0]} by {size[1]}, with no sound',
+                           (found['codec_name'], found['r_frame_rate'], found['width'], found['height'], found['nb_streams'])
+                           == ('h264', '60/1', *size, 1), json.dumps(found))
+        frames, seconds = int(found['nb_read_frames']), float(found['duration'])
+        self.session.check(f'{name}: every second has its frames', abs(frames - 60 * seconds) <= 2, f'{frames} in {seconds} s')
+        return seconds
+
+
+def close(a, b, tolerance=24):
+    return all(abs(x - y) <= tolerance for x, y in zip(a, b))
+
+
+def pixel(rows, x, y):
+    return tuple(rows[y][3 * x:3 * x + 3])
+
+
+def share(rows, box, colour, tolerance=24):
+    """How much of a box in a picture is one colour."""
+    left, top, width, height = box
+    pixels = [pixel(rows, x, y) for y in range(top, top + height) for x in range(left, left + width)]
+    return sum(close(found, colour, tolerance) for found in pixels) / len(pixels)
+
+
+def differing(before, after, box):
+    """The bounds of what differs between two pictures inside a box."""
+    left, top, width, height = box
+    spots = [(x, y) for y in range(top, top + height) for x in range(left, left + width)
+             if not close(pixel(before, x, y), pixel(after, x, y), 60)]
+    if not spots:
+        return None
+    xs, ys = [x for x, _ in spots], [y for _, y in spots]
+    return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+
+def pixels(session, name):
+    session.capture(name)
+    return guest.png_pixels(session.work / f'{name}.png')[2]
+
+
+def logged(session, text, act):
+    offset = len(session.shell_log())
+    act()
+    session.wait(text, lambda: text in session.shell_log()[offset:])
+
+
+def picker(session):
+    logged(session, 'SHELL recording picker=true', lambda: session.key('meta_l', 'sysrq'))
+    time.sleep(.4)
+
+
+def notify(session, summary):
+    person, home = session.person()
+    session.run(f'chpst -u {person}:{person} env HOME={home} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1003/bus '
+                f'notify-send -t 20000 {shlex.quote(summary)} "It stays out of a recording."')
+
+
+def from_the_picker(session, recordings, theme):
+    before = recordings.files()
+    session.qmp.pointer(640 / 1280, 700 / 960)
+    picker(session)
+    session.capture(f'recording-{theme}-region')
+    session.key('w')
+    session.capture(f'recording-{theme}-window')
+    session.key('d')
+    session.capture(f'recording-{theme}-display')
+    logged(session, 'SHELL recording countdown=true', lambda: session.key('ret'))
+    session.capture(f'recording-{theme}-countdown')
+    session.check('nothing is recorded during the countdown', recordings.is_in('idle'))
+    logged(session, 'SHELL recording countdown=false', lambda: session.key('esc'))
+    time.sleep(1)
+    session.check('Escape cancels the countdown', recordings.is_in('idle') and recordings.files() == before)
+
+    without = pixels(session, f'recording-{theme}-before')
+    picker(session)
+    session.key('ctrl', 'a')
+    session.wait('the countdown runs out by itself', lambda: recordings.is_in('recording'), 15)
+    notify(session, 'A card')
+    time.sleep(2.5)
+    shown = pixels(session, f'recording-{theme}-mark')
+    mark = differing(without, shown, (660, 2, 300, 24))
+    session.check('the bar shows the mark', mark is not None and mark[2] > 60, str(mark))
+    card = differing(without, shown, (820, 40, 440, 200))
+    session.check('a notification card shows on the display', card is not None and card[2] > 200, str(card))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, f'Super+Print stops and saves in {theme}')
+    recordings.plays(path, f'the display in {theme}', SCREEN)
+    _, _, rows = recordings.frame(path, f'recording-{theme}-frame', last=True)
+    session.check('the recording has the bar without the mark',
+                  share(rows, mark, pixel(rows, mark[0] + 1, mark[1] + 1)) > .98)
+    session.check('the recording has no notification card', differing(without, rows, card) is None,
+                  str(differing(without, rows, card)))
+    session.wait('the mark clears', lambda: differing(
+        without, pixels(session, f'recording-{theme}-after'), (mark[0], mark[1], mark[2], mark[3])) is None)
+    session.capture(f'recording-{theme}-saved')
+    return path, mark
+
+
+def with_stop(session, recordings, mark):
+    before = recordings.files()
+    recordings.crowbar('start')
+    second = recordings.crowbar('start', check=False)
+    session.check('a second start is refused and says why',
+                  second.returncode != 0 and 'already running' in second.stdout + second.stderr)
+    time.sleep(1.5)
+    session.capture('recording-from-a-terminal')
+    session.click(mark[0] + mark[2] - 24, mark[1] + mark[3] // 2)
+    path = recordings.new_file(before, 'Stop on the mark saves a recording from a terminal')
+    recordings.plays(path, 'a recording from a terminal', SCREEN)
+
+
+def region(session, recordings):
+    before = recordings.files()
+    picker(session)
+    screenshot.drag(session, (300, 300), (700, 540))
+    session.capture('recording-region-drawn')
+    session.key('ret')
+    session.wait('the countdown shows', lambda: 'countdown=true' in session.shell_log().splitlines()[-1]
+                 or recordings.is_in('recording'))
+    session.key('ret')
+    session.wait('Enter skips the countdown', lambda: recordings.is_in('recording'), 2.5)
+    time.sleep(1.5)
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'a region is saved')
+    found = recordings.probe(path)
+    session.check('the region has the size drawn', abs(found['width'] - 400) <= 2 and abs(found['height'] - 240) <= 2,
+                  json.dumps(found))
+
+
+def windows(session, recordings):
+    """A covered window's recording holds that window alone, and closing it ends the recording."""
+    below = session.probe_window('crowbar-probe copy recorded', COVERED, '/tmp/recorded.log')
+    session.probe_window('crowbar-probe drop', ABOVE, '/tmp/above.log')
+    session.capture('recording-window-covered')
+    before = recordings.files()
+    recordings.crowbar(f"start --window {below['address']} --no-pointer")
+    time.sleep(2)
+    session.run('pkill -f "crowbar-probe copy"')
+    path = recordings.new_file(before, 'closing the window saves its recording')
+    _, _, rows = recordings.frame(path, 'recording-window-frame')
+    width, height = len(rows[0]) // 3, len(rows)
+    session.check('a covered window is recorded alone',
+                  share(rows, (4, 4, width - 8, height - 8), (0x2e, 0x7d, 0x32)) > .99)
+    session.run('pkill -f "crowbar-probe drop"')
+    session.wait('the window says why it ended', lambda: 'ending=WindowClosed' in session.shell_log())
+
+
+def lock(session, recordings):
+    before = recordings.files()
+    recordings.crowbar('start')
+    time.sleep(1.5)
+    session.lock()
+    session.wait('the lock screen hides the desktop', session.lock_screen_shown)
+    path = recordings.new_file(before, 'locking saves the recording')
+    refused = recordings.crowbar('start', check=False)
+    session.check('no recording starts while locked', refused.returncode != 0 and recordings.is_in('idle'))
+    session.capture('recording-locked')
+    session.unlock()
+    session.wait('unlock after a recording', lambda: not session.snapshot().get('locked'))
+    recordings.plays(path, 'a recording the lock ended', SCREEN)
+    session.wait('the lock is the reason', lambda: 'ending=Locked' in session.shell_log())
+    _, _, last = recordings.frame(path, 'recording-lock-last-frame', last=True)
+    desktop = pixels(session, 'recording-after-unlock')
+    session.check('its last frame is the desktop and not the lock screen',
+                  differing(desktop, last, (200, 500, 600, 200)) is None)
+
+
+def killed(session, recordings, mark):
+    before = recordings.files()
+    without = pixels(session, 'recording-before-kill')
+    recordings.crowbar('start')
+    time.sleep(4)
+    session.run('pkill -KILL -x crowbar-recorder')
+    path = recordings.new_file(before, 'the next recorder keeps what a killed one left', timeout=30)
+    seconds = recordings.plays(path, 'an interrupted recording', SCREEN)
+    session.check('it holds the footage up to the end', seconds > 2.5, f'{seconds} s')
+    session.wait('the mark clears after a crash',
+                 lambda: differing(without, pixels(session, 'recording-after-kill'), mark) is None)
+    session.wait('the recorder takes requests again', lambda: recordings.is_in('idle'))
+
+
+def full_disk(session, recordings):
+    session.run(f'install -d -o {recordings.person} {recordings.folder}')
+    free = int(session.run(f'df --output=avail -B1 {recordings.folder} | tail -1'))
+    filler = f'{recordings.home}/filler'
+    before = recordings.files()
+    try:
+        session.run(f'fallocate -l {free - (700 << 20)} {filler}', timeout=60)
+        refused = recordings.crowbar('start', check=False)
+        session.check('too little disk refuses a start', refused.returncode != 0 and recordings.files() == before,
+                      refused.stdout + refused.stderr)
+        session.run(f'rm {filler}; sync')
+        recordings.crowbar('start')
+        time.sleep(1)
+        session.run(f'fallocate -l {free - (300 << 20)} {filler}', timeout=60)
+        recordings.new_file(before, 'running low on disk stops and saves')
+    finally:
+        session.run(f'rm -f {filler}; sync')
+
+
+def fullscreen(session, recordings):
+    before = recordings.files()
+    session.probe_window('crowbar-probe drop', ABOVE, '/tmp/full.log')
+    session.key('meta_l', 'f')
+    time.sleep(1)
+    without = pixels(session, 'recording-fullscreen-before')
+    recordings.crowbar('start')
+    time.sleep(2)
+    shown = pixels(session, 'recording-fullscreen-mark')
+    floating = differing(without, shown, (440, 0, 400, 80))
+    session.check('a floating mark shows over a fullscreen window', floating is not None, str(floating))
+    session.key('meta_l', 'sysrq')
+    path = recordings.new_file(before, 'Super+Print stops over a fullscreen window')
+    _, _, rows = recordings.frame(path, 'recording-fullscreen-frame', last=True)
+    session.check('the floating mark is in no recording', differing(without, rows, (440, 0, 400, 80)) is None)
+    session.run('pkill -f "crowbar-probe drop"')
+
+
+def played(session, path):
+    """The file opens in Viewer and in Chromium."""
+    session.as_app(f'crowbaros-viewer {shlex.quote(path)}', '/tmp/recording-viewer.log')
+    window = session.wait('Viewer opens the recording', lambda: next(
+        (c for c in session.snapshot()['clients'] if c['class'] == 'com.crowbaros.Viewer'), None))
+    time.sleep(4)
+    session.capture('recording-in-viewer')
+    session.run('pkill -x crowbaros-viewe || pkill -f crowbaros-viewer')
+    session.wait('Viewer closes', lambda: all(c['address'] != window['address'] for c in session.snapshot()['clients']))
+    page = ('<video id=v muted autoplay src="file://%s"></video><script>v.onerror=()=>document.title="failed";'
+            'v.ontimeupdate=()=>{if(v.currentTime>.5)document.title="plays "+v.videoWidth+"x"+v.videoHeight+" "'
+            '+Number.isFinite(v.duration)}</script>' % path)
+    encoded = base64.b64encode(page.encode()).decode()
+    person, home = session.person()
+    session.run(f'echo {encoded} | base64 -d > {home}/recording.html; chown {person} {home}/recording.html')
+    session.as_app(f'chromium --no-first-run --user-data-dir=/tmp/recording-chromium file://{home}/recording.html',
+                   '/tmp/recording-chromium.log')
+    title = session.wait('Chromium says what became of the video', lambda: next(
+        (c['title'] for c in session.snapshot()['clients'] if c['title'].startswith(('plays', 'failed'))), None), 60)
+    session.capture('recording-in-chromium')
+    session.check('Chromium plays the recording and knows its length', title.startswith('plays 1280x960 true'), title)
+    session.run('pkill chromium || true')
+
+
+def records(session, theme):
+    return from_the_picker(session, Recordings(session), theme)
+
+
+def endings(session, path, mark):
+    recordings = Recordings(session)
+    with_stop(session, recordings, mark)
+    region(session, recordings)
+    windows(session, recordings)
+    fullscreen(session, recordings)
+    lock(session, recordings)
+    killed(session, recordings, mark)
+    full_disk(session, recordings)
+    played(session, path)
+    refusals = session.count('refused a peer', service='compositor')
+    session.log(f'Fulcrum refused {refusals} peers in all')

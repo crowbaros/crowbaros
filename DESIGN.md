@@ -358,6 +358,14 @@ Offer **Pin** in the preview, the editor’s output bar and **Finish**. Ctrl+P p
 
 On hover, show **Edit**, **Copy**, **Save**, **Ask** and Close beside the picture. On a focused card, Enter opens the editor, Ctrl+C copies, Ctrl+S saves and Ctrl+Shift+A opens Quote for review. Show the result briefly even when the pointer has moved away. Keep the layers and undo history. **Update pin** and Escape return edits to the same card. Escape deselects a mark first. Copy and Save use the full resolution at any zoom. Close, middle-click or Escape on a focused card removes it. Hide pins while locked and restore them in place on unlock. Include visible cards in subsequent screenshots.
 
+### Recording controls
+
+Record uses the screenshot controls with Region, Window and Display and one switch, **Show pointer**. Its filled button reads **Record**.
+
+Count down from 3 in a small card beside the region or window, or in the middle of a whole display. Name Enter and Escape on it. With reduced motion, change the number without movement. Take the card away before the first frame.
+
+Mark a recording with a filled pill in the danger color, a dot, the time and **Stop**. Keep a space for it to the right of the clock so nothing in the bar is covered. Over a fullscreen window show the same pill alone at the top center. While it starts or saves, use an outlined pill and say **Starting…** or **Saving…**, so the state never rests on color. Super+Print and **Stop Recording** in the launcher are its keyboard paths, since the bar takes no keyboard focus. Keep the mark apart from the Agent's.
+
 ### Theme choices
 
 The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
