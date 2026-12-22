@@ -900,6 +900,7 @@ Asia/Calcutta` does, shows by its city.
 
 ## Default Apps
 
+Open this page with `crowbaros-studio-settings --page default-apps`.
 Choose which apps open web links, folders, text files, images, PDFs,
 audio and video. **Terminal** sets the app that opens with
 **Super+Enter**. With no terminal set, the shortcut opens foot.
@@ -919,8 +920,15 @@ them apart. A default missing from the app list is marked
 **unavailable**. **No apps available** means there is no installed
 choice for the category.
 
-Choose **Refresh** or press **F5** to close the list and scan again
-after installing or removing apps.
+The page follows changes from [`crowbar default-apps`](../../libs/crowbar-actions/README.md#default-apps),
+the Agent or an edit to the defaults file. When the choices change,
+an open list closes and focus returns to its row. If the row has no
+other choices, focus moves to **Refresh**.
+
+Choose **Refresh** or press **F5** after installing or removing apps.
+Only apps available in the launcher that declare the category or one
+of its file or link types appear. If an app disappears while the list
+is open, selecting it leaves the defaults alone.
 
 ![Default Apps in One Light](docs/assets/default-apps.webp)
 
@@ -1026,11 +1034,12 @@ you requested the restore. Older images that share a subvolume with
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
-Appearance, Input, and Power read, change, and watch for external updates
+Appearance, Input, Power and Default Apps read, change and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
 (`save_checked` and `save_catalog_checked` with
 `AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
-`InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
+`InputWatcher`, `power get`/`set` + `PowerWatcher` and
+`default-apps get`/`set` + `DefaultAppsWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/fulcrum.rs`
 provides the `FulcrumControl` port for the Displays page, which calls the
@@ -1041,8 +1050,7 @@ helpers between `src/network.rs` (Ethernet via `ip -j` and Wi-Fi via `iwd` D-Bus
 passing passphrases only in memory through an `iwd` Agent callback and never
 logging them) and `src/bluetooth.rs` (BlueZ D-Bus `org.bluez`), `src/sound.rs`
 manages PipeWire sinks/sources through `wpctl` and tracks external changes via
-`pw-mon`, `src/default_apps.rs` reads installed `.desktop` entries and updates
-`$XDG_CONFIG_HOME/mimeapps.list` atomically, `src/system_info.rs` reads live
+`pw-mon`. `src/system_info.rs` reads live
 host, OS, kernel, CPU, memory, GPU, and root disk summaries for the About page,
 `src/async_state.rs` holds the shared async page lifecycle state, `src/theme.rs`
 maps brand tokens, `src/pages/` hosts the page-scoped GPUI modules behind
