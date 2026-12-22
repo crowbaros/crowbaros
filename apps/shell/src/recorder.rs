@@ -53,6 +53,8 @@ pub(crate) struct Recording {
     pub(crate) marks: Vec<Shown>,
     /// Whether the display recorded is the one with the bar.
     pub(crate) by_bar: bool,
+    /// How wide the mark is, whole and small, in the space the bar last drew for it.
+    pub(crate) room: Option<[f32; 2]>,
     /// Reads the display for the picker.
     pub(crate) preparing: Option<Task<()>>,
     /// Finds the display of a recording this shell did not start.
@@ -70,6 +72,7 @@ impl Recording {
             area: None,
             marks: Vec::new(),
             by_bar: false,
+            room: None,
             preparing: None,
             finding: None,
             ticking: None,

@@ -491,6 +491,42 @@ fn a_late_tick_past_the_hour_still_widens_the_space_in_a_small_bar(cx: &mut Test
 }
 
 #[gpui::test]
+fn the_bar_makes_the_room_the_mark_takes_as_soon_as_it_changes(cx: &mut TestAppContext) {
+    let starting = || State::Starting {
+        target: Recorded::Display { output: OUTPUT.into() },
+    };
+    for width in [400., 1280.] {
+        let (model, _sent) = desk(cx);
+        let mut bar = bar(&model, width, cx);
+        hear(&model, starting(), cx);
+        settle(&mut bar, width);
+        let (_, mut win) = marked(&model, cx).unwrap();
+        settle(&mut win, width);
+        let mut widths = Vec::new();
+        for state in [
+            starting(),
+            recording(4_000_000),
+            State::Saving,
+            recording(4_000_000),
+            starting(),
+        ] {
+            let at = format!("{state:?} at {width}");
+            hear(&model, state, cx);
+            let space = bar.debug_bounds("Recording space").unwrap();
+            let mark = win.debug_bounds("Recording mark").unwrap();
+            assert!((space.left() - mark.left()).abs() < px(0.6), "{at}: {space:?} {mark:?}");
+            assert!(
+                (space.right() - mark.right()).abs() < px(0.6),
+                "{at}: {space:?} {mark:?}"
+            );
+            widths.push(space.size.width);
+        }
+        assert_eq!(widths[1] > widths[0], width < 600., "{widths:?}");
+        assert_eq!([widths[2], widths[3], widths[4]], [widths[0], widths[1], widths[0]]);
+    }
+}
+
+#[gpui::test]
 fn a_mark_with_no_width_yet_asks_for_no_size(cx: &mut TestAppContext) {
     let (model, _sent) = desk(cx);
     hear(&model, recording(0), cx);

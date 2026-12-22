@@ -18,6 +18,7 @@ use crowbar_protocol::{
 use gpui::{App, DisplayId, Entity, PlatformDisplay, Task, point, px};
 
 use crate::{
+    chrome::recording_width,
     model::{Model, close_active_popover},
     recorder::{self, Asked, Effect, Input, Layer, Mark, Place},
     screenshot,
@@ -196,15 +197,25 @@ pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
     }
     let display = recording.place.as_ref().and_then(|place| place.display);
     let by_bar = marked && bar_display(cx).is_some_and(|bar| display.is_none_or(|display| display == bar));
-    let changed = model.update(cx, |m, _| {
-        let before = std::mem::replace(&mut m.recording.by_bar, by_bar);
-        before != by_bar
-    });
+    model.update(cx, |m, _| m.recording.by_bar = by_bar);
     if !marked {
         forget(model, cx);
     }
     mark::sync(model, cx);
     follow_time(model, cx);
+    make_room(model, cx);
+}
+
+/// Draws the bar again when the mark takes another width in it, or none.
+fn make_room(model: &Entity<Model>, cx: &mut App) {
+    let changed = model.update(cx, |m, _| {
+        let text = m.palette().text_size();
+        let room = m
+            .recording
+            .in_bar()
+            .map(|mark| [false, true].map(|small| recording_width(mark, small, text)));
+        std::mem::replace(&mut m.recording.room, room) != room
+    });
     if changed {
         cx.refresh_windows();
     }
@@ -241,8 +252,8 @@ fn tick(model: Entity<Model>, cx: &mut App) -> Task<()> {
 }
 
 fn tick_at(model: &Entity<Model>, now: Instant, cx: &mut App) {
-    let before = model.read(cx).recording.flow.mark();
     if model.update(cx, |m, _| m.recording.flow.tick(now)) {
-        mark::ticked(model, before, cx);
+        mark::refresh(model, cx);
+        make_room(model, cx);
     }
 }
