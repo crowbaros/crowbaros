@@ -2,6 +2,7 @@
 //! Pure GPUI view modules reading cached state snapshots from [`crate::controller::FilesController`].
 //! No module under `views/` performs filesystem I/O or spawns external processes.
 
+pub(crate) mod focus;
 pub(crate) mod header;
 mod icons;
 pub(crate) mod inspector;
@@ -31,25 +32,28 @@ impl Render for FilesApp {
         let compact = self.picker.is_some() && window.viewport_size().width < px(540.);
         let center_bar = panes::render_center_bars(self, p, cx);
         let footer_notice = panes::render_footer_notice(self, p, cx);
-        let overlay = overlays::render_overlay(self, p, cx);
+        let overlay = overlays::render_overlay(self, window, p, cx);
 
         let mut panes_row = div().flex_1().min_h(px(0.)).flex();
         for idx in 0..self.controller.panes.len() {
             panes_row = panes_row.child(panes::render_pane(self, idx, p, window, cx));
         }
 
+        self.navigation.begin();
+        let header = (!compact).then(|| header::render_header(self, window, p, cx));
+        let sidebar = (!compact).then(|| sidebar::render_sidebar(self, p, cx));
         self.root_element(p, window, cx)
             .id("file-browser")
             .role(gpui::Role::Group)
             .aria_label("Files")
             .when(compact, |d| d.child(header::picker_location(self, p, cx)))
-            .when(!compact, |d| d.child(header::render_header(self, window, p, cx)))
+            .when_some(header, gpui::ParentElement::child)
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .when(!compact, |d| d.child(sidebar::render_sidebar(self, p, cx)))
+                    .when_some(sidebar, gpui::ParentElement::child)
                     .child(
                         div()
                             .flex_1()

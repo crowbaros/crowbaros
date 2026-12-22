@@ -2,9 +2,10 @@
 //! Modal and popover overlays: View menu, Sort menu, Context menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
-use super::icons::icon_button;
+use super::{focus::ControlFocus, icons::icon_button};
 use crate::{
     FilesApp,
+    controller::FilesController,
     fs_model::{
         Entry, SortField,
         archive::{Action, Format},
@@ -13,24 +14,47 @@ use crate::{
 };
 use crowbar_ui::{Icon, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{
-    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Stateful, div, img, prelude::*, px, rgb, rgba,
+    AnyElement, Context, Div, FontWeight, MouseButton, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px,
+    rgb, rgba,
 };
 
-pub(crate) fn render_overlay(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Option<Stateful<Div>> {
-    let overlay = app.controller.overlay.as_ref()?;
-    match overlay {
-        Overlay::ViewMenu => Some(render_view_menu(app, p, cx)),
-        Overlay::SortMenu => Some(render_sort_menu(app, p, cx)),
-        Overlay::ContextMenu(entry) => Some(render_context_menu(app, entry, p, cx)),
-        Overlay::Compress(items) => Some(compression_menu(items.len(), p, cx)),
-        Overlay::ConfirmDelete(entry) => Some(render_confirm_delete(entry, p, cx)),
-        Overlay::QuickPreview(entry, content) => Some(render_quick_preview(app, entry, content, p, cx)),
-        Overlay::Help => Some(render_help(p, cx)),
+pub(crate) fn render_overlay(
+    app: &mut FilesApp,
+    w: &mut Window,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Option<Stateful<Div>> {
+    let focus = &mut app.menu_focus;
+    focus.begin();
+    let ctrl = &app.controller;
+    let overlay = match ctrl.overlay.as_ref()? {
+        Overlay::ViewMenu => render_view_menu(ctrl, app.save_form.is_none(), focus, p, cx),
+        Overlay::SortMenu => render_sort_menu(ctrl, focus, p, cx),
+        Overlay::ContextMenu(entry) => render_context_menu(ctrl, app.picker.is_some(), entry, focus, p, cx),
+        Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
+        Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
+        Overlay::QuickPreview(entry, content) => return Some(render_quick_preview(app, entry, content, p, cx)),
+        Overlay::Help => return Some(render_help(p, cx)),
+    };
+    if !focus.contains_focus(w) {
+        focus.focus_first(w, cx);
     }
+    Some(
+        overlay
+            .key_context("FilesChoices")
+            .on_key_down(cx.listener(|app, event, w, cx| {
+                app.menu_focus.navigate(event, w, cx);
+            })),
+    )
 }
 
-fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
-    let ctrl = &app.controller;
+fn render_view_menu(
+    ctrl: &FilesController,
+    can_split: bool,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
     let is_split = ctrl.panes.len() > 1;
     let modes: [(ViewMode, &'static str); 3] = [
         (ViewMode::Columns, "Ctrl+1"),
@@ -53,7 +77,8 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(
             div()
                 .id(("view-opt", mode as usize))
-                .role(gpui::Role::RadioButton)
+                .map(|d| focus.track(mode.label(), d, p, cx))
+                .role(Role::RadioButton)
                 .aria_label(mode.label())
                 .aria_toggled(active.into())
                 .h(p.grow(30.))
@@ -87,11 +112,12 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 })),
         );
     }
-    if app.save_form.is_none() {
+    if can_split {
         menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
             div()
                 .id("view-split-toggle")
-                .role(gpui::Role::Switch)
+                .map(|d| focus.track("view-split-toggle", d, p, cx))
+                .role(Role::Switch)
                 .aria_label("Split pane")
                 .aria_toggled(is_split.into())
                 .h(p.grow(30.))
@@ -144,8 +170,12 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         }))
 }
 
-fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
-    let ctrl = &app.controller;
+fn render_sort_menu(
+    ctrl: &FilesController,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
     let mut menu = div()
         .id("sort-popover")
         .w(p.grow(224.))
@@ -163,6 +193,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         menu = menu.child(
             div()
                 .id(("sort-opt", field as usize))
+                .map(|d| focus.track(field.label(), d, p, cx))
                 .h(p.grow(30.))
                 .px(px(10.))
                 .rounded(px(4.))
@@ -174,7 +205,7 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 .hover(move |s| s.bg(rgb(p.canvas)))
                 .text_size(p.interface.px(TEXT_BODY))
                 .text_color(rgb(if active { p.signal_fg() } else { p.text }))
-                .role(gpui::Role::RadioButton)
+                .role(Role::RadioButton)
                 .aria_label(field.label())
                 .aria_toggled(active.into())
                 .child(field.label())
@@ -190,7 +221,8 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
     menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
         div()
             .id("sort-hidden-toggle")
-            .role(gpui::Role::Switch)
+            .map(|d| focus.track("sort-hidden-toggle", d, p, cx))
+            .role(Role::Switch)
             .aria_label("Show hidden")
             .aria_toggled(ctrl.saved.show_hidden.into())
             .h(p.grow(30.))
@@ -235,12 +267,24 @@ fn render_sort_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
         }))
 }
 
-fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
-    let ctrl = &app.controller;
+fn render_context_menu(
+    ctrl: &FilesController,
+    picking: bool,
+    entry: &Entry,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
     let entry = entry.clone();
     let in_trash = ctrl.pane().location.is_trash();
     let is_pinned = ctrl.saved.pinned.iter().any(|x| x == &entry.path);
     let mut menu = div()
+        .id("entry-actions")
+        .max_h_full()
+        .overflow_y_scroll()
+        .track_scroll(focus.scroll())
+        .role(Role::Group)
+        .aria_label(format!("Actions for {}", entry.name))
         .w(p.grow(256.))
         .p(px(6.))
         .rounded(px(6.))
@@ -264,10 +308,20 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                 .child(entry.name.clone()),
         );
 
-    let row = |id: &'static str, label: &'static str, hint: &'static str| {
+    focus.skip_label();
+    let row = |cx: &mut Context<FilesApp>,
+               focus: &mut ControlFocus,
+               id: &'static str,
+               label: &'static str,
+               hint: &'static str| {
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_keyshortcuts(hint.replace("Ctrl+", "Control+").replace("Del", "Delete"))
+            .map(|d| focus.track(id, d, p, cx))
             .h(p.grow(30.))
+            .flex_shrink_0()
             .px(px(10.))
             .rounded(px(4.))
             .flex()
@@ -292,15 +346,17 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
         let e2 = entry.clone();
         menu = menu
             .child(
-                row("ctx-restore", "Restore", "Enter").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-restore", "Restore", "Enter").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.restore_entry(&e1, cx);
                 })),
             )
             .child(
-                row("ctx-del-perm", "Delete permanently", "Del").on_click(cx.listener(move |this, _, _, cx| {
-                    this.show_confirm_delete(e2.clone(), cx);
-                })),
+                row(cx, focus, "ctx-del-perm", "Delete permanently", "Del").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.show_confirm_delete(e2.clone(), cx);
+                    },
+                )),
             );
     } else {
         let e_open = entry.clone();
@@ -315,94 +371,98 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
         let e_trash = entry.clone();
         menu = menu
             .child(
-                row("ctx-open", if entry.is_dir { "Open folder" } else { "Open" }, "Enter").on_click(cx.listener(
-                    move |this, _, w, cx| {
-                        this.dismiss_overlay(cx);
-                        this.open_entry(e_open.clone(), w, cx);
-                    },
-                )),
+                row(
+                    cx,
+                    focus,
+                    "ctx-open",
+                    if entry.is_dir { "Open folder" } else { "Open" },
+                    "Enter",
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    this.dismiss_overlay(cx);
+                    this.open_entry(e_open.clone(), w, cx);
+                })),
             )
             .child(
-                row("ctx-preview", "Quick preview", "Space").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-preview", "Quick preview", "Space").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.open_quick_preview_for(e_preview.clone(), cx);
                 })),
             )
-            .when(app.picker.is_none(), |menu| {
+            .when(!picking, |menu| {
                 menu.child(
-                    row("ctx-ask-agent", "Ask Agent", "Ctrl+Shift+A")
-                        .role(gpui::Role::Button)
-                        .aria_label("Ask Agent")
-                        .aria_keyshortcuts("Control+Shift+A")
+                    row(cx, focus, "ctx-ask-agent", "Ask Agent", "Ctrl+Shift+A")
                         .on_click(cx.listener(|this, _, _, cx| this.ask_agent(cx))),
                 )
             })
-            .when_some(ctrl.theme_picture(app.picker.is_some()), |menu, shown| {
+            .when_some(ctrl.theme_picture(picking), |menu, shown| {
                 menu.child(
-                    row("ctx-theme", "Create theme…", "Ctrl+Shift+P")
-                        .role(gpui::Role::Button)
-                        .aria_label("Create theme…")
-                        .aria_keyshortcuts("Control+Shift+P")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    row(cx, focus, "ctx-theme", "Create theme…", "Ctrl+Shift+P").on_click(cx.listener(
+                        move |this, _, _, cx| {
                             if this.controller.theme_picture(this.picker.is_some()).as_ref() == Some(&shown) {
                                 this.create_theme(cx);
                             }
-                        })),
+                        },
+                    )),
                 )
             })
-            .when(ctrl.transfer_paths(app.picker.is_some()).is_ok(), |menu| {
+            .when(ctrl.transfer_paths(picking).is_ok(), |menu| {
                 menu.child(
-                    row("ctx-send-device", "Send to device…", "Ctrl+Shift+S")
-                        .role(gpui::Role::Button)
-                        .aria_label("Send to device…")
-                        .aria_keyshortcuts("Control+Shift+S")
+                    row(cx, focus, "ctx-send-device", "Send to device…", "Ctrl+Shift+S")
                         .on_click(cx.listener(|this, _, _, cx| this.send_to_device(cx))),
                 )
             })
-            .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+            .map(|menu| {
+                focus.skip_label();
+                menu.child(div().my(px(4.)).h(px(1.)).flex_shrink_0().bg(rgb(p.line)))
+            })
             .child(
-                row("ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
+                row(cx, focus, "ctx-rename", "Rename", "F2").on_click(cx.listener(move |this, _, w, cx| {
                     this.dismiss_overlay(cx);
                     this.rename_entry(e_rename.clone(), w, cx);
                 })),
             )
             .child(
-                row("ctx-copy", "Copy", "Ctrl+C").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-copy", "Copy", "Ctrl+C").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.copy_entry(e_copy.clone(), cx);
                 })),
             )
             .child(
-                row("ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-cut", "Cut", "Ctrl+X").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.cut_entry(e_cut.clone(), cx);
                 })),
             )
             .child(
-                row("ctx-dup", "Duplicate", "Ctrl+D").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-dup", "Duplicate", "Ctrl+D").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.duplicate_entry(e_dup.clone(), cx);
                 })),
             )
             .when(Action::Extract.available(&entry), |menu| {
-                menu.child(row("ctx-extract", "Extract here", "Ctrl+Shift+E").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.dismiss_overlay(cx);
-                        this.run_archive(Action::Extract, vec![e_extract.path.clone()], cx);
-                    },
-                )))
+                menu.child(
+                    row(cx, focus, "ctx-extract", "Extract here", "Ctrl+Shift+E").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.dismiss_overlay(cx);
+                            this.run_archive(Action::Extract, vec![e_extract.path.clone()], cx);
+                        },
+                    )),
+                )
             })
             .when(Action::Compress(Format::Zip).available(&entry), |menu| {
-                menu.child(row("ctx-compress", "Compress…", "Ctrl+Shift+C").on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.dismiss_overlay(cx);
-                        this.choose_compression(e_compress.clone(), cx);
-                    },
-                )))
+                menu.child(
+                    row(cx, focus, "ctx-compress", "Compress…", "Ctrl+Shift+C").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.dismiss_overlay(cx);
+                            this.choose_compression(e_compress.clone(), cx);
+                        },
+                    )),
+                )
             })
             .when(ctrl.pane().location.directory().is_some(), |d| {
                 d.child(
-                    row("ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
+                    row(cx, focus, "ctx-paste", "Paste here", "Ctrl+V").on_click(cx.listener(|this, _, _, cx| {
                         this.dismiss_overlay(cx);
                         this.paste_into_active(cx);
                     })),
@@ -411,6 +471,8 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
             .when(entry.is_dir, |d| {
                 d.child(
                     row(
+                        cx,
+                        focus,
                         "ctx-pin",
                         if is_pinned { "Unpin folder" } else { "Pin folder" },
                         "Ctrl+P",
@@ -421,15 +483,20 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
                     })),
                 )
             })
-            .child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line)))
+            .map(|menu| {
+                focus.skip_label();
+                menu.child(div().my(px(4.)).h(px(1.)).flex_shrink_0().bg(rgb(p.line)))
+            })
             .child(
-                row("ctx-term", "Open terminal here", "Ctrl+Shift+T").on_click(cx.listener(|this, _, _, cx| {
-                    this.dismiss_overlay(cx);
-                    this.open_terminal_here(cx);
-                })),
+                row(cx, focus, "ctx-term", "Open terminal here", "Ctrl+Shift+T").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.dismiss_overlay(cx);
+                        this.open_terminal_here(cx);
+                    },
+                )),
             )
             .child(
-                row("ctx-trash", "Move to Trash", "Del").on_click(cx.listener(move |this, _, _, cx| {
+                row(cx, focus, "ctx-trash", "Move to Trash", "Del").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);
                     this.trash_entry(e_trash.clone(), cx);
                 })),
@@ -454,8 +521,12 @@ fn render_context_menu(app: &FilesApp, entry: &Entry, p: UiPalette, cx: &mut Con
         }))
 }
 
-fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn compression_menu(count: usize, focus: &mut ControlFocus, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+    let title = format!("Compress {}", crate::fs_model::format_item_count(Some(count)));
     let mut card = div()
+        .id("compression-format")
+        .role(Role::Dialog)
+        .aria_label(title.clone())
         .w(p.grow(320.))
         .p(px(16.))
         .rounded(px(8.))
@@ -467,11 +538,7 @@ fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> S
         .flex_col()
         .gap(px(8.))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .font_weight(p.interface.emphasis())
-                .child(format!("Compress {}", crate::fs_model::format_item_count(Some(count)))),
-        );
+        .child(div().font_weight(p.interface.emphasis()).child(title));
     for (id, label, key, format) in [
         ("archive-zip", "ZIP (.zip)", "Z", Format::Zip),
         ("archive-tar", "Zstandard tar (.tar.zst)", "T", Format::TarZst),
@@ -479,6 +546,10 @@ fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> S
         card = card.child(
             div()
                 .id(id)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_keyshortcuts(key)
+                .map(|d| focus.track(id, d, p, cx))
                 .px(px(10.))
                 .py(px(6.))
                 .flex()
@@ -512,8 +583,14 @@ fn compression_menu(count: usize, p: UiPalette, cx: &mut Context<FilesApp>) -> S
         .child(card)
 }
 
-fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
+fn render_confirm_delete(
+    entry: &Entry,
+    focus: &mut ControlFocus,
+    p: UiPalette,
+    cx: &mut Context<FilesApp>,
+) -> Stateful<Div> {
     let target = entry.clone();
+    let message = format!("“{}” will be permanently removed and cannot be undone.", entry.name);
     div()
         .id("del-backdrop")
         .occlude()
@@ -529,6 +606,9 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
         )
         .child(
             div()
+                .id("delete-question")
+                .role(Role::AlertDialog)
+                .aria_label(format!("Delete permanently? {message}"))
                 .w(px(420.))
                 .p(px(20.))
                 .rounded(px(8.))
@@ -552,10 +632,7 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                     div()
                         .text_size(p.interface.px(TEXT_BODY))
                         .text_color(rgb(p.muted))
-                        .child(format!(
-                            "“{}” will be permanently removed and cannot be undone.",
-                            entry.name
-                        )),
+                        .child(message),
                 )
                 .child(
                     div()
@@ -566,6 +643,9 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                         .child(
                             div()
                                 .id("del-cancel")
+                                .role(Role::Button)
+                                .aria_label("Cancel")
+                                .map(|d| focus.track("del-cancel", d, p, cx))
                                 .px(px(14.))
                                 .py(px(7.))
                                 .rounded(px(4.))
@@ -581,6 +661,9 @@ fn render_confirm_delete(entry: &Entry, p: UiPalette, cx: &mut Context<FilesApp>
                         .child(
                             div()
                                 .id("del-confirm")
+                                .role(Role::Button)
+                                .aria_label("Delete permanently")
+                                .map(|d| focus.track("del-confirm", d, p, cx))
                                 .px(px(14.))
                                 .py(px(7.))
                                 .rounded(px(4.))
@@ -686,8 +769,14 @@ fn render_quick_preview(
         )
         .child(
             div()
+                .id("quick-preview")
+                .role(Role::Dialog)
+                .aria_label(format!("Quick preview · {}", entry.name))
                 .w(px(700.))
+                .max_w_full()
                 .h(px(520.))
+                .max_h_full()
+                .overflow_hidden()
                 .rounded(px(8.))
                 .bg(rgb(p.canvas))
                 .border_1()
@@ -745,6 +834,8 @@ fn render_quick_preview(
 fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
     let shortcuts = [
         ("Arrows, Enter", "Move and open"),
+        ("F6", "Toolbar and sidebar"),
+        ("Tab / Shift+Tab", "Next / previous control in menus"),
         ("Space", "Quick preview"),
         ("Backspace", "Parent folder"),
         ("Alt+Left / Alt+Right", "Back / Forward"),
@@ -770,10 +861,20 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("Ctrl+Shift+A", "Ask Agent about selected paths"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),
     ];
-    let mut rows = div().flex().flex_col().gap(px(6.));
+    let mut rows = div()
+        .id("shortcut-rows")
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(6.));
     for (keys, desc) in shortcuts {
         rows = rows.child(
             div()
+                .id(keys)
+                .role(Role::Label)
+                .aria_label(format!("{keys} · {desc}"))
+                .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -808,7 +909,12 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         )
         .child(
             div()
+                .id("keyboard-shortcuts")
+                .role(Role::Dialog)
+                .aria_label("Keyboard shortcuts")
                 .w(px(520.))
+                .max_w_full()
+                .max_h_full()
                 .p(px(20.))
                 .rounded(px(8.))
                 .bg(rgb(p.canvas))

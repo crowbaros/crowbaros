@@ -142,6 +142,8 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-2", ViewList, Some("FilesBrowser")),
         KeyBinding::new("ctrl-3", ViewGrid, Some("FilesBrowser")),
         KeyBinding::new("ctrl-l", FocusPath, Some("FilesBrowser")),
+        KeyBinding::new("ctrl-l", FocusPath, Some("FilesNavigation")),
+        KeyBinding::new("ctrl-q", Quit, Some("FilesNavigation")),
         KeyBinding::new("/", FocusSearch, Some("FilesBrowser")),
         KeyBinding::new("shift-up", ExtendUp, Some("FilesBrowser")),
         KeyBinding::new("shift-down", ExtendDown, Some("FilesBrowser")),
@@ -156,7 +158,7 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
         KeyBinding::new("escape", CancelOverlay, Some("FilesOverlay")),
         KeyBinding::new("escape", CancelOverlay, Some("FilesPrompting")),
         KeyBinding::new("ctrl-q", Quit, Some("FilesPrompting")),
-        KeyBinding::new("space", QuickPreview, Some("FilesOverlay")),
+        KeyBinding::new("space", QuickPreview, Some("FilesOverlay && !FilesChoices")),
         KeyBinding::new("ctrl-q", Quit, Some("FilesOverlay")),
     ];
     if picking {

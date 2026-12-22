@@ -47,6 +47,8 @@ pub(crate) struct FilesApp {
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
+    pub(crate) menu_focus: crate::views::focus::ControlFocus,
+    pub(crate) navigation: crate::views::focus::ControlFocus,
     palette: UiPalette,
     pub(crate) wallpaper: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) controller: FilesController,
@@ -118,6 +120,8 @@ impl FilesApp {
             pending_drag: None,
             focus,
             window_controls_focus: WindowControlFocus::new(cx),
+            menu_focus: Default::default(),
+            navigation: Default::default(),
             palette,
             wallpaper,
             controller,
@@ -502,6 +506,9 @@ impl FilesApp {
     ) {
         self.quick_preview_loads.cancel_slot(0);
         self.end_prompt(window, cx);
+        if self.navigation.contains_focus(window) {
+            window.focus(&self.focus, cx);
+        }
         let job = self.controller.navigate_active(target, select_path);
         self.spawn_pane_load(job, cx);
         self.sync_caches(cx);
@@ -1347,7 +1354,15 @@ impl FilesApp {
         } else if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window, cx);
         }
-        if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
+        if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window)
+            || self.picker.is_some()
+                && window.viewport_size().width < gpui::px(540.)
+                && self.navigation.contains_focus(window)
+            || matches!(
+                self.controller.overlay,
+                None | Some(Overlay::QuickPreview(..) | Overlay::Help)
+            ) && self.menu_focus.contains_focus(window)
+        {
             window.focus(&self.focus, cx);
         }
         self.sync_title(window);
@@ -1370,6 +1385,24 @@ impl FilesApp {
         cx.notify();
     }
 
+    fn navigate_controls(&mut self, event: &gpui::KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.prompt.is_some() || self.controller.overlay.is_some() {
+            return;
+        }
+        let key = &event.keystroke;
+        let navigating = self.navigation.contains_focus(w);
+        if !key.modifiers.modified() && (key.key == "f6" || navigating && key.key == "escape") {
+            if navigating {
+                w.focus(&self.focus, cx);
+            } else {
+                self.navigation.focus_first(w, cx);
+            }
+            cx.stop_propagation();
+        } else if navigating {
+            self.navigation.navigate(event, w, cx);
+        }
+    }
+
     pub(crate) fn root_element(&self, p: UiPalette, window: &Window, cx: &mut Context<Self>) -> Div {
         div()
             .relative()
@@ -1383,11 +1416,17 @@ impl FilesApp {
             .key_context(
                 if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
                     "FilesNaming"
+                } else if self.controller.overlay.is_none()
+                    && self.controller.prompt.is_none()
+                    && self.navigation.contains_focus(window)
+                {
+                    "FilesNavigation"
                 } else {
                     root_key_context(self.controller.prompt.is_some(), self.controller.overlay.is_some())
                 },
             )
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::navigate_controls))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.pending_drag = None))
             .on_mouse_move(cx.listener(Self::drag_selection))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(Self::release_selection))
