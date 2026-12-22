@@ -6,25 +6,21 @@ use super::{
     records::{AgentReview, Card, Change, Comparison, Step},
 };
 use crate::{
-    pages::common::{PageAction, page_action_button},
+    pages::common::{PageAction, moment, page_action_button},
     theme::Palette,
 };
 use crowbar_actions::appearance::{
     AppearanceField, ChangeSource, CursorChoices, FontChoices, HistoryEntry, IconChoices, TextSize, WallpaperOrigin,
 };
-use crowbar_actions::time_format::{self, TimeFormat};
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_theme::style::{StyleField, StyleSettings};
 use crowbar_ui::compact::{accent_caption, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 fn time(entry: &HistoryEntry, format: TimeFormat) -> String {
-    entry.local_time.map_or_else(
-        || "Time unavailable".into(),
-        |at| {
-            let time = time_format::clock_with_seconds(format, &at);
-            format!("{} · {time} {}", at.format("%b %-d, %Y"), at.format("%:z"))
-        },
-    )
+    entry
+        .local_time
+        .map_or_else(|| "Time unavailable".into(), |at| moment(&at, format))
 }
 
 fn source(entry: &HistoryEntry) -> String {

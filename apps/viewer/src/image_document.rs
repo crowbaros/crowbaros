@@ -382,7 +382,6 @@ fn load_animation(
 
 pub(crate) const TAKEN: &str = "Taken";
 
-/// When a photo was taken, as the Information panel shows it. A camera's odd text stays as it is.
 pub(crate) fn taken(recorded: &str, format: TimeFormat) -> String {
     NaiveDateTime::parse_from_str(recorded, "%Y-%m-%d %H:%M:%S").map_or_else(
         |_| recorded.to_owned(),
