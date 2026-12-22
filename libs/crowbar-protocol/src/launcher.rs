@@ -1330,7 +1330,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 57;
+    const REQUEST_VARIANTS: usize = 58;
 
     fn variant(request: &Request) -> usize {
         match request {

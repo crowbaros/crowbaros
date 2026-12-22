@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: MIT
+//! Trim in a window, with the player that ships.
+
+use super::{
+    footage::{self, PLAIN},
+    safety::writer,
+    saving::names,
+    *,
+};
+use crate::{Location, init, media_view::tests::in_player_session};
+use crowbar_ui::TreeReport;
+use gpui::{
+    Modifiers, MouseButton, Role, TestAppContext, VisualTestContext,
+    accesskit::{Action, ActionData, ActionRequest, TreeId},
+    point, px, size,
+};
+use std::path::{Path, PathBuf};
+
+type Win<'a> = &'a mut VisualTestContext;
+type View = gpui::Entity<Viewer>;
+
+const SECONDS: f64 = 5.;
+
+struct Room {
+    _dir: tempfile::TempDir,
+    videos: PathBuf,
+    path: PathBuf,
+}
+
+impl Room {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let videos = dir.path().join("videos");
+        std::fs::create_dir(&videos).unwrap();
+        let path = footage::make(&videos, PLAIN, ("320x180", 60, SECONDS), (1., 4.));
+        Self {
+            videos,
+            path,
+            _dir: dir,
+        }
+    }
+}
+
+fn open<'a>(cx: &'a mut TestAppContext, path: &Path) -> (View, Win<'a>) {
+    cx.executor().allow_parking();
+    cx.update(init);
+    let path = path.to_owned();
+    let (view, win) = cx.add_window_view(|w, cx| {
+        let mut viewer = Viewer::new(None, w, cx);
+        viewer.open_at(vec![path], Location::Trim, cx);
+        viewer
+    });
+    settled(&view, win);
+    (view, win)
+}
+
+fn until(view: &View, win: Win, what: &str, ready: impl Fn(&Viewer) -> bool) {
+    let began = Instant::now();
+    loop {
+        win.run_until_parked();
+        win.executor().advance_clock(TICK);
+        win.run_until_parked();
+        if win.update(|_, cx| ready(view.read(cx))) {
+            return;
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn settled(view: &View, win: Win) {
+    until(view, win, "the handles", |view| {
+        view.trim.as_ref().is_some_and(|trim| trim.range.is_known() && trim.range.is_settled() && !trim.reading)
+    });
+}
+
+/// The number that the picture on show says.
+fn shown(view: &Viewer) -> Option<u32> {
+    let Some(Document::Media(media)) = &view.document else {
+        return None;
+    };
+    let image = media.image()?;
+    let (width, height) = (image.size(0).width.0 as usize, image.size(0).height.0 as usize);
+    let bytes = image.as_bytes(0)?;
+    Some(
+        (0..10)
+            .map(|bit| {
+                let at = (height / 4 * width + (2 * bit + 1) * width / 20) * 4;
+                u32::from(bytes[at] > 110) << bit
+            })
+            .sum(),
+    )
+}
+
+fn shows(view: &View, win: Win, frame: u32) {
+    until(view, win, &format!("frame {frame}"), |view| shown(view) == Some(frame));
+}
+
+fn tree(win: Win) -> TreeReport {
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(win);
+    let crossings: Vec<_> = tree.crossings().iter().map(|(a, b)| (a.name.clone(), b.name.clone())).collect();
+    assert!(crossings.is_empty(), "{crossings:?}");
+    tree
+}
+
+fn focused(win: Win) -> String {
+    let tree = tree(win);
+    let focus = win.last_a11y_tree_update().unwrap().focus;
+    tree.controls.iter().find(|control| control.id == focus).map(|control| control.name.clone()).unwrap_or_default()
+}
+
+fn is_editing(view: &View, win: Win) -> bool {
+    win.update(|_, cx| view.read(cx).trim.is_some())
+}
+
+fn press(win: Win, name: &str) {
+    let id = tree(win).find(Role::Button, name).unwrap_or_else(|| panic!("no {name}")).id;
+    act(win, id, Action::Click, None);
+}
+
+fn act(win: Win, target_node: gpui::accesskit::NodeId, action: Action, data: Option<ActionData>) {
+    win.simulate_a11y_action(ActionRequest {
+        action,
+        data,
+        target_node,
+        target_tree: TreeId::ROOT,
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn the_handles_move_by_the_keyboard_and_show_and_say_their_frame(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    assert_eq!(focused(win), "Trim start");
+    let value = |win: Win, name| tree(win).find(Role::Slider, name).unwrap().value.clone().unwrap();
+    assert_eq!((value(win, "Trim start"), value(win, "Trim end")), ("0:00.000".into(), "0:04.983".into()));
+    assert!(tree(win).find(Role::Button, "Save").unwrap().disabled, "nothing is cut yet");
+    for (keys, frame, says) in [
+        ("right right right", 3, "0:00.050"),
+        ("shift-right", 63, "0:01.050"),
+        ("left", 62, "0:01.033"),
+        ("shift-right shift-right", 182, "0:03.033"),
+        ("home", 0, "0:00.000"),
+        ("shift-right right", 61, "0:01.017"),
+    ] {
+        win.simulate_keystrokes(keys);
+        settled(&view, win);
+        shows(&view, win, frame);
+        assert_eq!(value(win, "Trim start"), says, "{keys}");
+    }
+    win.simulate_keystrokes("tab");
+    assert_eq!(focused(win), "Trim end");
+    for (keys, frame, says) in [
+        ("left", 298, "0:04.967"),
+        ("shift-left shift-left", 178, "0:02.967"),
+        ("home", 61, "0:01.017"),
+        ("end", 299, "0:04.983"),
+        ("shift-left", 239, "0:03.983"),
+    ] {
+        win.simulate_keystrokes(keys);
+        settled(&view, win);
+        shows(&view, win, frame);
+        assert_eq!(value(win, "Trim end"), says, "{keys}");
+    }
+    assert!(!tree(win).find(Role::Button, "Save").unwrap().disabled);
+    let start = tree(win).find(Role::Slider, "Trim start").unwrap().id;
+    act(win, start, Action::SetValue, Some(ActionData::NumericValue(2000.)));
+    settled(&view, win);
+    shows(&view, win, 120);
+    act(win, start, Action::Increment, None);
+    settled(&view, win);
+    shows(&view, win, 121);
+    act(win, start, Action::Decrement, None);
+    settled(&view, win);
+    shows(&view, win, 120);
+}
+
+#[gpui::test]
+fn the_handles_follow_the_pointer_and_stop_at_each_other(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_resize(size(px(1000.), px(720.)));
+    win.run_until_parked();
+    let track = win.debug_bounds("Trim track").unwrap();
+    let (left, width) = (track.left() + px(24.), track.size.width - px(48.));
+    let at = |share: f32| point(left + width * share, track.center().y);
+    let frame = |view: &View, win: Win, edge| win.update(|_, cx| view.read(cx).trim.as_ref().unwrap().range.frame(edge).start);
+    for (name, edge, share, expected) in [
+        ("Trim start", Edge::Start, 0.4, 2_000_000),
+        ("Trim end", Edge::End, 0.7, 3_500_000),
+        ("Trim end", Edge::End, 0.1, 2_000_000),
+        ("Trim end", Edge::End, 0.6, 3_000_000),
+        ("Trim start", Edge::Start, 0.95, 3_000_000),
+    ] {
+        let grip = win.debug_bounds(name).unwrap();
+        assert!(grip.size.width >= px(24.) && grip.size.height >= px(24.));
+        let from = grip.center();
+        let off = if edge == Edge::Start { grip.right() } else { grip.left() } - from.x;
+        win.simulate_mouse_move(from, None, Modifiers::default());
+        win.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        let to = at(share) - point(off, px(0.));
+        win.simulate_mouse_move(from + (to - from).map(|by| by / 2.), Some(MouseButton::Left), Modifiers::default());
+        win.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+        win.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        settled(&view, win);
+        let got = frame(&view, win, edge);
+        assert!(got.abs_diff(expected) < 25_000, "{name} to {share}: {got}");
+        assert_eq!(focused(win), name);
+        win.simulate_mouse_move(at(0.5), None, Modifiers::default());
+        assert_eq!(frame(&view, win, edge), got, "a pointer that let go moves nothing");
+    }
+}
+
+#[gpui::test]
+fn playing_keeps_to_what_is_kept(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right shift-right tab shift-left shift-left shift-left left left");
+    settled(&view, win);
+    win.simulate_keystrokes("shift-tab");
+    let range = |view: &View, win: Win| {
+        win.update(|_, cx| {
+            let range = &view.read(cx).trim.as_ref().unwrap().range;
+            (range.frame(Edge::Start).start / 1000, range.frame(Edge::End).end / 1000)
+        })
+    };
+    assert_eq!(range(&view, win), (2000, 2000 + 16));
+    win.simulate_keystrokes("tab shift-right");
+    settled(&view, win);
+    let (from, to) = range(&view, win);
+    assert_eq!((from, to), (2000, 3016));
+    for round in 0..2 {
+        win.simulate_keystrokes("space");
+        until(&view, win, "playback", |view| {
+            matches!(&view.document, Some(Document::Media(media)) if !media.state().paused && !media.state().ended)
+        });
+        let began = Instant::now();
+        let mut seen = Vec::new();
+        loop {
+            win.run_until_parked();
+            let (at, state) = win.update(|_, cx| {
+                let Some(Document::Media(media)) = &view.read(cx).document else { panic!() };
+                (media.position(), media.state())
+            });
+            if !state.paused || state.ended {
+                seen.push(at);
+            }
+            if state.ended {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "{round}: {seen:?}");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        assert!(seen.len() > 10);
+        assert!(seen.iter().all(|at| (from - 17..=to + 1).contains(at)), "{round}: {from} to {to}: {seen:?}");
+        until(&view, win, "its last frame", |view| shown(view).is_some_and(|frame| (179..=180).contains(&frame)));
+    }
+    for keys in ["home", "end", "shift-tab shift-tab left left left", "right right right"] {
+        win.simulate_keystrokes("shift-tab shift-tab shift-tab");
+        win.simulate_keystrokes(keys);
+        std::thread::sleep(Duration::from_millis(150));
+        win.run_until_parked();
+        let at = win.update(|_, cx| match &view.read(cx).document {
+            Some(Document::Media(media)) => media.position(),
+            _ => panic!(),
+        });
+        assert!((2000..=3017).contains(&at), "{keys}: {at}");
+        let frame = win.update(|_, cx| shown(view.read(cx)));
+        assert!(frame.is_some_and(|frame| (120..=180).contains(&frame)), "{keys}: {frame:?}");
+    }
+}
+
+#[gpui::test]
+fn the_frame_that_plays_can_become_either_end(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.update(|_, cx| view.update(cx, |view, cx| media_view::control(view, Control::Seek(1500), cx)));
+    shows(&view, win, 90);
+    win.simulate_keystrokes("i");
+    settled(&view, win);
+    win.update(|_, cx| view.update(cx, |view, cx| media_view::control(view, Control::Seek(4000), cx)));
+    shows(&view, win, 240);
+    win.simulate_keystrokes("o");
+    settled(&view, win);
+    win.update(|_, cx| {
+        let range = &view.read(cx).trim.as_ref().unwrap().range;
+        assert_eq!((range.frame(Edge::Start).start, range.frame(Edge::End).start), (1_500_000, 4_000_000));
+    });
+}
+
+#[gpui::test]
+fn saving_puts_the_trimmed_video_beside_the_original_and_returns_to_it(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right tab shift-left");
+    settled(&view, win);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            go(view, Edge::Start, Move::To(3_000_000), cx);
+            assert!(!view.trim.as_ref().unwrap().may_save(), "the frame there is not read yet");
+            go(view, Edge::Start, Move::To(1_000_000), cx);
+        });
+    });
+    settled(&view, win);
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    assert_eq!(focused(win), "Cancel");
+    let report = tree(win);
+    assert!(report.find(Role::ProgressIndicator, "Saving the trimmed video").is_some());
+    assert!(report.find(Role::Slider, "Trim start").unwrap().disabled);
+    until(&view, win, "the save", |view| view.trim.is_none());
+    let new = room.videos.join("recording-trimmed.mp4");
+    assert_eq!(names(&room.videos), ["recording-trimmed.mp4", "recording.mp4"]);
+    assert_eq!(footage::numbers(&new, &[], ""), (60..=239).collect::<Vec<_>>());
+    win.update(|w, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.path.as_ref(), Some(&room.path));
+        assert_eq!(view.status, "Saved recording-trimmed.mp4 beside the original.");
+        assert!(view.focus.is_focused(w));
+        assert!(view.can_change_file());
+    });
+    win.simulate_keystrokes("end space");
+    until(&view, win, "the whole video", |view| shown(view).is_some_and(|frame| frame > 290));
+}
+
+#[gpui::test]
+fn replacing_opens_the_new_file_under_the_old_name(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    let trash = view.read_with(win, |view, _| view.trash_folder().unwrap());
+    win.simulate_keystrokes("shift-right shift-right");
+    settled(&view, win);
+    press(win, "Replace original");
+    until(&view, win, "the new file", |view| {
+        view.trim.is_none() && !view.busy && matches!(&view.document, Some(Document::Media(media)) if media.source().info.length() < 3_100_000)
+    });
+    shows(&view, win, 120);
+    assert_eq!(names(&room.videos), ["recording.mp4"]);
+    assert_eq!(names(&trash.join("files")), ["recording.mp4"]);
+    win.update(|w, cx| {
+        let view = view.read(cx);
+        assert_eq!(view.path.as_ref(), Some(&room.path));
+        assert_eq!(view.status, "Saved recording.mp4. The original is in the Trash.");
+        assert!(view.focus.is_focused(w));
+    });
+}
+
+fn stand_in(view: &View, win: Win, room: &Room, script: &str) {
+    let writer = writer(room.videos.parent().unwrap(), script);
+    win.update(|_, cx| view.update(cx, |view, _| view.trim.as_mut().unwrap().writer = writer));
+}
+
+#[gpui::test]
+fn a_save_that_is_stopped_or_fails_keeps_the_trim_and_its_place(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right shift-right");
+    settled(&view, win);
+    for (button, script, says) in [
+        ("Save", "case \"$*\" in *faststart*) echo out_time_us=900000 > progress; exec sleep 60;; esac; exec /usr/bin/ffmpeg \"$@\"", "Saving stopped. Nothing was saved."),
+        ("Replace original", "exec sleep 60", "Saving stopped. Nothing was saved."),
+        ("Save", "exit 1", "Could not write this video as an MP4."),
+    ] {
+        stand_in(&view, win, &room, script);
+        press(win, button);
+        if script != "exit 1" {
+            assert_eq!(focused(win), "Cancel");
+            if script.contains("900000") {
+                until(&view, win, "progress", |view| {
+                    view.trim.as_ref().unwrap().saving.as_ref().is_some_and(|saving| saving.progress.written() == 900_000)
+                });
+                let bar = tree(win).find(Role::ProgressIndicator, "Saving the trimmed video").unwrap().clone();
+                assert_eq!((bar.numeric_value, bar.value.as_deref()), (Some(30.), Some("Saving… 30%")));
+            }
+            win.simulate_keystrokes("enter");
+        }
+        until(&view, win, "the end of it", |view| view.trim.as_ref().unwrap().saving.is_none());
+        assert!(tree(win).find(Role::Status, says).is_some(), "{says}");
+        assert_eq!(focused(win), button);
+        assert_eq!(names(&room.videos), ["recording.mp4"]);
+        win.update(|_, cx| {
+            assert_eq!(view.read(cx).trim.as_ref().unwrap().range.frame(Edge::Start).start, 2_000_000);
+        });
+    }
+}
+
+#[gpui::test]
+fn leaving_with_a_trim_that_is_not_saved_asks_first(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("escape");
+    assert!(!is_editing(&view, win), "nothing was cut, so nothing is asked");
+    win.simulate_keystrokes("ctrl-shift-t");
+    settled(&view, win);
+    win.simulate_keystrokes("shift-right");
+    settled(&view, win);
+    for (key, asks, goes) in [
+        ("escape", "Discard this trim?", "Discard trim"),
+        ("ctrl-q", "Discard this trim and close?", "Discard & close"),
+        ("ctrl-o", "Discard this trim and open another file?", "Discard & open"),
+    ] {
+        win.simulate_keystrokes(key);
+        let report = tree(win);
+        assert!(report.find(Role::Status, asks).is_some(), "{asks}");
+        assert!(report.find(Role::Button, goes).is_some());
+        assert_eq!(focused(win), "Keep editing");
+        win.simulate_keystrokes("right i shift-left ctrl-s");
+        win.simulate_keystrokes("escape");
+        assert_eq!(focused(win), "Trim start");
+        win.update(|_, cx| {
+            assert_eq!(view.read(cx).trim.as_ref().unwrap().range.frame(Edge::Start).start, 1_000_000);
+        });
+        assert!(!win.did_prompt_for_paths());
+    }
+    assert!(!win.simulate_close(), "a close from outside asks too");
+    win.simulate_keystrokes("enter");
+    win.simulate_keystrokes("alt-right delete ctrl-m ctrl-z");
+    assert!(is_editing(&view, win) && names(&room.videos) == ["recording.mp4"]);
+    win.simulate_keystrokes("ctrl-o tab enter");
+    win.run_until_parked();
+    assert!(!is_editing(&view, win) && win.did_prompt_for_paths());
+}
+
+#[gpui::test]
+fn closing_during_a_save_asks_and_stops_it_before_the_window_goes(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right");
+    settled(&view, win);
+    stand_in(&view, win, &room, "head -c 300000 /dev/zero; exec sleep 60");
+    win.simulate_keystrokes("ctrl-s");
+    win.run_until_parked();
+    assert!(!win.simulate_close());
+    assert!(tree(win).find(Role::Status, "Stop saving this trim and close?").is_some());
+    win.simulate_keystrokes("escape");
+    assert_eq!(focused(win), "Cancel");
+    assert!(!win.simulate_close());
+    win.simulate_keystrokes("tab enter");
+    let began = Instant::now();
+    while !win.cx.windows().is_empty() {
+        win.run_until_parked();
+        assert!(began.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(names(&room.videos), ["recording.mp4"]);
+}
+
+#[gpui::test]
+fn every_control_is_whole_in_the_smallest_window(cx: &mut TestAppContext) {
+    use crowbar_ui::crowbar_theme::typography::TextSize;
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right");
+    settled(&view, win);
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (width, height) in [(720_f32, 480_f32), (1000., 720.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        for text in [11, 13, 20] {
+            let chosen = crowbar_ui::UiPalette::default().with_text_size(TextSize::new(text).unwrap());
+            view.update(win, |viewer, cx| {
+                crowbar_ui::sync_component_theme(chosen, cx);
+                viewer.set_palette(chosen, cx);
+            });
+            for asking in [false, true] {
+                if asking {
+                    win.simulate_keystrokes("ctrl-o");
+                }
+                let report = tree(win);
+                for control in report.controls.iter().filter(|control| !control.hidden) {
+                    if let Some(b) = control.bounds {
+                        let inside = b.x0 >= 0. && b.y0 >= 0. && b.x1 <= f64::from(width) * scale && b.y1 <= f64::from(height) * scale;
+                        assert!(inside, "{width}x{height} at {text}: {} {b:?}", control.name);
+                    }
+                }
+                let picture = win.debug_bounds("Trim picture").unwrap();
+                assert!(picture.size.height > px(height / 3.), "{picture:?}");
+                if asking {
+                    win.simulate_keystrokes("escape");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn trim_is_offered_for_a_video_alone_and_says_what_it_leaves_out(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let film = crate::media::tests::fixture(dir.path(), "mp4");
+    let song = crate::media::tests::fixture(dir.path(), "wav");
+    let (view, win) = open(cx, &film);
+    assert!(tree(win).find(Role::Status, "The trimmed video will have no chapters.").is_some());
+    win.simulate_keystrokes("escape");
+    assert!(!tree(win).find(Role::Button, "Trim").unwrap().disabled);
+    win.update(|_, cx| view.update(cx, |view, cx| view.open_at(vec![song.clone()], Location::Start, cx)));
+    until(&view, win, "the song", |view| !view.busy && view.path.as_ref() == Some(&song));
+    assert!(tree(win).find(Role::Button, "Trim").is_none());
+    win.simulate_keystrokes("ctrl-shift-t");
+    assert!(!is_editing(&view, win));
+    win.update(|_, cx| assert_eq!(view.read(cx).status, "Choose a video to trim."));
+}

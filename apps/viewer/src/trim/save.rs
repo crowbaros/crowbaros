@@ -66,17 +66,17 @@ pub(crate) struct Job {
     pub(crate) writer: Writer,
 }
 
-/// The program that writes, and how long it may stand still.
+/// Where the program that writes is found, and how long it may stand still.
 #[derive(Clone, Debug)]
 pub(crate) struct Writer {
-    pub(crate) program: String,
+    pub(crate) programs: String,
     pub(crate) stalled: Duration,
 }
 
 impl Default for Writer {
     fn default() -> Self {
         Self {
-            program: FFMPEG.to_owned(),
+            programs: child::PROGRAMS.to_owned(),
             stalled: trim::STALLED,
         }
     }
@@ -196,7 +196,11 @@ impl Job {
             advanced
         };
         let input = (&self.source.file, output);
-        let ended = child::run_while_advancing(scratch, &self.writer.program, args, limits, input, cancelled, advanced);
+        let place = child::Place {
+            scratch,
+            programs: &self.writer.programs,
+        };
+        let ended = child::run_while_advancing(place, FFMPEG, args, limits, input, cancelled, advanced);
         let _ = fs::remove_file(report);
         ended
     }
@@ -208,8 +212,8 @@ impl Job {
         match failure {
             _ if available(dir).is_ok_and(|bytes| bytes < FULL) => DISK_FULL.into(),
             Failure::TooLarge => DISK_FULL.into(),
-            Failure::Start(error) => format!("Could not start ffmpeg. {error}"),
-            Failure::Timeout => "Saving stopped because ffmpeg made no progress. Try again.".into(),
+            Failure::Start(error) => format!("Could not start the video encoder. {error}"),
+            Failure::Timeout => "Saving stopped because it made no progress. Try again.".into(),
             Failure::Exit => "Could not write this video as an MP4.".into(),
             Failure::Wait(error) | Failure::Io(error) => format!("Could not save the trimmed video. {error}"),
         }

@@ -15,7 +15,6 @@ use crate::{
     media::Control,
     media_view::{self, Media},
 };
-use crowbar_actions::ffmpeg::trim::Kept;
 use crowbar_ui::FocusPool;
 use gpui::{Bounds, Context, Pixels, Window};
 use range::{Edge, Move, Range};
@@ -186,10 +185,7 @@ fn show(view: &mut Viewer, edge: Option<Edge>) {
     let Some(Document::Media(media)) = &mut view.document else {
         return;
     };
-    media.keep_to(Some(Kept {
-        start: first.start,
-        end: last.end,
-    }));
+    media.keep_to(Some((first, last)));
     let frame = match edge {
         Some(Edge::Start) => first,
         Some(Edge::End) => last,
@@ -326,22 +322,29 @@ fn save(view: &mut Viewer, replaces: bool, w: &mut Window, cx: &mut Context<View
         writer: trim.writer.clone(),
     };
     let progress = Arc::new(Progress::default());
+    let progress_of = progress.clone();
     let running = animation::Job::default();
     let cancelled = running.token();
+    let (told, result) = async_channel::bounded(1);
+    let writer = std::thread::Builder::new().name("viewer-trim".into()).spawn(move || {
+        let _ = told.send_blocking(job.save(&progress_of, &cancelled));
+    });
+    if let Err(error) = writer {
+        trim.error = Some(format!("Could not save the trimmed video. {error}"));
+        cx.notify();
+        return;
+    }
     trim.error = None;
     trim.saving = Some(Saving {
         job: running,
-        progress: progress.clone(),
+        progress,
         replaces,
         began: None,
     });
     trim.focus.handle(view::STOP, cx).focus(w, cx);
-    let task = cx
-        .background_executor()
-        .spawn(async move { job.save(&progress, &cancelled) });
     watch(view, cx);
     cx.spawn_in(w, async move |this, cx| {
-        let result = task.await;
+        let result = result.recv().await.unwrap_or_else(|_| Err("Saving stopped unexpectedly.".into()));
         let _ = this.update_in(cx, |view, w, cx| finish(view, result, w, cx));
     })
     .detach();

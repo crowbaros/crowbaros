@@ -514,6 +514,7 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         .child(
             div()
                 .id("trim-picture")
+                .debug_selector(|| "Trim picture".into())
                 .flex_1()
                 .min_h_0()
                 .w_full()

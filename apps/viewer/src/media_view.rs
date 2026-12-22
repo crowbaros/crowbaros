@@ -7,7 +7,7 @@ use crate::{
     playback_state::{self, PlaybackState, Preferences, SubtitleFile},
     *,
 };
-use crowbar_actions::{ActionError, ffmpeg::trim::Kept, viewer::JumpRequest};
+use crowbar_actions::{ActionError, ffmpeg::trim::Frame as VideoFrame, viewer::JumpRequest};
 use crowbar_ui::quote::{self, QuoteRequest};
 use std::fmt::Write;
 
@@ -29,7 +29,7 @@ pub(crate) struct Media {
     subtitle_index: usize,
     audio_index: usize,
     title: String,
-    kept: Option<Kept>,
+    kept: Option<(VideoFrame, VideoFrame)>,
 }
 
 pub(crate) struct Frame {
@@ -217,8 +217,8 @@ impl Media {
         None
     }
 
-    /// Plays only what lies between two times, or all again.
-    pub(crate) fn keep_to(&mut self, kept: Option<Kept>) {
+    /// Plays and shows only the frames from one to another, or all again.
+    pub(crate) fn keep_to(&mut self, kept: Option<(VideoFrame, VideoFrame)>) {
         if self.kept == kept {
             return;
         }
@@ -226,15 +226,16 @@ impl Media {
             let _ = self.control(Control::SetLoop(false));
         }
         self.kept = kept;
-        let _ = self.playback.send(Control::EndAt(kept.map(|kept| kept.end)));
+        let _ = self.playback.send(Control::EndAt(kept.map(|(_, last)| last.end)));
     }
 
     /// The command that does what `command` asks without leaving what is kept, or
     /// `None` when that is nothing.
     fn within_kept(&self, command: Control) -> Option<Control> {
-        let Some(kept) = self.kept else { return Some(command) };
-        let first = kept.start.div_ceil(1000);
-        let last = (kept.end / 1000).saturating_sub(1).max(first);
+        let Some((first, last)) = self.kept else {
+            return Some(command);
+        };
+        let (first, last) = (first.start.div_ceil(1000), last.start.div_ceil(1000));
         let at = self.position();
         match command {
             Control::Seek(ms) => Some(Control::Seek(ms.clamp(first, last))),
@@ -250,12 +251,12 @@ impl Media {
         let Some(command) = self.within_kept(command) else {
             return Ok(());
         };
-        if let (Some(kept), Control::Pause(false)) = (self.kept, &command)
+        if let (Some((first, last)), Control::Pause(false)) = (self.kept, &command)
             && (self.ended()
-                || self.position() < kept.start / 1000
-                || self.position() + self.latest.source.info.seek_tolerance_ms() >= kept.end / 1000)
+                || self.position() < first.start / 1000
+                || self.position() >= last.start / 1000)
         {
-            self.playback.send(Control::Seek(kept.start.div_ceil(1000)))?;
+            self.playback.send(Control::Seek(first.start.div_ceil(1000)))?;
         }
         self.playback.send(command.clone())?;
         if command.supersedes_jump()

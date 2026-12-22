@@ -19,6 +19,19 @@ const TRIMMED: &str = "recording-trimmed.mp4";
 const CHILD: &str = "VIEWER_TRIM_CHILD";
 const FOLDER: &str = "VIEWER_TRIM_FOLDER";
 
+/// A program in `dir` that stands in for FFmpeg.
+pub(super) fn writer(dir: &Path, script: &str) -> Writer {
+    let programs = dir.join("programs");
+    fs::create_dir_all(&programs).unwrap();
+    let program = programs.join("ffmpeg");
+    fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    Writer {
+        programs: format!("{}:/usr/bin:/bin", programs.display()),
+        ..Writer::default()
+    }
+}
+
 struct Place {
     _root: tempfile::TempDir,
     videos: PathBuf,
@@ -46,15 +59,8 @@ impl Place {
         job(&self.path, 60, 239, replaces.then_some(self.trash.as_path()))
     }
 
-    /// A program that stands in for FFmpeg.
     fn writer(&self, script: &str) -> Writer {
-        let program = self.trash.parent().unwrap().parent().unwrap().join("writer");
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-        Writer {
-            program: program.to_str().unwrap().to_owned(),
-            ..Writer::default()
-        }
+        writer(self.videos.parent().unwrap(), script)
     }
 
     fn assert_only_the_original(&self, case: &str) {
@@ -88,7 +94,7 @@ fn a_writer_that_fails_or_stands_still_leaves_only_the_original() {
         }
     }
     let mut job = place.job(false);
-    job.writer.program = "/nonexistent/ffmpeg".into();
+    job.writer.programs = "/nonexistent".into();
     assert!(run(&job).unwrap_err().contains("Could not start"));
     place.assert_only_the_original("no writer");
 }
@@ -316,7 +322,7 @@ fn killing_viewer_during_a_save_ends_the_writer_and_leaves_only_the_original() {
     if std::env::var_os(CHILD).is_some() {
         let root = PathBuf::from(std::env::var_os(FOLDER).unwrap());
         let mut job = job(&root.join("videos").join(NAME), 125, 200, None);
-        job.writer.program = root.join("writer").to_str().unwrap().to_owned();
+        job.writer.programs = format!("{}:/usr/bin:/bin", root.join("programs").display());
         let _ = run(&job);
         return;
     }

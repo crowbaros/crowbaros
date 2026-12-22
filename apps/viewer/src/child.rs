@@ -9,7 +9,14 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const SEARCH_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+pub(crate) const PROGRAMS: &str = "/usr/local/bin:/usr/bin:/bin";
+
+/// Where a child works, and the folders its program is found in.
+#[derive(Clone, Copy)]
+pub(crate) struct Place<'a> {
+    pub(crate) scratch: &'a Path,
+    pub(crate) programs: &'a str,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
@@ -96,7 +103,7 @@ pub(crate) fn run_bounded_to_file(
 /// Writes to the empty `output` for as long as it takes. `limits.wall` bounds how
 /// long the child may go without `advanced` finding that it has come further.
 pub(crate) fn run_while_advancing(
-    scratch: &Path,
+    place: Place<'_>,
     program: &str,
     args: &[OsString],
     limits: Limits,
@@ -106,7 +113,7 @@ pub(crate) fn run_while_advancing(
 ) -> Result<(), Failure> {
     let mut last = Instant::now();
     let stdout = output.try_clone().map_err(Failure::Io)?;
-    run_while(scratch, program, args, limits, (Some(input), stdout), cancelled, move || {
+    run_while(place, program, args, limits, (Some(input), stdout), cancelled, move || {
         if advanced() {
             last = Instant::now();
         }
@@ -188,7 +195,11 @@ fn run_bounded_io(
     cancelled: &AtomicBool,
 ) -> Result<(), Failure> {
     let deadline = Instant::now() + limits.wall;
-    run_while(scratch, program, args, limits, (input, stdout), cancelled, move || {
+    let place = Place {
+        scratch,
+        programs: PROGRAMS,
+    };
+    run_while(place, program, args, limits, (input, stdout), cancelled, move || {
         Instant::now() < deadline
     })
 }
@@ -198,7 +209,7 @@ fn run_bounded_io(
     reason = "the limits on a child that reads an untrusted file are set in a pre_exec hook, which is unsafe by signature"
 )]
 fn run_while(
-    scratch: &Path,
+    Place { scratch, programs }: Place<'_>,
     program: &str,
     args: &[OsString],
     limits: Limits,
@@ -213,7 +224,7 @@ fn run_while(
     command
         .args(args)
         .env_clear()
-        .env("PATH", SEARCH_PATH)
+        .env("PATH", programs)
         .env("LC_ALL", "C")
         .env("HOME", scratch)
         .env("TMPDIR", scratch)

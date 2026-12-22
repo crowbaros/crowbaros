@@ -5,3 +5,4 @@ mod footage;
 mod handles;
 mod safety;
 mod saving;
+mod window;
