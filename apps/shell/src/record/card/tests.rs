@@ -622,6 +622,7 @@ fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
         desktop_sound: Source::On,
         microphone: Source::Off,
         camera: Source::Off,
+        thread: None,
     };
     happens(model, Event::Recorder(recorder::Event::State(state)), cx);
 }
@@ -700,6 +701,7 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             desktop_sound: Source::On,
             microphone: Source::Off,
             camera: Source::Off,
+            thread: None,
         }))
     };
     for known in [Chosen, Told, Again, Running, BeforeTheWindow] {
@@ -711,10 +713,15 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             cx.update(|cx| {
                 model.update(cx, |m, _| {
                     m.recording.client = client;
-                    m.recording.place = Some(Place {
+                    let place = Place {
                         output: OTHER.into(),
                         display: Some(other),
-                    });
+                    };
+                    let area = recorder::Area {
+                        display: size(px(1280.), px(800.)),
+                        recorded: None,
+                    };
+                    m.recording.chosen = Some((place, area));
                 });
                 let start = Request::Start {
                     target: target.clone(),
@@ -1084,5 +1091,52 @@ fn what_is_said_of_another_recording_is_not_said_on_the_card_that_is_up(cx: &mut
         win.run_until_parked();
         let tree = says(&mut win, words);
         assert!(tree.find(Role::Button, "Delete").is_none(), "{words}");
+    }
+}
+
+#[gpui::test]
+fn a_threads_recording_has_no_card_however_it_ends(cx: &mut TestAppContext) {
+    let late = Saved {
+        path: "/home/p/.local/state/crowbaros/threads/t-1/recordings/recording-20261221-120000.mp4".into(),
+        bytes: 7,
+        ending: Ending::TurnEnded,
+    };
+    for (end, said) in [
+        (None, None),
+        (Some(recorder::Event::Discarded), Some("Recording moved to Trash")),
+        (
+            Some(recorder::Event::SavedFirst(late)),
+            Some("Saved. Too late to discard."),
+        ),
+    ] {
+        let (client, wanted) = launcher(works);
+        let model = desk(client, cx);
+        let running = State::Recording {
+            id: 1,
+            target: Target::Display { output: OTHER.into() },
+            elapsed_ms: 0,
+            paused: false,
+            desktop_sound: Source::On,
+            microphone: Source::Off,
+            thread: Some("t-1".into()),
+            camera: Source::Off,
+        };
+        for state in [running, State::Saving, State::Idle] {
+            happens(&model, Event::Recorder(recorder::Event::State(state)), cx);
+        }
+        if let Some(end) = end {
+            happens(&model, Event::Recorder(end), cx);
+        }
+        assert!(card(&model, cx).is_none(), "{said:?}: a card shows");
+        assert!(model.read_with(cx, |m, _| m.recording.waiting.is_none()), "{said:?}");
+        assert!(wanted.lock().unwrap().is_empty(), "{said:?}: its file is asked for");
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice);
+        assert_eq!(notice.is_some(), said.is_some());
+        if let (Some(notice), Some(said)) = (notice, said) {
+            let mut win = VisualTestContext::from_window(notice, cx);
+            win.simulate_resize(size(px(384.), px(72.)));
+            win.run_until_parked();
+            says(&mut win, said);
+        }
     }
 }

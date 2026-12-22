@@ -539,6 +539,8 @@ impl Service {
                     kind: kind.to_string(),
                     target: Some(target.clone()),
                     label,
+                    hears: None,
+                    desktop_sound: false,
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };
@@ -681,6 +683,8 @@ impl Service {
                     kind: SHARE_KIND_WINDOW.to_string(),
                     target: Some(id.clone()),
                     label,
+                    hears: None,
+                    desktop_sound: false,
                     state: ShareRequestState::Waiting,
                     answer: None,
                 };

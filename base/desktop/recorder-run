@@ -15,4 +15,5 @@ exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder:video" 
   /usr/local/bin/crowbar-recorder \
   --surface-socket /run/crowbar-recorder/surface --shell-uid "$SHELL_UID" \
   --fulcrum-wayland-socket /run/crowbar-trusted/recorder/wayland \
-  --home "$PERSON_HOME" --devices /dev
+  --home "$PERSON_HOME" --devices /dev \
+  --thread-files "$PERSON_HOME/.local/state/crowbaros/threads"

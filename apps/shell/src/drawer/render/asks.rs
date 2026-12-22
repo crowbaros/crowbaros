@@ -3,7 +3,10 @@ mod secret;
 
 use super::shares::{requested_window, trusted_share_request_label};
 use super::*;
-use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
+use crowbar_protocol::lever::{
+    SHARE_KIND_DISPLAY, SHARE_KIND_RECORD_DISPLAY, SHARE_KIND_RECORD_SOUND, SHARE_KIND_RECORD_WINDOW,
+    SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW, share_kind_is_recording,
+};
 use std::sync::Arc;
 
 struct QuestionDismiss {
@@ -198,6 +201,7 @@ fn share_request_icon(kind: &str) -> &'static str {
         SHARE_KIND_WINDOW => "application",
         SHARE_KIND_DISPLAY => "display",
         SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY => "pointer",
+        kind if share_kind_is_recording(kind) => "video",
         _ => "clipboard",
     }
 }
@@ -205,13 +209,21 @@ fn share_request_icon(kind: &str) -> &'static str {
 fn share_request_heading(req: &agent::ShareRequest) -> String {
     if req.is_use() {
         format!("Use {}?", req.kind_label().to_lowercase())
+    } else if req.is_recording() {
+        format!("Record {}?", req.kind_label().to_lowercase())
     } else {
         format!("Share {}?", req.kind_label().to_lowercase())
     }
 }
 
 fn share_request_choices(req: &agent::ShareRequest) -> [(&'static str, &'static str); 3] {
-    let once = if req.is_use() { "Use this turn" } else { "Share once" };
+    let once = if req.is_use() {
+        "Use this turn"
+    } else if req.is_recording() {
+        "Record once"
+    } else {
+        "Share once"
+    };
     [("once", once), ("allowance", "Allow in thread"), ("no", "Not now")]
 }
 
@@ -223,10 +235,12 @@ fn render_share_prompt_body(
 ) -> Stateful<Div> {
     let display_label = trusted_label.or(req.label.as_deref());
     let prompt = req.prompt_copy_with_label(trusted_label);
-    let body = if matches!(
+    let of_a_target = matches!(
         req.kind.as_str(),
         SHARE_KIND_WINDOW | SHARE_KIND_DISPLAY | SHARE_KIND_USE_WINDOW | SHARE_KIND_USE_DISPLAY
-    ) && let Some(lbl) = display_label
+    );
+    let body = if (of_a_target || req.is_recording())
+        && let Some(lbl) = display_label
     {
         let (name, detail) = match lbl.split_once(" — ") {
             Some((n, d)) => (n.trim(), Some(d.trim())),
@@ -234,6 +248,8 @@ fn render_share_prompt_body(
         };
         let verb = if req.is_use() {
             "The Agent wants to use "
+        } else if req.is_recording() {
+            "The Agent wants to record "
         } else {
             "The Agent wants to capture "
         };
@@ -1417,6 +1433,23 @@ impl AgentSurface {
                     );
                 }
 
+                if request.is_recording() {
+                    let sound = request.recorded_sound();
+                    body = body.child(
+                        div()
+                            .id("share-recorded-sound")
+                            .debug_selector(|| "share-recorded-sound".into())
+                            .w_full()
+                            .flex_none()
+                            .role(Role::Label)
+                            .aria_label(sound)
+                            .text_size(p.interface.px(style::SMALL))
+                            .line_height(p.interface.line(18.))
+                            .text_color(rgb(if request.is_heard() { p.text } else { p.muted }))
+                            .child(sound),
+                    );
+                }
+
                 if let Some(err) = request.error.as_deref() {
                     body = body.child(
                         div()
@@ -1860,6 +1893,9 @@ impl AgentSurface {
             SHARE_KIND_USE_DISPLAY => "Display access",
             SHARE_KIND_WINDOW => "Window capture",
             SHARE_KIND_DISPLAY => "Display capture",
+            SHARE_KIND_RECORD_SOUND => "Desktop sound recording",
+            SHARE_KIND_RECORD_WINDOW => "Window recording",
+            SHARE_KIND_RECORD_DISPLAY => "Display recording",
             _ => req.kind_label(),
         };
         let status = match view {

@@ -4,7 +4,7 @@ use crate::{
     model::{
         human_holds::HumanInput,
         ids::{ClientId, SurfaceId},
-        shares::UseAuthorization,
+        shares::{UseAuthorization, recordings::RecordingEnd},
     },
 };
 
@@ -56,6 +56,7 @@ impl State {
     pub(crate) fn stop_all_agent_input(&mut self) {
         let was_stopped = self.agent_input.set_stopped(true);
         self.refuse_thread_asks("stopped");
+        self.shares.recordings_mut().end_where(RecordingEnd::Stopped, |_| true);
         self.cancel_pending_paced_ops(|_| true, "stopped", "the person stopped the Agent's hands");
         let drag_threads = self.agent_input.threads_where(|_, st| st.active_drag.is_some());
         for thread in drag_threads {
@@ -491,15 +492,23 @@ impl State {
     pub(crate) fn end_turn_for_thread(&mut self, thread: &str) {
         self.cancel_pending_paced_ops(|p| p.target.thread == thread, "not_shared", "turn ended");
         self.shares.end_turn_use_shares(thread);
+        self.end_recordings_of(thread);
         for surface in self.agent_input.windows_owned_by(thread) {
             self.release_window_ownership(surface);
         }
         self.cancel_pending_input_waits(|p| p.thread == thread, "not_shared", "turn ended");
     }
 
+    fn end_recordings_of(&mut self, thread: &str) {
+        self.shares
+            .recordings_mut()
+            .end_where(RecordingEnd::Turn, |recording| recording.wanted.thread == thread);
+    }
+
     /// Revokes all shares, allowances, and Agent input state for `thread`.
     pub(crate) fn revoke_thread_shares_for_thread(&mut self, thread: &str) {
         self.shares.revoke_thread(thread);
+        self.end_recordings_of(thread);
         self.end_root_allowance(thread, true);
         self.agent_input_thread_ended(thread);
     }

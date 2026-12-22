@@ -4,6 +4,7 @@
 
 use super::fulcrum::Do;
 use super::program::{Recorder, SCENE, STUB, WAIT, display, probe, refusal, saved, window};
+use super::threads::{THREAD, TICKET, allowed};
 use super::tools::{films, installed};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_protocol::recorder::{
@@ -827,6 +828,94 @@ fn only_the_shell_can_turn_the_camera_on_or_have_it_in_a_recording() {
     assert_eq!(refusal(count), Refusal::AlreadyRecording);
     saved(recorder.ask(&Request::Stop { id: None }));
     assert!(!is_open(&recorder));
+}
+
+#[test]
+fn a_threads_recording_never_has_the_camera_and_the_persons_has_it_again_after() {
+    let Some(recorder) = with_a_camera(None) else { return };
+    let mut begun = recorder.begins_for_thread(allowed());
+    let during = Stage::During { id: id(&recorder) };
+    for stage in [during, before(display()), before(window())] {
+        let refused = asks(&recorder, stage.clone()).err();
+        assert_eq!(refused.map(refusal), Some(Refusal::ForThread), "{stage:?}");
+        assert!(!is_open(&recorder), "{stage:?}");
+    }
+    assert_eq!(camera(&recorder.status()), Source::Off);
+    std::thread::sleep(Duration::from_millis(500));
+
+    assert_eq!(starts(&recorder, display()), Reply::Started);
+    let made = begun.made();
+    assert_eq!(made.ending, Ending::PersonStopped);
+    assert_eq!(bounds(&picture(&made.path, 0.3)), None, "the person is in it");
+    let during = Stage::During { id: id(&recorder) };
+    let mut mirror = asks(&recorder, during).unwrap_or_else(|reply| panic!("{reply:?}"));
+    mirror.frame();
+    recorder.until(|state| camera(state) == Source::On);
+    let mirror = mirror.hears_on();
+    saved(recorder.ask(&Request::Stop { id: None }));
+    mirror.off();
+}
+
+#[test]
+fn no_threads_recording_begins_while_the_person_sees_themselves_before_theirs() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    recorder.has_thread(THREAD);
+    recorder.fulcrum.allows(TICKET, allowed());
+    let mut mirror = asks(&recorder, before(display())).unwrap_or_else(|reply| panic!("{reply:?}"));
+    mirror.frame();
+    let asked = recorder.ask(&Request::Prepare { microphone: false });
+    assert_eq!(refusal(asked), Refusal::AlreadyRecording);
+    let refused = recorder.start_for_thread(TICKET).next();
+    assert_eq!(refusal(refused), Refusal::AlreadyRecording);
+    mirror.frame();
+    assert!(is_open(&recorder), "it takes the person's camera");
+    mirror.off();
+    wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
+    let mut begun = recorder.start_for_thread(TICKET);
+    assert!(matches!(begun.next(), Reply::Began { .. }), "the ticket is used up");
+    recorder.stop_for_thread(TICKET);
+    begun.made();
+}
+
+#[test]
+fn in_every_order_a_camera_and_a_threads_recording_never_begin_together() {
+    let Some(recorder) = with_a_camera(Some(STUB)) else {
+        return;
+    };
+    recorder.has_thread(THREAD);
+    let (seen, recorded) = (AtomicBool::new(false), AtomicBool::new(false));
+    for step in 0..24 {
+        recorder.fulcrum.allows(TICKET, allowed());
+        let wait = Duration::from_millis(step % 12 * 6);
+        let camera_first = step % 2 == 0;
+        let (mirror, mut begun) = std::thread::scope(|scope| {
+            let camera = scope.spawn(|| {
+                std::thread::sleep(if camera_first { Duration::ZERO } else { wait });
+                asks(&recorder, before(display()))
+            });
+            std::thread::sleep(if camera_first { wait } else { Duration::ZERO });
+            let mut begun = recorder.start_for_thread(TICKET);
+            let first = begun.next();
+            (
+                camera.join().unwrap(),
+                matches!(first, Reply::Began { .. }).then_some(begun),
+            )
+        });
+        assert!(mirror.is_err() || begun.is_none(), "both began, step {step}");
+        if let Some(begun) = &mut begun {
+            assert!(!is_open(&recorder), "step {step}");
+            recorded.store(true, Ordering::Relaxed);
+            recorder.stop_for_thread(TICKET);
+            begun.made();
+        }
+        if let Ok(mirror) = mirror {
+            seen.store(true, Ordering::Relaxed);
+            mirror.off();
+        }
+    }
+    assert!(seen.into_inner() && recorded.into_inner(), "one of them never began");
 }
 
 #[test]

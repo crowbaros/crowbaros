@@ -96,7 +96,9 @@ impl Host for RecordingCard {
 
 fn ending(ending: Ending) -> &'static str {
     match ending {
-        Ending::Stopped => "Recording saved",
+        Ending::Stopped | Ending::PersonStopped | Ending::TimeLimit | Ending::ShareEnded | Ending::TurnEnded => {
+            "Recording saved"
+        }
         Ending::Locked => "Desktop locked",
         Ending::WindowClosed => "Window closed",
         Ending::DisplayRemoved => "Display removed",

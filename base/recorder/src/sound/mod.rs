@@ -11,9 +11,9 @@ pub(crate) use feed::{Feed, Plug};
 pub(crate) use mix::{PRIMING, play};
 pub(crate) use track::{Frame, RATE};
 
-use crowbar_protocol::recorder::Source;
-pub(crate) use listen::default_microphone;
+use crowbar_protocol::recorder::{Heard, Source};
 use listen::{Listener, Place, Tail};
+pub(crate) use listen::{default_microphone, named_microphones};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 /// How long a source that is listened to may give nothing before it is lost. A
 /// headset takes a few seconds to turn its microphone on.
 const SILENT_FOR: Duration = Duration::from_secs(5);
+/// The quietest sample anyone would hear: 60 dB below full scale.
+const AUDIBLE: f32 = 0.001;
 /// How often desktop sound that is lost is looked for.
 const RETRY_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -38,8 +40,9 @@ pub(crate) struct Wanted {
 pub(crate) struct Microphone {
     /// Which time it was turned on.
     pub turn: u32,
-    /// The one that was the default then, if there was one. The recording
-    /// stays with it.
+    /// The name of the one that was the default then, if there was one, or the
+    /// serial of the one a thread's recording was allowed. The recording stays
+    /// with it.
     pub name: Option<String>,
 }
 
@@ -59,9 +62,44 @@ struct Ear {
     tails: Vec<Tail>,
     lost: bool,
     retry_at: Option<Instant>,
+    /// The samples written while it was heard, and the loudest of them.
+    heard: u64,
+    loudest: f32,
 }
 
 impl Ear {
+    /// Add to `out` what it heard in the time that ends at `upto`.
+    fn mix_into(&mut self, out: &mut [Frame], upto: Instant) {
+        let mut own = vec![Frame::default(); out.len()];
+        let mut gives = false;
+        for tail in &self.tails {
+            gives |= tail.goes_past(upto);
+            tail.mix_into(&mut own, upto);
+        }
+        self.tails.retain(|tail| tail.goes_past(upto));
+        if let Some(listener) = &self.listener {
+            gives |= listener.gives(upto);
+            listener.mix_into(&mut own, upto);
+        }
+        if gives {
+            self.heard += own.len() as u64;
+        }
+        for (out, own) in out.iter_mut().zip(own) {
+            for (out, own) in out.iter_mut().zip(own) {
+                self.loudest = self.loudest.max(own.abs());
+                *out += own;
+            }
+        }
+    }
+
+    fn result(&self) -> Heard {
+        Heard {
+            heard_ms: self.heard * 1000 / u64::from(RATE),
+            silent: self.loudest < AUDIBLE,
+            lost: self.lost,
+        }
+    }
+
     fn state(&self, wanted: bool) -> Source {
         match (wanted, self.lost) {
             (false, _) => Source::Off,
@@ -119,6 +157,12 @@ impl Sound {
     /// Whether any source was ever wanted.
     pub(crate) fn used(&self) -> bool {
         self.used.load(Ordering::Relaxed)
+    }
+
+    /// How desktop sound and the microphone did in the whole recording.
+    pub(crate) fn results(&self) -> [Heard; 2] {
+        let ears = self.lock();
+        [&ears.desktop, &ears.microphone].map(Ear::result)
     }
 
     /// Let go of every source. None is held once this returns. What they gave
@@ -214,13 +258,7 @@ impl Sound {
             desktop, microphone, ..
         } = &mut *ears;
         for ear in [desktop, microphone] {
-            for tail in &ear.tails {
-                tail.mix_into(out, upto);
-            }
-            ear.tails.retain(|tail| tail.goes_past(upto));
-            if let Some(listener) = &ear.listener {
-                listener.mix_into(out, upto);
-            }
+            ear.mix_into(out, upto);
         }
     }
 }

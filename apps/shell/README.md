@@ -1395,7 +1395,8 @@ exercise the choices and verify which prompts reach the harness.
 - **YOLO mode and a thread's root allowance.**
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
   reads as the whole machine's: muted while YOLO mode is off, amber while it
-  is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
+  is on. While YOLO mode is on, only the Agent’s wish to record with the
+  microphone asks, and `sudo` takes no password.
   Press the muted shield to choose **15 minutes**, **1 hour**, **1 day**
   or **Until I turn it off**. No duration has focus at first. Tab and
   Shift+Tab or Down and Up cycle through the choices. Home and End go
@@ -2619,7 +2620,8 @@ window it becomes a small floating mark
 (`crowbaros-recording-floating-mark`), on an Agent's workspace too while
 you visit it. Neither takes the keyboard, as the bar does not:
 Super+Print stops the recording from any window, and the launcher's
-command reads **Stop Recording**.
+command reads **Stop Recording**. For the Agent's it names the thread, which
+the recording stays with.
 
 A microphone takes the place of the mark's dot while the microphone hears.
 The time opens a menu under the mark (layer `crowbaros-recording-menu`), and
@@ -2661,9 +2663,30 @@ recorder, so the recorder closes it if the shell goes.
 by 24 pixels, past the pill it is drawn as. In the bar it takes the
 whole height of the strip the bar reserves, however low the bar. The
 mark says **Starting…** and **Saving…** in words, on a plain ground with
-a red edge. While the last recording is saved, Super+Print and **Record
-Screen** say so in the notice above the dock. Super+Print and **Stop**
+a red edge. While the person's last recording is saved, Super+Print and
+**Record Screen** say so in the notice above the dock. Super+Print and **Stop**
 also end a recording that is still starting, without a message.
+
+A recording the Agent makes has the same mark, with its thread's title
+before the time where the bar has room for it. Its menu says which thread it
+is for, and has no pause and no way to turn the microphone on. Super+Print
+stops it and says so in the notice above the dock, and starts the person's
+own at the next press, also while the Agent's is still saved. One that begins
+while the picker or the countdown is up leaves it open. The picker covers the whole display and so the mark, but
+not the outline of what is recorded. The mark shows during the countdown, on
+the display of the Agent's recording. When the person's own then starts, the
+recorder saves the Agent's first and the notice says that it was stopped. If
+theirs is refused, the Agent's has its mark back. When the microphone goes
+while its row in the menu has the keyboard, **Stop and save** takes it.
+
+The Agent's recording never has the camera, and its menu has no row for one.
+**Camera** chosen in the picker while the Agent records shows nothing in the
+countdown. It comes on once the person's own recording runs. The Agent cannot
+begin a recording while the person sees themselves in a countdown.
+
+The [card that asks](../../lever/README.md#recording) for a recording says
+every sound it is to have, also one the thread may record already. A share for
+once given there goes to Fulcrum as one for a recording.
 
 The shell follows the recorder service at `/run/crowbar-recorder/surface`,
 or the socket `CROWBAR_RECORDER_SOCKET` names, so a recording that
@@ -2705,8 +2728,8 @@ cargo run --release --locked --features gallery -- --record-gallery recording \
 
 Its scenes are `picker`, `picker-window`, `picker-modes`, `countdown`,
 `countdown-camera`, `starting`, `recording`, `microphone`, `paused`, `menu`,
-`saving`, `floating`, `picker-cameras`, `camera`, `camera-menu` and
-`camera-keys`.
+`saving`, `floating`, `agent`, `agent-menu`, `picker-cameras`, `camera`,
+`camera-menu` and `camera-keys`.
 
 ## Clipboard history and characters
 

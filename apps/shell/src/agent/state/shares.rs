@@ -2,7 +2,7 @@
 use crowbar_protocol::lever::{share_kind_is_capture, share_kind_is_use};
 use std::collections::BTreeMap;
 
-use super::super::types::{Mark, RequestView, RootSign, request_view, share_request_view};
+use super::super::types::{Mark, RequestView, RootSign, ShareRequest, request_view, share_request_view};
 use super::AgentState;
 use crate::compositor::{ActiveCaptureStream, ActiveWindowUse, ShareAllowance, ShareKind};
 
@@ -291,12 +291,8 @@ impl AgentState {
         Some(thread)
     }
 
-    /// The person answered an inline Share request. Returns `(thread_id, kind, target)`.
-    pub(crate) fn begin_answer_share(
-        &mut self,
-        request: &str,
-        answer: &str,
-    ) -> Option<(String, String, Option<String>)> {
+    /// The person answered an inline Share request. Returns its thread and what it asked for.
+    pub(crate) fn begin_answer_share(&mut self, request: &str, answer: &str) -> Option<(String, ShareRequest)> {
         if !self.connected || !matches!(answer, "once" | "allowance" | "no") {
             return None;
         }
@@ -312,7 +308,7 @@ impl AgentState {
         }
         req.sending = Some(answer.to_string());
         req.error = None;
-        Some((thread, req.kind.clone(), req.target.clone()))
+        Some((thread, req.clone()))
     }
 
     /// Records a Fulcrum grant failure on a pending inline Share card or the drawer banner.

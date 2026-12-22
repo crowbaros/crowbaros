@@ -772,6 +772,9 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
                     visual_target: Some("DP-1"),
                     visual_scope: Some(ShareScope::Once),
                     visual_token: Some("tok:v"),
+                    for_recording: true,
+                    desktop_sound_scope: Some(ShareScope::Once),
+                    desktop_sound_token: Some("tok:s"),
                     use_kind: Some(ShareKind::UseDisplay),
                     use_target: Some("DP-1"),
                     use_scope: Some(ShareScope::Once),
@@ -862,7 +865,8 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"grant_shares","thread":"t-1"}"#,
             concat!(
                 r#"{"op":"grant_shares","thread":"t-1","clipboard_scope":"once","clipboard_token":"tok:c","#,
-                r#""visual_kind":"display","visual_target":"DP-1","visual_scope":"once","visual_token":"tok:v","#,
+                r#""visual_kind":"display","visual_target":"DP-1","visual_scope":"once","visual_token":"tok:v","recording":true,"#,
+                r#""desktop_sound_scope":"once","desktop_sound_token":"tok:s","#,
                 r#""use_kind":"use_display","use_target":"DP-1","use_scope":"once","use_token":"tok:u"}"#,
             ),
             concat!(
