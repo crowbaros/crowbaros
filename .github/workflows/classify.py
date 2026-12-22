@@ -146,6 +146,7 @@ SCRIPT_TEST_SOURCES = {
     b"compositor/src/ask/mod.rs",
     b"compositor/src/model/ask_act.rs",
     b"compositor/src/policy.rs",
+    b"compositor/tests/suite/table.rs",
     b"lever/src/opencode/review.rs",
     b"libs/crowbar-actions/src/apps/output.rs",
     b"libs/crowbar-actions/src/idle_art.rs",
