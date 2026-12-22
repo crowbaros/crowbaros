@@ -256,6 +256,24 @@ Every harness reaches the same capability through Lever's `crowbar` MCP bridge, 
 
 The [capabilities plan](development/lever-capabilities.md) describes the Providers, routing rules, image-generation contract and [delivery checks](development/lever-capabilities-issues.md).
 
+## Remote access
+
+A person can watch, steer, start and answer Lever threads on their CrowbarOS
+machine from a phone over Tailscale, with no cloud relay between them. Remote
+access is off by default; turning it on serves an authenticated local bridge
+over the person's own Tailscale HTTPS address, and each device pairs with a
+one-time code and can be revoked individually.
+
+A paired phone acts strictly within the person's account authority on Lever
+and coexists with the desktop Agent drawer and `crowbar-agent`, including
+while the desktop is locked. Fulcrum root asks and desktop window shares
+remain desktop-only, and an Agent thread cannot enable remote access or pair
+or revoke devices. The remote protocol reserves room for broader CrowbarOS
+controls beyond Lever later.
+
+The [remote access plan](development/remote-access.md) describes the service,
+pairing, mobile client and [delivery checks](development/remote-access-issues.md).
+
 ## Projects
 
 A project is a place to come back to. A person can open a folder, create
@@ -414,7 +432,9 @@ this vision decides what to do about it.
 - **What starts a thread.** A schedule, a thing on the desktop, and
   something that happens on the machine are decided.
   A call from outside it?
-- **Away from the desk.** Whether the person can watch and answer threads
-  from a phone or a browser.
+- **Away from the desk.** Phone access to Lever threads over Tailscale is
+  decided in [Remote access](#remote-access). Whether CrowbarOS adds a
+  browser client, background push alerts without a cloud relay, or remote
+  approval of desktop-only acts remains open.
 - **What leaves the machine.** What each harness sends to a model provider
   and what the person may choose to share beyond a thread's own machine.

@@ -1947,6 +1947,47 @@ proposed work from what Lever supports today.
   paths directly; opening the full image in Viewer goes through Base's
   launcher.
 
+### Remote access
+
+Design for [remote access](VISION.md#remote-access). The
+[remote access plan](development/remote-access.md) and
+[delivery checks](development/remote-access-issues.md) separate the proposed
+work from what CrowbarOS ships today.
+
+- **Dedicated companion service.** Remote access runs as a separate service,
+  `crowbar-remote`, under the person's account rather than adding HTTP,
+  WebSocket or device-auth handling to Lever's event loop. It connects locally
+  to Lever's person socket (`/run/user/<uid>/crowbar-lever/person`) and is
+  shipped as an opt-in runit service, disabled by default and bound strictly
+  to `127.0.0.1` when enabled.
+- **Transport without cloud relays or Base bloat.** `crowbar-remote` exposes
+  its loopback listener through the user's installed `tailscale` CLI via
+  `tailscale serve` on a configurable HTTPS port (avoiding silent port-443
+  collisions). Base does not bundle Tailscale, v1 permits no plain-HTTP LAN
+  fallback and no cloud relay sits between the phone and the machine.
+- **Versioned remote contract and replay.** `crowbar-remote` serves a narrow,
+  versioned HTTP and WebSocket surface (`/api/v1/auth/*`, `/api/v1/lever/*`,
+  `/ws/v1`, reserving `/api/v1/system/*` for v2 OS controls) with explicit
+  capability negotiation, an allowlist of v1 Lever operations and an in-memory
+  monotonic-sequence ring buffer that replays brief disconnects by cursor and
+  falls back to an authoritative snapshot on gaps or Lever restarts.
+- **Key-bound device sessions and scopes.** Tailscale supplies the encrypted
+  network route, never device authorization. Single-use, 5-minute pairing
+  grants (hashed at rest) exchange for P-256 DPoP key-bound sessions
+  (in-place renewal for active sessions, 30-day inactivity expiry, individual
+  revocation) with explicit scopes (`lever:read`, `lever:operate`,
+  `lever:secrets`, `remote:manage`, reserving `os:read` / `os:operate`).
+  WebSocket upgrades use short-lived, single-use, proof-key-bound tickets
+  minted over HTTP so long-lived tokens never appear in socket URLs.
+- **Agent isolation and desktop trust boundary.** `crowbar-remote`'s local
+  Unix control socket checks `SO_PEERCRED` and refuses any caller inside
+  Lever's control group (matching `crowbar-recorder`), and `crowbar remote`
+  actions are marked `person_only` in `crowbar-actions` so Lever never exposes
+  them as Agent tools. Fulcrum and `crowbar-root-helper` remain unchanged in
+  v1: root asks display read-only as *"Waiting on desktop"*, desktop window
+  shares stay desktop-only, and remote access continues working while the
+  desktop is locked.
+
 ## Hone
 
 [Hone](development/hone-plan.md) starts on the developer's side of the
