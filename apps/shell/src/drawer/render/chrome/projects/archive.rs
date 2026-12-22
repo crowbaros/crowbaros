@@ -160,7 +160,25 @@ fn review_lines(review: &ProjectArchivePreview, home: Option<&str>) -> Vec<Strin
     lines
 }
 
-pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Div>> {
+/// The archived thread on show and its messages, without the title that the
+/// panel already shows.
+pub(super) fn transcript(proj: &ProjectFormState) -> Option<(&str, &str)> {
+    let ProjectPanel::ArchivedThread {
+        thread,
+        transcript: Some(text),
+        ..
+    } = &proj.panel
+    else {
+        return None;
+    };
+    let body = match text.split_once('\n') {
+        Some((title, body)) if title.starts_with("# ") => body.trim_start(),
+        _ => text,
+    };
+    Some((thread, body))
+}
+
+pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Option<Stateful<Div>> {
     let lines = match &proj.panel {
         ProjectPanel::ReviewArchive {
             preview: Some(review), ..
@@ -185,14 +203,12 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
                     p.name
                 ));
             }
-            if let Some(text) = transcript {
-                lines.push(text.to_string());
-            } else if proj.error.is_none() {
+            if transcript.is_none() && proj.error.is_none() {
                 lines.push("Reading saved messages…".into());
             }
             lines
         }
         _ => return None,
     };
-    Some(summary_card("project-archive-summary", lines, p))
+    Some(summary_card("project-archive-summary", lines, room, p))
 }

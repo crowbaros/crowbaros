@@ -35,13 +35,15 @@ fn action(glyph: &'static str, name: &str, detail: &str, action: ThreadAction) -
     }
 }
 
-fn summary_card(id: &'static str, lines: Vec<String>, p: Palette) -> Stateful<Div> {
+/// `room` is the height of the drawer, which the review can fill halfway
+/// before it scrolls.
+fn summary_card(id: &'static str, lines: Vec<String>, room: Pixels, p: Palette) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Group)
         .aria_label(lines.join("\n"))
         .w_full()
-        .max_h(px(226.))
+        .max_h((room / 2.).clamp(px(120.), px(420.)))
         .min_h_0()
         .overflow_y_scroll()
         .px(px(14.))
@@ -841,8 +843,9 @@ impl AgentSurface {
         match step {
             ProjectStep::Sources => {
                 let mut multiple_folders = false;
+                let room = window.viewport_size().height;
                 let mut folder_names = HashMap::new();
-                if let Some(info) = moves::summary(proj, p).or_else(|| archive::summary(proj, p)) {
+                if let Some(info) = moves::summary(proj, room, p).or_else(|| archive::summary(proj, room, p)) {
                     let ready = matches!(
                         proj.panel,
                         ProjectPanel::ArchivedThread {
@@ -850,9 +853,25 @@ impl AgentSurface {
                             ..
                         }
                     );
-                    card = card.child(info.track_scroll(self.project_review_scroll()).when(ready, |info| {
-                        info.child(tracked(&self.frame, "archived-transcript".into(), false))
-                    }));
+                    let transcript = archive::transcript(proj).map(|(thread, text)| {
+                        markdown_view::answer_blocks_at(
+                            &format!("archived-{thread}"),
+                            markdown::answer_part(text, &mut None),
+                            p,
+                            style::UI,
+                            19.,
+                            &self.code_view(cx),
+                            &self.selection_render_ctx(state, self.project_review_scroll(), p, cx),
+                        )
+                        .flex_none()
+                    });
+                    card = card.child(
+                        info.children(transcript)
+                            .track_scroll(self.project_review_scroll())
+                            .when(ready, |info| {
+                                info.child(tracked(&self.frame, "archived-transcript".into(), false))
+                            }),
+                    );
                 }
                 if let ProjectPanel::Inspect(id) = &proj.panel {
                     if let Some(project) = proj.recoverable(id) {

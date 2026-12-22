@@ -4022,7 +4022,8 @@ leaves it out otherwise.
 Archive hides the thread from ordinary lists, replies `archived`, and when
 archiving (`archived: true`), ends that thread's harness and every process in
 its control group (interrupting any turn still running and withdrawing any
-waiting request). It keeps all turns in SQLite so the record remains readable
+waiting request). Its waits and schedules stay on hold until the person's next
+message to it. It keeps all turns in SQLite so the record remains readable
 with `resume`. Archiving a parent also stops attached work and suppresses
 outstanding returns. It saves the hold on the children's waits with the
 archive so a restart cannot wake them. Its children remain readable in

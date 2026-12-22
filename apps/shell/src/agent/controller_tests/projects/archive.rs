@@ -351,6 +351,7 @@ fn an_archive_seen_only_in_the_list_puts_the_open_thread_away_without_losing_its
         let effects = ctrl.handle_event(change);
         assert!(ctrl.state().list_view() && ctrl.state().thread().is_none());
         assert_eq!(ctrl.draft_for("t-1"), Some("Keep this draft"));
+        assert_eq!(ctrl.render_snapshot().draft, "");
         assert!(
             effects
                 .iter()
@@ -358,6 +359,61 @@ fn an_archive_seen_only_in_the_list_puts_the_open_thread_away_without_losing_its
         );
         assert!(ctrl.render_snapshot().undo.is_none());
     }
+}
+
+#[test]
+fn a_choice_for_a_thread_closes_with_it_when_it_is_archived_elsewhere() {
+    let mut ctrl = with_projects();
+    act(&mut ctrl, ThreadAction::AskMove(None));
+    assert!(matches!(ctrl.project().panel, ProjectPanel::Move { .. }));
+    let archive = |thread: &str| AgentEvent::Lifecycle {
+        thread: thread.into(),
+        deleted: false,
+        warning: None,
+        announced: true,
+    };
+    ctrl.handle_event(archive("t-2"));
+    assert!(matches!(ctrl.project().panel, ProjectPanel::Move { .. }));
+    ctrl.handle_event(archive("t-1"));
+    assert!(!ctrl.project().is_open());
+}
+
+#[test]
+fn losing_lever_during_undo_says_where_to_check() {
+    let mut ctrl = with_projects();
+    let preview = review(&mut ctrl);
+    ctrl.handle_event(AgentEvent::ProjectArchivePreview(Box::new(preview)));
+    let request = confirm_request(&mut ctrl);
+    ctrl.handle_event(AgentEvent::ProjectArchived {
+        project: "one".into(),
+        archive: Some("a1".into()),
+        request: Some(request),
+    });
+    let mut archived = saved("one", "/work/Books");
+    archived.archive = Some("a1".into());
+    ctrl.handle_event(AgentEvent::Projects(
+        vec![archived],
+        vec![saved("two", "/work/Maps")],
+        None,
+    ));
+    let undo = act(&mut ctrl, ThreadAction::UndoOrganization);
+    assert!(has_command(&undo, |cmd| matches!(
+        cmd,
+        AgentCommand::RestoreProject { .. }
+    )));
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert_eq!(
+        ctrl.state().error(),
+        Some("Lever disconnected. Check Archived after reconnecting.")
+    );
+}
+
+#[test]
+fn an_empty_side_draft_is_discarded_with_nothing_to_undo() {
+    let mut ctrl = controller_with_two_threads();
+    let effects = act(&mut ctrl, ThreadAction::DiscardDraft("missing".into()));
+    no_command(&effects);
+    assert!(ctrl.render_snapshot().undo.is_none());
 }
 
 #[test]

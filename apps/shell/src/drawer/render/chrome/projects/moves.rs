@@ -114,7 +114,7 @@ pub(super) fn title(panel: &ProjectPanel) -> Option<&'static str> {
     }
 }
 
-pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Div>> {
+pub(super) fn summary(proj: &ProjectFormState, room: Pixels, p: Palette) -> Option<Stateful<Div>> {
     let path = |folder: &str| display_folder_path(folder, proj.browse_home.as_deref());
     let mut lines = Vec::new();
     match &proj.panel {
@@ -159,5 +159,5 @@ pub(super) fn summary(proj: &ProjectFormState, p: Palette) -> Option<Stateful<Di
         }
         _ => return None,
     }
-    Some(summary_card("project-move-summary", lines, p))
+    Some(summary_card("project-move-summary", lines, room, p))
 }

@@ -641,6 +641,12 @@ impl AgentController {
         }
         if let AgentEvent::Lifecycle { thread, deleted, .. } = &event {
             self.composer.dismissed_suggestions.remove(thread);
+            if self.project.choosing_for() == Some(thread.as_str()) {
+                self.project.close();
+            }
+            if self.state.thread() == Some(thread.as_str()) {
+                self.composer.set_composer_text_only("", &mut effects);
+            }
             self.forget_ended_thread(thread, *deleted, &mut effects);
         }
         let is_sent = matches!(
@@ -896,7 +902,11 @@ impl AgentController {
         }
 
         let mut notify_drawer = review_changed;
+        let undoing = self.project.archive_request.is_some() && !self.project.is_open();
         if is_disconnected && self.project.disconnected() {
+            if undoing && let Some(message) = self.project.error.take() {
+                self.state.show_error(message);
+            }
             notify_drawer = true;
         }
         if self.drawer_up {

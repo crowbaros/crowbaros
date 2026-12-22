@@ -99,9 +99,8 @@ fn a_message_during_automatic_work_reopens_finished_work_only_when_accepted() {
     }
 }
 
-#[test]
-fn a_v49_store_keeps_project_settings_copies_and_notes_across_archive_and_restore() {
-    let store = store_in_temp("project-archive");
+fn a_store_keeps_its_projects_across_archive_and_restore(from: u32) {
+    let store = store_in_temp(&format!("project-archive-{from}"));
     let path = store.path().to_owned();
     sides::project(&store);
     sides::save_copy_and_actions(&store);
@@ -119,7 +118,14 @@ fn a_v49_store_keeps_project_settings_copies_and_notes_across_archive_and_restor
          ALTER TABLE projects DROP COLUMN archive_epoch;
          ALTER TABLE threads DROP COLUMN project_archive;
          ALTER TABLE threads DROP COLUMN finished;
-         UPDATE meta SET value='49' WHERE key='schema_version';",
+",
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [from.to_string()],
         )
         .unwrap();
     store.close().unwrap();
@@ -156,6 +162,13 @@ fn a_v49_store_keeps_project_settings_copies_and_notes_across_archive_and_restor
         "Only note"
     );
     sides::check_copy_and_actions(&store);
+}
+
+#[test]
+fn stores_from_before_archive_keep_project_settings_copies_and_notes_across_archive_and_restore() {
+    for from in [49, 50] {
+        a_store_keeps_its_projects_across_archive_and_restore(from);
+    }
 }
 
 #[test]

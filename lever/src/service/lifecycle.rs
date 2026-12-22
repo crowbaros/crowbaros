@@ -136,7 +136,7 @@ impl Service {
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
                 broadcasts.extend(self.cancel_waits(|t, _, _| t == thread, "This thread was archived.", true));
                 self.waits.drop_thread(thread);
-                broadcasts.extend(self.end_thread_waits(thread, log));
+                broadcasts.extend(self.hold_archived_waits(thread, log));
                 self.withdraw_root_asks(thread, "This thread was archived.", log);
                 let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was archived.");
                 self.reply_later_all(cancelled_actions);

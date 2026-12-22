@@ -53,6 +53,7 @@ impl Service {
             || self.launching_in_project(project)
             || self.checking_project_action(project)
             || self.changing_project(&scope)
+            || self.waiting_for_saved_catalog(&scope)
             || scope.threads.iter().any(|thread| {
                 let id = &thread.id;
                 self.session_change_pending(id)
@@ -84,7 +85,8 @@ impl Service {
             preview.threads += usize::from(thread.member);
             preview.attached += usize::from(!thread.member);
             preview.working += usize::from(working);
-            preview.requests += requests.len() + thread.asks.len();
+            let asking = thread.asks.is_empty() && self.fulcrum.waiting_on_person(&thread.id);
+            preview.requests += requests.len() + thread.asks.len() + usize::from(asking);
             preview.queued += thread.queued.len();
             preview.reports += thread.reports.len();
             if !thread.member {
@@ -105,7 +107,7 @@ impl Service {
                     include_name(&mut preview.wait_names, &wait.what);
                 }
             }
-            live.push((working, requests));
+            live.push((working, asking, requests));
         }
         let bytes = serde_json::to_vec(&(&scope, &scripts, live))
             .map_err(|_| ProjectError::Storage("Could not check the project’s work.".into()))?;

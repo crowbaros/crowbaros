@@ -628,10 +628,10 @@ impl Service {
             self.later.pending.remove(id);
             return None;
         }
-        // End waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
+        // Hold waits for archived threads (e.g. archived while Lever was stopped) instead of starting a turn.
         match self.recorded().archived(&record.thread_id) {
             Ok(true) => {
-                broadcasts.extend(self.end_thread_waits(&record.thread_id, log));
+                broadcasts.extend(self.hold_archived_waits(&record.thread_id, log));
                 return None;
             }
             Ok(false) => {}
@@ -1012,7 +1012,7 @@ impl Service {
         broadcasts
     }
 
-    /// Ends the waits of a thread that is archived or deleted.
+    /// Ends the waits of a deleted thread.
     pub(super) fn end_thread_waits(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
         self.load_later_waits(log);
         self.later.stopped.remove(thread_id);

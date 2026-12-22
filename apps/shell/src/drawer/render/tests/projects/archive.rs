@@ -173,10 +173,19 @@ fn archived_records_have_a_read_only_keyboard_path_separate_from_recover_project
         win,
         AgentEvent::Transcript {
             thread: "t".into(),
-            markdown: "Saved ending".into(),
+            markdown: "# Read the ending\n\n**You**\n\nSaved ending\n".into(),
         },
     );
-    assert!(labels(win, Role::Group).join(" ").contains("Saved ending"));
+    let shown = view.read_with(win, |v, _| {
+        v.quotes
+            .last_frame
+            .borrow()
+            .segments
+            .iter()
+            .map(|s| s.display_text.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(shown, ["You", "Saved ending"]);
     assert!(control_bounds(&view, win, "archived-transcript").is_some());
     assert!(control_bounds(&view, win, "restore-thread:t").is_none());
     win.simulate_keystrokes("escape escape down enter");

@@ -217,6 +217,37 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
 }
 
 #[test]
+fn archiving_one_thread_keeps_its_schedule_on_hold_until_the_person_writes_again() {
+    let mut h = History::start();
+    h.finish_target();
+    let thread = h.target.clone();
+    h.db.execute(
+        "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,next_at,created_at)
+         VALUES ('w-clock',?1,'time','{\"every\":3600}','Hourly',1,?2,1)",
+        rusqlite::params![thread, unix_now() + 3600],
+    )
+    .unwrap();
+    let archive = |archived: bool| json!({"op":"archive","thread":thread,"archived":archived});
+    let waits = json!({"op":"waits","thread":thread});
+    assert_eq!(h.person(archive(true))["reply"], "archived");
+    let held = h.person(waits.clone());
+    assert_eq!(held["waits"][0]["held"], "stop", "{held}");
+    h.svc.shutdown(&mut h.log).unwrap();
+    (h.svc, h.handle, h.log, _) = build_service(&h.dir, full_capabilities(), None);
+    h.svc.on_wake(&mut h.log);
+    assert_eq!(h.person(archive(false))["reply"], "archived");
+    h.svc.on_wake(&mut h.log);
+    assert_eq!(h.person(waits.clone()), held);
+    assert_eq!(h.handle.spawns(), 0);
+    let sent = h.person(json!({"op":"send","thread":thread,"text":"Go on"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let lifted = h.person(waits);
+    assert_eq!(lifted["waits"][0]["what"], "Hourly", "{lifted}");
+    assert!(lifted["waits"][0]["held"].is_null(), "{lifted}");
+    h.svc.shutdown(&mut h.log).unwrap();
+}
+
+#[test]
 fn project_archive_rechecks_attached_work_and_leaves_an_independent_side_running() {
     for independent in [false, true] {
         let mut h = History::in_folders("Elsewhere", "Manual/Pictures");
