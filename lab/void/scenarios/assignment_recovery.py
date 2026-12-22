@@ -118,9 +118,40 @@ def cancel_repeat(stub, parent):
     drawer.frame(session, 'recovery-06-warning', min_canvas=0.20)
     stub.click_control('cancel-repeat', click=session.click)
     session.wait('the decision closes without sending', lambda: ask in side.controls(session.agent_view()))
-    session.check('Stop is accepted', side.person(stub, op='stop', thread=parent)['reply'] == 'ok')
-    session.wait('stopped work stays closed',
-                 lambda: ask not in side.controls(session.agent_view())
-                 and 'No report will be sent' in (listed := stub.crowbar_agent('tasks ' + parent))
-                 and not recovery_commands(listed))
+    stub.click_control(ask, click=session.click)
+    repeat = 'repeat-task:' + receipt['task']
+    session.wait('the same decision can be opened again', lambda: repeat in side.controls(session.agent_view()))
+    group = receipt['group']
+    stop = 'stop-group:' + group
+    report = 'report-group:' + group
+    reply = stub.crowbar_agent(f'stop-group {parent} {group} 2>&1')
+    session.check('the terminal accepts Stop on just this group', f'stop group {group}' in reply)
+
+    def stopped():
+        view = session.agent_view()
+        if not view['state']['connected'] or not side.visible(view, parent):
+            return False
+        if {ask, repeat, stop, report, 'cancel-repeat'} & side.controls(view):
+            return False
+        return any(task.get('group_stopped') and task['group'] == group and task['id'] == receipt['task']
+                   for turn in view['state']['turns'] for task in turn.get('tasks', []))
+
+    session.wait('group Stop closes the pending warning and all recovery controls', stopped)
+    outcome = stub.crowbar_agent('tasks ' + parent)
+    session.check('the terminal retains the results and offers no recovery',
+                  'Group stopped' in outcome and not recovery_commands(outcome)
+                  and all('Finding ' + str(i) in outcome for i in range(1, 4)))
     drawer.frame(session, 'recovery-07-stopped', min_canvas=0.20)
+    try:
+        session.run('sv down crowbar-lever')
+        session.wait('the drawer sees Lever go away', lambda: not session.agent_view()['state']['connected'])
+    finally:
+        session.run('sv up crowbar-lever')
+    session.wait('the stopped decision stays closed after reconnecting', stopped)
+    final = stub.crowbar_agent('tasks ' + parent)
+    session.check('no repeat is available after restart',
+                  'Group stopped' in final and not recovery_commands(final)
+                  and all('Finding ' + str(i) in final for i in range(1, 4)))
+    session.check('the interrupted answer stays readable after restart',
+                  side.record(stub, receipt['child'])['turns'][0]['answer'] == 'waiting')
+    drawer.frame(session, 'recovery-08-restart', min_canvas=0.20)
