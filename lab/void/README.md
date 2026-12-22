@@ -508,7 +508,8 @@ Run `lab/void/desktop_check.py --only task-messages` on its own. The
 [scenario](scenarios/task_messages.py) uses a scripted Codex parent and two
 scripted Codex children in the disposable guest. It needs no account or
 live Model. It checks `crowbar-agent tasks PARENT` before and after the
-decision. Open `drawer-messages-*.png` in order.
+decision and opens the question with `crowbar-agent --resume CHILD`.
+Open `drawer-messages-*.png` in order.
 
 | Input | Frame | What to look for |
 | --- | --- | --- |

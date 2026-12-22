@@ -60,6 +60,10 @@ def run(session):
                              lambda: in_drawer(session.agent_view(), parent, True), timeout=45)
         session.check('only Draft needs a decision and the terminal agrees on the discussion',
                       in_terminal(stub.crowbar_agent('tasks ' + parent), True))
+        decision = stub.crowbar_agent('--resume ' + child + ' </dev/null 2>&1')
+        session.check('the terminal opens the protected decision in Draft with its parent link',
+                      all(piece in decision for piece in (parent, DECISION, 'Published draft', 'Neither'))
+                      and EXCHANGE[0][1] not in decision)
         session.wait('the mark points to just the child',
                      lambda: [r['thread'] for r in drawer.waiting_links(session.agent_view())] == [child])
         first = drawer.frame(session, 'messages-01-group', min_canvas=0.20)

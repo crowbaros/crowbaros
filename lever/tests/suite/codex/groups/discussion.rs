@@ -161,6 +161,14 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
         from_child.contains(&parent) && !from_child.contains("Which section"),
         "{from_child}"
     );
+    let deciding = recovery::terminal(&dir.0, &lever, &["--resume", child], "", true);
+    for line in [&parent, "Which draft may I quote?", "Published draft", "Neither"] {
+        assert!(deciding.contains(line), "{line} missing from {deciding}");
+    }
+    assert!(!deciding.contains("Which section needs a check?"));
+    let waiting = recovery::terminal(&dir.0, &lever, &["--resume", &parent], "", true);
+    assert!(waiting.contains("Waiting for you"), "{waiting}");
+    assert!(!waiting.contains("Which draft may I quote?"));
     let mut drawer = handshake(&lever.surface);
     let record = resume(&mut drawer, child);
     let request = &record["turns"][0]["requests"][0];
@@ -183,7 +191,7 @@ fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
         "How many recovery examples are there?",
         "Both examples are covered.",
     ] {
-        for text in [&listed, &resumed] {
+        for text in [&listed, &waiting, &resumed] {
             assert_eq!(text.matches(line).count(), 1, "{line} in {text}");
         }
     }
