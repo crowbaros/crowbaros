@@ -94,7 +94,7 @@ impl Layout {
             );
             if width >= 600. && preferred.group != Group::None {
                 let compact = Self::measure(m, width, numbers, threads, timer, Some(small), record);
-                if compact.group < preferred.group {
+                if compact.group < preferred.group || (!preferred.fits && compact.fits) {
                     return compact;
                 }
             }

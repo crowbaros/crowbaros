@@ -55,7 +55,7 @@ pub struct TimeFormatPaths {
 
 impl TimeFormatPaths {
     pub fn for_user() -> Result<Self, ActionError> {
-        Ok(Self::in_dir(settings_store::user_crowbar_config_dir()?))
+        Ok(Self::in_dir(settings_store::home_crowbar_config_dir()?))
     }
 
     pub fn in_dir(dir: PathBuf) -> Self {

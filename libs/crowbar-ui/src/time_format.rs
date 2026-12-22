@@ -22,6 +22,14 @@ pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscri
     cx.observe_global::<Shown>(changed)
 }
 
+/// Show times in `format` at once, for an app that has just saved it. The subscription confirms it.
+pub fn show(format: TimeFormat, cx: &mut App) {
+    if cx.has_global::<Shown>() && current(cx) != format {
+        cx.global_mut::<Shown>().format = format;
+        cx.refresh_windows();
+    }
+}
+
 /// Take a choice from `updates` for as long as the app runs, and draw every window again when it
 /// changes. Hold `watch` until then. The last choice stays through an outage.
 pub fn install<W: 'static>(watch: W, updates: async_channel::Receiver<TimeFormat>, cx: &mut App) {
@@ -29,12 +37,7 @@ pub fn install<W: 'static>(watch: W, updates: async_channel::Receiver<TimeFormat
     let following = cx.spawn(async move |cx| {
         let _watch = watch;
         while let Ok(next) = updates.recv().await {
-            cx.update(|cx| {
-                if current(cx) != next {
-                    cx.global_mut::<Shown>().format = next;
-                    cx.refresh_windows();
-                }
-            });
+            cx.update(|cx| show(next, cx));
         }
     });
     cx.set_global(Shown {

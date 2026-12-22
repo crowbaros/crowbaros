@@ -1403,6 +1403,21 @@ fn assert_the_period_goes_only_when_it_must(m: &Model, width: f32, case: &str) {
     }
 }
 
+fn stage_a_quote(m: &mut Model) {
+    let _ = m
+        .agent
+        .handle_intent(AgentIntent::AddQuote(Box::new(crate::agent::controller::QuoteInput {
+            at: crate::agent::controller::QuoteAt::Current,
+            preview: "A line".into(),
+            markdown: "A line".into(),
+            is_code: false,
+            code_language: None,
+            comment: String::new(),
+            source: None,
+            images: Vec::new(),
+        })));
+}
+
 fn busy(m: &mut Model, workspaces: i32, threads: usize, now: std::time::Instant) {
     m.timer = crate::quick_timer::QuickTimer::default();
     m.timer.toggle(now);
@@ -1468,9 +1483,16 @@ fn a_bar_keeps_am_and_pm_beside_a_stacked_timer_or_a_small_mark_and_drops_them_b
 fn twelve_hour_never_costs_a_bar_more_than_am_and_pm(cx: &mut TestAppContext) {
     use super::Workspaces;
     let (model, _win) = bar(cx);
-    for (pixels, workspaces, threads) in [11, 13, 16, 20]
+    let crowds = [
+        (4, 0, false, false),
+        (9, 0, false, false),
+        (9, 3, false, false),
+        (4, 0, true, false),
+        (4, 0, true, true),
+    ];
+    for ((workspaces, threads, quotes, allowance), pixels) in crowds
         .into_iter()
-        .flat_map(|pixels| [(pixels, 4, 0), (pixels, 9, 0), (pixels, 9, 3)])
+        .flat_map(|crowd| [11, 13, 16, 18, 20].map(|pixels| (crowd, pixels)))
     {
         crate::ui::text_sizes::set(&model, pixels, cx);
         for (timer, recording) in [true, false]
@@ -1480,13 +1502,21 @@ fn twelve_hour_never_costs_a_bar_more_than_am_and_pm(cx: &mut TestAppContext) {
             model.update(cx, |m, cx| {
                 let now = cx.background_executor().now();
                 busy(m, workspaces, threads, now);
+                if quotes && m.agent.total_staged_quotes() == 0 {
+                    stage_a_quote(m);
+                }
+                let _ = m.agent.handle_intent(AgentIntent::RootState {
+                    yolo: false,
+                    until: None,
+                    allowances: if allowance { vec!["notes".into()] } else { Vec::new() },
+                });
                 if !timer {
                     m.timer = crate::quick_timer::QuickTimer::default();
                 }
                 heard_recording(m, recording, now);
-                for width in (200..1000).step_by(3).map(|width| width as f32) {
+                for width in (200..1000).step_by(3).chain(590..720).map(|width| width as f32) {
                     let case = format!(
-                        "{pixels} px, {workspaces} workspaces, {threads} threads, timer {timer}, {recording:?} at {width}"
+                        "{pixels} px, {workspaces} workspaces, {threads} threads, quotes {quotes}, allowance {allowance}, timer {timer}, {recording:?} at {width}"
                     );
                     let [day, twelve] = [TimeFormat::TwentyFourHour, TimeFormat::TwelveHour].map(|format| {
                         m.time_format = format;

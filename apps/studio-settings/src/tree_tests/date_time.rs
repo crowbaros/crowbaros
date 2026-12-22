@@ -20,7 +20,7 @@ pub(super) struct Clock {
     asked: Mutex<Vec<String>>,
     later: AtomicI64,
     no_zones: AtomicBool,
-    format: Mutex<Option<async_channel::Sender<TimeFormat>>>,
+    saved_format: Mutex<Option<TimeFormat>>,
 }
 
 impl Default for Clock {
@@ -36,7 +36,7 @@ impl Default for Clock {
             asked: Mutex::default(),
             later: AtomicI64::new(0),
             no_zones: AtomicBool::new(false),
-            format: Mutex::default(),
+            saved_format: Mutex::default(),
         }
     }
 }
@@ -105,8 +105,8 @@ impl ClockBackend for Clock {
         if self.refuse {
             return Err("The disk is full.".into());
         }
-        let updates = self.format.lock().unwrap();
-        updates.as_ref().unwrap().try_send(format).map_err(|e| e.to_string())
+        *self.saved_format.lock().unwrap() = Some(format);
+        Ok(())
     }
 
     fn set_zone(&self, zone: &str) -> Result<(), String> {
@@ -579,18 +579,23 @@ fn the_24_hour_switch_changes_every_time_on_the_page_by_click_or_key(cx: &mut Te
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(Clock::default());
     let (sender, updates) = async_channel::unbounded();
-    *clock.format.lock().unwrap() = Some(sender);
     cx.update(|cx| crowbar_ui::time_format::install((), updates, cx));
-    let (_, cx) = open(&clock, &dir, cx);
+    let (view, cx) = open(&clock, &dir, cx);
     click_control(cx, Role::Tab, "Date & Time");
     assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
     click_control(cx, Role::Switch, TWENTY_FOUR);
     assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::True));
+    assert_eq!(*clock.saved_format.lock().unwrap(), Some(TimeFormat::TwentyFourHour));
     visible(cx, Role::Button, "Time zone: UTC · 12:00");
     focused(cx, Role::Switch, TWENTY_FOUR);
     keypress(cx, "space");
     assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::False));
     visible(cx, Role::Button, UTC);
+    sender.try_send(TimeFormat::TwentyFourHour).unwrap();
+    cx.run_until_parked();
+    assert_eq!(twenty_four_hour(cx), Some(gpui::Toggled::True));
+    let footer = cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
+    assert_eq!(footer, "The time format is saved.");
     resize(cx, 213., 133.);
     focused(cx, Role::Switch, TWENTY_FOUR);
 }

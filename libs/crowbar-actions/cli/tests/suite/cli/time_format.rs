@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 #[test]
 fn time_format_reads_and_saves_the_choice_from_words_and_from_json() {
     let home = TempHome::new("time-format");
-    let paths = TimeFormatPaths::in_dir(home.xdg_config.join("crowbaros"));
+    let paths = TimeFormatPaths::in_dir(home.root.join(".config/crowbaros"));
     let run = |flags: &[&str], input: Option<&str>| {
         let output = home.run(flags, input);
         assert!(output.status.success(), "{output:?}");
@@ -16,7 +16,7 @@ fn time_format_reads_and_saves_the_choice_from_words_and_from_json() {
     };
     let get = || serde_json::from_str::<Value>(&run(&["time-format", "get", "--json"], None)).unwrap();
     assert_eq!(get(), json!({"format":"12-hour"}));
-    assert!(!home.xdg_config.exists());
+    assert!(!home.root.join(".config").exists());
     assert_eq!(
         run(&["time-format", "set", "24-hour"], None).trim(),
         "Times show in 24-hour."
@@ -27,6 +27,7 @@ fn time_format_reads_and_saves_the_choice_from_words_and_from_json() {
         Some(r#"{"format":"12-hour"}"#),
     );
     assert_eq!(time_format::get(&paths).unwrap().format, TimeFormat::TwelveHour);
+    assert!(!home.xdg_config.exists());
 }
 
 #[test]
@@ -47,5 +48,5 @@ fn time_format_refuses_anything_else_without_creating_settings() {
             "{flags:?}"
         );
     }
-    assert!(!home.xdg_config.exists());
+    assert!(!home.xdg_config.exists() && !home.root.join(".config").exists());
 }

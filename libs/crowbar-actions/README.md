@@ -544,7 +544,7 @@ seconds. Every app formats a time a person reads with one of them. Trash
 records, capture names, logs, the times this command prints and the time
 `appearance history --at` reads keep their fixed forms.
 
-The person's `$XDG_CONFIG_HOME/crowbaros/time-format.json` holds the choice
+The person's `~/.config/crowbaros/time-format.json` holds the choice
 in schema 1. The file is private (0600). `set` locks `time-format.lock`
 and replaces the file atomically. A file it cannot read is reported and
 left intact.
