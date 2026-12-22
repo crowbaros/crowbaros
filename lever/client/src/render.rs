@@ -940,11 +940,13 @@ mod tests {
             "id":"check","group":"group","turn":1,"position":0,"state":"interrupted",
             "instance":"work","model":"example","started":1,"ended":5,
             "child":{"thread":"reviewer","turn":2},"excerpt":"The ending fits.",
+            "prompt_may_have_been_sent":true,
             "recovery":{"state":"held","revision":2}
         }))
         .unwrap();
         let line = super::task_line(&task, None);
         assert!(line.contains("interrupted · reviewer turn 2 · Answer saved"), "{line}");
+        assert!(!line.contains("prompt may have been sent"));
         assert!(!line.contains("Last progress"));
     }
 

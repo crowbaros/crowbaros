@@ -1253,6 +1253,46 @@ fn group_stop_closes_recovery_while_the_stop_is_waiting_for_storage() {
 }
 
 #[test]
+fn stopping_an_uncertain_assignment_keeps_one_warning_and_withdraws_the_repeat() {
+    for group in [false, true] {
+        let dir = TempDir::new();
+        let (mut lever, mut peer, parent) = review_parent(&dir.0);
+        let receipt = call(&mut peer, review(&parent, "wait", "wait"));
+        let child = receipt["child"].as_str().unwrap();
+        wait_until("the partial answer", || {
+            resume(&mut peer, child)["turns"][0]["answer"] == "waiting"
+        });
+        let (mut lever, mut peer) = restart(&dir.0, &mut lever);
+        let listed = |service: &RunningLever| terminal(&dir.0, service, &["tasks", &parent], "", true);
+        let before = listed(&lever);
+        assert_eq!(
+            before.to_lowercase().matches("prompt may have been sent").count(),
+            1,
+            "{before}"
+        );
+        assert!(before.contains("--send-again"), "{before}");
+        let stop = if group {
+            json!({"op":"stop-group","thread":parent,"group":receipt["group"]})
+        } else {
+            json!({"op":"stop","thread":child})
+        };
+        assert_eq!(call(&mut peer, stop)["reply"], "ok");
+        let stopped = listed(&lever);
+        let (lever, _) = restart(&dir.0, &mut lever);
+        for text in [stopped, listed(&lever)] {
+            assert_eq!(
+                text.to_lowercase().matches("prompt may have been sent").count(),
+                1,
+                "{text}"
+            );
+            assert!(text.contains("Last progress · waiting"), "{text}");
+            assert!(!text.contains("--send-again"), "{text}");
+        }
+        assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "wait\n");
+    }
+}
+
+#[test]
 fn group_stop_closes_the_terminal_warning_without_waiting_for_a_late_yes() {
     use std::io::{BufRead, BufReader};
     let dir = TempDir::new();

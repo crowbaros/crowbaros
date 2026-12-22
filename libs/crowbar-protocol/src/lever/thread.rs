@@ -220,7 +220,11 @@ impl TaskSummary {
             (TaskState::Failed | TaskState::Stopped, Some(true)) => {
                 Some("An earlier prompt may have been sent. This repeat wasn’t sent.")
             }
-            (TaskState::Interrupted, Some(true)) if self.child.is_none() => {
+            (TaskState::Interrupted, Some(true))
+                if self.child.is_none()
+                    || (self.excerpt.is_none()
+                        && self.recovery.is_none_or(|r| r.state != RecoveryState::Uncertain)) =>
+            {
                 Some("The prompt may have been sent. Check for effects before repeating the work.")
             }
             _ => None,

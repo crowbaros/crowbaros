@@ -5951,6 +5951,7 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
                     "state":"failed","instance":"work","model":"example","purpose":format!("Check {i}"),
                     "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":3},
                     "activity":(i==0).then_some("Running cargo test"),"progress_turn":(i==0).then_some(1),
+                    "error":"Could not check the reviewer.",
                     "prompt_may_have_been_sent":(i!=2).then_some(true),
                     "recovery":{"state":"claimed","turn":2,"revision":4}})
             })
@@ -5976,6 +5977,7 @@ fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &
                 .find(|l| l.starts_with(&prefix))
                 .unwrap();
             assert_eq!(label.matches("Failed").count(), 1, "{label}");
+            assert_eq!(label.contains("Could not check the reviewer."), i != 0, "{label}");
             assert_eq!(
                 label.contains("An earlier prompt may have been sent"),
                 i != 2,
@@ -6049,7 +6051,7 @@ fn a_watched_repeat_keeps_its_outcome_and_warning_when_the_child_is_deleted(cx: 
                 let label = row.label().unwrap();
                 assert_eq!(row.role(), if deleted { Role::Label } else { Role::Button });
                 if prefix.ends_with("Interrupted") {
-                    assert_eq!(label.contains("The prompt may have been sent"), deleted, "{label}");
+                    assert_eq!(label.matches("The prompt may have been sent").count(), 1, "{label}");
                     assert!(!label.contains("This repeat"));
                 } else {
                     assert!(label.contains("An earlier prompt may have been sent"), "{label}");

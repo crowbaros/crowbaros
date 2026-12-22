@@ -2431,6 +2431,10 @@ continue, it holds the assignment without sending that prompt. Check the
 sign-in and choose again. If an earlier attempt may have reached the Model,
 you still need to confirm **Send again…** for that assignment.
 
+Stopping an interrupted assignment closes the choice to send it again.
+If the prompt may have reached the Model, the drawer and terminal keep
+the warning. Check the child’s work before repeating an action.
+
 If a repeat fails or stops before Lever sends it, the drawer and terminal
 show **Failed** or **Stopped** and warn that an earlier prompt may have
 been sent. Neither outcome offers another repeat. Check the child for
@@ -2455,6 +2459,13 @@ before sending the brief. If they have changed, restore the original
 settings and sign-in. If an older assignment has no record of the
 original account, you can still return saved results or give a new
 assignment. Lever cannot send that brief through recovery.
+
+These checks use the user and workspace IDs that Codex supplies.
+When an ID is missing, Lever compares the email address or workspace
+name if available. If Codex supplies neither an ID nor a name for a
+workspace, Lever cannot detect a change of workspace from that reply.
+The same limit applies to a user with no ID or email address. Check
+the sign-in before continuing work in the same session folder.
 
 For Claude Code, Lever saves the reviewer’s session folder when the
 assignment begins. It checks the folder again when you choose to

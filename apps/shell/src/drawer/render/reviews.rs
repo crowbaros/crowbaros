@@ -128,8 +128,9 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("{} · {s}", task.last_progress_label()))
     };
+    let error = || task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160));
     if task.dispatch_warning().is_some() {
-        return last_progress();
+        return last_progress().or_else(error);
     }
     let activity = Activity::of(task, child, online);
     match activity {
@@ -158,14 +159,10 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("Answer saved · {s}")),
         Activity::Interrupted if task.activity.is_some() => last_progress(),
-        Activity::Failed | Activity::Refused | Activity::Interrupted => task
-            .error
-            .as_deref()
-            .and_then(|s| agent::single_line_excerpt(s, 160))
-            .or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string())),
-        Activity::Stopped | Activity::Offline | Activity::Unavailable => {
-            task.error.as_deref().and_then(|s| agent::single_line_excerpt(s, 160))
+        Activity::Failed | Activity::Refused | Activity::Interrupted => {
+            error().or_else(|| (task.state == TaskState::Done).then(|| "Follow-up failed".to_string()))
         }
+        Activity::Stopped | Activity::Offline | Activity::Unavailable => error(),
     }
 }
 

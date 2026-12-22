@@ -136,10 +136,11 @@ def cancel_repeat(stub, parent):
         return any(task.get('group_stopped') and task['group'] == group and task['id'] == receipt['task']
                    for turn in view['state']['turns'] for task in turn.get('tasks', []))
 
-    session.wait('group Stop closes the pending warning and all recovery controls', stopped)
+    session.wait('group Stop closes the confirmation and all recovery controls', stopped)
     outcome = stub.crowbar_agent('tasks ' + parent)
-    session.check('the terminal retains the results and offers no recovery',
+    session.check('the terminal keeps the warning and results and offers no recovery',
                   'Group stopped' in outcome and not recovery_commands(outcome)
+                  and outcome.count('The prompt may have been sent') == 1
                   and all('Finding ' + str(i) in outcome for i in range(1, 4)))
     drawer.frame(session, 'recovery-07-stopped', min_canvas=0.20)
     try:
@@ -149,8 +150,9 @@ def cancel_repeat(stub, parent):
         session.run('sv up crowbar-lever')
     session.wait('the stopped decision stays closed after reconnecting', stopped)
     final = stub.crowbar_agent('tasks ' + parent)
-    session.check('no repeat is available after restart',
+    session.check('the warning stays visible without offering a repeat after restart',
                   'Group stopped' in final and not recovery_commands(final)
+                  and final.count('The prompt may have been sent') == 1
                   and all('Finding ' + str(i) in final for i in range(1, 4)))
     session.check('the interrupted answer stays readable after restart',
                   side.record(stub, receipt['child'])['turns'][0]['answer'] == 'waiting')
