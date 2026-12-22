@@ -14,6 +14,10 @@ const PW_RECORD: &str = "pw-record";
 const PW_METADATA: &str = "pw-metadata";
 /// How long PipeWire has to say which microphone is the default.
 const NAME_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long PipeWire may name no default before there is none. It names none
+/// for a moment whenever it chooses its defaults again, as when a player starts.
+const NO_DEFAULT_FOR: Duration = Duration::from_millis(500);
+const ASK_AGAIN: Duration = Duration::from_millis(20);
 const FRAME_BYTES: usize = size_of::<Frame>();
 /// Samples PipeWire hands over at a time, which is what it does by itself.
 const CHUNK: &str = "1024";
@@ -41,6 +45,18 @@ fn named(said: &str) -> Option<String> {
 
 /// The name of the microphone that is the default now, if there is one.
 pub(crate) fn default_microphone() -> Option<String> {
+    let by = Instant::now() + NO_DEFAULT_FOR;
+    loop {
+        let name = named_default();
+        if name.is_some() || Instant::now() >= by {
+            return name;
+        }
+        std::thread::sleep(ASK_AGAIN);
+    }
+}
+
+/// The default microphone PipeWire names when it is asked once.
+fn named_default() -> Option<String> {
     let mut child = Command::new(PW_METADATA)
         .args(["-n", "default", "0", "default.audio.source"])
         .stdin(Stdio::null())
