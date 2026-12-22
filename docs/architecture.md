@@ -1764,6 +1764,11 @@ from what [Lever supports today](../lever/README.md#review).
   turn, task ID, brief and condition. Only the assigned turn can advance,
   on the same attached child with no later work. Keep completed answers
   fixed. Check the live restricted session before each dispatch.
+  For a Codex parent, the background worker checks the account and
+  workspace for that decision, each recovered prompt and the report
+  before it is claimed. Bind the answer to the pending operation and
+  discard it on Stop, a settings change or a newer account check.
+  A readiness snapshot alone cannot authorize a return.
 - **Record the boundary before sending.** Each assigned turn records
   how the person or parent started it. Recovery requires a live, attached
   assignment at dispatch, even if the former parent has gone away.

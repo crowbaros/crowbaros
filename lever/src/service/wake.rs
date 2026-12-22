@@ -265,11 +265,7 @@ impl Service {
                     outcome
                 }
                 ProjectCheck::Automatic { start, .. } => {
-                    starts.push(super::ops::CheckedStart {
-                        start,
-                        destination: result.destination,
-                        copy: result.checked_copy,
-                    });
+                    starts.push(super::ops::CheckedStart { start, result });
                     continue;
                 }
                 ProjectCheck::Capture { id, cwd, .. } => {

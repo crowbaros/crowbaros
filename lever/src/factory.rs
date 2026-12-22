@@ -129,6 +129,10 @@ pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: O
     }
 }
 
+pub(crate) fn parent_account_required(kind: HarnessKind) -> bool {
+    kind == HarnessKind::Codex
+}
+
 pub(crate) fn can_resume_parent(
     instance: &HarnessInstanceConfig,
     saved: Option<&str>,

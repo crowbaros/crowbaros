@@ -2391,9 +2391,12 @@ message or report is opening the parent, the child waits for the same
 session and access. Stop still applies while it waits.
 
 Changing the parent’s account or session folder can prevent recovery.
-Restore the original settings and sign-in, then check the group again.
-Lever checks the parent’s session store before claiming the report. A
-mismatch leaves the report on hold for your decision.
+For a Codex parent, Lever checks the signed-in user and workspace when
+you choose to recover, before sending each recovered prompt and before
+claiming the report. You can still stop the group during a check. If
+Lever cannot verify the recipient, the report stays on hold. Restore
+the original settings and sign-in, then choose what to do with the
+saved results.
 
 A harness can issue a session ID before its first message. If every
 turn in the child is known to be unsent, Lever opens a fresh verified

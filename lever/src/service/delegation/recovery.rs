@@ -35,6 +35,11 @@ impl Service {
             && !self.session_disputed(instance, session)
     }
 
+    pub(in crate::service) fn recovery_parent_instance(&self, child: &str, turn: u64) -> Option<&str> {
+        let active = self.turns.working_turn(child).filter(|active| active.turn == turn)?;
+        active.recovery.as_ref()?.saved.session_instance.as_deref()
+    }
+
     pub(in crate::service) fn recovery_parent_starting(&self, child: &WorkingTurn) -> bool {
         child
             .recovery
@@ -57,8 +62,14 @@ impl Service {
         &self,
         thread: &str,
         expected: &ThreadMeta,
+        result: &ProjectResult,
     ) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.recovery_parent(thread)?;
+        if !self.recovery_store_matches(thread, &parent, result) {
+            return Err(refused(
+                "Open the parent and check its session and access before continuing.",
+            ));
+        }
         if parent.harness_instance != expected.harness_instance
             || parent.harness_session_id != expected.harness_session_id
             || parent.session_continuation_key != expected.session_continuation_key
@@ -71,7 +82,12 @@ impl Service {
         Ok(parent)
     }
 
-    pub(super) fn recovery_store_matches(&self, thread: &str, parent: &ThreadMeta) -> bool {
+    pub(in crate::service) fn recovery_store_matches(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        result: &ProjectResult,
+    ) -> bool {
         let Some(id) = parent.session_instance.as_deref() else {
             return false;
         };
@@ -84,17 +100,18 @@ impl Service {
         let saved = parent.session_continuation_key.as_deref().filter(|key| !key.is_empty());
         let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
         live.is_none_or(|key| Some(key) == saved)
-            && factory::can_resume_parent(
-                instance,
-                saved,
-                configured,
-                self.instances.probe_of(id).and_then(|probe| probe.account.as_ref()),
-                || self.resolve_harness_config(id).ok(),
-            )
+            && factory::can_resume_parent(instance, saved, configured, result.account_for(self, id), || {
+                self.resolve_harness_config(id).ok()
+            })
     }
 
     fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.review_parent(thread)?;
+        self.check_recovery_owner(thread, &parent)?;
+        Ok(parent)
+    }
+
+    pub(super) fn check_recovery_owner(&self, thread: &str, parent: &ThreadMeta) -> Result<(), RequestOutcome> {
         if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
             return Err(refused(
                 "Stop still applies to the parent. The assignments will stay on hold.",
@@ -116,17 +133,14 @@ impl Service {
         };
         let owned = match self.thread_harness(thread) {
             Some(harness) => {
-                harness.session_for_thread(thread) == Some(session) && thread_access::live_mode(self, thread, &parent)
+                harness.session_for_thread(thread) == Some(session) && thread_access::live_mode(self, thread, parent)
             }
             None => parent.working_turn.is_none() && self.recovery_session_owned(instance, thread, session),
         };
-        if parent.session_instance.as_deref() != Some(instance)
-            || !owned
-            || !self.recovery_store_matches(thread, &parent)
-        {
+        if parent.session_instance.as_deref() != Some(instance) || !owned {
             return Err(unavailable());
         }
-        Ok(parent)
+        Ok(())
     }
 
     fn check_recovery_child(&self, saved: &RecoveryTurn) -> Result<(), RequestOutcome> {
@@ -174,7 +188,7 @@ impl Service {
         result: &ProjectResult,
         folder: &ReviewFolder,
     ) -> Result<CheckedRecovery, RequestOutcome> {
-        let parent = self.confirm_recovery_parent(&request.thread, expected)?;
+        let parent = self.confirm_recovery_parent(&request.thread, expected, result)?;
         let limits = self.review_limits(
             &request.thread,
             &parent,

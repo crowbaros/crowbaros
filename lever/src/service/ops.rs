@@ -44,8 +44,7 @@ use std::collections::HashSet;
 
 pub(super) struct CheckedStart {
     pub(super) start: AutomaticStart,
-    pub(super) destination: Option<Result<Vec<Folder>, ProjectError>>,
-    pub(super) copy: Option<CheckedCopy>,
+    pub(super) result: ProjectResult,
 }
 
 type CheckedStarts = [CheckedStart];
@@ -693,7 +692,13 @@ impl Service {
         }
     }
 
-    fn automatic_folder(&mut self, thread: &str, queued: Option<&str>, checked: &CheckedStarts) -> StartFolder {
+    fn automatic_folder(
+        &mut self,
+        thread: &str,
+        queued: Option<&str>,
+        recovery_group: Option<&str>,
+        checked: &CheckedStarts,
+    ) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
         }
@@ -707,32 +712,43 @@ impl Service {
             return StartFolder::Retry;
         };
         let expected = expected.flatten();
-        if expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities() {
+        let home = expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+        if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
             thread: thread.to_owned(),
             instance,
-            cwd: meta.cwd,
+            cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
+            recovery_group: recovery_group.map(str::to_owned),
         };
-        if let Some(checked) = checked.iter().find(|item| item.start == start) {
-            return self.checked_automatic_folder(
-                thread,
-                &start.instance,
-                &start.cwd,
-                expected,
-                checked.destination.as_ref(),
-                checked.copy.as_ref(),
-            );
+        let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
+        if let Some(result) = result {
+            if recovery_group.is_some() && !self.recovery_store_matches(thread, &meta, result) {
+                return StartFolder::Changed;
+            }
+            if recovery_group.is_none() || result.destination.is_some() {
+                return self.checked_automatic_folder(
+                    thread,
+                    &start.instance,
+                    &start.cwd,
+                    expected,
+                    result.destination.as_ref(),
+                    result.checked_copy.as_ref(),
+                );
+            }
         }
-        let Ok(reserved) = self.recorded().reserved_project_folders() else {
-            return StartFolder::Retry;
+        let reserved = if home {
+            None
+        } else {
+            let Ok(roots) = self.recorded().reserved_project_folders() else {
+                return StartFolder::Retry;
+            };
+            (!roots.is_empty() || self.has_project_capabilities() || matches!(expected, Some(QueuedFolder::Checked(_))))
+                .then_some(roots)
         };
-        if reserved.is_empty()
-            && !self.has_project_capabilities()
-            && !matches!(expected, Some(QueuedFolder::Checked(_)))
-        {
+        if reserved.is_none() && (recovery_group.is_none() || result.is_some()) {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
@@ -1029,7 +1045,7 @@ impl Service {
                     folders.map(FolderFingerprint::checked)
                 }
                 (None, Drain::Automatic(checked)) => {
-                    match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+                    match self.automatic_folder(thread_id, Some(&queued.id), None, checked) {
                         StartFolder::Ready(folder) => folder,
                         StartFolder::Checking => return,
                         StartFolder::Retry => {
@@ -1136,14 +1152,16 @@ impl Service {
                 continue;
             }
             let delivery = match self.review_delivery(&target) {
-                Ok(ReviewDelivery::Send(text)) => match self.automatic_folder(parent, None, checked) {
-                    StartFolder::Ready(folder) => Some((text, folder)),
-                    StartFolder::Changed => None,
-                    status => {
-                        self.record().keep_return(target, matches!(status, StartFolder::Retry));
-                        continue;
+                Ok(ReviewDelivery::Send(text)) => {
+                    match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
+                        StartFolder::Ready(folder) => Some((text, folder)),
+                        StartFolder::Changed => None,
+                        status => {
+                            self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                            continue;
+                        }
                     }
-                },
+                }
                 Ok(ReviewDelivery::Wait) => {
                     self.record().keep_return(target, false);
                     continue;
@@ -1195,7 +1213,7 @@ impl Service {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match self.automatic_folder(&start.record.thread_id, None, checked) {
+            let outcome = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
                 StartFolder::Checking => continue,
                 StartFolder::Retry | StartFolder::Changed => RequestOutcome::default(),
                 StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {

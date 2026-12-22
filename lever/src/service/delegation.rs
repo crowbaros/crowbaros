@@ -810,7 +810,7 @@ impl Service {
                         .filter(|owner| owner.thread == source.thread)
                         .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
                     (
-                        self.confirm_recovery_parent(&source.thread, &owner.saved)?,
+                        self.confirm_recovery_parent(&source.thread, &owner.saved, result)?,
                         ReviewUse::Assignment,
                     )
                 } else {
@@ -971,7 +971,7 @@ impl Service {
             || parent.harness_instance != target.instance
             || parent.needs_history
             || !self.review_access_fits(&target.parent, &parent)?
-            || target.recovered && !self.recovery_store_matches(&target.parent, &parent)
+            || target.recovered && self.check_recovery_owner(&target.parent, &parent).is_err()
         {
             return Ok(ReviewDelivery::Hold);
         }

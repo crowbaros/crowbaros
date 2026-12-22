@@ -153,6 +153,11 @@ for line in sys.stdin:
             result = {"requiresOpenaiAuth": True, "userId": "fixture-user",
                       "account": {"type": "chatgpt", "email": "fixture@example.org", "planType": "team"},
                       "workspaceRouting": {"chatgptAccountId": (home / "workspace").read_text()}}
+        if not owner and (home / "hold-account").exists() and not (home / "checking-account").exists():
+            (home / "checking-account").touch()
+            while (home / "hold-account").exists():
+                time.sleep(0.01)
+            (home / "answered-account").touch()
     elif method == "model/list":
         if not params.get("cursor"):
             result = {"data": [], "nextCursor": "page-two"}

@@ -156,6 +156,7 @@ pub(in super::super) struct AutomaticStart {
     pub(in super::super) instance: String,
     pub(in super::super) cwd: String,
     pub(in super::super) queued: Option<String>,
+    pub(in super::super) recovery_group: Option<String>,
 }
 
 pub(in super::super) enum DirectoryRequest {
@@ -227,7 +228,7 @@ pub(in super::super) enum ProjectCheck {
     },
     Automatic {
         start: AutomaticStart,
-        reserved: Vec<Folder>,
+        reserved: Option<Vec<Folder>>,
     },
     Capture {
         id: u64,
@@ -606,8 +607,16 @@ fn resolve(
 
 pub(in super::super) type CheckedCopy = (Box<ProjectCopy>, bool);
 
+struct CheckedAccount {
+    instance: String,
+    revision: u64,
+    probes: (u64, u64),
+    identity: crate::harness::AccountIdentity,
+}
+
 #[derive(Default)]
 pub(in super::super) struct ProjectResult {
+    account: Option<CheckedAccount>,
     pub(in super::super) actions: Option<CheckedActions>,
     pub(in super::super) launch_settings_current: bool,
     pub(in super::super) destination: Option<Result<Vec<Folder>, ProjectError>>,
@@ -623,6 +632,21 @@ pub(in super::super) struct ProjectResult {
 }
 
 impl ProjectResult {
+    pub(in super::super) fn account_for(
+        &self,
+        service: &Service,
+        instance: &str,
+    ) -> Option<&crate::harness::AccountIdentity> {
+        self.account
+            .as_ref()
+            .filter(|account| {
+                account.instance == instance
+                    && account.revision == service.project_revision()
+                    && account.probes == service.instance_probe_generation()
+            })
+            .map(|account| &account.identity)
+    }
+
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
         self.destination.as_ref()?.as_deref().ok()
     }
@@ -940,6 +964,14 @@ impl Service {
     pub(in super::super) fn cancel_recoveries(&mut self, thread: Option<&str>, group: Option<&str>) {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
+            if let Some((_, ProjectCheck::Automatic { start, .. })) = &pending.request
+                && let Some(id) = &start.recovery_group
+                && thread.is_none_or(|thread| thread == start.thread)
+                && group.is_none_or(|group| group == id)
+            {
+                pending.request = None;
+                continue;
+            }
             if let Some((Some(peer), ProjectCheck::Recover { request, .. })) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && group.is_none_or(|id| id == request.group)
@@ -1043,6 +1075,38 @@ impl Service {
         }
     }
 
+    fn recovery_account_check(
+        &self,
+        check: &ProjectCheck,
+    ) -> Option<impl FnOnce() -> Option<CheckedAccount> + Send + 'static> {
+        let id = match check {
+            ProjectCheck::Recover { parent, .. } => parent.session_instance.as_deref()?,
+            ProjectCheck::Prompt { turn, .. } | ProjectCheck::Steer { turn, .. } => {
+                self.recovery_parent_instance(check.destination_thread()?, *turn)?
+            }
+            ProjectCheck::Automatic { start, .. } if start.recovery_group.is_some() => &start.instance,
+            _ => return None,
+        };
+        let config = self.instance_config(id)?;
+        if !crate::factory::parent_account_required(config.kind) {
+            return None;
+        }
+        let probe = self.instances.probe_runner.as_ref()?.account_check(config.clone());
+        let current = self.instances.settings.check_on_worker();
+        let instance = id.to_owned();
+        let revision = self.project_revision();
+        let probes = self.instance_probe_generation();
+        Some(move || {
+            let identity = probe()?;
+            current().then_some(CheckedAccount {
+                instance,
+                revision,
+                probes,
+                identity,
+            })
+        })
+    }
+
     pub(in super::super) fn start_project_check(
         &mut self,
         peer: Option<u64>,
@@ -1117,7 +1181,7 @@ impl Service {
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
         let destination = match &mut check {
-            ProjectCheck::Automatic { start, reserved } => Some((start.cwd.clone(), std::mem::take(reserved))),
+            ProjectCheck::Automatic { start, reserved } => reserved.take().map(|roots| (start.cwd.clone(), roots)),
             ProjectCheck::Destination { cwd, reserved, .. }
             | ProjectCheck::Capture { cwd, reserved, .. }
             | ProjectCheck::Catalog { cwd, reserved }
@@ -1262,11 +1326,13 @@ impl Service {
                 | ProjectCheck::Parent { .. }
                 | ProjectCheck::Result { .. }
         );
+        let account_check = self.recovery_account_check(&check);
         let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
         let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
                 let home = PathBuf::from(super::super::wire::default_cwd());
+                let account = account_check.and_then(|check| check());
                 let folders_result = job.map(|job| job.run(&home));
                 let actions = actions.and_then(|(job, check_settings)| job.verify(&home, check_settings));
                 let prepared =
@@ -1315,6 +1381,7 @@ impl Service {
                     .unwrap_or_default();
                 let checked_copy = destination_copy.or_else(|| copy.map(|copy| (copy, true)));
                 let _ = tx.send(ProjectResult {
+                    account,
                     actions,
                     launch_settings_current: launch_settings.is_some_and(|check| check()),
                     destination,

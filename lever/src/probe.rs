@@ -544,6 +544,21 @@ impl ProbeRunner {
         self.prober.quick_probe(instance)
     }
 
+    pub(crate) fn account_check(
+        &self,
+        instance: HarnessInstanceConfig,
+    ) -> impl FnOnce() -> Option<crate::harness::AccountIdentity> + Send + use<> {
+        let prober = Arc::clone(&self.prober);
+        move || {
+            let result = prober.probe(&instance);
+            if result.state == InstanceState::SignedIn && !result.keyring_locked {
+                result.account
+            } else {
+                None
+            }
+        }
+    }
+
     /// Starts probing `instances` on a background thread (or queues them if a
     /// probe is already running) and returns the generation ID of the probe
     /// that will cover them.
