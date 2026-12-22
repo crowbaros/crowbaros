@@ -18,6 +18,7 @@ pub(crate) enum Event {
     EditLastScreenshot,
     /// The person asked to record the screen, to cancel the countdown or to stop.
     RecordScreen,
+    RecordingMenu,
     /// The recorder service says what it is doing or answers a request.
     Recorder(crate::recorder::Event),
     Picker(crate::compositor::Kind),
@@ -128,6 +129,7 @@ impl From<crate::compositor::Event> for Event {
             Told::Screenshot => Event::Screenshot,
             Told::EditLastScreenshot => Event::EditLastScreenshot,
             Told::RecordScreen => Event::RecordScreen,
+            Told::RecordingMenu => Event::RecordingMenu,
             Told::Picker(kind) => Event::Picker(kind),
             Told::ClipboardChanged => Event::ClipboardChanged,
             Told::Summon(summon) => Event::Summon(summon),

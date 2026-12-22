@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Context as _, bail};
-use crowbar_protocol::recorder::{State, Target};
+use crowbar_protocol::recorder::{Source, State, Target};
 use gpui::{layer_shell::Anchor, layer_shell::*, *};
 use std::{
     sync::{Arc, Mutex},
@@ -24,13 +24,16 @@ use crate::{
 };
 
 /// The recording gallery's scenes, by name.
-pub(crate) const RECORD_SCENES: [&str; 8] = [
+pub(crate) const RECORD_SCENES: [&str; 11] = [
     "picker",
     "picker-window",
     "picker-modes",
     "countdown",
     "starting",
     "recording",
+    "microphone",
+    "paused",
+    "menu",
     "saving",
     "floating",
 ];
@@ -107,11 +110,22 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         output: target.output.clone(),
     };
     let state = match scene {
-        "starting" => State::Starting { target: recorded },
+        "starting" => State::Starting {
+            id: 1,
+            target: recorded,
+        },
         "saving" => State::Saving,
-        "recording" | "floating" => State::Recording {
+        "recording" | "microphone" | "paused" | "menu" | "floating" => State::Recording {
+            id: 1,
             target: recorded,
             elapsed_ms: 754_000,
+            paused: scene == "paused",
+            desktop_sound: Source::On,
+            microphone: if matches!(scene, "microphone" | "menu") {
+                Source::On
+            } else {
+                Source::Off
+            },
         },
         _ => {
             model.update(cx, |m, cx| {
@@ -144,6 +158,9 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         }
     };
     record::heard(model, recorder::Event::State(state), cx);
+    if scene == "menu" {
+        record::toggle_menu(model, cx);
+    }
     Ok(())
 }
 

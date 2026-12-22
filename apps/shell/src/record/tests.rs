@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::{sync::Arc, time::Duration};
 
-use crowbar_protocol::recorder::{Refusal, Request, State, Target as Recorded};
+use crowbar_protocol::recorder::{Refusal, Request, Source, State, Target as Recorded};
 use crowbar_ui::{TreeReport, assert_window_tree};
 use gpui::{
     AnyWindowHandle, Bounds, DisplayId, Entity, Modifiers, MouseButton, Pixels, Role, TestAppContext,
@@ -87,11 +87,30 @@ fn hear(model: &Entity<Model>, state: State, cx: &mut TestAppContext) {
 }
 
 fn recording(elapsed_ms: u64) -> State {
+    heard(elapsed_ms, false, Source::Off)
+}
+
+fn heard(elapsed_ms: u64, paused: bool, microphone: Source) -> State {
     State::Recording {
+        id: 1,
         target: Recorded::Display { output: OUTPUT.into() },
         elapsed_ms,
+        paused,
+        desktop_sound: Source::On,
+        microphone,
     }
 }
+
+fn start(target: Recorded, pointer: bool) -> Request {
+    Request::Start {
+        target,
+        pointer,
+        desktop_sound: true,
+        microphone: false,
+    }
+}
+
+const STOP: Request = Request::Stop { id: Some(1) };
 
 fn bar(model: &Entity<Model>, width: f32, cx: &mut TestAppContext) -> VisualTestContext {
     let handle = cx.add_window(|_, _| Bar { model: model.clone() });
@@ -162,7 +181,7 @@ fn the_keyboard_alone_picks_counts_down_and_starts(cx: &mut TestAppContext) {
     }
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
     let target = Recorded::Display { output: OUTPUT.into() };
-    assert_eq!(sent.try_recv(), Ok(Request::Start { target, pointer: false }));
+    assert_eq!(sent.try_recv(), Ok(start(target, false)));
     assert!(sent.try_recv().is_err());
 }
 
@@ -334,7 +353,7 @@ fn a_window_is_recorded_by_the_id_of_the_one_chosen(cx: &mut TestAppContext) {
     counting(&model, cx).unwrap().simulate_keystrokes("enter");
     cx.run_until_parked();
     let target = Recorded::Window { id: "0x2".into() };
-    assert_eq!(sent.try_recv(), Ok(Request::Start { target, pointer: true }));
+    assert_eq!(sent.try_recv(), Ok(start(target, true)));
 
     let (model, _sent) = desk(cx);
     let mut win = choosing(&model, on(&[]), cx);
@@ -368,6 +387,8 @@ fn what_stops_a_recording_from_starting_is_said_in_the_notice(cx: &mut TestAppCo
                 let request = Request::Start {
                     target: Recorded::Display { output: OUTPUT.into() },
                     pointer: true,
+                    desktop_sound: true,
+                    microphone: false,
                 };
                 let why = Some((Refusal::LowDisk, refused.to_owned()));
                 cx.update(|cx| super::heard(&model, Event::Answered(request, Err(why)), cx));
@@ -396,7 +417,7 @@ fn the_mark_counts_and_stops_from_super_print_and_the_pointer(cx: &mut TestAppCo
         settle(&mut win, 1280.);
         let tree = assert_window_tree(&mut win);
         assert!(tree.find(Role::Group, "Screen recording").is_some());
-        assert!(tree.find(Role::Timer, "Recording, 00:01").is_some());
+        assert!(tree.find(Role::Button, "Recording, 00:01").is_some());
         assert!(tree.find(Role::Button, "Stop recording").is_some());
         let update = crowbar_ui::capture_window_tree(&mut win).unwrap();
         let keys: Vec<_> = update
@@ -404,12 +425,12 @@ fn the_mark_counts_and_stops_from_super_print_and_the_pointer(cx: &mut TestAppCo
             .iter()
             .filter_map(|(_, node)| node.keyboard_shortcut())
             .collect();
-        assert_eq!(keys, ["Meta+Print"]);
+        assert_eq!(keys, ["Meta+Shift+Print", "Meta+Print"]);
         cx.executor().advance_clock(Duration::from_millis(500));
         cx.run_until_parked();
         assert!(
             assert_window_tree(&mut win)
-                .find(Role::Timer, "Recording, 00:02")
+                .find(Role::Button, "Recording, 00:02")
                 .is_some()
         );
         if keyboard {
@@ -421,7 +442,7 @@ fn the_mark_counts_and_stops_from_super_print_and_the_pointer(cx: &mut TestAppCo
             win.simulate_click(at, Modifiers::default());
         }
         cx.run_until_parked();
-        assert_eq!(sent.try_recv(), Ok(Request::Stop), "keyboard {keyboard}");
+        assert_eq!(sent.try_recv(), Ok(STOP), "keyboard {keyboard}");
         let tree = assert_window_tree(&mut win);
         assert!(tree.find(Role::Status, "Saving the recording").is_some());
         assert!(tree.find(Role::Button, "Stop recording").is_none());
@@ -460,14 +481,14 @@ fn the_mark_goes_with_the_connection_and_comes_back_with_the_time(cx: &mut TestA
     settle(&mut win, 1280.);
     assert!(
         assert_window_tree(&mut win)
-            .find(Role::Timer, "Recording, 59:59")
+            .find(Role::Button, "Recording, 59:59")
             .is_some()
     );
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(
         assert_window_tree(&mut win)
-            .find(Role::Timer, "Recording, 1:00:00")
+            .find(Role::Button, "Recording, 1:00:00")
             .is_some()
     );
 }
@@ -493,6 +514,7 @@ fn a_late_tick_past_the_hour_still_widens_the_space_in_a_small_bar(cx: &mut Test
 #[gpui::test]
 fn the_bar_makes_the_room_the_mark_takes_as_soon_as_it_changes(cx: &mut TestAppContext) {
     let starting = || State::Starting {
+        id: 1,
         target: Recorded::Display { output: OUTPUT.into() },
     };
     for width in [400., 1280.] {
@@ -566,7 +588,7 @@ fn the_mark_covers_the_space_its_bar_keeps_and_nothing_else(cx: &mut TestAppCont
         let space = bar.debug_bounds("Recording space");
         let mark = win.debug_bounds("Recording mark").unwrap();
         let tree = assert_window_tree(&mut win);
-        text_sizes::assert_apart(&mut win, &tree, &[Role::Timer, Role::Button]);
+        text_sizes::assert_apart(&mut win, &tree, &[Role::Button]);
         let stop = bounds(&mut win, &tree, Role::Button, "Stop recording");
         assert!(stop.size.width >= px(18.) && mark.contains(&stop.center()), "{at}");
         let region = win.update(|w, cx| {
@@ -659,7 +681,7 @@ fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestApp
                 }
                 let tree = assert_window_tree(&mut win);
                 let stop = bounds(&mut win, &tree, Role::Button, "Stop recording");
-                let state = bounds(&mut win, &tree, Role::Timer, "Recording, 00:00");
+                let state = bounds(&mut win, &tree, Role::Button, "Recording, 00:00");
                 let of = |name: &'static str, win: &mut VisualTestContext| win.debug_bounds(name).unwrap();
                 let (mark, pill) = (of("Recording mark", &mut win), of("Stop pill", &mut win));
                 let window = win.update(|w, _| w.viewport_size());
@@ -732,7 +754,7 @@ fn stop_can_be_hit_in_24_pixels_each_way_and_is_drawn_no_larger(cx: &mut TestApp
                 };
                 win.simulate_click(corner, Modifiers::default());
                 cx.run_until_parked();
-                assert_eq!(sent.try_recv(), Ok(Request::Stop), "{at}");
+                assert_eq!(sent.try_recv(), Ok(STOP), "{at}");
                 drop(bar);
             }
         }
@@ -873,7 +895,15 @@ fn a_recording_begun_elsewhere_is_marked_on_its_own_display(cx: &mut TestAppCont
         width: 10,
         height: 10,
     };
-    hear(&model, State::Recording { target, elapsed_ms: 0 }, cx);
+    let state = State::Recording {
+        id: 1,
+        target,
+        elapsed_ms: 0,
+        paused: false,
+        desktop_sound: Source::On,
+        microphone: Source::Off,
+    };
+    hear(&model, state, cx);
     peer.join().unwrap();
     cx.run_until_parked();
     let (form, mut win) = marked(&model, cx).unwrap();
@@ -912,7 +942,254 @@ fn a_dragged_region_is_recorded_where_it_was_drawn(cx: &mut TestAppContext) {
         width: 300,
         height: 200,
     };
-    assert_eq!(sent.try_recv(), Ok(Request::Start { target, pointer: true }));
+    assert_eq!(sent.try_recv(), Ok(start(target, true)));
+}
+
+fn menu(model: &Entity<Model>, width: f32, cx: &TestAppContext) -> Option<VisualTestContext> {
+    let view = model.read_with(cx, |m, _| m.popover::<super::menu::Menu>())?;
+    Some(window(*view, size(px(width), px(600.)), cx))
+}
+
+fn focused(win: &mut VisualTestContext) -> String {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let node = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    node.and_then(|(_, node)| node.label()).unwrap_or_default().to_owned()
+}
+
+#[gpui::test]
+fn the_picker_starts_with_desktop_sound_and_no_microphone_and_keys_turn_each(cx: &mut TestAppContext) {
+    for (keys, desktop_sound, microphone) in [
+        ("", true, false),
+        ("s", false, false),
+        ("v", true, true),
+        ("s v", false, true),
+    ] {
+        let (model, sent) = desk(cx);
+        let mut win = choosing(&model, on(&[]), cx);
+        win.simulate_keystrokes(keys);
+        win.run_until_parked();
+        let tree = assert_window_tree(&mut win);
+        for (name, is_on) in [
+            ("Record desktop sound", desktop_sound),
+            ("Record the microphone", microphone),
+        ] {
+            let switch = tree.find(Role::CheckBox, name).unwrap();
+            assert_eq!(switch.toggled, Some(is_on.into()), "{keys}: {name}");
+        }
+        win.simulate_keystrokes("ctrl-a");
+        win.run_until_parked();
+        counting(&model, cx).unwrap().simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let request = Request::Start {
+            target: Recorded::Display { output: OUTPUT.into() },
+            pointer: true,
+            desktop_sound,
+            microphone,
+        };
+        assert_eq!(sent.try_recv(), Ok(request), "{keys}");
+    }
+}
+
+#[gpui::test]
+fn the_menu_does_each_thing_by_keyboard_and_by_pointer(cx: &mut TestAppContext) {
+    let id = Some(1);
+    for (state, name, steps, request, stays) in [
+        (recording(0), "Stop and save", 0, STOP, false),
+        (recording(0), "Pause", 1, Request::Pause { id }, false),
+        (heard(0, true, Source::Off), "Resume", 1, Request::Resume { id }, false),
+        (
+            recording(0),
+            "Microphone",
+            2,
+            Request::Microphone { id, on: true },
+            true,
+        ),
+        (
+            heard(0, false, Source::On),
+            "Microphone",
+            2,
+            Request::Microphone { id, on: false },
+            true,
+        ),
+        (
+            heard(0, false, Source::Lost),
+            "Microphone lost. Try again",
+            2,
+            Request::Microphone { id, on: true },
+            true,
+        ),
+        (recording(0), "Discard", 3, Request::Discard { id }, false),
+    ] {
+        for keyboard in [true, false] {
+            let (model, sent) = desk(cx);
+            let _bar = bar(&model, 1280., cx);
+            hear(&model, state.clone(), cx);
+            if keyboard {
+                cx.update(|cx| {
+                    crate::handle_events(&model, vec![crate::events::Event::RecordingMenu], cx);
+                });
+            } else {
+                let (_, mut mark) = marked(&model, cx).unwrap();
+                settle(&mut mark, 1280.);
+                let at = mark.debug_bounds("Recorded time").unwrap().center();
+                mark.simulate_click(at, Modifiers::default());
+            }
+            cx.run_until_parked();
+            let mut win = menu(&model, 1280., cx).unwrap();
+            assert_eq!(focused(&mut win), "Stop and save");
+            let tree = assert_window_tree(&mut win);
+            let row = tree
+                .controls
+                .iter()
+                .find(|control| control.name == name)
+                .unwrap_or_else(|| panic!("no {name}: {:?}", tree.controls));
+            assert_eq!(row.role == Role::MenuItemCheckBox, stays, "{name}");
+            if keyboard {
+                for _ in 0..steps {
+                    win.simulate_keystrokes("down");
+                }
+                assert_eq!(focused(&mut win), name);
+                win.simulate_keystrokes("enter");
+            } else {
+                let role = row.role;
+                let at = bounds(&mut win, &tree, role, name).center();
+                win.simulate_click(at, Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert_eq!(sent.try_recv(), Ok(request.clone()), "{name}, keyboard {keyboard}");
+            assert!(sent.try_recv().is_err());
+            assert_eq!(menu(&model, 1280., cx).is_some(), stays, "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+fn the_menu_goes_with_its_recording_and_by_each_way_out(cx: &mut TestAppContext) {
+    let open = |model: &Entity<Model>, cx: &mut TestAppContext| {
+        cx.update(|cx| super::toggle_menu(model, cx));
+        cx.run_until_parked();
+    };
+    let (model, _sent) = desk(cx);
+    open(&model, cx);
+    assert!(menu(&model, 800., cx).is_none(), "there is no recording");
+    for way in [
+        "the chord",
+        "Escape",
+        "a click outside",
+        "the lock",
+        "the end",
+        "the recorder",
+    ] {
+        cx.update(|cx| super::lock(&model, false, cx));
+        hear(&model, State::Idle, cx);
+        hear(&model, recording(0), cx);
+        open(&model, cx);
+        let mut win = menu(&model, 800., cx).unwrap_or_else(|| panic!("{way}"));
+        win.simulate_keystrokes("up");
+        assert_eq!(focused(&mut win), "Discard");
+        win.simulate_keystrokes("tab");
+        assert_eq!(focused(&mut win), "Stop and save");
+        match way {
+            "the chord" => open(&model, cx),
+            "Escape" => {
+                cx.update(crate::ui::bind_keys);
+                win.update(|w, cx| w.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx));
+            }
+            "a click outside" => {
+                win.simulate_mouse_down(point(px(790.), px(590.)), MouseButton::Left, Modifiers::default());
+            }
+            "the lock" => cx.update(|cx| super::lock(&model, true, cx)),
+            "the end" => hear(&model, State::Saving, cx),
+            _ => cx.update(|cx| super::heard(&model, Event::Lost, cx)),
+        }
+        cx.run_until_parked();
+        assert!(menu(&model, 800., cx).is_none(), "{way}");
+        assert!(model.read_with(cx, |m, _| m.active_popover.is_none()), "{way}");
+    }
+}
+
+#[gpui::test]
+fn the_menu_fits_every_display_under_its_mark(cx: &mut TestAppContext) {
+    for (pixels, width) in text_sizes::WALK
+        .into_iter()
+        .flat_map(|pixels| [213., 360., 800., 1920.].map(|width| (pixels, width)))
+    {
+        let at = format!("{pixels} px at {width}");
+        let (model, _sent) = desk(cx);
+        text_sizes::set(&model, pixels, cx);
+        let _bar = bar(&model, width, cx);
+        hear(&model, heard(0, false, Source::Lost), cx);
+        cx.update(|cx| super::toggle_menu(&model, cx));
+        cx.run_until_parked();
+        let mut win = menu(&model, width, cx).unwrap();
+        let tree = assert_window_tree(&mut win);
+        text_sizes::assert_apart(&mut win, &tree, &[Role::MenuItem, Role::MenuItemCheckBox]);
+        let card = win.debug_bounds("Recording menu").unwrap();
+        assert!(
+            card.left() >= px(0.) && card.right() <= px(width) && card.bottom() <= px(600.),
+            "{at}: {card:?}"
+        );
+        let (_, mut mark) = marked(&model, cx).unwrap();
+        settle(&mut mark, width);
+        let mark = mark.debug_bounds("Recording mark").unwrap();
+        assert!(card.top() >= mark.bottom(), "{at}: {card:?} {mark:?}");
+        assert!(
+            card.left() <= mark.center().x && card.right() >= mark.center().x,
+            "{at}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_mark_says_when_it_is_paused_and_when_the_microphone_hears(cx: &mut TestAppContext) {
+    let (model, _sent) = desk(cx);
+    let _bar = bar(&model, 1280., cx);
+    hear(&model, recording(5_000), cx);
+    let (_, mut win) = marked(&model, cx).unwrap();
+    settle(&mut win, 1280.);
+    let width = win.debug_bounds("Recording mark").unwrap().size.width;
+    for (state, name) in [
+        (recording(5_000), "Recording, 00:05"),
+        (heard(5_000, false, Source::On), "Recording, 00:05, microphone on"),
+        (heard(5_000, false, Source::Lost), "Recording, 00:05"),
+        (heard(5_000, true, Source::On), "Recording paused, 00:05"),
+    ] {
+        let paused = name.contains("paused");
+        hear(&model, state, cx);
+        assert!(
+            assert_window_tree(&mut win).find(Role::Button, name).is_some(),
+            "{name}"
+        );
+        assert_eq!(win.debug_bounds("Recording mark").unwrap().size.width, width, "{name}");
+        cx.executor().advance_clock(Duration::from_millis(1100));
+        cx.run_until_parked();
+        let seconds = if paused { 5 } else { 6 };
+        let mark = model.read_with(cx, |m, _| m.recording.flow.mark());
+        assert_eq!(mark, Some(Mark::Recording(seconds)), "{name}");
+    }
+}
+
+#[gpui::test]
+fn a_recording_in_the_trash_is_said_and_a_change_that_failed_is_too(cx: &mut TestAppContext) {
+    let refused = Err(Some((
+        Refusal::Unavailable,
+        "The recorder did not do that in time.".to_owned(),
+    )));
+    let pause = Request::Pause { id: Some(1) };
+    for (event, said) in [
+        (Event::Discarded, "Recording moved to Trash"),
+        (Event::Answered(pause, refused), "The recorder did not do that in time."),
+    ] {
+        let (model, _sent) = desk(cx);
+        cx.update(|cx| super::heard(&model, event, cx));
+        cx.run_until_parked();
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+        let mut win = window(notice, size(px(384.), px(72.)), cx);
+        assert!(
+            assert_window_tree(&mut win).find(Role::Status, said).is_some(),
+            "{said}"
+        );
+    }
 }
 
 proptest! {

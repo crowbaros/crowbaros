@@ -80,6 +80,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::TransferDevices
         | ActionId::RecordStop
         | ActionId::RecordStatus
+        | ActionId::RecordPause
+        | ActionId::RecordResume
+        | ActionId::RecordDiscard
         | ActionId::VendorAppsList => {
             if let Some(unexpected) = flags.first() {
                 return Err(ActionError::invalid_input(format!(

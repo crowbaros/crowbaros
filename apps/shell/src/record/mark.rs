@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
+use crowbar_ui::Icon;
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
-use super::tell;
+use super::{menu, tell};
 use crate::{
     chrome::{Bar, recording_width},
     compositor::{AGENT_WORKSPACE, Snapshot},
     model::Model,
-    recorder::{Form, Input, Mark, Shown},
+    recorder::{Form, Input, Mark, Run, Shown},
     theme::Palette,
     ui::{
         CRAMPED_DISPLAY_BELOW, RECORDING_FLOATING_MARK_LAYER, RECORDING_MARK_LAYER, bar_strip, display_palette, layer,
@@ -75,8 +76,40 @@ fn forms(snapshot: &Snapshot, output: Option<&str>) -> &'static [Form] {
     }
 }
 
+/// What the mark says of a recording that runs, to who cannot see it.
+fn told(time: &str, run: Option<Run>) -> String {
+    let state = if run.is_some_and(|run| run.paused) {
+        "Recording paused"
+    } else {
+        "Recording"
+    };
+    let microphone = if run.is_some_and(Run::listens) {
+        ", microphone on"
+    } else {
+        ""
+    };
+    format!("{state}, {time}{microphone}")
+}
+
 fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
     size(width + px(2. * CARD.0 + 2.), p.grow(CHIP) + px(2. * CARD.1 + 2.))
+}
+
+/// Where the mark is drawn, on a display this wide.
+pub(super) fn bounds(m: &Model, form: Form, across: Pixels, p: Palette) -> Bounds<Pixels> {
+    let mark = m.recording.flow.mark().unwrap_or(Mark::Recording(0));
+    let card = card_size(px(recording_width(mark, false, p.text_size())), p);
+    let slot = Bar::recording_slot(m, across).filter(|_| form == Form::Desktop);
+    if let Some(slot) = slot {
+        return Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), slot.height));
+    }
+    let by_bar = m.recording.by_bar && form == Form::Desktop;
+    let top = if by_bar {
+        px(bar_strip(p.text_size(), across.into()))
+    } else {
+        px(0.)
+    };
+    Bounds::new(point((across - card.width) / 2., top + px(EDGE)), card)
 }
 
 /// Opens, replaces or closes the mark's windows, and draws them again.
@@ -254,24 +287,36 @@ impl MarkView {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let m = self.model.read(cx);
+        let run = m.recording.flow.run();
+        let open = m.popover::<menu::Menu>().is_some();
+        let paused = run.is_some_and(|run| run.paused);
         let red = crowbar_theme::ensure_contrast(p.danger(), p.canvas, 4.5);
         let busy = !matches!(mark, Mark::Recording(_));
-        let (fill, ink) = if busy { (p.surface, p.text) } else { (red, p.canvas) };
+        let plain = busy || paused;
+        let (fill, ink) = if plain { (p.surface, p.text) } else { (red, p.canvas) };
         let (words, name): (SharedString, SharedString) = match mark {
             Mark::Recording(seconds) => {
                 let time = clock(seconds);
-                (time.clone().into(), format!("Recording, {time}").into())
+                (time.clone().into(), told(&time, run).into())
             }
             Mark::Starting => ("Starting…".into(), "Recording is starting".into()),
             Mark::Saving => ("Saving…".into(), "Saving the recording".into()),
         };
-        let dot = div()
-            .debug_selector(|| "Recording dot".into())
-            .flex_none()
-            .size(px(7.))
-            .rounded_full()
-            .when(busy, |d| d.border_2().border_color(rgb(red)))
-            .when(!busy, |d| d.bg(rgb(ink)));
+        let sign = if paused {
+            p.icon(Icon::Pause, ink, 10.).flex_none().into_any_element()
+        } else if run.is_some_and(Run::listens) {
+            p.icon(Icon::Microphone, ink, 10.).flex_none().into_any_element()
+        } else {
+            div()
+                .debug_selector(|| "Recording dot".into())
+                .flex_none()
+                .size(px(7.))
+                .rounded_full()
+                .when(busy, |d| d.border_2().border_color(rgb(red)))
+                .when(!busy, |d| d.bg(rgb(ink)))
+                .into_any_element()
+        };
         let face = if busy { p.interface } else { p.mono };
         let stops = mark.can_stop() && !(small && mark == Mark::Starting);
         let lent = if small && stops {
@@ -279,10 +324,33 @@ impl MarkView {
         } else {
             px(0.)
         };
+        let border = px(if plain { 1. } else { 0. });
+        let reach = Reach {
+            above: reach.above + border,
+            ..reach
+        };
         let state = div()
             .id("recording-state")
-            .role(if busy { Role::Status } else { Role::Timer })
+            .debug_selector(|| "Recording state".into())
+            .role(if busy { Role::Status } else { Role::Button })
             .aria_label(name)
+            .when(!busy, |d| {
+                d.aria_expanded(open)
+                    .aria_keyshortcuts("Meta+Shift+Print")
+                    .self_start()
+                    .h(reach.height)
+                    .mt(-reach.above)
+                    .pt(reach.above)
+                    .pb((reach.height - reach.above - (p.grow(CHIP) - 2. * border)).max(px(0.)))
+                    .cursor_pointer()
+                    .hover(move |s| s.text_color(rgb(crowbar_theme::mix(ink, fill, 0.2))))
+                    .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                        if event.click_count() <= 1 {
+                            let model = view.model.clone();
+                            cx.defer(move |cx| menu::toggle(&model, cx));
+                        }
+                    }))
+            })
             .flex_1()
             .min_w_0()
             .flex()
@@ -291,7 +359,7 @@ impl MarkView {
             .gap(px(4.))
             .font(face.font())
             .font_weight(FontWeight::SEMIBOLD)
-            .child(dot)
+            .child(sign)
             .pl(lent)
             .child(
                 div()
@@ -299,12 +367,7 @@ impl MarkView {
                     .whitespace_nowrap()
                     .child(words),
             );
-        let border = px(if busy { 1. } else { 0. });
         let drawn = p.grow(CHIP) - 2. * border;
-        let reach = Reach {
-            above: reach.above + border,
-            ..reach
-        };
         div()
             .id("recording-mark")
             .debug_selector(|| "Recording mark".into())
@@ -317,7 +380,7 @@ impl MarkView {
             .rounded(px(4.))
             .bg(rgb(fill))
             .text_color(rgb(ink))
-            .when(busy, |d| d.border_1().border_color(rgb(red)))
+            .when(plain, |d| d.border_1().border_color(rgb(red)))
             .font(p.interface.font())
             .text_size(p.interface.px(10.5))
             .line_height(p.interface.line(14.))

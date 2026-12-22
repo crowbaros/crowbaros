@@ -7,6 +7,9 @@ pub(super) enum Action {
     Start,
     Stop,
     Status,
+    Pause,
+    Resume,
+    Discard,
 }
 
 fn display() -> Value {
@@ -28,7 +31,9 @@ fn start_input() -> Value {
                 "description":"Part of one display.",
                 "properties":{"display":display(),"x":side(0),"y":side(0),"width":side(1),"height":side(1)}
             },
-            "pointer":{"type":"boolean","description":"Whether the pointer is recorded. It is when left out."}
+            "pointer":{"type":"boolean","description":"Whether the pointer is recorded. It is when left out."},
+            "desktop_sound":{"type":"boolean","description":"Whether what the desktop plays is recorded. It is when left out."},
+            "microphone":{"type":"boolean","description":"Whether the default microphone is recorded. It is not when left out."}
         }
     })
 }
@@ -44,11 +49,30 @@ fn target() -> Value {
     })
 }
 
+fn source() -> Value {
+    json!({"type":"string","enum":["off","on","lost"],"description":"Lost means it is wanted and is missing or went away."})
+}
+
+fn status_output() -> Value {
+    json!({
+        "type":"object","additionalProperties":false,"required":["state"],
+        "properties":{
+            "state":{"type":"string","enum":["idle","starting","recording","saving"]},
+            "id":{"type":"integer","minimum":0,"description":"Tells one recording from the next until the recorder restarts."},
+            "target":target(),
+            "elapsed_ms":{"type":"integer","minimum":0,"description":"The length recorded, without pauses."},
+            "paused":{"type":"boolean"},
+            "desktop_sound":source(),
+            "microphone":source()
+        }
+    })
+}
+
 pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
     let (summary, description, mutates, input_schema, output_schema) = match action {
         Action::Start => (
             "Start recording the screen to a video.",
-            "Record a display, a window or part of a display, without sound, until record stop. Give one of display, window and region. With none it records the display when there is exactly one. It also stops when the desktop locks, the window closes, the display goes away or the disk is almost full, and saves what it has. One recording runs at a time.",
+            "Record a display, a window or part of a display, with what the desktop plays unless told otherwise, until record stop. The microphone is recorded only when asked for. Give one of display, window and region. With none it records the display when there is exactly one. It also stops when the desktop locks, the window closes, the display goes away or the disk is almost full, and saves what it has. One recording runs at a time.",
             true,
             start_input(),
             json!({"type":"object","additionalProperties":false,"required":["target"],"properties":{"target":target()}}),
@@ -68,17 +92,31 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
         ),
         Action::Status => (
             "Read whether the screen is being recorded.",
-            "Read what the recorder is doing: idle, starting, recording with its target and length, or saving.",
+            "Read what the recorder is doing: idle, starting, recording with its target, its length, whether it is paused and its sound, or saving.",
             false,
             empty_input_schema(),
-            json!({
-                "type":"object","additionalProperties":false,"required":["state"],
-                "properties":{
-                    "state":{"type":"string","enum":["idle","starting","recording","saving"]},
-                    "target":target(),
-                    "elapsed_ms":{"type":"integer","minimum":0}
-                }
-            }),
+            status_output(),
+        ),
+        Action::Pause => (
+            "Pause the screen recording.",
+            "Leave out of the recording what comes until record resume, and let go of the microphone. Answers with what the recorder is doing.",
+            true,
+            empty_input_schema(),
+            status_output(),
+        ),
+        Action::Resume => (
+            "Go on with a paused screen recording.",
+            "Record again after record pause. Answers with what the recorder is doing.",
+            true,
+            empty_input_schema(),
+            status_output(),
+        ),
+        Action::Discard => (
+            "Stop the screen recording and move it to the Trash.",
+            "End the recording and move its file to the Trash instead of saving it.",
+            true,
+            empty_input_schema(),
+            json!({"type":"object","additionalProperties":false,"properties":{}}),
         ),
     };
     ActionDescriptor {

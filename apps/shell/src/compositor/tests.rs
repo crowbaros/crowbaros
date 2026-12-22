@@ -988,6 +988,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::EditLastScreenshot), Some(Event::EditLastScreenshot))
         | (Some(Event::RecordScreen), Some(Event::RecordScreen))
+        | (Some(Event::RecordingMenu), Some(Event::RecordingMenu))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
         | (Some(Event::PutAgentAway), Some(Event::PutAgentAway)) => true,
@@ -1140,6 +1141,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ),
         ("edit_last_screenshot.event.json", Event::EditLastScreenshot),
         ("record_screen.event.json", Event::RecordScreen),
+        ("recording_menu.event.json", Event::RecordingMenu),
         ("screenshot.event.json", Event::Screenshot),
         (
             "share_take.event.json",

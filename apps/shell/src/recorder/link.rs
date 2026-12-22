@@ -19,6 +19,8 @@ use crate::channel::Sender;
 
 const FIRST_WAIT: Duration = Duration::from_millis(200);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
+/// Longer than the recorder takes to do what it is asked of a recording, or to give up.
+const CHANGE: Duration = Duration::from_secs(10);
 const WRITE: Duration = Duration::from_secs(2);
 
 /// What the link tells the shell.
@@ -30,6 +32,8 @@ pub(crate) enum Event {
     Lost,
     /// The answer to a request: what refused it, or `None` when it reached no recorder.
     Answered(Request, Result<(), Option<(Refusal, String)>>),
+    /// A recording the shell discarded is in the Trash.
+    Discarded,
 }
 
 /// Sends requests to the recorder and never waits for one.
@@ -71,7 +75,12 @@ fn start(path: PathBuf, events: Sender<Event>) -> Client {
             std::thread::spawn(move || {
                 let answer = ask(&socket, &request);
                 follow_soon(&wake);
-                let _ = told.send(Event::Answered(request, answer));
+                let discarded = matches!((&request, &answer), (Request::Discard { .. }, Ok(())));
+                let _ = told.send(if discarded {
+                    Event::Discarded
+                } else {
+                    Event::Answered(request, answer)
+                });
             });
         }
     });
@@ -105,7 +114,11 @@ fn connect(path: &Path, request: &Request) -> Result<UnixStream, LineError> {
 /// How long a request is given to answer. A stop answers once the file is saved, however long that
 /// takes.
 fn patience(request: &Request) -> Option<Duration> {
-    matches!(request, Request::Start { .. }).then_some(START_ANSWER)
+    match request {
+        Request::Start { .. } => Some(START_ANSWER),
+        Request::Pause { .. } | Request::Resume { .. } | Request::Microphone { .. } => Some(CHANGE),
+        _ => None,
+    }
 }
 
 fn exchange(path: &Path, request: &Request) -> Result<Reply, LineError> {
@@ -163,7 +176,7 @@ fn hear(path: &Path, mut tell: impl FnMut(State) -> bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crowbar_protocol::recorder::{Ending, Saved, Target};
+    use crowbar_protocol::recorder::{Ending, Saved, Source, Target};
     use std::{io::Write, os::unix::net::UnixListener};
 
     fn display() -> Target {
@@ -172,8 +185,12 @@ mod tests {
 
     fn recording() -> State {
         State::Recording {
+            id: 1,
             target: display(),
             elapsed_ms: 1500,
+            paused: false,
+            desktop_sound: Source::On,
+            microphone: Source::Off,
         }
     }
 
@@ -261,6 +278,8 @@ mod tests {
         let start_it = Request::Start {
             target: display(),
             pointer: true,
+            desktop_sound: true,
+            microphone: false,
         };
         let refused = Reply::Refused {
             refusal: Refusal::LowDisk,
@@ -274,7 +293,7 @@ mod tests {
         for (request, reply, answer) in [
             (start_it.clone(), Some(Reply::Started), Ok(())),
             (start_it.clone(), Some(refused), Err(low)),
-            (Request::Stop, Some(saved), Ok(())),
+            (Request::Stop { id: Some(1) }, Some(saved), Ok(())),
             (start_it, None, Err(None)),
         ] {
             let recorder = Recorder::new();
@@ -304,9 +323,31 @@ mod tests {
         let start = Request::Start {
             target: display(),
             pointer: true,
+            desktop_sound: true,
+            microphone: false,
         };
         assert!(patience(&start).unwrap() > recorder::START_LIMIT);
-        assert_eq!(patience(&Request::Stop), None);
+        assert_eq!(patience(&Request::Stop { id: None }), None);
+    }
+
+    #[test]
+    fn a_discard_that_is_done_is_told_as_one() {
+        let recorder = Recorder::new();
+        let (events, heard) = crate::channel::channel();
+        let client = start(recorder.path.clone(), events);
+        assert!(client.send(Request::Discard { id: Some(1) }));
+        let (got, mut stream) = recorder.accept_other_than_subscribe();
+        assert_eq!(got, Request::Discard { id: Some(1) });
+        tell(&mut stream, &Reply::Discarded);
+        loop {
+            match heard.recv_blocking().unwrap() {
+                Event::Lost => {}
+                other => {
+                    assert_eq!(other, Event::Discarded);
+                    break;
+                }
+            }
+        }
     }
 
     #[test]
@@ -314,16 +355,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (events, heard) = crate::channel::channel();
         let client = start(dir.path().join("surface"), events);
-        assert!(client.send(Request::Stop));
+        assert!(client.send(Request::Stop { id: None }));
         loop {
             match heard.recv_blocking().unwrap() {
                 Event::Answered(asked, came) => {
-                    assert_eq!((asked, came), (Request::Stop, Err(None)));
+                    assert_eq!((asked, came), (Request::Stop { id: None }, Err(None)));
                     break;
                 }
                 other => assert_eq!(other, Event::Lost),
             }
         }
-        assert!(!Client::disconnected().send(Request::Stop));
+        assert!(!Client::disconnected().send(Request::Stop { id: None }));
     }
 }

@@ -3,7 +3,7 @@
 use super::{TempHome, Value};
 use crowbar_actions::fulcrum;
 use crowbar_ipc::line::{read_bounded_line, write_json_line};
-use crowbar_protocol::recorder::{Ending, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, Saved, State, Target};
+use crowbar_protocol::recorder::{Ending, MAX_LINE, Refusal, Reply, Request, SOCKET_ENV, Saved, Source, State, Target};
 use std::io::Write;
 use std::os::unix::net::UnixListener;
 use std::process::Output;
@@ -65,6 +65,8 @@ fn a_start_names_its_target_and_whether_the_pointer_is_recorded() {
         let request = Request::Start {
             target: target.clone(),
             pointer,
+            desktop_sound: true,
+            microphone: false,
         };
         let args = [vec!["record", "start"], args].concat();
         let shown = text(&exchange(&home, &args, &request, &Reply::Started));
@@ -88,12 +90,23 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
             ending,
         })
     };
-    let stop = |ending| text(&exchange(&home, &["record", "stop"], &Request::Stop, &saved(ending)));
+    let stop = |ending| {
+        text(&exchange(
+            &home,
+            &["record", "stop"],
+            &Request::Stop { id: None },
+            &saved(ending),
+        ))
+    };
     assert_eq!(stop(Ending::Stopped).trim(), format!("Saved {path}"));
     assert!(stop(Ending::Locked).contains("because the desktop locked"));
     let status = State::Recording {
         target: Target::Display { output: "DP-1".into() },
         elapsed_ms: 83_400,
+        id: 1,
+        paused: false,
+        desktop_sound: Source::On,
+        microphone: Source::Lost,
     };
     let idle = Reply::Status { status: State::Idle };
     let json = text(&exchange(
@@ -107,7 +120,10 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
         "the suspend hook looks for it: {json}"
     );
     for (status, said) in [
-        (status, "Recording DP-1 for 1:23."),
+        (
+            status,
+            "Recording DP-1 for 1:23.\nSound: desktop sound, microphone (lost).",
+        ),
         (State::Idle, "Nothing is being recorded."),
     ] {
         let reply = Reply::Status { status };
@@ -136,7 +152,12 @@ fn each_refusal_has_its_exit_code_and_the_recorders_words() {
             refusal,
             message: message.clone(),
         };
-        let output = exchange(&home, &["record", "stop", "--json"], &Request::Stop, &reply);
+        let output = exchange(
+            &home,
+            &["record", "stop", "--json"],
+            &Request::Stop { id: None },
+            &reply,
+        );
         assert_eq!(output.status.code(), Some(code), "{refusal:?}");
         let error: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(error["error"]["message"], message);
@@ -187,7 +208,15 @@ fn a_start_with_no_target_records_the_only_display_and_asks_when_there_are_more(
         served.join().unwrap()
     });
     let target = Target::Display { output: "DP-1".into() };
-    assert_eq!(request, Request::Start { target, pointer: true });
+    assert_eq!(
+        request,
+        Request::Start {
+            target,
+            pointer: true,
+            desktop_sound: true,
+            microphone: false,
+        }
+    );
 }
 
 #[test]
@@ -235,5 +264,71 @@ fn a_refusal_that_comes_before_the_request_is_read_is_still_told() {
     });
     for output in outputs {
         assert_eq!(output.status.code(), Some(5), "{output:?}");
+    }
+}
+
+#[test]
+fn a_start_says_what_is_heard_and_a_discard_what_became_of_the_file() {
+    let home = TempHome::new("record-sound");
+    let target = Target::Display { output: "DP-1".into() };
+    for (flags, desktop_sound, microphone) in [
+        (&["--no-sound"][..], false, false),
+        (&["--microphone"][..], true, true),
+        (&["--no-sound", "--microphone"][..], false, true),
+    ] {
+        let request = Request::Start {
+            target: target.clone(),
+            pointer: true,
+            desktop_sound,
+            microphone,
+        };
+        let args = [&["record", "start", "--display", "DP-1"][..], flags].concat();
+        text(&exchange(&home, &args, &request, &Reply::Started));
+    }
+    let discard = Request::Discard { id: None };
+    let said = text(&exchange(&home, &["record", "discard"], &discard, &Reply::Discarded));
+    assert_eq!(said.trim(), "Moved the recording to the Trash.");
+}
+
+#[test]
+fn a_pause_and_a_resume_answer_with_what_the_recorder_is_doing() {
+    let home = TempHome::new("record-pause");
+    let path = home.root.join("recorder");
+    for (act, request, paused, said) in [
+        (
+            "pause",
+            Request::Pause { id: None },
+            true,
+            "Paused at 1:23, recording DP-1.\nSound: none.",
+        ),
+        (
+            "resume",
+            Request::Resume { id: None },
+            false,
+            "Recording DP-1 for 1:23.\nSound: none.",
+        ),
+    ] {
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let status = State::Recording {
+            id: 1,
+            target: Target::Display { output: "DP-1".into() },
+            elapsed_ms: 83_400,
+            paused,
+            desktop_sound: Source::Off,
+            microphone: Source::Off,
+        };
+        let output = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (expected, reply) in [(&request, Reply::Changed), (&Request::Status, Reply::Status { status })] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let line = read_bounded_line(&stream, MAX_LINE).unwrap();
+                    assert_eq!(&serde_json::from_str::<Request>(&line).unwrap(), expected);
+                    write_json_line(&mut stream, &reply).unwrap();
+                }
+            });
+            home.run_with_env(&["record", act], None, &[(SOCKET_ENV, path.to_str().unwrap())])
+        });
+        assert_eq!(text(&output).trim(), said);
     }
 }

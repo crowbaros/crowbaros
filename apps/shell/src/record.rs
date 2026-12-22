@@ -4,6 +4,7 @@
 mod choose;
 mod countdown;
 mod mark;
+mod menu;
 mod pick;
 
 #[cfg(test)]
@@ -31,6 +32,11 @@ pub(crate) fn toggle(model: &Entity<Model>, cx: &mut App) {
     tell(model, Input::Toggle, cx);
 }
 
+/// Opens or closes the menu of the recording that runs.
+pub(crate) fn toggle_menu(model: &Entity<Model>, cx: &mut App) {
+    menu::toggle(model, cx);
+}
+
 pub(crate) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
     tell(model, Input::Lock(locked), cx);
 }
@@ -39,12 +45,13 @@ pub(crate) fn lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
 pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App) {
     let input = match event {
         recorder::Event::State(state) => {
-            if let State::Starting { target } | State::Recording { target, .. } = &state {
+            if let State::Starting { target, .. } | State::Recording { target, .. } = &state {
                 find(model, target, cx);
             }
             Input::Heard(state)
         }
         recorder::Event::Lost => Input::Lost,
+        recorder::Event::Discarded => Input::Discarded,
         recorder::Event::Answered(request, answer) => {
             let asked = asked(&request);
             match answer {
@@ -60,7 +67,8 @@ pub(crate) fn heard(model: &Entity<Model>, event: recorder::Event, cx: &mut App)
 fn asked(request: &Request) -> Asked {
     match request {
         Request::Start { .. } => Asked::Start,
-        Request::Stop | Request::Status | Request::Subscribe => Asked::Stop,
+        Request::Pause { .. } | Request::Resume { .. } | Request::Microphone { .. } => Asked::Change,
+        Request::Stop { .. } | Request::Discard { .. } | Request::Status | Request::Subscribe => Asked::Stop,
     }
 }
 
@@ -187,6 +195,7 @@ fn bar_display(cx: &mut App) -> Option<DisplayId> {
 
 /// Shows the mark as the recording and the windows on its display now want it.
 pub(crate) fn sync(model: &Entity<Model>, cx: &mut App) {
+    menu::sync(model, cx);
     let recording = &model.read(cx).recording;
     let marked = recording.flow.mark().is_some();
     if !marked && recording.marks.is_empty() && !recording.by_bar {

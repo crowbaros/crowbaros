@@ -31,6 +31,14 @@ pub(super) fn start_flags(flags: &[String]) -> Result<Value, ActionError> {
                 map.insert("pointer".into(), false.into());
                 continue;
             }
+            "--no-sound" if inline.is_none() => {
+                map.insert("desktop_sound".into(), false.into());
+                continue;
+            }
+            "--microphone" if inline.is_none() => {
+                map.insert("microphone".into(), true.into());
+                continue;
+            }
             _ => {
                 return Err(ActionError::invalid_input(format!(
                     "Unknown option '{flag}' for record start."

@@ -137,11 +137,14 @@ pub enum ActionId {
     RecordStart,
     RecordStop,
     RecordStatus,
+    RecordPause,
+    RecordResume,
+    RecordDiscard,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 97;
+    pub const COUNT: usize = 100;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -242,6 +245,9 @@ impl ActionId {
         Self::RecordStart,
         Self::RecordStop,
         Self::RecordStatus,
+        Self::RecordPause,
+        Self::RecordResume,
+        Self::RecordDiscard,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -344,12 +350,23 @@ impl ActionId {
             Self::RecordStart => 94,
             Self::RecordStop => 95,
             Self::RecordStatus => 96,
+            Self::RecordPause => 97,
+            Self::RecordResume => 98,
+            Self::RecordDiscard => 99,
         }
     }
 
     /// Whether a thread is always refused this action.
     pub fn is_the_persons_alone(self) -> bool {
-        matches!(self, Self::RecordStart | Self::RecordStop | Self::RecordStatus)
+        matches!(
+            self,
+            Self::RecordStart
+                | Self::RecordStop
+                | Self::RecordStatus
+                | Self::RecordPause
+                | Self::RecordResume
+                | Self::RecordDiscard
+        )
     }
 
     pub const fn thing(self) -> &'static str {
@@ -373,7 +390,13 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
-            Self::RecordStart | Self::RecordStop | Self::RecordStatus => "record",
+            Self::RecordStart
+            | Self::RecordStop
+            | Self::RecordStatus
+            | Self::RecordPause
+            | Self::RecordResume
+            | Self::RecordDiscard => "record",
+
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
@@ -491,6 +514,9 @@ impl ActionId {
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
             Self::TransferStatus | Self::RecordStatus => "status",
+            Self::RecordPause => "pause",
+            Self::RecordResume => "resume",
+            Self::RecordDiscard => "discard",
             Self::TransferSet => "set",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
@@ -585,6 +611,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::RecordStart => record::describe(id, record::Action::Start),
         ActionId::RecordStop => record::describe(id, record::Action::Stop),
         ActionId::RecordStatus => record::describe(id, record::Action::Status),
+        ActionId::RecordPause => record::describe(id, record::Action::Pause),
+        ActionId::RecordResume => record::describe(id, record::Action::Resume),
+        ActionId::RecordDiscard => record::describe(id, record::Action::Discard),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),
