@@ -31,6 +31,8 @@ pub(crate) enum WindowEvent {
 }
 
 const MAX_PENDING_WINDOW_EVENTS: usize = 128;
+/// How many windows one request names, so that it fits a Wayland message.
+const WINDOWS_NAMED_AT_ONCE: usize = 128;
 
 /// Whether a window is in its thread's Agent's workspace and the person is
 /// not looking at it.
@@ -774,13 +776,15 @@ impl FulcrumWaylandManager {
         let Some(conn) = self.conn.as_mut().filter(|conn| conn.manager_version >= 4) else {
             return false;
         };
-        let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
-            thread_id: thread_id.to_string(),
-            windows: windows.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
-        };
-        if conn.raw.send_now(conn.manager_id, request).is_err() {
-            self.drop_connection();
-            return false;
+        for named in windows.chunks(WINDOWS_NAMED_AT_ONCE) {
+            let request = crowbar_agent_manager_v1::Request::CloseUnseenWindows {
+                thread_id: thread_id.to_string(),
+                windows: named.iter().map(|w| w.id.as_str()).collect::<Vec<_>>().join("\n"),
+            };
+            if conn.raw.send_now(conn.manager_id, request).is_err() {
+                self.drop_connection();
+                return false;
+            }
         }
         true
     }

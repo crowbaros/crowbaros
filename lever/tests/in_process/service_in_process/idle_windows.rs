@@ -194,6 +194,29 @@ fn a_change_the_harness_has_yet_to_answer_keeps_the_windows() {
 }
 
 #[test]
+fn every_unseen_window_is_named_however_many_there_are() {
+    let mut desk = Desk::start(NOW);
+    let ids: Vec<String> = (0..700).map(|id| format!("0x{:x}", u64::MAX - id)).collect();
+    let mut windows: Vec<_> = ids.iter().map(|id| (id.as_str(), 0, None)).collect();
+    windows.push(("0x1", 1, Some("DP-1")));
+    desk.show(&windows);
+    desk.finish();
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut named = Vec::new();
+    while named.len() < ids.len() && Instant::now() < until {
+        desk.svc.on_wake(&mut desk.log);
+        std::thread::sleep(Duration::from_millis(5));
+        let asked = desk.asked();
+        named.extend(asked.iter().flat_map(|(_, windows)| windows.lines().map(str::to_owned)));
+    }
+    let sorted = |mut ids: Vec<String>| {
+        ids.sort();
+        ids
+    };
+    assert_eq!(sorted(named), sorted(ids));
+}
+
+#[test]
 fn only_a_wait_its_windows_may_end_keeps_them() {
     for (wait, keeps) in [
         (json!({ "on": "file_changed", "path": "result" }), true),
