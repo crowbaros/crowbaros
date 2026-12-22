@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
@@ -61,7 +62,13 @@ fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &m
     for name in ["Remove example…", "Remove sample-lib…"] {
         assert!(!all.assert_visible(Role::Button, name).disabled);
     }
-    all.assert_visible(Role::Button, "Manual").click(win);
+    win.simulate_keystrokes("ctrl-l");
+    win.simulate_input("samp");
+    let matching = assert_window_tree(win);
+    for name in ["Remove example…", "Remove sample-lib…"] {
+        assert!(!matching.assert_visible(Role::Button, name).disabled);
+    }
+    matching.assert_visible(Role::Button, "Manual").click(win);
     let manual = assert_window_tree(win);
     for name in ["All", "Manual", "Dependencies"] {
         assert_eq!(
@@ -70,7 +77,7 @@ fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &m
         );
     }
     assert!(manual.find(Role::Button, "Remove sample-lib…").is_none());
-    win.simulate_keystrokes("ctrl-l");
+    win.simulate_keystrokes("ctrl-l ctrl-a");
     win.simulate_input("Tools");
     let empty = assert_window_tree(win);
     assert_eq!(

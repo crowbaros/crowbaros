@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use crowbar_ui::{FocusPool, UiPalette};
 use gpui::{
     App, Div, ElementId, FocusHandle, KeyDownEvent, Modifiers, ScrollHandle, Stateful, Window, prelude::*, rgb,

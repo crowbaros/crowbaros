@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_ui::{assert_window_omits, assert_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
@@ -147,6 +148,12 @@ fn sorting_selecting_and_filtering_track_the_process_under_the_pointer_and_keys(
         Some(true)
     );
     win.simulate_keystrokes("ctrl-f");
+    win.simulate_input("wor");
+    let matching = assert_window_tree(win);
+    for row in [OWN, FOREIGN] {
+        matching.assert_visible(Role::ListBoxOption, row);
+    }
+    win.simulate_keystrokes("ctrl-a");
     win.simulate_input("absent");
     let empty = assert_window_tree(win);
     let query = empty.assert_visible(Role::TextInput, "Search processes");

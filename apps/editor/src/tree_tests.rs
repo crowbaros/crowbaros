@@ -137,7 +137,15 @@ fn a_file_picker_blocks_the_toolbar_and_a_failed_open_reports_the_reason(cx: &mu
 fn a_keyboard_tab_change_brings_its_pointer_target_back_on_screen(cx: &mut TestAppContext) {
     let (_, win) = window(cx, vec![]);
     win.simulate_resize(size(px(400.), px(440.)));
-    for _ in 1..10 {
+    win.simulate_keystrokes("ctrl-n ctrl-n");
+    let three = assert_window_tree(win);
+    for i in 1..=3 {
+        assert_eq!(
+            three.assert_visible(Role::Tab, &format!("Untitled · Tab {i}")).selected,
+            Some(i == 3)
+        );
+    }
+    for _ in 3..10 {
         win.simulate_keystrokes("ctrl-n");
     }
     let newest = assert_window_tree(win);

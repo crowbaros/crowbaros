@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_ui::assert_window_tree;
 use gpui::{Role, TestAppContext, VisualTestContext};

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use super::*;
 use crate::fs_model::SidebarEntry;
 use crowbar_ui::assert_window_tree;
@@ -165,8 +166,11 @@ fn file_actions_prompts_and_their_errors_have_named_targets(cx: &mut TestAppCont
     let create = assert_window_tree(win);
     create.assert_visible(Role::Dialog, "New folder");
     assert!(create.assert_visible(Role::TextInput, "New folder name").focused);
+    create.assert_visible(Role::Button, "Cancel").click(win);
+    assert!(assert_window_tree(win).find(Role::Dialog, "New folder").is_none());
+    win.simulate_keystrokes("ctrl-shift-n");
     win.simulate_input("one/two");
-    create.assert_visible(Role::Button, "Apply").click(win);
+    assert_window_tree(win).assert_visible(Role::Button, "Apply").click(win);
     let failed = assert_window_tree(win);
     failed.assert_visible(Role::Alert, "Name cannot contain slashes.");
     failed.assert_visible(Role::Button, "Dismiss notice").click(win);
