@@ -742,7 +742,7 @@ impl AgentSurface {
             }
             Activity::Done => task
                 .ended
-                .and_then(|ended| agent::format_finished_time(ended, now))
+                .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                 .unwrap_or_else(|| "Done".into()),
             Activity::Failed if task.state == TaskState::Done => "Follow-up failed".into(),
             _ => status.to_owned(),

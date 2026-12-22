@@ -91,8 +91,8 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
     model.update(cx, |m, _| {
         m.snapshot = bar_snapshot("plain");
         m.snapshot.clients[0].fullscreen = scene == "floating";
-        m.clock = "Mon, Dec 21 · 09:15".into();
-        m.lock_time = "09:15".into();
+        m.clock = "Mon, Dec 21 · 9:15 AM".into();
+        m.lock_time = "9:15 AM".into();
     });
     let target = compositor::Target {
         output: "Virtual-1".into(),

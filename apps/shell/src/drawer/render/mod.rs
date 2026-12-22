@@ -74,7 +74,7 @@ use super::{
 };
 use chrome::{HeaderContext, View, project_items, wait_came_line};
 #[cfg(test)]
-use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title};
+use chrome::{WaitTone, bar_offers_new_thread, wait_countdown, wait_detail_line, wait_icon, wait_line};
 #[cfg(test)]
 pub(super) use controls::button_colors;
 #[cfg(test)]

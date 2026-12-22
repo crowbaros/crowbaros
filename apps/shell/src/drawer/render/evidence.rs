@@ -2,13 +2,14 @@
 use super::*;
 use crate::agent::controller::review::{changed, metadata_change, recheck_target, revision_changed};
 use chrono::TimeZone;
+use crowbar_actions::time_format::{self, TimeFormat};
 use crowbar_protocol::lever::{REVIEW_EXCERPT_BYTES, ReviewEvidence, TaskState, access_label};
 
-fn when(at: i64) -> String {
-    chrono::Local
-        .timestamp_opt(at, 0)
-        .single()
-        .map_or_else(|| "Time unknown".into(), |t| t.format("%b %-d, %H:%M").to_string())
+fn when(at: i64, format: TimeFormat) -> String {
+    chrono::Local.timestamp_opt(at, 0).single().map_or_else(
+        || "Time unknown".into(),
+        |at| format!("{}, {}", at.format("%b %-d"), time_format::clock(format, &at)),
+    )
 }
 
 pub(super) fn link_ink(p: Palette) -> u32 {
@@ -316,7 +317,10 @@ impl AgentSurface {
         } else {
             revision = revision.child(line("Revision unknown", p));
         }
-        block = block.child(revision.child(line(format!("·  {}", when(source.observed)), p)));
+        block = block.child(revision.child(line(
+            format!("·  {}", when(source.observed, crowbar_ui::time_format::current(cx))),
+            p,
+        )));
         let mut folder = field("Folder", p);
         if let Some(path) = state.cwd() {
             let path = display_folder_path(path, controller.project.browse_home.as_deref());
@@ -484,7 +488,7 @@ impl AgentSurface {
             detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
         }
         let text = match record.checked {
-            Some(at) => when(at),
+            Some(at) => when(at, crowbar_ui::time_format::current(cx)),
             None => "Unavailable".into(),
         };
         let caption = if controller.checking_review {

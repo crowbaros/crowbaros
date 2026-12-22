@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The machine's time zone and clock sync, behind the [`ClockBackend`] port.
 
+use crowbar_actions::time_format::{self, TimeFormat, TimeFormatChoice, TimeFormatPaths};
 use crowbar_actions::time_zone::{self, ClockStatus, CurrentZone, TimeZonePaths, Zone};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -12,6 +13,7 @@ pub(crate) trait ClockBackend: Send + Sync {
     fn zones(&self) -> Result<Vec<Zone>, String>;
     fn sync(&self) -> Result<ClockStatus, String>;
     fn set_zone(&self, zone: &str) -> Result<(), String>;
+    fn set_time_format(&self, format: TimeFormat) -> Result<(), String>;
 }
 
 pub(crate) struct SystemClockBackend(TimeZonePaths);
@@ -46,12 +48,19 @@ impl ClockBackend for SystemClockBackend {
     fn set_zone(&self, zone: &str) -> Result<(), String> {
         time_zone::set(zone).map(drop).map_err(|e| e.message)
     }
+
+    fn set_time_format(&self, format: TimeFormat) -> Result<(), String> {
+        TimeFormatPaths::for_user()
+            .and_then(|paths| time_format::set(&paths, &TimeFormatChoice { format }))
+            .map(drop)
+            .map_err(|e| e.message)
+    }
 }
 
 /// The time on clocks `utc_offset_minutes` ahead of UTC.
-pub(crate) fn time_at(now: i64, utc_offset_minutes: i32) -> String {
+pub(crate) fn time_at(format: TimeFormat, now: i64, utc_offset_minutes: i32) -> String {
     chrono::DateTime::from_timestamp(now + i64::from(utc_offset_minutes) * 60, 0)
-        .map_or_else(String::new, |at| at.format("%H:%M").to_string())
+        .map_or_else(String::new, |at| time_format::clock(format, &at))
 }
 
 /// How long ago `then` was, in the largest unit that fits.
@@ -73,10 +82,15 @@ mod tests {
     #[test]
     fn a_zones_time_wraps_at_midnight_either_way() {
         let noon = 1_797_940_800;
-        assert_eq!(time_at(noon, 0), "12:00");
-        assert_eq!(time_at(noon, 14 * 60), "02:00");
-        assert_eq!(time_at(noon, -13 * 60), "23:00");
-        assert_eq!(time_at(noon, 330), "17:30");
+        for (offset, twelve, twenty_four) in [
+            (0, "12:00 PM", "12:00"),
+            (14 * 60, "2:00 AM", "02:00"),
+            (-13 * 60, "11:00 PM", "23:00"),
+            (330, "5:30 PM", "17:30"),
+        ] {
+            assert_eq!(time_at(TimeFormat::TwelveHour, noon, offset), twelve);
+            assert_eq!(time_at(TimeFormat::TwentyFourHour, noon, offset), twenty_four);
+        }
     }
 
     #[test]

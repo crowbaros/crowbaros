@@ -2,6 +2,7 @@
 
 use super::{Launcher, opened};
 use crate::agent::{self, AgentEvent, AgentIntent, wire::parse_agent_event};
+use crowbar_actions::time_format::TimeFormat;
 use gpui::{Role, TestAppContext};
 
 #[gpui::test]
@@ -871,6 +872,44 @@ fn the_launcher_distinguishes_matching_threads_before_and_after_they_change_stat
                 assert_eq!(older.kind.label(), "Stopped");
             })
             .unwrap();
+    }
+}
+
+#[gpui::test]
+fn an_open_launcher_tells_threads_with_one_title_apart_in_the_new_time_format(cx: &mut TestAppContext) {
+    let (updates, heard) = async_channel::bounded(1);
+    let (model, launcher, win) = opened(cx);
+    model.update(cx, |m, _| {
+        m.agent = agent::connected_controller();
+        m.agent.handle_event(
+            parse_agent_event(&serde_json::json!({"event":"threads","threads":[
+                {"thread":"a","title":"Copy notes","started":1_760_000_000},
+                {"thread":"b","title":"Copy notes","started":1_760_000_060}
+            ]}))
+            .unwrap(),
+        );
+    });
+    cx.update(|cx| {
+        crate::launcher::refresh_entries(&model, cx);
+        crowbar_ui::time_format::install((), heard, cx);
+        crate::follow_time_format(&model, cx);
+    });
+    let at = chrono::DateTime::from_timestamp_secs(1_760_000_000)
+        .unwrap()
+        .with_timezone(&chrono::Local);
+    for (format, style) in [
+        (TimeFormat::TwentyFourHour, ", %H:%M:%S"),
+        (TimeFormat::TwelveHour, ", %-I:%M:%S %p"),
+    ] {
+        updates.force_send(format).unwrap();
+        win.run_until_parked();
+        let shown = launcher
+            .read_with(cx, |v, _| {
+                let item = v.items.iter().find(|i| i.id == "crowbaros:thread/a").unwrap();
+                item.subtitle.clone()
+            })
+            .unwrap();
+        assert!(shown.ends_with(&at.format(style).to_string()), "{format:?}: {shown}");
     }
 }
 

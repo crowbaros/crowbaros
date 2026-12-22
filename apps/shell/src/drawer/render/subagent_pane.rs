@@ -65,7 +65,7 @@ impl AgentSurface {
             SubagentStands::Ended => match &sub.state {
                 agent::SubagentState::Done => sub
                     .ended
-                    .and_then(|ended| agent::format_finished_time(ended, now))
+                    .and_then(|ended| agent::format_finished_time(ended, now, crowbar_ui::time_format::current(cx)))
                     .unwrap_or_else(|| "Done".into()),
                 other => other.label().to_string(),
             },

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
 use super::{
     View, WaitTone, bar_offers_new_thread, failure_summary, instance_trouble, model_matches, offers_send_again,
-    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line, wait_title,
+    title_adds_to_path, wait_came_line, wait_countdown, wait_detail_line, wait_icon, wait_line,
 };
 use crate::agent;
 use crate::agent::types::{Act, ActState, Request, RequestAnswer, RequestState, Turn, TurnState};
 use crate::drawer::style::Layout;
+use crate::drawer::waits::wait_title;
 use crate::markdown::code_spans;
 use crate::markdown::table_cells;
+use crowbar_actions::time_format::TimeFormat;
 
 mod asks;
 mod attachments;
@@ -189,37 +191,52 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
             came,
         }
     };
+    let twelve = TimeFormat::TwelveHour;
     let schedule = wait("time", true, None, Some(at(5, 7)), 3, false);
-    assert_eq!(wait_title(&schedule, today), "Every day");
+    assert_eq!(wait_title(&schedule, today, twelve), "Every day");
     assert_eq!(
-        wait_line(&schedule, today),
-        ("Next: tomorrow at 07:00 · started 3 turns".into(), WaitTone::Quiet)
+        wait_line(&schedule, today, twelve),
+        ("Next: tomorrow at 7:00 AM · started 3 turns".into(), WaitTone::Quiet)
     );
     let once = wait("time", false, None, Some(at(4, 18)), 0, false);
-    assert_eq!(wait_title(&once, today), "Today at 18:00");
-    assert_eq!(wait_line(&once, today).0, "Once");
+    assert_eq!(wait_title(&once, today, twelve), "Today at 6:00 PM");
+    assert_eq!(wait_title(&once, today, TimeFormat::TwentyFourHour), "Today at 18:00");
+    assert_eq!(wait_line(&once, today, twelve).0, "Once");
     assert_eq!(
-        wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today),
-        "On Wed, Dec 9 at 09:00"
+        wait_title(&wait("time", false, None, Some(at(9, 9)), 0, false), today, twelve),
+        "On Wed, Dec 9 at 9:00 AM"
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, None, None, 1, false), today).0,
+        wait_line(&wait("window_opened", true, None, None, 1, false), today, twelve).0,
         "Each time · started 1 turn"
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, Some("stop"), None, 1, false), today),
+        wait_line(
+            &wait("window_opened", true, Some("stop"), None, 1, false),
+            today,
+            twelve
+        ),
         ("Held until your next message".into(), WaitTone::Held)
     );
     assert_eq!(
-        wait_line(&wait("window_opened", true, Some("too-often"), None, 12, false), today).1,
+        wait_line(
+            &wait("window_opened", true, Some("too-often"), None, 12, false),
+            today,
+            twelve
+        )
+        .1,
         WaitTone::Held
     );
     assert_eq!(
-        wait_line(&wait("window_opened", false, None, None, 0, true), today).1,
+        wait_line(&wait("window_opened", false, None, None, 0, true), today, twelve).1,
         WaitTone::Came
     );
     assert_eq!(
-        wait_line(&wait("time", false, Some("passed"), Some(at(4, 9)), 0, false), today),
+        wait_line(
+            &wait("time", false, Some("passed"), Some(at(4, 9)), 0, false),
+            today,
+            twelve
+        ),
         ("Passed while it was held. It will not come.".into(), WaitTone::Quiet)
     );
     assert_eq!(wait_icon("time"), "clock");
@@ -9440,12 +9457,19 @@ fn shimmer_math_and_wait_helpers_cover_reduced_motion_bounds_and_all_wait_kinds(
     };
     assert_eq!(wait_countdown(&timed, 1_000).as_deref(), Some("in 2m 15s"));
     assert_eq!(wait_countdown(&timed, 1_200).as_deref(), Some("due now"));
-    assert!(wait_detail_line(&timed, today, 1_000).0.contains("in 2m 15s"));
+    assert!(
+        wait_detail_line(&timed, today, 1_000, TimeFormat::TwelveHour)
+            .0
+            .contains("in 2m 15s")
+    );
 
     let mut held = timed.clone();
     held.held = Some("stop".into());
     assert_eq!(wait_countdown(&held, 1_000), None);
-    assert_eq!(wait_detail_line(&held, today, 1_000).1, WaitTone::Held);
+    assert_eq!(
+        wait_detail_line(&held, today, 1_000, TimeFormat::TwelveHour).1,
+        WaitTone::Held
+    );
 }
 
 #[gpui::test]

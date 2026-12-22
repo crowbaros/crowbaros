@@ -24,6 +24,7 @@ pub mod spelling;
 pub mod text_buffer;
 pub mod text_input;
 pub mod theme;
+pub mod time_format;
 #[cfg(any(test, feature = "test-support"))]
 pub mod tree_check;
 mod typography;

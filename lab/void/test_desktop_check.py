@@ -16,7 +16,7 @@ import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size
+from scenarios import agent_threads, apps, default_apps, launcher_entries, notifications, portal, shell, text_size, time_format
 import stub_model
 import test_guest
 
@@ -1532,6 +1532,52 @@ class PortalScenario(unittest.TestCase):
 
     def test_only_text_size_runs_the_text_size_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
+
+    def time_format_session(self, clock, *, turns=False):
+        """A session whose timer ticks at every look, and whose clock shows `clock(choice)`."""
+        state = {'choice': '12-hour', 'looks': 0, 'date': 600_010}
+
+        def run(command, timeout=20):
+            if command.startswith('date '):
+                state['date'] += 1
+                now = state['date'] + 60 * (turns and state['looks'] > 0)
+                return f'{now}\n'
+            if ' set ' in command:
+                state['choice'] = command.split()[-1]
+            return json.dumps({'format': state['choice']})
+
+        def region(name, x, y, width, height, head=0):
+            state['looks'] += 1
+            row = bytearray(1280)
+            row[400:440] = bytes([state['looks'] % 251]) * 40
+            row[580:700] = bytes([clock(state['choice'], state['looks'])]) * 120
+            return bytes(row[x:x + width])
+
+        def wait(name, probe, timeout=40):
+            for _ in range(5):
+                if value := probe():
+                    return value
+            raise TimeoutError(name)
+
+        session = Mock(spec=desktop_session.DesktopSession)
+        session.run.side_effect = run
+        session.region.side_effect = region
+        session.wait.side_effect = wait
+        session.check.side_effect = lambda name, condition, detail='': self.assertTrue(condition, name)
+        session.person.return_value = ('alex', '/home/alex')
+        return session
+
+    def test_the_time_format_check_needs_the_clock_itself_to_follow(self):
+        with patch.object(time_format.time, 'sleep'):
+            follows = self.time_format_session(lambda choice, look: len(choice) + (choice == '24-hour'))
+            time_format._set(follows, '24-hour', 1280)
+            with self.assertRaises(TimeoutError):
+                time_format._set(self.time_format_session(lambda choice, look: 7), '24-hour', 1280)
+            with self.assertRaisesRegex(AssertionError, 'no minute turning'):
+                time_format._set(self.time_format_session(lambda choice, look: look, turns=True), '24-hour', 1280)
+
+    def test_only_time_format_runs_the_time_format_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['time-format'], desktop_check.run_time_format)
 
     @staticmethod
     def window(width, height, text):

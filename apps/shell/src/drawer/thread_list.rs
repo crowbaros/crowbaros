@@ -12,6 +12,7 @@ use super::{
     focus::activate_button,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
     style, tracked,
+    waits::wait_title,
 };
 use crate::{
     agent::{self, AgentIntent, AgentRenderSnapshot, CopyWhat, ThreadAction, display_folder_path},
@@ -875,7 +876,19 @@ impl AgentSurface {
             }));
         if !place.draft {
             for wait in place.state.waits_of(place.id) {
-                detail = detail.child(div().w_full().child(wait.what.clone()));
+                let title = wait_title(
+                    wait,
+                    chrono::Local::now().date_naive(),
+                    crowbar_ui::time_format::current(cx),
+                );
+                detail = detail.child(
+                    div()
+                        .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
+                        .role(Role::Label)
+                        .aria_label(title.clone())
+                        .w_full()
+                        .child(title),
+                );
             }
             for child in place
                 .state
@@ -1342,7 +1355,7 @@ impl AgentSurface {
         if !expanded && let Some((id, current)) = &group.current {
             let title = format!("Current · {current}");
             let number = group
-                .title_hints(agent::unix_now())
+                .title_hints(agent::unix_now(), crowbar_ui::time_format::current(cx))
                 .get(id)
                 .map(|hint| format!("#{}", hint.number));
             let label = number
@@ -1511,7 +1524,7 @@ impl AgentSurface {
             let hints = self.navigation().expanded(group.key()).then(|| {
                 let pages = self.navigation().pages.get(group.key()).copied().unwrap_or(0);
                 let targets = targets.get(group.key()).map_or(&[][..], Vec::as_slice);
-                let hints = group.title_hints(now);
+                let hints = group.title_hints(now, crowbar_ui::time_format::current(cx));
                 group.page(query.is_empty().then_some(pages), targets, restoring);
                 hints
             });

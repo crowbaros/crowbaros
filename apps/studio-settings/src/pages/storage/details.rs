@@ -2,7 +2,9 @@ use crate::layout::Layout;
 use crate::storage::{StorageReport, Volume};
 use crate::system_info::format_bytes;
 use crate::theme::Palette;
+use chrono::DateTime;
 use crowbar_actions::snapshots::Snapshot;
+use crowbar_actions::time_format::TimeFormat;
 use crowbar_ui::{TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, card, section_header};
 use gpui::{Div, Role, Window, div, prelude::*, px, rgb};
 
@@ -140,6 +142,11 @@ pub(super) fn layout(report: &StorageReport, stacked: bool, p: Palette) -> impl 
         )
 }
 
+fn created_at(recorded: &str, format: TimeFormat) -> String {
+    DateTime::parse_from_str(recorded, "%Y-%m-%d %H:%M:%S %z")
+        .map_or_else(|_| recorded.to_owned(), |at| crate::pages::common::moment(&at, format))
+}
+
 pub(super) fn snapshot(
     entry: &Snapshot,
     name: String,
@@ -151,7 +158,7 @@ pub(super) fn snapshot(
 ) -> impl IntoElement {
     let created = entry.created.clone();
     let label = name.clone();
-    let date = format!("Created {created}");
+    let date = format!("Created {}", created_at(&created, crowbar_ui::time_format::current(cx)));
     let size = entry.exclusive_bytes.map_or_else(
         || "Exclusive size unknown".to_owned(),
         |n| format!("Exclusive size {}", space(n)),

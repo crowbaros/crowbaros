@@ -34,6 +34,7 @@ mod spelling;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 mod terminal;
+mod time_format;
 mod trials;
 
 use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
@@ -356,6 +357,7 @@ fn dispatch(
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchSpelling {} => Err("A spelling watch needs a connection".into()),
         Request::ChangeSpelling { edit } => spelling::change(person, edit).map(|()| done()),
+        Request::WatchTimeFormat {} => Err("A time format watch needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
             &person.dir,
@@ -707,6 +709,7 @@ struct ShellServer {
     picker_busy: AtomicBool,
     appearance_watch: Arc<InFlight>,
     spelling_watch: Arc<InFlight>,
+    time_format_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -799,6 +802,22 @@ impl ShellServer {
                 "spelling-watch",
                 move |stream| {
                     spelling::serve(&person, stream);
+                },
+            ));
+            return;
+        }
+        if let Request::WatchTimeFormat {} = parsed {
+            if !reader.buffer().is_empty() {
+                return;
+            }
+            drop(reader);
+            let person = self.person.clone();
+            drop(spawn_bounded(
+                &self.time_format_watch,
+                connection,
+                "time-format-watch",
+                move |stream| {
+                    time_format::serve(&person, stream);
                 },
             ));
             return;
@@ -989,6 +1008,7 @@ fn run(args: &[String]) -> Result<(), String> {
         picker_busy: AtomicBool::new(false),
         appearance_watch: InFlight::new(1),
         spelling_watch: InFlight::new(1),
+        time_format_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -2106,6 +2126,7 @@ mod tests {
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3404,6 +3425,7 @@ mod tests {
             picker_busy: AtomicBool::new(true),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3468,6 +3490,7 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -3575,9 +3598,65 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
+    }
+
+    #[test]
+    fn the_shell_hears_the_time_format_at_once_after_each_change_and_after_a_damaged_file() {
+        use crowbar_actions::time_format::{self, TimeFormat, TimeFormatChoice, TimeFormatPaths};
+        use crowbar_protocol::launcher::MAX_TIME_FORMAT_REPLY_BYTES;
+        let home = Home::new();
+        std::fs::remove_dir(home.folder()).unwrap();
+        let paths = TimeFormatPaths::in_dir(home.folder());
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
+        let connect = || {
+            wait_until(
+                || server.in_flight.active.load(Ordering::Acquire) == 0,
+                Duration::from_secs(2),
+            );
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            line::write_json_line(&mut stream, &Request::WatchTimeFormat {}).unwrap();
+            io::BufReader::new(stream)
+        };
+        let next = |reader: &mut io::BufReader<UnixStream>| {
+            let line = line::read_buffered_bounded_bytes(reader, MAX_TIME_FORMAT_REPLY_BYTES, false).unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        let said = |format: TimeFormat| json!({"ok":true,"format":format.name()});
+        let set = |format| time_format::set(&paths, &TimeFormatChoice { format }).unwrap();
+        let mut events = connect();
+        assert_eq!(next(&mut events), said(TimeFormat::TwelveHour));
+        assert!(!home.folder().exists());
+        for format in [
+            TimeFormat::TwentyFourHour,
+            TimeFormat::TwelveHour,
+            TimeFormat::TwentyFourHour,
+        ] {
+            set(format);
+            assert_eq!(next(&mut events), said(format));
+        }
+        let file = home.folder().join("time-format.json");
+        let saved = std::fs::read(&file).unwrap();
+        crowbar_fs::write_private_atomic(&file, b"broken").unwrap();
+        assert_eq!(next(&mut events)["ok"], false);
+        crowbar_fs::write_private_atomic(&file, &saved).unwrap();
+        assert_eq!(next(&mut events), said(TimeFormat::TwentyFourHour));
+        assert_eq!(next(&mut connect())["ok"], false);
+        drop(events);
+        wait_until(
+            || server.time_format_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
+        assert_eq!(next(&mut connect()), said(TimeFormat::TwentyFourHour));
+        accept.join().unwrap();
     }
 
     #[test]
@@ -3919,6 +3998,7 @@ esac
             picker_busy: AtomicBool::new(false),
             appearance_watch: InFlight::new(1),
             spelling_watch: InFlight::new(1),
+            time_format_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });
