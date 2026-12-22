@@ -927,18 +927,32 @@ fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_re
 
 #[test]
 fn a_listing_startup_write_cannot_restart_a_timed_out_foreground_recheck() {
-    check_foreground_timeout(false);
+    check_last_foreground_recheck(false, None);
 }
 
 #[test]
 fn export_startup_writes_cannot_restore_the_full_deadline_after_reconciliation() {
-    check_foreground_timeout(true);
+    check_last_foreground_recheck(true, None);
 }
 
-fn check_foreground_timeout(export_writes: bool) {
+#[test]
+fn an_empty_optional_recheck_cannot_trigger_another_export_with_its_own_write() {
+    check_last_foreground_recheck(true, Some(EMPTY));
+}
+
+#[test]
+fn a_failed_optional_recheck_cannot_delay_the_next_store_write() {
+    check_last_foreground_recheck(true, Some(b"{"));
+}
+
+fn check_last_foreground_recheck(export_writes: bool, response: Option<&[u8]>) {
     let dir = TempDir::new();
     let (_lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, export_writes);
-    wait_for_interruption(&held, 4);
+    if let Some(response) = response {
+        wait_for_attempt(&held, 4).write_all(response).unwrap();
+    } else {
+        wait_for_interruption(&held, 4);
+    }
     std::thread::sleep(Duration::from_millis(800));
     let exports = dir.0.join("exports.log");
     assert_eq!(count_lines(&exports), 4);

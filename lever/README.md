@@ -1662,13 +1662,12 @@ ACP today:
     without postponing it or letting two slow exports keep restarting
     each other. A write during that last recheck can give quiet sessions,
     including the one being checked, one more try within the foreground
-    budget. Neither a timeout nor a write from that attempt can start
-    another background export.
+    budget. The extra check's own writes cannot restart it.
 
     After the three follow-ups and the delayed pass, a write during an
     unchanged listing can still look like the harness's own. In that
-    case, or if the extra check times out, an unstamped session's first
-    message may wait for the next store write.
+    case, or if the extra check fails or times out, an unstamped
+    session's first message may wait for the next store write.
 
     For a session OpenCode lists without an update time, Lever uses
     the discovery time when it creates the thread. A later listing can
@@ -1677,7 +1676,7 @@ ACP today:
 
     An unarchived session becomes a thread only when its export has messages
     and no parent. Only an export that names a parent marks it a subagent.
-    A failed export, including one that reaches its full deadline, is tried
+    When a regular export fails or reaches its full deadline, Lever tries
     again after a wait that doubles each time, from 5 s up to 5 minutes,
     or at once when the harness changes it. Sessions Lever started itself,
     the sessions it opens to read what the harness offers, the sessions a

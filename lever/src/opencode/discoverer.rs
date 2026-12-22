@@ -508,14 +508,14 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             } else {
                 Self::run_cli_export(&self.config, &session.harness_session_id, left.min(self.cli_timeout))
             };
+            if foreground_only && !export.as_ref().is_ok_and(ExportSummary::positive) {
+                work.unstamped_quiet.insert(
+                    session.harness_session_id,
+                    QuietExport::BackgroundRecheck(export_started),
+                );
+                continue;
+            }
             if !full_timeout && left < self.cli_timeout && matches!(export, Err(ExportError::TimedOut)) {
-                if foreground_only {
-                    work.unstamped_quiet.insert(
-                        session.harness_session_id,
-                        QuietExport::BackgroundRecheck(export_started),
-                    );
-                    continue;
-                }
                 work.interrupted
                     .insert(session.harness_session_id, (session.stamp, started));
                 found.more = true;
