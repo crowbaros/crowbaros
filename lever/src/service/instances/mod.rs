@@ -5,6 +5,8 @@
 mod ops;
 mod projects;
 mod providers;
+#[cfg(any(test, feature = "test-support"))]
+mod test_stores;
 
 use providers::{Capabilities, ProviderKeys};
 
@@ -35,6 +37,8 @@ use std::sync::Arc;
 /// probing, keyring access, and persisted `last_pick`.
 pub(super) struct InstanceCoordinator {
     settings: SettingsManager,
+    #[cfg(any(test, feature = "test-support"))]
+    store_home_for_test: Option<std::path::PathBuf>,
     keyring: Arc<dyn Keyring>,
     keyring_signal: Option<KeyringSignal>,
     last_desktop_locked: bool,
@@ -72,12 +76,17 @@ pub(super) struct InstanceCoordinator {
     last_capabilities: Option<CapabilityStatus>,
 }
 
-fn compute_continuation_keys(settings: &LeverSettings) -> HashMap<String, String> {
+fn compute_continuation_keys(
+    settings: &LeverSettings,
+    #[cfg(any(test, feature = "test-support"))] store_home_for_test: Option<&std::path::Path>,
+) -> HashMap<String, String> {
     let home = std::path::PathBuf::from(default_cwd());
     settings
         .instances
         .iter()
         .map(|inst| {
+            #[cfg(any(test, feature = "test-support"))]
+            let inst = &test_stores::store_instance(inst, store_home_for_test);
             (
                 inst.id.clone(),
                 factory::describe(inst.kind).continuation_key(inst, &home),
@@ -94,6 +103,7 @@ impl InstanceCoordinator {
         last_pick: LastPick,
         dynamic_discovery: bool,
         run_initial_probe: bool,
+        #[cfg(any(test, feature = "test-support"))] store_home_for_test: Option<std::path::PathBuf>,
     ) -> Self {
         let mut probed = HashMap::new();
         for inst in &settings.settings().instances {
@@ -121,7 +131,11 @@ impl InstanceCoordinator {
                 settings_probe_gen = requested_gen;
             }
         }
-        let continuation_keys = compute_continuation_keys(settings.settings());
+        let continuation_keys = compute_continuation_keys(
+            settings.settings(),
+            #[cfg(any(test, feature = "test-support"))]
+            store_home_for_test.as_deref(),
+        );
         let mut provider_keys = ProviderKeys::default();
         provider_keys.refresh(
             probe_runner.as_ref().map(ProbeRunner::wake_sender),
@@ -130,6 +144,8 @@ impl InstanceCoordinator {
         );
         Self {
             settings,
+            #[cfg(any(test, feature = "test-support"))]
+            store_home_for_test,
             keyring,
             keyring_signal: None,
             last_desktop_locked: false,
@@ -201,7 +217,11 @@ impl InstanceCoordinator {
     }
 
     pub(super) fn refresh_continuation_keys(&mut self) {
-        self.continuation_keys = compute_continuation_keys(self.settings.settings());
+        self.continuation_keys = compute_continuation_keys(
+            self.settings.settings(),
+            #[cfg(any(test, feature = "test-support"))]
+            self.store_home_for_test.as_deref(),
+        );
     }
 
     pub(super) fn continuation_key(&self, instance_id: &str) -> Option<&str> {

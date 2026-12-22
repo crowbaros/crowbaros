@@ -30,6 +30,64 @@ fn assert_saved(svc: &mut Service, log: &mut Log) {
     assert_eq!(reply.reply.unwrap()["efforts"][0]["id"], "high");
 }
 
+fn assert_watches(svc: &Service, path: PathBuf) {
+    let mut fds = [libc::pollfd {
+        fd: svc.watcher_fd().unwrap(),
+        events: libc::POLLIN,
+        revents: 0,
+    }];
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, 0).unwrap(), 0);
+    std::fs::write(&path, b"fixture").unwrap();
+    assert_eq!(crowbar_lever::sys::poll(&mut fds, 0).unwrap(), 1, "{path:?}");
+}
+
+#[test]
+fn opencode_discovery_uses_fixture_data_at_the_default_config_dir() {
+    let dir = TempDir::new();
+    let data = dir.0.join("home/.local/share/opencode");
+    std::fs::create_dir_all(&data).unwrap();
+    let mut opencode = crowbar_lever::settings::builtin_opencode();
+    let default = crowbar_lever::settings::default_opencode_config_dir().unwrap_or_else(|| "~/.config/opencode".into());
+    opencode.config_dir = Some(default.display().to_string());
+    let (svc, _, _) = with_version(&dir, "2.4.1", vec![opencode]);
+    assert_watches(&svc, data.join("opencode.db"));
+}
+
+#[test]
+fn fake_harness_discovery_follows_fixture_stores_at_start_and_on_reload() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    let home = dir.0.join("home");
+    let account = dir.0.join("account");
+    for projects in [home.join(".claude/projects"), account.join("projects")] {
+        std::fs::create_dir_all(projects).unwrap();
+    }
+    let mut claude = crowbar_lever::settings::builtin_claude_code();
+    claude.enabled = true;
+    claude.program = "fake-harness".into();
+    let mut settings = LeverSettings {
+        instances: vec![claude],
+        ..Default::default()
+    };
+    let save = |settings: &LeverSettings| crowbar_lever::settings::write_settings_file(&path, settings).unwrap();
+    save(&settings);
+    let (mut svc, _, mut log) = with_prober(
+        &dir,
+        SettingsManager::from_file(path.clone()),
+        Box::new(Version("2.4.1")),
+        MemoryKeyring::unlocked(),
+    );
+    assert_watches(&svc, home.join(".claude/projects/sentinel"));
+    settings.instances[0].config_dir = Some(account.display().to_string());
+    save(&settings);
+    svc.on_settings_changed(&mut log);
+    assert_watches(&svc, account.join("projects/sentinel"));
+    settings.instances[0].config_dir = None;
+    save(&settings);
+    svc.on_settings_changed(&mut log);
+    assert_watches(&svc, home.join(".claude/projects/sentinel"));
+}
+
 #[test]
 fn a_transient_version_failure_keeps_saved_offers_until_a_successful_check() {
     let dir = TempDir::new();

@@ -429,7 +429,10 @@ impl DiscoveryCoordinator {
             if keep_existing {
                 continue;
             }
-            let hcfg = settings::to_harness_config(&inst);
+            let source = &inst;
+            #[cfg(any(test, feature = "test-support"))]
+            let source = &instances.discovery_instance_for_test(source);
+            let hcfg = settings::to_harness_config(source);
             let disc =
                 factory::discoverer_for_harness_with_keyring(&hcfg, instances.keyring(), inst.sensitive_env.clone());
             if disc.is_some() {

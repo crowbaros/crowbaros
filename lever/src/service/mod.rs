@@ -754,7 +754,18 @@ impl Service {
             settings_mgr.apply_legacy_default_mode_if_no_file(&legacy_mode);
         }
         let last_pick = store.last_pick().unwrap_or_default();
-        let instances = instances::InstanceCoordinator::new(settings_mgr, prober, keyring, last_pick, true, true);
+        let instances = instances::InstanceCoordinator::new(
+            settings_mgr,
+            prober,
+            keyring,
+            last_pick,
+            true,
+            true,
+            #[cfg(any(test, feature = "test-support"))]
+            harness_factory
+                .isolate_stores_for_test()
+                .then(|| store.path().with_file_name("home")),
+        );
         let mut svc = Self::build(
             store,
             instances,
