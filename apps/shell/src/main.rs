@@ -594,7 +594,6 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     true
 }
 
-/// Reads the clock in the person's format, and says whether what the bar and the lock screen show changed.
 fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
     let format = crowbar_ui::time_format::current(cx);
     let now = ClockDisplay::now(format);
@@ -614,9 +613,11 @@ fn read_clock(model: &Entity<Model>, cx: &mut App) -> bool {
 }
 
 fn follow_time_format(model: &Entity<Model>, cx: &mut App) {
+    read_clock(model, cx);
     let model = model.clone();
     crowbar_ui::time_format::observe(cx, move |cx| {
         read_clock(&model, cx);
+        launcher::refresh_entries(&model, cx);
     })
     .detach();
 }
@@ -1012,13 +1013,20 @@ mod tests {
     fn a_new_time_format_changes_the_bar_and_the_lock_screen_with_no_tick(cx: &mut gpui::TestAppContext) {
         let model = test_model(LauncherClient::default(), cx);
         let (updates, heard) = async_channel::bounded(1);
+        updates.force_send(TimeFormat::TwentyFourHour).unwrap();
         cx.update(|cx| {
             crowbar_ui::time_format::install((), heard, cx);
             follow_time_format(&model, cx);
         });
-        for format in TimeFormat::ALL.into_iter().rev() {
-            updates.force_send(format).unwrap();
-            cx.run_until_parked();
+        for (format, sent) in [
+            (TimeFormat::TwentyFourHour, false),
+            (TimeFormat::TwelveHour, true),
+            (TimeFormat::TwentyFourHour, true),
+        ] {
+            if sent {
+                updates.force_send(format).unwrap();
+                cx.run_until_parked();
+            }
             model.read_with(cx, |m, _| {
                 let half = m.lock_time.ends_with(" AM") || m.lock_time.ends_with(" PM");
                 assert_eq!(half, format == TimeFormat::TwelveHour, "{}", m.lock_time);

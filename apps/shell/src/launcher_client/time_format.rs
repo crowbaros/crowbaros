@@ -7,7 +7,6 @@ use super::{
 use crowbar_protocol::launcher::{MAX_TIME_FORMAT_REPLY_BYTES, Request, TimeFormat, TimeFormatSnapshot};
 use std::os::unix::net::UnixStream;
 
-/// Follow the person's choice, which only Base's launcher service can read.
 pub(crate) fn install(launcher: &LauncherClient, cx: &mut gpui::App) {
     if !launcher.is_configured() {
         return;
@@ -23,6 +22,7 @@ fn subscribe(launcher: LauncherClient, updates: async_channel::Sender<TimeFormat
         name: "shell-time-format",
         request: Request::WatchTimeFormat {},
         max_bytes: MAX_TIME_FORMAT_REPLY_BYTES,
+        refusal_needs_a_reason: true,
     };
     feed::subscribe(launcher, feed, move |next: Option<TimeFormatSnapshot>| {
         next.map_or_else(

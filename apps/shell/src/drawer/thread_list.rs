@@ -12,6 +12,7 @@ use super::{
     focus::activate_button,
     rows::{self, Dimmed, HarnessMark, MenuEntry, MenuItem, Stand, ThreadRow},
     style, tracked,
+    waits::wait_title,
 };
 use crate::{
     agent::{self, AgentIntent, AgentRenderSnapshot, CopyWhat, ThreadAction, display_folder_path},
@@ -875,7 +876,19 @@ impl AgentSurface {
             }));
         if !place.draft {
             for wait in place.state.waits_of(place.id) {
-                detail = detail.child(div().w_full().child(wait.what.clone()));
+                let title = wait_title(
+                    wait,
+                    chrono::Local::now().date_naive(),
+                    crowbar_ui::time_format::current(cx),
+                );
+                detail = detail.child(
+                    div()
+                        .id(SharedString::from(format!("detail-wait-{}", wait.wait)))
+                        .role(Role::Label)
+                        .aria_label(title.clone())
+                        .w_full()
+                        .child(title),
+                );
             }
             for child in place
                 .state

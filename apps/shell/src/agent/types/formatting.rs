@@ -49,7 +49,6 @@ pub(crate) fn format_local_time(at: i64, now: i64, format: TimeFormat) -> Option
     dated(at, now, |at| time_format::clock(format, at))
 }
 
-/// [`format_local_time`] to the second.
 pub(crate) fn format_local_second(at: i64, now: i64, format: TimeFormat) -> Option<String> {
     dated(at, now, |at| time_format::clock_with_seconds(format, at))
 }

@@ -23,12 +23,10 @@ pub(super) enum Group {
     All,
 }
 
-/// How much of the clock a bar has room for.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum Face {
     Dated,
     Time,
-    /// The time without AM or PM.
     Digits,
 }
 
@@ -53,7 +51,7 @@ pub(super) struct Layout {
     pub agent: f32,
     pub record: f32,
     pub small_record: bool,
-    fits: bool,
+    pub fits: bool,
 }
 
 /// How wide the recording mark is, `small` where a bar has little room.
@@ -68,13 +66,19 @@ pub(crate) fn recording_width(mark: recorder::Mark, small: bool, text: TextSize)
 
 impl Layout {
     pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
-        let whole = Self::with(m, width, numbers, threads, timer, Face::Time);
-        if m.time_format == TimeFormat::TwentyFourHour || whole.face == Face::Dated {
-            return whole;
+        let full = Self::with(m, width, numbers, threads, timer, Face::Time);
+        if m.time_format == TimeFormat::TwentyFourHour {
+            return full;
         }
         let digits = Self::with(m, width, numbers, threads, timer, Face::Digits);
-        let keeps = |fit: &Self| (fit.fits, fit.group, fit.timer > 0., fit.record > 0., fit.small_record);
-        if keeps(&whole) == keeps(&digits) { whole } else { digits }
+        let hides_the_mark = full.record <= 0. && digits.record > 0.;
+        let folds_more = full.group > digits.group;
+        let overflows = !full.fits && digits.fits;
+        if hides_the_mark || folds_more || overflows {
+            digits
+        } else {
+            full
+        }
     }
 
     fn with(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool, small: Face) -> Self {
@@ -115,7 +119,7 @@ impl Layout {
         sized(0.)
     }
 
-    fn measure(
+    pub(super) fn measure(
         m: &Model,
         width: f32,
         numbers: usize,

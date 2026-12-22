@@ -3,8 +3,11 @@ mod projects;
 use super::turn::{failure_card, field_fill, yolo_amber};
 use super::*;
 use crate::agent::controller::review::RecheckState;
-use crate::drawer::WorkspaceTarget;
-use crowbar_actions::time_format::{self, TimeFormat};
+use crate::drawer::{
+    WorkspaceTarget,
+    waits::{wait_title, wait_when},
+};
+use crowbar_actions::time_format::TimeFormat;
 pub(super) use projects::project_items;
 use std::fmt::Write as _;
 
@@ -159,23 +162,6 @@ pub(super) fn wait_icon(on: &str) -> &'static str {
     }
 }
 
-/// When a wait on the clock next comes, in the person's own time.
-fn wait_when(next: i64, today: chrono::NaiveDate, format: TimeFormat) -> String {
-    use chrono::TimeZone;
-    let Some(at) = chrono::Local.timestamp_opt(next, 0).single() else {
-        return String::new();
-    };
-    let date = at.date_naive();
-    let clock = time_format::clock(format, &at);
-    if date == today {
-        format!("today at {clock}")
-    } else if today.succ_opt() == Some(date) {
-        format!("tomorrow at {clock}")
-    } else {
-        format!("on {} at {clock}", at.format("%a, %b %-d"))
-    }
-}
-
 struct HeaderFork {
     label: String,
     control: String,
@@ -194,22 +180,6 @@ pub(super) fn header_action_off(connected: bool) -> &'static str {
         "Not while a turn is working"
     } else {
         "Lever is out of reach"
-    }
-}
-
-/// What a wait waits on, as the strip says it: a time for once in the
-/// person's own time, and anything else as Lever says it.
-pub(super) fn wait_title(wait: &agent::types::WaitWire, today: chrono::NaiveDate, format: TimeFormat) -> String {
-    match (wait.on.as_str(), wait.repeat, wait.next) {
-        ("time", false, Some(next)) => {
-            let when = wait_when(next, today, format);
-            let mut chars = when.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().chain(chars).collect(),
-                None => wait.what.clone(),
-            }
-        }
-        _ => wait.what.clone(),
     }
 }
 
