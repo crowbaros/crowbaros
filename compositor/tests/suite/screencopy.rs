@@ -151,17 +151,22 @@ fn grim_captures_a_mapped_window_on_the_apps_socket() {
 }
 
 #[test]
-fn an_apps_picture_of_the_display_leaves_out_the_camera_the_person_sees_themselves_in() {
+fn an_apps_picture_of_the_display_leaves_out_the_camera_and_what_may_show_it() {
     const CAMERA: u32 = 0xffc8_6410;
+    const CARD: u32 = 0xff66_aaee;
     const BAR: u32 = 0xff22_4466;
     let compositor = Compositor::start();
     let mut shell = compositor.shell();
-    for (namespace, colour) in [("crowbaros-bar", BAR), ("crowbaros-recording-camera", CAMERA)] {
+    for (namespace, colour, anchor) in [
+        ("crowbaros-bar", BAR, anchor::TOP),
+        ("crowbaros-recording-camera", CAMERA, anchor::BOTTOM),
+        ("crowbaros-capture-notice", CARD, anchor::BOTTOM | anchor::RIGHT),
+    ] {
         let request = LayerRequest {
             layer: zwlr_layer_shell_v1::layer::OVERLAY,
             namespace,
             size: (64, 64),
-            anchor: if colour == BAR { anchor::TOP } else { anchor::BOTTOM },
+            anchor,
             exclusive_zone: 0,
             keyboard: 0,
         };
@@ -190,9 +195,13 @@ fn an_apps_picture_of_the_display_leaves_out_the_camera_the_person_sees_themselv
             .iter()
             .any(|pixel| u32::from_le_bytes(*pixel) << 8 == colour << 8)
     };
-    for colour in [BAR, CAMERA] {
+    for colour in [BAR, CAMERA, CARD] {
         assert!(compositor.screen(0).pixels.contains(&colour));
     }
     assert!(holds(BAR));
     assert!(!holds(CAMERA), "an app was given the camera's picture");
+    assert!(
+        !holds(CARD),
+        "an app was given a card, whose picture may hold the camera"
+    );
 }

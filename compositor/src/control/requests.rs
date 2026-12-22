@@ -409,10 +409,22 @@ impl State {
                 format!("[{x},{y},{},{}]", rect.width, rect.height),
             )
         });
+        let displays: Vec<String> = self
+            .outputs
+            .iter()
+            .map(|output| {
+                let crate::geometry::Rect { x, y, width, height } = output.rect();
+                format!(
+                    r#"{{"output":{},"bounds":[{x},{y},{width},{height}]}}"#,
+                    quote(&output.name)
+                )
+            })
+            .collect();
         let event = format!(
-            r#"{{"event":"window_bounds","id":{},"output":{},"bounds":{bounds}}}"#,
+            r#"{{"event":"window_bounds","id":{},"output":{},"bounds":{bounds},"displays":[{}]}}"#,
             quote(&window_id(window)),
-            quote(name)
+            quote(name),
+            displays.join(",")
         );
         (event, there)
     }

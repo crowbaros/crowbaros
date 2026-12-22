@@ -43,8 +43,8 @@ pub(crate) enum Viewer {
 /// camera, which the recorder draws into the video, and whatever is private to
 /// the person or stands in front of the desktop for a moment. A thread gets
 /// neither the Agent's own surfaces nor the camera, and nobody gets the
-/// screenshot picker, whose picture of the display holds whatever the others
-/// show. A pinned picture stays: the person put it on the desktop.
+/// screenshot picker or a result card, whose picture of the display, or frame of
+/// a recording, holds whatever the others show. A pinned picture stays: the person put it on the desktop.
 const LAYERS: &[(&str, &[Viewer])] = {
     use Viewer::{App, Recording, Thread};
     &[
@@ -57,7 +57,7 @@ const LAYERS: &[(&str, &[Viewer])] = {
         (QUOTE_NAMESPACE, &[Thread]),
         (QUOTE_LANDING_NAMESPACE, &[Thread]),
         (CAPTURE_NAMESPACE, &[Recording, Thread, App]),
-        (CAPTURE_NOTICE_NAMESPACE, &[Recording]),
+        (CAPTURE_NOTICE_NAMESPACE, &[Recording, Thread, App]),
         (CAPTURE_STATUS_NAMESPACE, &[]),
         (CAPTURE_PINS_NAMESPACE, &[]),
         (RECORDING_CAMERA_NAMESPACE, &[Recording, Thread, App]),
@@ -78,6 +78,12 @@ pub(crate) fn kept_from(viewer: Viewer, namespace: &str) -> bool {
     LAYERS
         .iter()
         .any(|(name, from)| *name == known && from.contains(&viewer))
+}
+
+/// Whether the layer of this name is a mark of the recording. The camera's
+/// preview goes under both, so that it never hides the sign or Stop.
+pub(crate) fn marks_a_recording(namespace: &str) -> bool {
+    [RECORDING_MARK_NAMESPACE, RECORDING_FLOATING_MARK_NAMESPACE].contains(&namespace)
 }
 
 /// Whether the layer of this name is a mark that floats over a fullscreen

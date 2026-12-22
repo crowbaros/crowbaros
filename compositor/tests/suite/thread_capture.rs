@@ -2828,26 +2828,28 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
 }
 
 #[test]
-fn a_shared_display_never_holds_the_camera_the_person_sees_themselves_in() {
+fn a_shared_display_never_holds_the_camera_or_what_may_show_it() {
     const CAMERA: u32 = 0xffc8_6410;
+    const CARD: u32 = 0xff66_aaee;
     const WINDOW: [u32; 2] = [0xff20_4080, 0xff30_9060];
     let compositor = Compositor::start();
     let mut control = Control::connect(&compositor);
     let mut lever = compositor.lever_wayland();
     let mut shell = open_drawer(&compositor, &mut control);
-    let _camera = shell
-        .open_layer(
-            LayerRequest {
-                layer: OVERLAY,
-                namespace: "crowbaros-recording-camera",
-                size: (160, 160),
-                anchor: 0,
-                exclusive_zone: -1,
-                keyboard: 0,
-            },
-            CAMERA,
-        )
-        .unwrap();
+    for (namespace, anchor, colour) in [
+        ("crowbaros-recording-camera", 0, CAMERA),
+        ("crowbaros-capture-notice", RIGHT, CARD),
+    ] {
+        let request = LayerRequest {
+            layer: OVERLAY,
+            namespace,
+            size: (80, 80),
+            anchor,
+            exclusive_zone: -1,
+            keyboard: 0,
+        };
+        shell.open_layer(request, colour).unwrap();
+    }
     shell.roundtrip().unwrap();
     let mut app = compositor.app();
     let window = app
@@ -2887,15 +2889,21 @@ fn a_shared_display_never_holds_the_camera_the_person_sees_themselves_in() {
         std::thread::sleep(Duration::from_millis(25));
         let frame = client.take_frame(&mut session).unwrap();
         assert_eq!(compositor.with(|state| state.has_open_capture_stream()), take > 0);
-        assert!(
-            compositor.screen(0).pixels.contains(&CAMERA),
-            "the person does not see themselves"
-        );
+        for shown in [CAMERA, CARD] {
+            assert!(
+                compositor.screen(0).pixels.contains(&shown),
+                "the person does not see it"
+            );
+        }
         let holds = |colour: u32| {
             let pixels = frame.pixels.as_chunks::<4>().0;
             pixels.iter().any(|pixel| u32::from_le_bytes(*pixel) == colour)
         };
         assert!(holds(colour), "take {take} is not of the desktop");
         assert!(!holds(CAMERA), "take {take} shows the thread the camera");
+        assert!(
+            !holds(CARD),
+            "take {take} shows the thread a card, which may hold the camera"
+        );
     }
 }

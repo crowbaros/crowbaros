@@ -195,9 +195,11 @@ impl State {
         };
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
-                for layer in self.layers.iter().filter(|layer| {
-                    layer.output == number && layer.layer() == *kind && self.layer_is_shown(layer) && !kept_out(layer)
-                }) {
+                let stacked = self.stacked_layers(*kind);
+                for layer in stacked
+                    .into_iter()
+                    .filter(|layer| layer.output == number && !kept_out(layer))
+                {
                     self.push_placed_tree(
                         layer.surface,
                         self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),
@@ -440,12 +442,11 @@ impl State {
         let mut elements = Vec::new();
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
-                for layer in self.layers.iter().filter(|layer| {
-                    layer.output == number
-                        && self.layer_is_shown(layer)
-                        && layer.layer() == *kind
-                        && !self.is_capture_excluded_layer(layer)
-                }) {
+                let stacked = self.stacked_layers(*kind);
+                for layer in stacked
+                    .into_iter()
+                    .filter(|layer| layer.output == number && !self.is_capture_excluded_layer(layer))
+                {
                     self.push_placed_tree(
                         layer.surface,
                         self.layer_placement(layer, to_output((layer.rect.x, layer.rect.y))),

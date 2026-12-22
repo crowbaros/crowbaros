@@ -1060,7 +1060,12 @@ fn told_bounds(control: &mut Control) -> Option<String> {
                 break;
             }
             if message.starts_with(r#"{"event":"window_bounds""#) {
-                last = message.split_once(r#""output":"#).map(|(_, rest)| rest.to_owned());
+                let (place, displays) = message.split_once(r#","displays":["#).unwrap();
+                assert!(
+                    displays.starts_with(r#"{"output":"TEST-1","bounds":[0,0,"#),
+                    "{displays}"
+                );
+                last = place.split_once(r#""output":"#).map(|(_, rest)| rest.to_owned());
             }
         }
     }
@@ -1079,7 +1084,7 @@ fn who_follows_a_window_is_told_where_it_is_as_it_moves_resizes_hides_and_closes
     };
     let at = |rect: Rect| {
         let Rect { x, y, width, height } = rect;
-        Some(format!("\"TEST-1\",\"bounds\":[{x},{y},{width},{height}]}}"))
+        Some(format!("\"TEST-1\",\"bounds\":[{x},{y},{width},{height}]"))
     };
     let follow = format!(r#"{{"op":"follow_window","id":"{id}"}}"#);
     assert_eq!(
@@ -1113,7 +1118,43 @@ fn who_follows_a_window_is_told_where_it_is_as_it_moves_resizes_hides_and_closes
     assert_eq!(told_bounds(&mut control), at(small));
     drop(client);
     compositor.wait_until_still();
-    assert_eq!(told_bounds(&mut control), Some("\"\",\"bounds\":null}".to_owned()));
+    assert_eq!(told_bounds(&mut control), Some("\"\",\"bounds\":null".to_owned()));
     let refused = control.ask(&follow);
     assert!(refused.contains("no such window"), "{refused}");
+}
+
+#[test]
+fn who_follows_a_window_is_told_of_every_display_and_where_it_is_on_the_desktop() {
+    let compositor = Compositor::start();
+    let (_client, _window) = window(&compositor);
+    let mut control = Control::connect(&compositor);
+    let first = compositor.with(|state| state.outputs()[0].rect());
+    let mut displays = vec![("TEST-1", first)];
+    let told = |control: &mut Control, displays: &[(&str, Rect)]| {
+        let displays: Vec<String> = displays
+            .iter()
+            .map(|(name, Rect { x, y, width, height })| {
+                format!(r#"{{"output":"{name}","bounds":[{x},{y},{width},{height}]}}"#)
+            })
+            .collect();
+        let wanted = format!(r#","displays":[{}]}}"#, displays.join(","));
+        let message = control.message();
+        assert!(message.ends_with(&wanted), "{message} is without {wanted}");
+    };
+    control.ask(r#"{"op":"follow_window","id":"0x1"}"#);
+    told(&mut control, &displays);
+    let second = compositor.with(|state| {
+        let number = state.add_output("TEST-2", crate::common::OUTPUT_SIZE, 60_000);
+        let output = state.outputs().iter().find(|output| output.number == number);
+        output.unwrap().rect()
+    });
+    assert_eq!(second.x, first.width);
+    displays.push(("TEST-2", second));
+    loop {
+        let message = control.message();
+        if message.contains(r#""event":"window_bounds""#) {
+            assert!(message.contains(r#""output":"TEST-2","bounds":["#), "{message}");
+            break;
+        }
+    }
 }

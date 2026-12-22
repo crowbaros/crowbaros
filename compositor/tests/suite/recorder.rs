@@ -1401,3 +1401,67 @@ fn the_time_a_whole_4k_frame_takes_the_loop() {
         );
     }
 }
+
+#[test]
+fn the_mark_and_its_stop_stay_over_the_cameras_preview_on_the_desktop_and_over_a_fullscreen_window() {
+    const MARK: u32 = 0xffb0_2030;
+    const PREVIEW: u32 = 0xffc8_6410;
+    const MENU: u32 = 0xff20_c0a0;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    shell.listen_to_pointer().unwrap();
+    let corner = TOP | LEFT;
+    let mark = layer(&mut shell, RECORDING_MARK, layer::TOP, corner, (60, 24), MARK);
+    let floating = layer(
+        &mut shell,
+        RECORDING_FLOATING_MARK,
+        layer::OVERLAY,
+        corner,
+        (60, 24),
+        MARK,
+    );
+    let preview = layer(
+        &mut shell,
+        RECORDING_CAMERA,
+        layer::OVERLAY,
+        corner,
+        (100, 100),
+        PREVIEW,
+    );
+    let mut app = compositor.app();
+    let window = app.open_toplevel("Film", "film", (200, 150), 0xff20_4080).unwrap();
+    app.roundtrip().unwrap();
+    for (fullscreen, mark) in [(false, mark), (true, floating)] {
+        if fullscreen {
+            app.request(window.toplevel, xdg_toplevel::Request::SetFullscreen { output: None })
+                .unwrap();
+            app.roundtrip().unwrap();
+            app.redraw(&window, OUTPUT_SIZE, 0xff20_4080).unwrap();
+            app.roundtrip().unwrap();
+        }
+        let screen = compositor.screen(0);
+        assert_eq!(
+            screen.pixel(10, 10),
+            Some(MARK),
+            "fullscreen {fullscreen}: the bubble hides the mark"
+        );
+        assert_eq!(screen.pixel(10, 60), Some(PREVIEW), "fullscreen {fullscreen}");
+        for (at, on) in [((10, 10), mark), ((10, 60), preview)] {
+            compositor.pointer(700, 700);
+            shell.take_pointer_events().unwrap();
+            compositor.pointer(at.0, at.1);
+            let events = shell.take_pointer_events().unwrap();
+            let entered = events.iter().find(|event| event.name == "enter");
+            assert!(
+                matches!(
+                    entered.map(|event| event.args.as_slice()),
+                    Some([_, fulcrum_wire::Arg::Object(Some(surface)), ..]) if surface.0 == on.surface
+                ),
+                "fullscreen {fullscreen} at {at:?}: {events:?}"
+            );
+        }
+    }
+    let _menu = layer(&mut shell, RECORDING_MENU, layer::OVERLAY, corner, (30, 80), MENU);
+    let screen = compositor.screen(0);
+    assert_eq!((screen.pixel(10, 10), screen.pixel(10, 60)), (Some(MENU), Some(MENU)));
+}

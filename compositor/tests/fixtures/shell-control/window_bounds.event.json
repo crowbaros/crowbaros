@@ -2,5 +2,8 @@
   "event": "window_bounds",
   "id": "0x1",
   "output": "DP-1",
-  "bounds": [48, 48, 400, 300]
+  "bounds": [48, 48, 400, 300],
+  "displays": [
+    { "output": "DP-1", "bounds": [0, 0, 1280, 800] }
+  ]
 }
