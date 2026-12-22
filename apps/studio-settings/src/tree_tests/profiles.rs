@@ -11,7 +11,7 @@ use crowbar_actions::appearance::{
     profiles::{self, ProfileSaveArgs},
 };
 use crowbar_theme::applications::{AppChoice, Application};
-use crowbar_ui::{assert_window_tree, bind_text_input_keys};
+use crowbar_ui::{assert_window_tree, bind_text_input_keys, capture_window_tree};
 use gpui::{Role, TestAppContext, VisualTestContext};
 use std::fs;
 
@@ -23,6 +23,13 @@ fn save_named(cx: &mut VisualTestContext, name: &str) {
     visible(cx, Role::Status, &format!("Saved “{name}”. Your desktop is unchanged."));
     keypress(cx, "escape");
     focused(cx, Role::Button, "Profiles");
+}
+
+fn check_apply_shortcut(cx: &mut VisualTestContext, enabled: bool) {
+    let button = assert_window_tree(cx).find(Role::Button, "Apply Day").unwrap().id;
+    let tree = capture_window_tree(cx).unwrap();
+    let node = &tree.nodes.iter().find(|(id, _)| *id == button).unwrap().1;
+    assert_eq!(node.keyboard_shortcut(), enabled.then_some("Control+Enter"));
 }
 
 fn compare(cx: &mut VisualTestContext) {
@@ -38,6 +45,10 @@ fn compare(cx: &mut VisualTestContext) {
     focused(cx, Role::Button, "Compare from: Paper");
     visible(cx, Role::Button, "Profile to apply: Day");
     visible(cx, Role::Button, "Apply Day");
+    check_apply_shortcut(cx, true);
+    visible(cx, Role::Status, "Warm Paper");
+    visible(cx, Role::Status, "Nullkeel Light");
+    visible(cx, Role::Group, "Wallpaper · Signal Feather → Hoarfrost");
     let report = assert_window_tree(cx);
     for field in ["Theme", "Variant", "Wallpaper"] {
         assert!(
@@ -97,6 +108,7 @@ fn keyboard_saves_two_profiles_compares_cancels_reopens_applies_and_undoes(cx: &
     compare(cx);
     keypress(cx, "ctrl-enter");
     focused(cx, Role::Button, "Undo");
+    check_apply_shortcut(cx, false);
     let applied = appearance::get(&paths).unwrap();
     assert_eq!(applied.revision, paper.revision + 1);
     assert_eq!(applied.theme_id, day.theme_id);

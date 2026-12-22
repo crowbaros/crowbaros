@@ -80,6 +80,18 @@ impl From<&AppearanceProfile> for Summary {
 }
 
 impl Summary {
+    pub fn theme_label(&self) -> String {
+        if self
+            .theme_name
+            .strip_suffix(&self.variant)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with(' '))
+        {
+            self.theme_name.clone()
+        } else {
+            format!("{} · {}", self.theme_name, self.variant)
+        }
+    }
+
     pub fn style(&self) -> String {
         format!(
             "{} · {}",

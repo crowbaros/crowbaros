@@ -41,6 +41,8 @@ fn keyboard_names_and_json_actions_share_the_reviewed_desktop_and_its_undo() {
     assert_eq!(current["from"]["summary"]["name"], "Current desktop");
     let human = home.run(&["profile", "compare", "Writing", "Reading room"], None);
     let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Writing · Nullkeel Light · Crowbar"), "{text}");
+    assert!(text.contains("Reading room · Nullkeel Dark · Crowbar"), "{text}");
     for field in ["Writing", "Reading room", "Theme", "Variant", "Review code"] {
         assert!(text.contains(field), "{text}");
     }

@@ -5,10 +5,9 @@ use crate::appearance::profiles::{Comparison, Library, Summary};
 
 fn label(profile: &Summary) -> String {
     format!(
-        "{} · {} · {} · {}",
+        "{} · {} · {}",
         printable(&profile.name),
-        printable(&profile.theme_name),
-        profile.variant,
+        printable(&profile.theme_label()),
         profile.style()
     )
 }

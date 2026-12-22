@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::super::{Hint, Tools, status};
+use super::super::{Hint, Tools, catalog::picture_label, status};
 use super::{AppearancePage, Browser, Command, Comparison, Palette, ProfileCompareArgs};
 use crate::{
     ApplyProfile, Settings,
@@ -10,7 +10,7 @@ use crate::{
         common::{PageAction, fresh_click, page_action_button},
     },
 };
-use crowbar_actions::appearance::profiles::Preview;
+use crowbar_actions::appearance::profiles::{Difference, Preview};
 use crowbar_ui::{
     ButtonLabel, Icon,
     compact::{focus_ring, keycap, search_field, shortcut},
@@ -116,7 +116,7 @@ fn compare_selectors(browser: &Browser, rows: &Rows<'_>, comparison: &Comparison
 
 fn sample(side: &Preview, selector: Div, target: bool, p: Palette) -> Div {
     let which = if target { "profile-target" } else { "profile-reference" };
-    let title = format!("{} · {}", side.summary.theme_name, side.summary.variant);
+    let title = side.summary.theme_label();
     let surface = div()
         .flex()
         .flex_col()
@@ -164,6 +164,17 @@ fn sample(side: &Preview, selector: Div, target: bool, p: Palette) -> Div {
     })
 }
 
+fn difference_labels(comparison: &Comparison, change: &Difference) -> (String, String) {
+    if change.label == "Wallpaper" {
+        let from = picture_label(!comparison.from.summary.personal_theme, &change.from);
+        let to = picture_label(!comparison.to.summary.personal_theme, &change.to);
+        if from != to {
+            return (from, to);
+        }
+    }
+    (change.from.clone(), change.to.clone())
+}
+
 fn differences(comparison: &Comparison, stacked: bool, p: Palette) -> Div {
     let changes = &comparison.differences;
     let title = match changes.len() {
@@ -190,11 +201,12 @@ fn differences(comparison: &Comparison, stacked: bool, p: Palette) -> Div {
                 .child(title),
         )
         .children(changes.iter().enumerate().map(|(index, diff)| {
-            let value = |choice: &str| div().min_w_0().when(!stacked, Styled::flex_1).child(choice.to_owned());
+            let (from, to) = difference_labels(comparison, diff);
+            let value = |choice: String| div().min_w_0().when(!stacked, Styled::flex_1).child(choice);
             div()
                 .id(("profile-difference", index))
                 .role(Role::Group)
-                .aria_label(format!("{} · {} → {}", diff.label, diff.from, diff.to))
+                .aria_label(format!("{} · {from} → {to}", diff.label))
                 .min_w_0()
                 .flex()
                 .gap_2()
@@ -209,12 +221,12 @@ fn differences(comparison: &Comparison, stacked: bool, p: Palette) -> Div {
                         .font_weight(p.interface.emphasis())
                         .child(diff.label.clone()),
                 )
-                .child(value(&diff.from).text_color(rgb(p.muted)))
+                .child(value(from).text_color(rgb(p.muted)))
                 .child(
                     p.icon(if stacked { Icon::ArrowDown } else { Icon::ArrowRight }, p.muted, 15.)
                         .flex_none(),
                 )
-                .child(value(&diff.to))
+                .child(value(to))
         }))
 }
 
@@ -297,8 +309,11 @@ impl Browser {
                     apply,
                 )
                 .aria_label(label)
-                .aria_keyshortcuts("Control+Enter")
-                .aria_description("Apply the profile under To. Ctrl Enter")
+                .when(enable_apply, |button| {
+                    button
+                        .aria_keyshortcuts("Control+Enter")
+                        .aria_description("Apply the profile under To. Ctrl Enter")
+                })
                 .h(p.grow(34.))
                 .px_3()
                 .rounded(px(8.))
@@ -404,27 +419,64 @@ impl Browser {
         } else {
             "Compare the choices below. Your desktop stays the same until you apply a profile."
         };
-        let content=div().id("profile-comparison").track_focus(&self.reader).role(Role::Group)
+        let content = div()
+            .id("profile-comparison")
+            .track_focus(&self.reader)
+            .role(Role::Group)
             .aria_label("Compare appearance profiles")
-            .aria_description("Choose From and To. Shift Page Down and Shift Page Up scroll. Ctrl Enter applies the profile under To. Escape returns to Appearance.")
-            .flex().flex_col().gap_3().flex_shrink_0()
-            .child(self.heading(&tools,busy))
-            .child(div().flex().flex_col().gap_1()
-                .child(status(p,"profile-current",format!("Save the current desktop · {}",page.state.saved_name()),p.muted))
-                .child(self.naming(&tools,busy)))
-            .child(status(p,"profiles-notice",message,p.text).text_size(p.interface.px(13.)))
-            .when_some(self.comparison.as_ref(),|d,comparison|{
-                let (left,right)=compare_selectors(self,&rows,comparison);
-                d.child(div().flex().gap_3().min_w_0().when(stacked,Styled::flex_col)
-                    .child(sample(&comparison.from,left,false,p).when(!stacked,Styled::flex_1))
-                    .child(sample(&comparison.to,right,true,p).when(!stacked,Styled::flex_1)))
-                    .child(differences(comparison,stacked,p))
+            .aria_description("Shift Page Down and Shift Page Up scroll. Escape returns to Appearance.")
+            .flex()
+            .flex_col()
+            .gap_3()
+            .flex_shrink_0()
+            .child(self.heading(&tools, busy))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(status(
+                        p,
+                        "profile-current",
+                        format!("Save the current desktop · {}", page.state.saved_name()),
+                        p.muted,
+                    ))
+                    .child(self.naming(&tools, busy)),
+            )
+            .child(status(p, "profiles-notice", message, p.text).text_size(p.interface.px(13.)))
+            .when_some(self.comparison.as_ref(), |d, comparison| {
+                let (left, right) = compare_selectors(self, &rows, comparison);
+                d.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .min_w_0()
+                        .when(stacked, Styled::flex_col)
+                        .child(sample(&comparison.from, left, false, p).when(!stacked, Styled::flex_1))
+                        .child(sample(&comparison.to, right, true, p).when(!stacked, Styled::flex_1)),
+                )
+                .child(differences(comparison, stacked, p))
             })
-            .child(status(p,"profile-preserved","Text size, accessibility, locks, app choices and displays stay as they are.",p.muted))
-            .when(self.comparison.is_some() && !stacked,|d|d.child(
-                div().flex().items_center().gap_4().flex_wrap()
-                    .child(shortcut("Ctrl+Enter","Apply profile",p)).child(shortcut("Esc","Back",p))
-                    .child(shortcut("Shift+PgDn","Scroll",p))));
+            .child(status(
+                p,
+                "profile-preserved",
+                "Text size, accessibility, locks, app choices and displays stay as they are.",
+                p.muted,
+            ))
+            .when(self.comparison.is_some() && !stacked, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .flex_wrap()
+                        .when(!busy && self.can_apply(), |d| {
+                            d.child(shortcut("Ctrl+Enter", "Apply profile", p))
+                        })
+                        .child(shortcut("Esc", "Back", p))
+                        .child(shortcut("Shift+PgDn", "Scroll", p)),
+                )
+            });
         div()
             .key_context("AppearanceProfiles")
             .on_action(cx.listener(|this, _: &ApplyProfile, w, cx| apply(this, w, cx)))
