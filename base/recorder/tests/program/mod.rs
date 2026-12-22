@@ -168,11 +168,11 @@ impl Recorder {
     }
 
     /// Has PipeWire take its time to say which microphone is the default.
-    pub(crate) fn is_slow_to_name_the_microphone(&self) {
+    pub(crate) fn takes_to_name_the_microphone(&self, seconds: &str) {
         let program = self.folder.path().join("tools/pw-metadata");
         let script = std::fs::read_to_string(&program).unwrap();
-        let slow = script.replacen('\n', "\ntouch \"$(dirname \"$0\")/asked\"; sleep 0.4\n", 1);
-        std::fs::write(program, slow).unwrap();
+        let wait = format!("\ntouch \"$(dirname \"$0\")/asked\"; sleep {seconds}\n");
+        std::fs::write(program, script.replacen('\n', &wait, 1)).unwrap();
     }
 
     /// Takes a source away.

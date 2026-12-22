@@ -143,7 +143,7 @@ impl Track {
         };
         let from = self
             .at
-            .filter(|at| (wanted - at - count * speed).abs() < most)
+            .filter(|at| count > 0.0 && (wanted - at - count * speed).abs() < most)
             .unwrap_or(wanted - count * speed);
         let off = wanted - from - count * speed;
         let stretch = (off * CATCH_UP).clamp(-MOST_STRETCH * count, MOST_STRETCH * count);
@@ -302,5 +302,32 @@ mod tests {
         let spoken: Vec<_> = heard.iter().copied().filter(|sample| *sample > 0.5).collect();
         assert!(spoken.is_sorted(), "a sample is heard again");
         assert!(spoken.len() <= 1030, "{}", spoken.len());
+    }
+
+    #[test]
+    fn a_track_is_in_step_at_once_after_time_that_was_left_out() {
+        let origin = Instant::now();
+        let mut track = Track { origin, ..Track::new() };
+        let period = 1.0 / HERTZ;
+        let mut heard = 0_u64;
+        for block in 0..600_u64 {
+            let now = (block + 1) as f64 * BLOCK as f64 * period;
+            while heard as f64 * period <= now {
+                let frames = (heard..heard + 960).map(|index| [(index as f64 * period) as f32, 0.0]);
+                heard += 960;
+                track.push(frames, origin + Duration::from_secs_f64(heard as f64 * period));
+            }
+            let upto = now - LAG;
+            if upto <= 0.1 {
+                continue;
+            }
+            let left_out = (300..417).contains(&block);
+            let mut out = vec![[0.0; 2]; if left_out { 0 } else { BLOCK }];
+            track.mix_into(&mut out, origin + Duration::from_secs_f64(upto));
+            if let Some(last) = out.last() {
+                let off = f64::from(last[0]) - upto;
+                assert!(off.abs() < 0.002, "{off} at {upto}");
+            }
+        }
     }
 }

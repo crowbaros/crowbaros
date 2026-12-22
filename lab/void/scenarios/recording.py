@@ -246,10 +246,17 @@ def cost(session, recordings, seconds=10):
     path = recordings.new_file(before, 'a busy window is recorded')
     seen = recordings.plays(path, 'a recording of a busy window', SCREEN)
     session.check('a busy window keeps the recording on time', seen >= seconds, f'{seen} s')
-    tally = [line for line in session.run(service_log('recorder')).splitlines() if 'Recorded ' in line]
+    tally, _ = last_tally(session)
     session.log(f'Percent of one processor while recording: {json.dumps(used)}')
-    session.log(tally[-1])
+    session.log(tally)
     session.run('pkill -f "crowbar-probe animate"')
+
+
+def last_tally(session):
+    """What the recorder said of its last recording, and the seconds from one captured picture to the next."""
+    line = [line for line in session.run(service_log('recorder')).splitlines() if 'Recorded ' in line][-1]
+    frames, captured = map(int, re.search(r'Recorded (\d+) frames: (\d+) pictures captured', line).groups())
+    return line, frames / 60 / max(1, captured)
 
 
 CLIP = '/tmp/recording-clip.mkv'
@@ -394,7 +401,12 @@ def sound(session, recordings):
     late = sorted(offset for _, offset in found['offsets'])
     session.check('each flash has its beep', len(late) >= found['flashes'] - 3 >= 8, f"{len(late)} of {found['flashes']}")
     middle = late[len(late) // 2]
-    session.check('sound is usually within 40 ms of the picture', abs(middle) < .04, f'{middle} s')
+    tally, capture = last_tally(session)
+    session.log(tally)
+    # A change can wait for the capture under way and then for its own.
+    most = max(.04, 2 * capture)
+    session.check('sound is usually within 40 ms of the picture, or two captures where those take longer',
+                  -most < middle < .04, f'{middle} s, with a capture each {capture:.4f} s')
     halves = [sorted(offset for flash, offset in found['offsets'] if (flash < length / 2) == first) for first in (True, False)]
     before_pause, after = (half[len(half) // 2] for half in halves)
     session.check('a pause moves neither against the other', abs(before_pause - after) < .02, f'{before_pause} and {after} s')

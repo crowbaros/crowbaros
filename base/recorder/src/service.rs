@@ -229,10 +229,7 @@ impl Service {
             } => {
                 let sound = Wanted {
                     desktop: desktop_sound,
-                    microphone: microphone.then(|| Microphone {
-                        turn: 0,
-                        name: default_microphone(),
-                    }),
+                    microphone: microphone.then_some(Microphone { turn: 0, name: None }),
                 };
                 self.start(target, pointer, sound)
             }
@@ -286,6 +283,14 @@ impl Service {
     /// Record, and leave no trace of it in the state, however that ends.
     fn record(&self, target: Target, pointer: bool, controls: &Controls, first: &SyncSender<Reply>) {
         let unsettled = Unsettled(self);
+        if controls.wishes().sound.microphone.is_some() {
+            let name = default_microphone();
+            controls.wish(|wishes| {
+                if let Some(microphone) = &mut wishes.sound.microphone {
+                    microphone.name = name;
+                }
+            });
+        }
         let outcome = recording::record(&self.options, &target, pointer, controls, &|progress| {
             self.advance(progress, &target, first);
         });
@@ -399,7 +404,10 @@ impl Service {
         self.change(
             id,
             |inner| inner.controls.wish(|wishes| wishes.paused = pause),
-            |inner| matches!(&inner.phase, Phase::Recording(_, clock) if clock.is_paused() == pause),
+            |inner| {
+                let overtaken = inner.controls.wishes().paused != pause;
+                overtaken || matches!(&inner.phase, Phase::Recording(_, clock) if clock.is_paused() == pause)
+            },
         )
     }
 

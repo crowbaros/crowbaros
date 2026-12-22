@@ -310,7 +310,8 @@ clock drifts from the machine's.
 When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
 displays blank until the recorder has ended them, or for 300 ms. The recorder
 lets go of the microphone first, so a lock screen that shows says that
-nothing listens.
+nothing listens, unless the recorder was stuck for those 300 ms. A stuck
+recorder does not keep a person from the lock screen.
 
 The recorder allocates the buffers Fulcrum draws into. It uses the first of
 these routes that starts:

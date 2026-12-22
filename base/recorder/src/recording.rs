@@ -612,6 +612,7 @@ impl Session<'_> {
         let mut disk_from = Instant::now();
         let mut paused = false;
         let mut heard: Option<(Instant, (Wishes, bool))> = None;
+        let mut done = None;
         loop {
             if let Some(asked) = stop.asked() {
                 return Ok(Ended {
@@ -635,10 +636,9 @@ impl Session<'_> {
                 .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
             {
                 self.hear(&now_is.0.sound, now_is.1 && !now_is.0.paused);
-                if heard
-                    .as_ref()
-                    .is_none_or(|(_, before)| before.0.revision != now_is.0.revision)
-                {
+                let pauses_later = now_is.0.paused && !now_is.1;
+                if done != Some(now_is.0.revision) && !pauses_later {
+                    done = Some(now_is.0.revision);
                     (self.progress)(Progress::Done(now_is.0.revision));
                 }
                 heard = Some((now, now_is));

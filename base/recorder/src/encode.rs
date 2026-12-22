@@ -138,6 +138,10 @@ pub(crate) trait Route {
 /// for. They are cut together, since the sound is cut with them, and all of
 /// them, since the further behind it is the fewer pictures it shows.
 const MOST_BEHIND: u64 = 2 * RATE as u64;
+/// The most frames the sound may be ahead of the picture. Before a cut the
+/// picture catches up with it, and the sound is not told, so that both skip the
+/// same time.
+pub(crate) const SOUND_AHEAD: u64 = 6;
 /// Frames written before looking for a newer picture.
 const BATCH: u64 = 8;
 /// How long an encoder that failed or stopped reading has to finish its file.
@@ -466,6 +470,25 @@ impl Handover {
         (tally, result)
     }
 
+    /// Write one frame. Returns whether there is time for more.
+    fn write_one(
+        &self,
+        route: &mut dyn Route,
+        fresh: &mut bool,
+        limits: Limits<'_>,
+        tally: &mut Tally,
+    ) -> io::Result<bool> {
+        match route.emit(&|| self.emit_by(limits)) {
+            Ok(()) => tally.wrote(std::mem::take(fresh)),
+            Err(_) if self.is_over(limits) => {
+                self.lock().stuck = true;
+                return Ok(false);
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(!self.is_over(limits))
+    }
+
     fn write_owed(
         &self,
         route: &mut dyn Route,
@@ -475,6 +498,11 @@ impl Handover {
         tally: &mut Tally,
     ) -> io::Result<()> {
         if tally.owed(elapsed) > MOST_BEHIND {
+            for _ in 0..SOUND_AHEAD {
+                if !self.write_one(route, fresh, limits, tally)? {
+                    return Ok(());
+                }
+            }
             tally.cut_to(elapsed, 0);
         }
         {
@@ -485,15 +513,7 @@ impl Handover {
             if !*fresh && self.is_time_for_another(tally.next_frame()) {
                 return Ok(());
             }
-            match route.emit(&|| self.emit_by(limits)) {
-                Ok(()) => tally.wrote(std::mem::take(fresh)),
-                Err(_) if self.is_over(limits) => {
-                    self.lock().stuck = true;
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
-            }
-            if self.is_over(limits) {
+            if !self.write_one(route, fresh, limits, tally)? {
                 return Ok(());
             }
         }
@@ -824,14 +844,14 @@ mod tests {
         handover
             .write_owed(route.as_mut(), elapsed, &mut false, patient(), &mut tally)
             .unwrap();
-        assert_eq!((written.load(Ordering::Relaxed), tally.owed(elapsed)), (0, 0));
+        assert_eq!((written.load(Ordering::Relaxed), tally.owed(elapsed)), (SOUND_AHEAD, 0));
         assert_eq!(handover.timing().cut, tally.cut);
         assert_eq!(handover.timing().frame, tally.next_frame());
         let later = elapsed + Duration::from_millis(500);
         handover
             .write_owed(route.as_mut(), later, &mut false, patient(), &mut tally)
             .unwrap();
-        assert_eq!(written.load(Ordering::Relaxed), BATCH);
+        assert_eq!(written.load(Ordering::Relaxed), SOUND_AHEAD + BATCH);
         assert_eq!(handover.timing().frame + 1, tally.next_frame());
         assert!(tally.cut > 0);
     }

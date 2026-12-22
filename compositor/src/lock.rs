@@ -12,8 +12,8 @@
 //! chord of the compositor's acts. The person's recorder is told, and each of
 //! its sessions stops, before `lock` returns. The recorder lets go of the
 //! microphone and then ends those sessions, and the displays stay blank until
-//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`]: a lock screen that shows says
-//! that nothing listens.
+//! it has, or for [`LOCK_SCREEN_HELD_WITHIN`], so that a stuck recorder keeps
+//! nobody from the lock screen. Else one that shows says that nothing listens.
 //!
 //! A `lock` on the control channel is answered once every display shows the
 //! session locked: each has shown a frame drawn since, blank or the lock

@@ -160,10 +160,10 @@ impl Sound {
                 desktop.listen(Place::Desktop, now);
             }
             if let Some(listener) = &mut desktop.listener {
-                if listener.ended() {
+                if listener.ended() || listener.quiet_for(now) > SILENT_FOR {
                     desktop.lose(now);
                 } else {
-                    desktop.lost = listener.quiet_for(now) > SILENT_FOR || desktop.lost && !listener.heard();
+                    desktop.lost &= !listener.heard();
                 }
             }
         }

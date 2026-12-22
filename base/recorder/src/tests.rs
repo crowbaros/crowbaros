@@ -19,7 +19,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const PLENTY: u64 = u64::MAX;
@@ -657,6 +657,58 @@ fn what_is_asked_is_done_once_that_is_told() {
                 });
             }
             Progress::Turned(clock) => paused.store(u64::from(clock.is_paused()), Ordering::Release),
+            Progress::Done(revision) => done.store(revision, Ordering::Release),
+            _ => {}
+        });
+    });
+}
+
+#[test]
+fn a_pause_that_comes_as_another_encoder_begins_is_done_only_once_nothing_more_is_captured() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: |plan, output, feed| {
+            if plan.attempt == Attempt::Memory {
+                std::thread::sleep(Duration::from_millis(600));
+            }
+            all_but_the_last(plan, output, feed, How::AfterTheHead)
+        },
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (starts, done) = (AtomicU64::new(0), AtomicU64::new(0));
+    let paused = AtomicBool::new(false);
+    let until = |there: &dyn Fn() -> bool| {
+        let from = Instant::now();
+        while !there() {
+            assert!(from.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+    };
+    std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) if starts.fetch_add(1, Ordering::Relaxed) == 0 => {
+                scope.spawn(|| {
+                    until(&|| fulcrum.seen().sessions == 3);
+                    let pauses = controls.wish(|wishes| wishes.paused = true);
+                    until(&|| done.load(Ordering::Acquire) >= pauses);
+                    let told = paused.load(Ordering::Acquire);
+                    let pictures = fulcrum.seen().pictures;
+                    std::thread::sleep(Duration::from_millis(500));
+                    let more = fulcrum.seen().pictures - pictures;
+                    controls.ask(Ending::Stopped);
+                    assert_eq!((told, more), (true, 0));
+                });
+            }
+            Progress::Turned(clock) => paused.store(clock.is_paused(), Ordering::Release),
             Progress::Done(revision) => done.store(revision, Ordering::Release),
             _ => {}
         });

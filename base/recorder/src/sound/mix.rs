@@ -15,6 +15,7 @@ const LAG: Duration = Duration::from_millis(60);
 const MOST_LAG: Duration = Duration::from_millis(250);
 /// How far the sound may be ahead of the picture. When an encoder falls behind,
 /// the sound waits with it, so that frames left out take their own sound along.
+/// [`SOUND_AHEAD`](crate::encode::SOUND_AHEAD) is as many frames.
 const MOST_AHEAD: Duration = Duration::from_millis(100);
 const BLOCK: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(5);
@@ -181,17 +182,17 @@ mod tests {
     fn frames_left_out_of_the_picture_take_their_own_sound_along() {
         let keeps_up = (1..=20).map(|step| (3 * step, 0));
         let stuck = std::iter::repeat_n((60, 0), 24);
-        let goes_on = (1..=16).map(|step| (60 + 4 * step, 60));
+        let goes_on = (0..=16).map(|step| (66 + 4 * step, 60));
         let steps: Vec<_> = keeps_up.chain(stuck).chain(goes_on).collect();
         let heard = played(&steps);
         for (place, moment) in heard.iter().enumerate().skip(LEAD + PRIMING as usize).step_by(480) {
             let place = (place as f32 + PRIMING as f32) / RATE as f32;
             let moment = moment * 10.0;
-            if moment < 0.05 || (0.95..1.2).contains(&place) {
+            if moment < 0.05 || (1.07..1.13).contains(&place) {
                 continue;
             }
-            let wanted = if place < 1.0 { place } else { place + 1.0 };
-            assert!((moment - wanted).abs() < 0.06, "{moment} is heard at {place}");
+            let wanted = if place < 1.1 { place } else { place + 1.0 };
+            assert!((moment - wanted).abs() < 0.03, "{moment} is heard at {place}");
         }
         let least = 2 * RATE as usize - PRIMING as usize - RATE as usize / 100;
         assert!(heard.len() >= least, "{}", heard.len());
