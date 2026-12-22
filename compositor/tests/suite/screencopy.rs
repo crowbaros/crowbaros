@@ -1,8 +1,11 @@
 use crate::common::{Compositor, OUTPUT_SIZE};
-use crowbar_probe::Client;
+use crowbar_probe::{Client, LayerRequest};
 use fulcrum_wire::{
     ObjectId,
-    protocol::wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1 as frame, zwlr_screencopy_manager_v1 as manager},
+    protocol::{
+        wlr_layer_shell_unstable_v1::{zwlr_layer_shell_v1, zwlr_layer_surface_v1::anchor},
+        wlr_screencopy_unstable_v1::{zwlr_screencopy_frame_v1 as frame, zwlr_screencopy_manager_v1 as manager},
+    },
 };
 
 fn region(client: &mut Client, manager: u32, output: u32, rect: (i32, i32, i32, i32)) -> u32 {
@@ -145,4 +148,52 @@ fn grim_captures_a_mapped_window_on_the_apps_socket() {
     assert_eq!(rgb.len(), (w * h * 3) as usize);
     let pos = ((100 * w + 100) * 3) as usize;
     assert_eq!(&rgb[pos..pos + 3], &[0x12, 0x34, 0x56]);
+}
+
+#[test]
+fn an_apps_picture_of_the_display_leaves_out_the_camera_the_person_sees_themselves_in() {
+    const CAMERA: u32 = 0xffc8_6410;
+    const BAR: u32 = 0xff22_4466;
+    let compositor = Compositor::start();
+    let mut shell = compositor.shell();
+    for (namespace, colour) in [("crowbaros-bar", BAR), ("crowbaros-recording-camera", CAMERA)] {
+        let request = LayerRequest {
+            layer: zwlr_layer_shell_v1::layer::OVERLAY,
+            namespace,
+            size: (64, 64),
+            anchor: if colour == BAR { anchor::TOP } else { anchor::BOTTOM },
+            exclusive_zone: 0,
+            keyboard: 0,
+        };
+        shell.open_layer(request, colour).unwrap();
+    }
+    shell.roundtrip().unwrap();
+    let mut client = compositor.app();
+    let manager = client.bind(manager::NAME, 1).unwrap();
+    let output = client.bind("wl_output", 4).unwrap();
+    let (width, height) = OUTPUT_SIZE;
+    let size = (width as i32, height as i32);
+    let frame = region(&mut client, manager, output, (0, 0, size.0, size.1));
+    client.roundtrip().unwrap();
+    let picture = client.shm_buffer(size, 0).unwrap();
+    let buffer = ObjectId(picture.buffer);
+    client.request(frame, frame::Request::Copy { buffer }).unwrap();
+    client.roundtrip().unwrap();
+    assert!(client.take_event(frame, "ready").is_some());
+    let mut bytes = vec![0_u8; (width * height * 4) as usize];
+    assert_eq!(
+        rustix::io::pread(&picture.file, &mut bytes[..], 0).unwrap(),
+        bytes.len()
+    );
+    let holds = |colour: u32| {
+        let pixels = bytes.as_chunks::<4>().0;
+        pixels
+            .iter()
+            .any(|pixel| u32::from_le_bytes(*pixel) << 8 == colour << 8)
+    };
+    for colour in [BAR, CAMERA] {
+        assert!(compositor.screen(0).pixels.contains(&colour));
+    }
+    assert!(holds(BAR));
+    assert!(!holds(CAMERA), "an app was given the camera's picture");
 }

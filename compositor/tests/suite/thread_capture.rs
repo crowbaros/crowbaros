@@ -2826,3 +2826,76 @@ fn a_frame_completed_in_the_turn_the_idle_timer_runs_out_keeps_the_stream() {
         "an idle stream ends after its timeout: {ended}"
     );
 }
+
+#[test]
+fn a_shared_display_never_holds_the_camera_the_person_sees_themselves_in() {
+    const CAMERA: u32 = 0xffc8_6410;
+    const WINDOW: [u32; 2] = [0xff20_4080, 0xff30_9060];
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut lever = compositor.lever_wayland();
+    let mut shell = open_drawer(&compositor, &mut control);
+    let _camera = shell
+        .open_layer(
+            LayerRequest {
+                layer: OVERLAY,
+                namespace: "crowbaros-recording-camera",
+                size: (160, 160),
+                anchor: 0,
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            CAMERA,
+        )
+        .unwrap();
+    shell.roundtrip().unwrap();
+    let mut app = compositor.app();
+    let window = app
+        .open_toplevel("Notes", "com.crowbaros.Editor", (220, 160), WINDOW[0])
+        .unwrap();
+    app.roundtrip().unwrap();
+    assert_eq!(ask_reply(&mut control, r#"{"op":"focus_agent"}"#), r#"{"reply":"ok"}"#);
+    shell.roundtrip().unwrap();
+    human_key(&compositor);
+    assert_eq!(
+        ask_reply(
+            &mut control,
+            r#"{"op":"grant_share","thread":"t-camera","kind":"display","scope":"allowance","target":"TEST-1"}"#
+        ),
+        r#"{"reply":"ok"}"#
+    );
+    let socket = lever.create_thread_socket("t-camera").unwrap();
+    let mut client = ThreadWayland::connect(&socket.path).unwrap();
+    let mut session = client.open_display_session("TEST-1").unwrap();
+    for (take, colour) in WINDOW.into_iter().enumerate() {
+        let picture = app.shm_buffer((220, 160), colour).unwrap();
+        let attach = wl_surface::Request::Attach {
+            buffer: Some(ObjectId(picture.buffer)),
+            x: 0,
+            y: 0,
+        };
+        app.request(window.surface, attach).unwrap();
+        let damage = wl_surface::Request::DamageBuffer {
+            x: 0,
+            y: 0,
+            width: 220,
+            height: 160,
+        };
+        app.request(window.surface, damage).unwrap();
+        app.request(window.surface, wl_surface::Request::Commit).unwrap();
+        app.roundtrip().unwrap();
+        std::thread::sleep(Duration::from_millis(25));
+        let frame = client.take_frame(&mut session).unwrap();
+        assert_eq!(compositor.with(|state| state.has_open_capture_stream()), take > 0);
+        assert!(
+            compositor.screen(0).pixels.contains(&CAMERA),
+            "the person does not see themselves"
+        );
+        let holds = |colour: u32| {
+            let pixels = frame.pixels.as_chunks::<4>().0;
+            pixels.iter().any(|pixel| u32::from_le_bytes(*pixel) == colour)
+        };
+        assert!(holds(colour), "take {take} is not of the desktop");
+        assert!(!holds(CAMERA), "take {take} shows the thread the camera");
+    }
+}

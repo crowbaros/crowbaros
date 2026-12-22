@@ -17,7 +17,7 @@ use crate::{
     model::{
         cursor::Cursor,
         ids::SurfaceId,
-        layer::{CAPTURE_NAMESPACE, LayerSurface, kept_out_of_recordings},
+        layer::{LayerSurface, Viewer, kept_from},
         modes::Mode,
         scene::{AGENT_RING, Audience, Element, FrameStyle, FrameTheme, Glyph, OutputView, Scene},
         windows::Window,
@@ -60,10 +60,10 @@ enum View {
     /// The desktop, whether or not idle art covers it.
     Desktop,
     /// The desktop as a recording holds it: less the asks, and the layers
-    /// `kept_out_of_recordings` names.
+    /// kept from [`Viewer::Recording`].
     Recording,
-    /// All of it, as an app may picture it: less what tells whose a window is,
-    /// which the screenshot picker's own picture does.
+    /// All of it, as an app may picture it: less the layers kept from
+    /// [`Viewer::App`].
     App,
 }
 
@@ -190,8 +190,8 @@ impl State {
         }
         let kept_out = |layer: &LayerSurface| match view {
             View::Live | View::Desktop => false,
-            View::Recording => kept_out_of_recordings(&layer.namespace),
-            View::App => layer.namespace == CAPTURE_NAMESPACE,
+            View::Recording => kept_from(Viewer::Recording, &layer.namespace),
+            View::App => kept_from(Viewer::App, &layer.namespace),
         };
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
@@ -380,21 +380,11 @@ impl State {
         })
     }
 
-    /// Whether a layer surface must be omitted from visual captures: the
+    /// Whether a thread's capture of a display leaves a layer out: the
     /// wallpaper (`BACKGROUND` layer, replaced by the theme's flat canvas
-    /// colour), the Agent's surface, floating mark overlay, lock
-    /// screen, the screenshot picker with the person's own picture of the
-    /// desktop, global Quote overlays, and any ask cards.
+    /// colour), and those kept from [`Viewer::Thread`].
     fn is_capture_excluded_layer(&self, layer: &LayerSurface) -> bool {
-        layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND
-            || layer.namespace == CAPTURE_NAMESPACE
-            || layer.namespace == crate::agent::AGENT_NAMESPACE
-            || layer.namespace == crate::agent::MARK_NAMESPACE
-            || layer.namespace == crate::lock::LOCK_NAMESPACE
-            || layer.namespace == crate::clipboard::QUOTE_NAMESPACE
-            || layer.namespace == crate::clipboard::QUOTE_LANDING_NAMESPACE
-            || layer.namespace == crate::agent::ASK_NAMESPACE
-            || layer.namespace.starts_with(crate::agent::ASK_NAMESPACE_PREFIX)
+        layer.layer() == zwlr_layer_shell_v1::layer::BACKGROUND || kept_from(Viewer::Thread, &layer.namespace)
     }
 
     /// Whether `surface` is on the active workspace and intersects at least one
