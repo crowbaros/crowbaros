@@ -78,6 +78,7 @@ CAPTURE_AND_AGENT = {
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
+    "crowbar_recorder_source_manager_v1",
     "crowbar_agent_manager_v1",
     "crowbar_agent_context_v1",
     "crowbar_agent_ops_v1",
