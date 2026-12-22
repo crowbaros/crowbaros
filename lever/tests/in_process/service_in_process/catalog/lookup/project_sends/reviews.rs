@@ -418,6 +418,74 @@ fn losing_related_work(continuation: bool) {
 }
 
 #[test]
+fn a_recovered_prompt_waits_for_the_cold_parent_to_bind_its_session() {
+    for (initialized, session) in [(false, "main"), (true, "main"), (true, "other")] {
+        let dir = TempDir::new();
+        let book = TempDir::new();
+        let (mut svc, handle, mut log, child, recover) = starting_recovery(&dir, &book);
+        let parent = recover["thread"].as_str().unwrap();
+        let send = json!({"op":"send","thread":parent,"text":"A new question"});
+        let sent = send_reply(&mut svc, &mut log, &send);
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        drive_harness_start(&mut svc, &mut log, parent);
+        let key = crowbar_lever::service::HarnessKey::Thread(parent.into());
+        if initialized {
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable_for(&key, &mut log);
+        }
+        ready(&mut svc, &handle, &mut log, &child, neon());
+        let history = json!({"op":"tasks","thread":parent});
+        let tasks = send_reply(&mut svc, &mut log, &history);
+        assert_eq!(tasks["tasks"][0]["state"], "working", "{tasks}");
+        assert!(
+            !handle
+                .calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+        );
+        if !initialized {
+            handle.push_event(HarnessEvent::Initialized);
+            svc.on_harness_readable_for(&key, &mut log);
+        }
+        handle.set_session_mode(session, "read-only+never");
+        handle.set_session_effort(
+            session,
+            EffortSelector {
+                current: "high".into(),
+                options: levels("high"),
+            },
+        );
+        handle.push_event(HarnessEvent::SessionReady {
+            thread_id: parent.into(),
+            session_id: session.into(),
+            afresh: session != "main",
+            catalog: Some(neon()),
+            current_model: Some("org/neon-8".into()),
+        });
+        svc.on_harness_readable_for(&key, &mut log);
+        if session == "main" {
+            wait_for_project_prompt(&mut svc, &handle, &mut log, &child, 2);
+        } else {
+            let idle = svc.wait_poll_fds().len();
+            svc.on_wake(&mut log);
+            finish_checks(&mut svc, &mut log, idle);
+            let current = send_reply(&mut svc, &mut log, &history);
+            assert_eq!(current["tasks"][0]["state"], "failed", "{current}");
+        }
+        svc.on_wake(&mut log);
+        assert_eq!(
+            handle
+                .calls()
+                .iter()
+                .filter(|c| matches!(c, RecordedCall::SendPrompt {thread_id, turn:2, ..} if thread_id == &child))
+                .count(),
+            usize::from(session == "main")
+        );
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
 fn recovered_work_holds_the_queue_through_an_outliving_helper_and_a_harness_turn_until_settled_or_stopped() {
     for stop_during in ["helper", "continuation", "neither"] {
         let dir = TempDir::new();

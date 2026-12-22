@@ -1,4 +1,5 @@
 use super::super::thread_access;
+use super::super::turns::{TurnDispatch, WorkingTurn};
 use super::{
     FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewChoice, ReviewFolder, ReviewFolders,
     ReviewUse, Service, ThreadMeta, factory, refused, storage,
@@ -34,7 +35,43 @@ impl Service {
             && !self.session_disputed(instance, session)
     }
 
-    pub(super) fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+    pub(in crate::service) fn recovery_parent_starting(&self, child: &WorkingTurn) -> bool {
+        child
+            .recovery
+            .as_ref()
+            .and_then(|owner| self.turns.working_turn(&owner.thread))
+            .is_some_and(|parent| {
+                parent.stop_asked.is_none()
+                    && matches!(
+                        parent.dispatch,
+                        TurnDispatch::WaitingForInit
+                            | TurnDispatch::WaitingForSession
+                            | TurnDispatch::WaitingForModel
+                            | TurnDispatch::WaitingForEffort
+                            | TurnDispatch::WaitingForMode
+                    )
+            })
+    }
+
+    pub(super) fn confirm_recovery_parent(
+        &self,
+        thread: &str,
+        expected: &ThreadMeta,
+    ) -> Result<ThreadMeta, RequestOutcome> {
+        let parent = self.recovery_parent(thread)?;
+        if parent.harness_instance != expected.harness_instance
+            || parent.harness_session_id != expected.harness_session_id
+            || parent.session_continuation_key != expected.session_continuation_key
+            || parent.mode != expected.mode
+            || (parent.latest_turn != expected.latest_turn || expected.working_turn.is_some())
+                && self.thread_harness(thread).is_none()
+        {
+            return Err(refused("The parent changed. Check the assignments again."));
+        }
+        Ok(parent)
+    }
+
+    fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
         let parent = self.review_parent(thread)?;
         if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
             return Err(refused(
@@ -112,13 +149,7 @@ impl Service {
         result: &ProjectResult,
         folder: &ReviewFolder,
     ) -> Result<CheckedRecovery, RequestOutcome> {
-        let parent = self.recovery_parent(&request.thread)?;
-        if parent.harness_instance != expected.harness_instance
-            || parent.harness_session_id != expected.harness_session_id
-            || parent.mode != expected.mode
-        {
-            return Err(refused("The parent changed. Check the assignments again."));
-        }
+        let parent = self.confirm_recovery_parent(&request.thread, expected)?;
         let limits = self.review_limits(
             &request.thread,
             &parent,

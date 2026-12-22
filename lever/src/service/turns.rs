@@ -106,7 +106,13 @@ pub(super) struct ThreadDelivery {
     pub(super) peer: Option<u64>,
 }
 
+pub(super) struct RecoveryParent {
+    pub(super) thread: String,
+    pub(super) saved: ThreadMeta,
+}
+
 pub(super) struct WorkingTurn {
+    pub(super) recovery: Option<Box<RecoveryParent>>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -167,6 +173,7 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            recovery: None,
             delivery: None,
             from_person: false,
             handoff_prompt: None,

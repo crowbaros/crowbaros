@@ -767,7 +767,7 @@ impl Service {
     pub(super) fn review_prompt_allowed(
         &self,
         child: &str,
-        turn: u64,
+        active: &super::turns::WorkingTurn,
         instance: &str,
         session: &ReviewSession,
         folders: &ReviewFolders,
@@ -803,8 +803,16 @@ impl Service {
             self.review_project_limits(&session.cwd, folders, resolved)?
         } else {
             let (parent, usage) =
-                if source.task.is_some() && record.recovering_assignment(child, turn).map_err(storage)? {
-                    (self.recovery_parent(&source.thread)?, ReviewUse::Assignment)
+                if source.task.is_some() && record.recovering_assignment(child, active.turn).map_err(storage)? {
+                    let owner = active
+                        .recovery
+                        .as_ref()
+                        .filter(|owner| owner.thread == source.thread)
+                        .ok_or_else(|| refused("Check the parent before resuming this assignment."))?;
+                    (
+                        self.confirm_recovery_parent(&source.thread, &owner.saved)?,
+                        ReviewUse::Assignment,
+                    )
                 } else {
                     (self.review_parent(&source.thread)?, ReviewUse::Continuation)
                 };

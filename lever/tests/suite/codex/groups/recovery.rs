@@ -816,6 +816,77 @@ fn change_recorded_mode(lever: &RunningLever, parent: &str) {
 }
 
 #[test]
+fn a_parent_message_during_recovery_waits_for_ownership_before_dispatching_each_assignment_once() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent, held) = before_dispatch(&dir.0);
+        let mut drawer = handshake(&lever.surface);
+        resume(&mut drawer, &parent);
+        let db = store(&lever);
+        for marker in ["checking-review", "opened"] {
+            std::fs::remove_file(dir.0.join(marker)).unwrap();
+        }
+        for hold in ["hold-review", "hold-open"] {
+            std::fs::write(dir.0.join(hold), "").unwrap();
+        }
+        let all = decision(&parent, &held[0], json!({"kind":"resume-remaining"}));
+        assert_eq!(call(&mut peer, all)["reply"], "ok");
+        wait_until("checking a resumed child", || dir.0.join("checking-review").exists());
+        let (_, turn) = send(&mut peer, Some(&parent), "A new question");
+        wait_until("opening the parent", || dir.0.join("opened").exists());
+        std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+        wait_until("all resumed sessions to bind", || {
+            db.query_row(
+                "SELECT COUNT(*) FROM tasks t JOIN threads c ON c.id=t.child_thread
+                 WHERE t.child_turn=2 AND c.harness_session_id IS NOT NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+                == 3
+        });
+        let current = tasks(&mut peer, &parent);
+        assert!(
+            current.as_array().unwrap().iter().all(|t| t["state"] == "working"),
+            "{current}"
+        );
+        assert!(!dir.0.join("reviews").exists());
+        if stop {
+            let op = json!({"op":"stop-group","thread":parent,"group":held[0]["group"]});
+            assert_eq!(call(&mut peer, op)["reply"], "ok");
+        }
+        std::fs::remove_file(dir.0.join("hold-open")).unwrap();
+        assert_eq!(text_of(&turn_events(&mut drawer, &parent, turn)), "answered");
+        if stop {
+            wait_until("all deferred assignments to stop", || {
+                tasks(&mut peer, &parent)
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t["state"] == "stopped")
+            });
+            expect_delivery(&db, "suppressed");
+            assert!(!dir.0.join("reviews").exists());
+            continue;
+        }
+        for index in 1..=3 {
+            wait_until("the resumed prompt", || dir.0.join(format!("ready-{index}")).exists());
+            std::fs::write(dir.0.join(format!("release-{index}")), "").unwrap();
+        }
+        let results = report(&mut drawer, &parent, turn);
+        assert_eq!(results.len(), 3);
+        for (i, result) in results.iter().enumerate() {
+            assert_eq!(result["answer"], format!("Finding {}", i + 1));
+        }
+        let prompts = std::fs::read_to_string(dir.0.join("reviews")).unwrap();
+        let mut prompts = prompts.lines().collect::<Vec<_>>();
+        prompts.sort_unstable();
+        assert_eq!(prompts, ["part 1", "part 2", "part 3"]);
+        expect_delivery(&db, "delivered");
+    }
+}
+
+#[test]
 fn losing_parent_ownership_or_live_access_during_recovery_blocks_the_prompt() {
     for change in ["subagent", "access"] {
         let dir = TempDir::new();

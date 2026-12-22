@@ -12,7 +12,9 @@ use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
-use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{
+    LaunchStart, PendingMoveCommit, RecoveryParent, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn,
+};
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
     RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
@@ -237,6 +239,7 @@ impl SendPlan {
 
 /// Resolved target thread state ready to begin a new turn.
 struct SendTarget {
+    recovery: Option<Box<RecoveryParent>>,
     thread_id: String,
     instance_id: String,
     harness_name: String,
@@ -271,6 +274,7 @@ impl SendTarget {
         effort: &str,
     ) -> Self {
         Self {
+            recovery: None,
             thread_id,
             instance_id: instance.into(),
             harness_name,
@@ -2529,6 +2533,7 @@ impl Service {
             };
             let effort_changed = desired_effort.is_some() && !matches!(origin, SendOrigin::Launch { .. });
             return Ok(SendPlan::New(Box::new(SendTarget {
+                recovery: None,
                 thread_id: tid,
                 instance_id,
                 harness_name: inst.name,
@@ -3094,6 +3099,7 @@ impl Service {
         };
 
         Ok(SendTarget {
+            recovery: None,
             thread_id,
             instance_id,
             harness_name: inst.name,
@@ -3542,9 +3548,9 @@ impl Service {
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns
-            .working_turns()
-            .filter(|(_, active)| matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck))
+        self.turns.working_turns().filter(|(_, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.recovery_parent_starting(active)
+        })
     }
 
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
@@ -3716,7 +3722,7 @@ impl Service {
                 "The live session does not match the requested read-only settings.",
             ));
         }
-        self.review_prompt_allowed(child, active.turn, instance, session, folders, result)?;
+        self.review_prompt_allowed(child, active, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -3746,6 +3752,12 @@ impl Service {
         }) else {
             return Vec::new();
         };
+        if self.recovery_parent_starting(active) {
+            if let Some(active) = self.turns.working_turn_mut(child) {
+                active.dispatch = TurnDispatch::ReadyForFolderCheck;
+            }
+            return Vec::new();
+        }
         let session_id = match self.verified_review_session(child, active, folders, result) {
             Ok(sid) => sid,
             Err(outcome) => {
@@ -3954,6 +3966,10 @@ impl Service {
             message.model = Some(saved.model.clone());
             message.catalog_folder = checked.catalog;
             let target = SendTarget {
+                recovery: Some(Box::new(RecoveryParent {
+                    thread: request.thread.clone(),
+                    saved: parent.clone(),
+                })),
                 existing_session_id: saved.session.clone().filter(|_| !saved.session_empty),
                 effort_required: true,
                 ..SendTarget::read_only(
@@ -4139,6 +4155,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
+                recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {
                         permit: permit.clone(),
