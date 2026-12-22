@@ -143,12 +143,15 @@ struct Wrong {
     output: File,
     frames: u64,
     how: How,
+    _going: Going,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
     /// The head of the video is written, and then the encoder is gone.
     AfterTheHead,
+    /// As that, and the encoder takes a while to go.
+    SlowToGo,
     /// Something that plays is written, and then the file cannot be read.
     Unreadable,
     /// It panics when it is to make buffers.
@@ -181,12 +184,14 @@ impl Route for Wrong {
             "a panic the test asked for"
         );
         match self.how {
-            How::AfterTheHead if self.frames == 1 => self.output.write_all(b"\0\0\0\x08ftyp\0\0\0\x08moov"),
+            How::AfterTheHead | How::SlowToGo if self.frames == 1 => {
+                self.output.write_all(b"\0\0\0\x08ftyp\0\0\0\x08moov")
+            }
             How::Unreadable if self.frames == 1 => {
                 self.output.write_all(b"\0\0\0\x08moov\0\0\0\x08moof\0\0\0\x08mdat")?;
                 self.output.set_permissions(PermissionsExt::from_mode(0o000))
             }
-            How::AfterTheHead | How::Unreadable => Err(io::Error::other("the encoder is gone")),
+            How::AfterTheHead | How::SlowToGo | How::Unreadable => Err(io::Error::other("the encoder is gone")),
             How::Hang => {
                 while Instant::now() < by() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -202,6 +207,19 @@ impl Route for Wrong {
     }
 }
 
+/// Takes a while to go, if it is slow.
+struct Going {
+    slow: bool,
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        if self.slow {
+            std::thread::sleep(Duration::from_millis(800));
+        }
+    }
+}
+
 fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
     let memory = Plan {
         attempt: Attempt::Memory,
@@ -213,6 +231,9 @@ fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
         output,
         frames: 0,
         how,
+        _going: Going {
+            slow: how == How::SlowToGo,
+        },
     })
 }
 
@@ -253,6 +274,19 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
         );
         assert_eq!((files, seen.sessions), (1, sessions));
         assert_eq!(started.into_inner(), starts);
+    }
+}
+
+#[test]
+fn what_ends_a_recording_while_a_failed_encoder_goes_is_not_missed() {
+    for order in [Do::Lock, Do::RemoveDisplay] {
+        let routes = |plan, output| all_but_the_last(plan, output, How::SlowToGo);
+        let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
+            std::thread::sleep(Duration::from_millis(300));
+            fulcrum.tell(order);
+        });
+        assert!(matches!(outcome, Outcome::Lost(_)), "{order:?}: {outcome:?}");
+        assert_eq!((files, seen.sessions), (0, 1), "{order:?}");
     }
 }
 

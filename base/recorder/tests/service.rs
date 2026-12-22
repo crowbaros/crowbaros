@@ -341,6 +341,20 @@ fn an_encoder_that_writes_nothing_until_its_input_ends_gives_way_to_the_next() {
 }
 
 #[test]
+fn an_encoder_that_is_slow_to_its_first_fragment_is_kept() {
+    let slow = format!(
+        "{HEAD}; for i in 1 2 3 4 5 6 7 8 9 10 11 12; do head -c 2304000 > /dev/null; sleep 0.5; done; \
+         {FRAGMENT}; cat > /dev/null; exit 0"
+    );
+    assert_eq!(starts_and_tries(&slow, Duration::from_millis(7000)), (1, 1));
+}
+
+#[test]
+fn the_last_encoder_is_never_given_up() {
+    assert_eq!(starts_and_tries("exit 1", Duration::from_millis(6500)), (1, 2));
+}
+
+#[test]
 fn a_stop_before_the_first_frame_ends_the_encoder_and_starts_no_other() {
     let silent = "echo \"$*\" >> \"$(dirname \"$0\")/tried\"\nexec sleep 60\n";
     let recorder = Recorder::start(SCENE, Some(silent));

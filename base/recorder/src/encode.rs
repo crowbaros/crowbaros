@@ -138,6 +138,8 @@ const MOST_BEHIND: u64 = 2 * RATE as u64;
 const BATCH: u64 = 8;
 /// How long an encoder that failed or stopped reading has to finish its file.
 const HASTY_FINISH: Duration = Duration::from_secs(4);
+/// The frames an encoder takes before something in its file has to play.
+const PROVING_FRAMES: u64 = 5 * RATE as u64;
 const UNLIMITED: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
@@ -153,8 +155,6 @@ struct Inner {
     failed: bool,
     /// The last frame was given up in the middle.
     stuck: bool,
-    /// Its file is not worth finishing.
-    given_up: bool,
     next: Option<Plan>,
 }
 
@@ -230,12 +230,6 @@ impl Handover {
     /// What to try in place of the route that failed.
     pub(crate) fn next_plan(&self) -> Option<Plan> {
         self.lock().next.clone()
-    }
-
-    /// Leave the file as it is, if there is something else to try.
-    pub(crate) fn give_up(&self) {
-        let mut inner = self.lock();
-        inner.given_up = inner.next.is_some();
     }
 
     fn fail(&self) {
@@ -328,8 +322,7 @@ impl Handover {
             if written.is_err() {
                 self.fail();
             }
-            let given_up = self.lock().given_up;
-            let keep = self.started() && !given_up && (written.is_ok() || (limits.playable)());
+            let keep = self.started() && (written.is_ok() || (limits.playable)());
             let hasty_by = Instant::now() + HASTY_FINISH;
             let hasty = || (limits.finish)().min(hasty_by);
             let by: By<'_> = if written.is_err() || self.lock().stuck {
@@ -384,6 +377,7 @@ impl Handover {
         let mut started = Some(started);
         let mut clock = None;
         let mut fresh = false;
+        let mut proven = false;
         loop {
             match self.next(clock, tally, limits) {
                 Work::Allocate(offer, waiting) => {
@@ -426,6 +420,12 @@ impl Handover {
                         fresh = true;
                     }
                     self.write_owed(route, elapsed, &mut fresh, limits, tally)?;
+                    if !proven && tally.frames >= PROVING_FRAMES {
+                        if self.next_plan().is_some() && !(limits.playable)() {
+                            return Err(io::Error::other("the encoder writes nothing that plays"));
+                        }
+                        proven = true;
+                    }
                 }
                 Work::Finish(owed) => {
                     if let Some(elapsed) = owed {

@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long Fulcrum has to say what ended a session that failed.
+const LAST_WORD_TIMEOUT: Duration = Duration::from_secs(1);
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long after its start a recording has something that plays.
-const FOOTAGE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long after its end a recording may take to get its last frames, to get
 /// out of the encoder, and to be rewritten. Each counts from the end or, when
@@ -199,13 +199,28 @@ pub(crate) fn record(
         told |= taken.started;
         let plays = footage::plays(&draft);
         let again = taken.ending == Ending::Failed && matches!(plays, Ok(false)) && Instant::now() < begin_by;
-        match taken.next.take() {
-            Some(next) if again => {
+        let next = taken.next.take().filter(|_| again);
+        if next.is_some() {
+            match turn.capture.ending(Instant::now() + LAST_WORD_TIMEOUT) {
+                Ok(None) => {}
+                Err(_) if !told => {}
+                Ok(Some(ending)) => {
+                    taken.ending = ending;
+                    break (taken, false);
+                }
+                Err(error) => {
+                    taken.error = Some(error);
+                    break (taken, false);
+                }
+            }
+        }
+        match next {
+            Some(next) => {
                 let why = taken.error.unwrap_or_else(|| io::Error::other("it gave no reason"));
                 eprintln!("Trying another way to record: {why}");
                 plan = next;
             }
-            _ => break (taken, plays.is_err()),
+            None => break (taken, plays.is_err()),
         }
     };
     if !told && !unread {
@@ -254,6 +269,15 @@ struct Session<'a> {
     progress: &'a (dyn Fn(Progress) + Sync),
 }
 
+/// Does something when it goes, a panic included.
+struct OnDrop<F: Fn()>(F);
+
+impl<F: Fn()> Drop for OnDrop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
 /// What one capture session made.
 struct Taken {
     started: bool,
@@ -290,6 +314,14 @@ impl Session<'_> {
             playable: &playable,
         };
         std::thread::scope(|scope| {
+            let _ends = OnDrop(|| {
+                let now = Instant::now();
+                ended_at
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert(now);
+                handover.end(now);
+            });
             let writer = std::thread::Builder::new()
                 .name("recorder-writer".into())
                 .spawn_scoped(scope, || {
@@ -401,7 +433,6 @@ fn pictures(
     let mut misses = 0;
     let mut ready = false;
     let mut size = None;
-    let mut footage_by = None;
     let mut ask_from = Instant::now();
     let mut disk_from = Instant::now();
     loop {
@@ -420,13 +451,6 @@ fn pictures(
         }
         if now >= begin_by && !handover.started() {
             return Err(io::Error::other("no encoder began in time"));
-        }
-        if handover.started() && now >= *footage_by.get_or_insert(now + FOOTAGE_TIMEOUT) {
-            if matches!(footage::plays(draft), Ok(false)) {
-                handover.give_up();
-                return Err(io::Error::other("the encoder writes nothing that plays"));
-            }
-            footage_by = Some(now + FOOTAGE_TIMEOUT);
         }
         if now >= disk_from {
             if disk.free(draft.file())? < disk.stop {

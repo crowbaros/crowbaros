@@ -812,11 +812,12 @@ On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to NVENC, and
 FFmpeg only writes the file. On any other, the service gives FFmpeg each
 picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
 fails while nothing in the file plays gives way to the next, even once the
-recording has started, and so does one with nothing that plays after five
-seconds. The clock then starts again and only what came before is missing. A
-start is answered within 30 seconds. When nothing on the screen changes, the
-last picture is repeated. A window that changes size is fitted inside the size
-it started at, with black around it.
+recording has started, and so does one that took five seconds of video and
+wrote nothing that plays. The last one left is kept. With the next one the
+clock starts again and only what came before is missing. A start is answered
+within 30 seconds. When nothing on the screen changes, the last picture is
+repeated. A window that changes size is fitted inside the size it started at,
+with black around it.
 
 An encoder that falls behind loses pictures first. One that cannot write
 60 frames a second even so may be two seconds behind, and older frames are cut,

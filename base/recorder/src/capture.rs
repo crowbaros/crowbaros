@@ -335,6 +335,15 @@ impl Capture {
         }
     }
 
+    /// What ended the session, once everything Fulcrum said by now is read.
+    pub(crate) fn ending(&mut self, by: Instant) -> io::Result<Option<Ending>> {
+        self.settle(by)?;
+        Ok(self.happenings.iter().find_map(|happening| match happening {
+            Happening::Over(ending) => Some(*ending),
+            _ => None,
+        }))
+    }
+
     /// Capture into these buffers from now on.
     pub(crate) fn attach(&mut self, size: Size, memory: Vec<Memory>) -> io::Result<()> {
         for buffer in std::mem::take(&mut self.buffers) {

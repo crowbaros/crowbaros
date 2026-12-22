@@ -402,8 +402,9 @@ struct Unsettled<'a>(&'a Service);
 
 impl Drop for Unsettled<'_> {
     fn drop(&mut self) {
-        let finished = Err((Refusal::Unavailable, "The recorder failed.".to_owned()));
-        self.0.rest(&finished);
+        let message = "The recording failed. What was recorded is kept, and is saved when the recorder next starts.";
+        self.0.announce(Outcome::Lost(message.into()));
+        self.0.rest(&Err((Refusal::Unavailable, message.into())));
     }
 }
 
@@ -436,6 +437,7 @@ mod tests {
     use crowbar_ipc::line::{line_exchange_stream, read_bounded_line};
     use std::io::{BufRead, Write};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     fn own_group() -> String {
         std::fs::read_to_string("/proc/self/cgroup")
@@ -686,6 +688,7 @@ mod tests {
             ..Disk::PERSONS
         };
         let service = served(folder.path(), "/another-group", disk);
+        let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
         thread::scope(|scope| {
             let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true));
             while service.lock().state() == State::Idle {
@@ -697,5 +700,30 @@ mod tests {
             assert!(matches!(start.join().unwrap(), Reply::Refused { .. }));
         });
         assert_eq!(service.lock().state(), State::Idle);
+        assert!(events.try_iter().any(|event| matches!(event, Event::Lost { .. })));
+    }
+
+    #[test]
+    fn a_panic_while_it_captures_ends_the_writer_too() {
+        static MEASURED: AtomicU64 = AtomicU64::new(0);
+        let folder = tempfile::tempdir().unwrap();
+        let _fulcrum = Fulcrum::start(folder.path(), SCENE);
+        let disk = Disk {
+            measure: |_| {
+                assert!(
+                    MEASURED.fetch_add(1, Ordering::Relaxed) == 0,
+                    "a panic the test asked for"
+                );
+                Ok(u64::MAX)
+            },
+            ..Disk::PERSONS
+        };
+        let service = served(folder.path(), "/another-group", disk);
+        let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
+        service.start(Target::Display { output: DISPLAY.into() }, true);
+        let lost = std::iter::from_fn(|| events.recv_timeout(CLIENT_TIMEOUT).ok())
+            .any(|event| matches!(event, Event::Lost { .. }));
+        assert!(lost);
+        assert_eq!(MEASURED.load(Ordering::Relaxed), 2);
     }
 }
