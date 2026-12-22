@@ -588,6 +588,62 @@ fn late_word_of_an_earlier_place_does_not_undo_what_was_asked_since(cx: &mut Tes
     shows(&view, win, 120);
 }
 
+/// Playing can be asked for before the player tells that it is where it was sent.
+#[gpui::test]
+fn playing_goes_on_from_the_place_that_was_asked_for(cx: &mut TestAppContext) {
+    if !in_player_session() {
+        return;
+    }
+    let room = Room::new();
+    let (view, win) = open(cx, &room.path);
+    win.simulate_keystrokes("shift-right shift-right tab shift-left");
+    settled(&view, win);
+    let seek = |view: &mut Viewer, ms, cx: &mut Context<Viewer>| media_view::control(view, Control::Seek(ms), cx);
+    let play = |view: &mut Viewer, cx: &mut Context<Viewer>| media_view::control(view, Control::Pause(false), cx);
+    let stops = |view: &View, win: Win| {
+        until(
+            view,
+            win,
+            "the end",
+            |view| matches!(&view.document, Some(Document::Media(media)) if media.state().ended && media.state().paused),
+        );
+    };
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            media_view::control(view, Control::SetSpeed(0.5), cx);
+            seek(view, 2500, cx);
+        });
+    });
+    shows(&view, win, 150);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            seek(view, 5000, cx);
+            play(view, cx);
+        });
+    });
+    until(&view, win, "it to play from the start", |view| {
+        shown(view).is_some_and(|frame| (120..150).contains(&frame))
+    });
+    stops(&view, win);
+    win.update(|_, cx| {
+        view.update(cx, |view, cx| {
+            seek(view, 3000, cx);
+            play(view, cx);
+        });
+    });
+    until(&view, win, "it to play from the middle", |view| {
+        let frame = shown(view);
+        assert!(!frame.is_some_and(|frame| frame < 180), "{frame:?}");
+        frame.is_some_and(|frame| (181..230).contains(&frame))
+    });
+    win.update(|_, cx| view.update(cx, |view, cx| seek(view, 3800, cx)));
+    stops(&view, win);
+    win.update(|_, cx| view.update(cx, |view, cx| play(view, cx)));
+    until(&view, win, "it to play from the start again", |view| {
+        shown(view).is_some_and(|frame| (120..150).contains(&frame))
+    });
+}
+
 /// The picture is drawn whole: inside its place, and as large as fits there.
 #[gpui::test]
 fn the_whole_picture_is_shown_whatever_its_shape(cx: &mut TestAppContext) {
@@ -775,6 +831,12 @@ fn a_first_reading_that_fails_gives_the_keyboard_back(cx: &mut TestAppContext) {
     }
     let room = Room::new();
     let (view, win) = open(cx, &room.path);
+    until(
+        &view,
+        win,
+        "the stills",
+        |view| matches!(&view.document, Some(Document::Media(media)) if !media.strip().is_empty()),
+    );
     win.simulate_keystrokes("escape");
     std::fs::File::options()
         .write(true)

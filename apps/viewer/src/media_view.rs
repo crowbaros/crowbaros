@@ -34,6 +34,9 @@ pub(crate) struct Media {
     looped: bool,
     /// Whether a step back was taken since the last command that named a place.
     stepped_back: bool,
+    /// The place that was last asked for, in milliseconds, and how often the player had
+    /// found one before, until playback goes on from it.
+    asked: Option<(u64, u64)>,
 }
 
 pub(crate) struct Frame {
@@ -281,7 +284,12 @@ impl Media {
             return Ok(());
         };
         if let (Some((first, last)), Control::Pause(false)) = (self.kept, &command)
-            && let Some(restart) = before_playing(self.position(), self.ended(), first, last)
+            && let Some(restart) = before_playing(
+                self.asked.map_or_else(|| self.position(), |(ms, _)| ms),
+                self.asked.is_none() && self.ended(),
+                first,
+                last,
+            )
         {
             self.playback.send(restart)?;
         }
@@ -295,7 +303,10 @@ impl Media {
         }
         match command {
             Control::SetLoop(enabled) => self.loop_enabled = enabled,
-            Control::Pause(false) => self.stopped = false,
+            Control::Pause(false) => {
+                self.stopped = false;
+                self.asked = None;
+            }
             Control::Seek(_)
             | Control::Relative(_)
             | Control::FrameStep(_)
@@ -305,6 +316,12 @@ impl Media {
                     Control::FrameStep(forward) => self.stepped_back || !forward,
                     _ => false,
                 };
+                self.asked = match command {
+                    Control::Seek(ms) => Some(ms),
+                    Control::Show(frame) => Some(frame.start / 1000),
+                    _ => None,
+                }
+                .map(|ms| (ms, self.latest.state.restarts));
                 self.stopped = false;
                 self.pending_resume = None;
             }
@@ -583,6 +600,7 @@ pub(crate) fn open(
                 kept: None,
                 looped: false,
                 stepped_back: false,
+                asked: None,
             };
             media.sync_desktop();
             if let Some(volume) = media.preferences.volume {
@@ -629,6 +647,11 @@ pub(crate) fn open(
                             let state = latest.state;
                             media.latest = latest;
                             media.return_to_kept();
+                            if (state.ended || !state.paused)
+                                && media.asked.is_some_and(|(_, before)| before != state.restarts)
+                            {
+                                media.asked = None;
+                            }
                             if media.pending_resume.is_some_and(|target| media.position() >= target) {
                                 media.pending_resume = None;
                             }
