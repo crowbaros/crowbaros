@@ -8,7 +8,8 @@ mod tree_tests;
 use crowbar_fs::FileTarget;
 use crowbar_ui::crowbar_theme::applications::Application;
 use crowbar_ui::{
-    UiPalette, WindowControlFocus, bootstrap_component_app, prompt_bar, titlebar, watch_user_palette, window_controls,
+    ButtonVariant, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, prompt_bar, titlebar,
+    watch_user_palette, window_controls,
 };
 use files::FileWork;
 use gpui::{
@@ -39,6 +40,7 @@ actions!(
         Preview,
         LineNumbers,
         SoftWrap,
+        CycleDiscard,
         Dismiss,
         Confirm
     ]
@@ -109,6 +111,8 @@ struct Editor {
     working: Option<FileWork>,
     field: Entity<InputState>,
     focus: FocusHandle,
+    cancel_discard: FocusHandle,
+    confirm_discard: FocusHandle,
     window_controls_focus: WindowControlFocus,
     message: String,
     notice: Option<String>,
@@ -136,6 +140,8 @@ impl Editor {
             working: None,
             field,
             focus: cx.focus_handle(),
+            cancel_discard: cx.focus_handle().tab_stop(true),
+            confirm_discard: cx.focus_handle().tab_stop(true),
             window_controls_focus: WindowControlFocus::new(cx),
             message: String::new(),
             notice: None,
@@ -249,7 +255,7 @@ impl Editor {
     fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
         self.leave_word(cx);
         if prompt.confirmation() {
-            self.focus.focus(w, cx);
+            self.cancel_discard.focus(w, cx);
         } else {
             self.field.update(cx, |input, cx| {
                 input.set_value("", w, cx);
@@ -519,6 +525,14 @@ impl Render for Editor {
             if prompt.confirmation() {
                 bar = bar
                     .role(Role::AlertDialog)
+                    .key_context("EditorDiscard")
+                    .on_action(cx.listener(|s, _: &CycleDiscard, w, cx| {
+                        if s.cancel_discard.is_focused(w) {
+                            s.confirm_discard.focus(w, cx);
+                        } else {
+                            s.cancel_discard.focus(w, cx);
+                        }
+                    }))
                     .aria_label(format!(
                         "{} · {} · Tab {}",
                         prompt.label(),
@@ -527,8 +541,26 @@ impl Render for Editor {
                     ))
                     .flex_wrap()
                     .child(self.tab().name())
-                    .child(control("Cancel", Dismiss, true, p))
-                    .child(control("Discard", Confirm, true, p));
+                    .child(action_button(
+                        "cancel-discard",
+                        &self.cancel_discard,
+                        "Cancel",
+                        p,
+                        w,
+                        ButtonVariant::Secondary,
+                        true,
+                        |w, cx| w.dispatch_action(Box::new(Dismiss), cx),
+                    ))
+                    .child(action_button(
+                        "confirm-discard",
+                        &self.confirm_discard,
+                        "Discard",
+                        p,
+                        w,
+                        ButtonVariant::Danger,
+                        true,
+                        |w, cx| w.dispatch_action(Box::new(Confirm), cx),
+                    ));
             } else {
                 bar = bar
                     .role(Role::Dialog)
@@ -627,6 +659,8 @@ fn init(cx: &mut App) {
         KeyBinding::new("escape", Dismiss, Some("EditorPrompt > Input")),
         KeyBinding::new("escape", Dismiss, Some("EditorPrompt")),
         KeyBinding::new("ctrl-enter", Confirm, Some("EditorPrompt")),
+        KeyBinding::new("tab", CycleDiscard, Some("EditorDiscard")),
+        KeyBinding::new("shift-tab", CycleDiscard, Some("EditorDiscard")),
     ]);
 }
 

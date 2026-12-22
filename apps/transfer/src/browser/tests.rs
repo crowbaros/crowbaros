@@ -158,7 +158,7 @@ fn the_browser_drop_panel_names_its_network_choice_warning_and_stop_state(cx: &m
     window.simulate_resize(size(px(840.), px(680.)));
     let tree = assert_window_tree(window);
     tree.assert_visible(Role::Status, "Browser Drop is off");
-    tree.assert_visible(Role::Status, "Sharing failed.");
+    tree.assert_visible(Role::Alert, "Sharing failed.");
     tree.assert_visible(
         Role::Note,
         "Use a trusted network. Anyone with the link can send and download shared files over unencrypted HTTP.",
@@ -179,7 +179,7 @@ fn the_browser_drop_panel_names_its_network_choice_warning_and_stop_state(cx: &m
         changed.assert_visible(Role::RadioButton, second).toggled,
         Some(true.into())
     );
-    assert!(changed.find(Role::Status, "Sharing failed.").is_none());
+    assert!(changed.find(Role::Alert, "Sharing failed.").is_none());
     window.update(|_, cx| {
         panel.update(cx, |panel, cx| {
             panel.operation = Operation::Stopping;
@@ -326,6 +326,9 @@ fn a_window_keeps_the_qr_private_and_closes_the_owner_when_it_exits(cx: &mut gpu
     for name in ["Stop sharing", "Copy link", "Add files…", "Stop sharing notes.txt"] {
         assert!(!full.assert_visible(Role::Button, name).disabled);
     }
+    full.assert_visible(Role::Button, "Copy link").click(window);
+    assert_window_tree(window).assert_visible(Role::Status, "Private link copied");
+    crowbar_ui::assert_window_omits(window, "practice");
     window.update(|_, cx| {
         app.read(cx).browser.clone().update(cx, |panel, cx| {
             panel.event(&Event::BrowserProgress {

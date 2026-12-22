@@ -80,7 +80,11 @@ impl Panel {
             panel = panel.child(
                 div()
                     .id("browser-status")
-                    .role(Role::Status)
+                    .role(if self.error.is_some() {
+                        Role::Alert
+                    } else {
+                        Role::Status
+                    })
                     .aria_label(status.clone())
                     .text_color(rgb(if self.error.is_some() { p.danger } else { p.muted }))
                     .child(status.clone()),

@@ -69,7 +69,8 @@ sensitive string on raw nodes, including hidden controls and text runs.
 
 Interface runs these checks on GPUI test windows with synthetic data.
 The [compositor check](../../lab/void/README.md#the-compositor-check)
-exercises the separate path through the accessibility bus and Lever's bridge.
+checks the tree sent with the app’s frame and the fallback through the
+accessibility bus and Lever’s bridge.
 
 | Window | States exercised |
 | --- | --- |

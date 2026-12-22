@@ -17,6 +17,29 @@ fn window(cx: &mut TestAppContext, paths: Vec<PathBuf>) -> (Entity<Editor>, &mut
 }
 
 #[gpui::test]
+fn the_discard_question_keeps_keyboard_focus_on_its_two_choices(cx: &mut TestAppContext) {
+    let (_, win) = window(cx, vec![]);
+    win.simulate_keystrokes("ctrl-n");
+    win.simulate_input("Draft");
+    win.simulate_keystrokes("ctrl-w");
+    for (key, choice) in [("", "Cancel"), ("tab", "Discard"), ("shift-tab", "Cancel")] {
+        if !key.is_empty() {
+            win.simulate_keystrokes(key);
+        }
+        assert!(assert_window_tree(win).assert_visible(Role::Button, choice).focused);
+    }
+    win.simulate_keystrokes("enter");
+    let restored = assert_window_tree(win);
+    let buffer = restored.assert_visible(Role::MultilineTextInput, "Untitled");
+    assert!(buffer.focused);
+    assert_eq!(buffer.value.as_deref(), Some("Draft"));
+    win.simulate_keystrokes("ctrl-w shift-tab space");
+    let closed = assert_window_tree(win);
+    assert!(closed.find(Role::Tab, "Untitled · Tab 2 · Unsaved changes").is_none());
+    assert!(closed.assert_visible(Role::MultilineTextInput, "Untitled").focused);
+}
+
+#[gpui::test]
 fn switching_tabs_and_cancelling_discard_preserve_the_visible_document(cx: &mut TestAppContext) {
     let (_, win) = window(cx, vec![]);
     let first = assert_window_tree(win);
