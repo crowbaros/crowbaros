@@ -39,6 +39,12 @@ fn disclosure_icon(expanded: bool, color: u32) -> Svg {
     icon(if expanded { "chevron-down" } else { "chevron-right" }, color, 12.).flex_none()
 }
 
+fn tabular_font(face: crowbar_ui::Typeface) -> Font {
+    let mut font = literal_font(face);
+    std::sync::Arc::make_mut(&mut font.features.0).push(("tnum".into(), 1));
+    font
+}
+
 mod asks;
 mod attachments;
 mod beside;
@@ -734,7 +740,7 @@ impl Render for AgentSurface {
                             body = body.children(surface.earlier_review_links(&controller, before, p, cx));
                         }
                         for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                            body = body.child(surface.inline_task_group(&controller, group, p, now, cx));
+                            body = body.child(surface.inline_task_group(&controller, state, group, p, now, cx));
                         }
                     }
                     let mut fork_note = surface.fork_history_note(&controller, p, cx);

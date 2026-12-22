@@ -40,6 +40,7 @@ use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
+use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
@@ -338,9 +339,16 @@ fn dispatch(
             person_state::theme_thumbnail(person, &id, design, &background)
         }
         Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
-        Request::CustomizeTheme { trial_id } => {
+        Request::CustomizeTheme {
+            trial_id,
+            activation_token,
+        } => {
             writes.trials.customize(&trial_id, |invitation| {
-                runner.launch(&mut app::customize_command(person, invitation))
+                runner.launch(&mut app::customize_command(
+                    person,
+                    invitation,
+                    activation_token.as_ref(),
+                ))
             })?;
             Ok(done())
         }
@@ -434,15 +442,24 @@ fn dispatch(
             let command = app::launch_command(&entry, &[], person);
             launch_activated(command, activation_token.as_ref(), runner)
         }
+        Request::OpenBrowser { activation_token } => {
+            let browser = terminal::browser(&terminal::for_person(person), &app::app_path(person))?;
+            let new_window = browser.actions.iter().find(|action| action.id == "new-window");
+            let command = match new_window {
+                Some(action) => app::action_command(&browser.path, &action.id, person)?,
+                None => app::launch_command(&browser.path, &[], person),
+            };
+            launch_activated(command, activation_token.as_ref(), runner)
+        }
         Request::SaveScreenshot { stamp, bytes } => {
-            let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
+            let name = capture::save_screenshot(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())
         }
         Request::OpenScreenshot { name } => {
-            if !crowbar_fs::screenshot::valid_filename(&name) {
+            if !capture::Kind::Screenshot.valid_filename(&name) {
                 return Err("Invalid screenshot name".into());
             }
-            let path = crowbar_fs::screenshot::dir(&person.dir).join(name);
+            let path = capture::Kind::Screenshot.dir(&person.dir).join(name);
             runner.launch(
                 app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
                     .arg("open")
@@ -1566,6 +1583,36 @@ mod tests {
     }
 
     #[test]
+    fn the_browser_shortcut_opens_a_new_window_of_the_chosen_browser() {
+        let home = Home::new();
+        let person = person(home.path());
+        let apps = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let entry = |name: &str, actions: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={name}\n{actions}");
+            std::fs::write(apps.join(format!("{name}.desktop")), text).unwrap();
+        };
+        entry(
+            "tabs",
+            "Actions=private;new-window;\n[Desktop Action private]\nName=Private\nExec=tabs --private\n[Desktop Action new-window]\nName=New Window\nExec=tabs --new-window\n",
+        );
+        entry("plain", "");
+        let open = |browser: &str| {
+            std::fs::write(
+                home.path().join(".config/mimeapps.list"),
+                format!("[Default Applications]\nx-scheme-handler/https={browser}.desktop\n"),
+            )
+            .unwrap();
+            let (reply, ran) = ask(b"{\"op\":\"open_browser\"}\n", SHELL_UID, &person);
+            assert_eq!(reply, json!({"ok":true}), "{browser}");
+            assert_eq!(ran.len(), 1);
+            ran[0].args.clone()
+        };
+        assert_eq!(open("tabs"), ["launch", "/proc/self/fd/0"]);
+        assert_eq!(open("plain"), ["launch", apps.join("plain.desktop").to_str().unwrap()]);
+    }
+
+    #[test]
     fn every_kind_of_shell_launch_hands_its_activation_token_to_the_app() {
         let home = Home::new();
         let person = person(home.path());
@@ -1574,7 +1621,7 @@ mod tests {
         std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=My terminal\nExec=my-terminal\nActions=new;\n[Desktop Action new]\nName=New\nExec=true\n").unwrap();
         std::fs::write(
             home.path().join(".config/mimeapps.list"),
-            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\n",
+            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\nx-scheme-handler/https=my-terminal.desktop\n",
         )
         .unwrap();
         let folder = home.path().canonicalize().unwrap();
@@ -1583,6 +1630,7 @@ mod tests {
             json!({"op":"launch","desktop":entry}),
             json!({"op":"launch_action","desktop":entry,"action":"new"}),
             json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
             json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}}),
         ] {
             for token in [None, Some("0123456789abcdef")] {
@@ -2648,6 +2696,7 @@ mod tests {
             json!({"op": "launcher_entries"}),
             json!({"op": "launch_action", "desktop": entry, "action": "new-window"}),
             json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
             json!({"op": "launch", "desktop": entry, "extra": true}),

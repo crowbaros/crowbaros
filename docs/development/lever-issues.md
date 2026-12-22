@@ -357,6 +357,13 @@ collaboration is available.
 
 [#1060](https://github.com/crowbaros/crowbaros/issues/1060) · **Needs** [B5](lever-plan.md#one-local-assignment), [C3](lever-plan.md#the-first-council) · [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
 
+The [group Stop walkthrough](lever-group-stop-2026-12-21.md) compares
+the drawer and terminal before and after a restart with scripted harnesses.
+The [independent review check](lever-group-stop-independent-2026-12-21.md)
+shows how to stop a pending report while the reviewer keeps working.
+The [terminal check](lever-group-stop-terminal-2026-12-21.md) corrects
+the description of frame 07 and opens the completed answer by child ID.
+
 Let the person or an authorized parent stop one attached group by its
 identity. Preserve completed work and make the scope clear beside child,
 thread and global Stop.

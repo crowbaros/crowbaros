@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 mod toolbar;
 
-use super::{
-    Overlay, Palette, Pt, button, card,
-    controls::{fresh, help_button},
-    cramped, hint, panel, strip,
-};
-use crate::screenshot::{
-    Output,
-    editor::{COLORS, Editor, EditorLayout, Tool, ToolStyle, canvas, stroke_width},
-    input::Action,
-    menu::EditMenu,
+use super::{Overlay, Palette, Pt};
+use crate::{
+    capture_ui::{button, card, cramped, fresh, help_button, panel, strip},
+    screenshot::{
+        Output,
+        editor::{COLORS, Editor, EditorLayout, Tool, ToolStyle, canvas, stroke_width},
+        input::Action,
+        menu::EditMenu,
+    },
+    ui::hint,
 };
 use crowbar_markup::{Arrow, Redaction, Spotlight};
 use crowbar_ui::Icon;
@@ -225,6 +225,11 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
                 s.action(Action::Fit, w, cx);
             }
         }));
+    let help = help_button(p).on_click(cx.listener(|s, event, _, cx| {
+        if fresh(event) {
+            s.shortcuts(cx);
+        }
+    }));
     let row = div().flex().items_center().max_w_full().gap(px(layout.gap));
     let row = if layout.inline {
         layout.tools(row, editor, p, cx)
@@ -266,7 +271,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         )
         .when(!layout.single, |bar| {
             bar.child(hint(fit, "Fit to screen · 0".into(), p)).child(hint(
-                help_button(p, cx).w(px(layout.icon)).h(px(layout.row)).px_0(),
+                help.w(px(layout.icon)).h(px(layout.row)).px_0(),
                 "Shortcuts · ?".into(),
                 p,
             ))

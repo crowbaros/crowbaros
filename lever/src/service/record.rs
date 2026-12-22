@@ -16,10 +16,10 @@ use crate::project::actions::{ActionProject, CopySetup};
 use crate::project::copies::{CopyPage, CopyPlan};
 use crate::project::{Folder, ForkChoice, PreparedProject, ProjectError, ProjectPaths};
 use crate::store::{
-    ActPatch, CommitThreadMove, CopyLaunch, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate,
-    QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store,
-    SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ActPatch, CommitThreadMove, CopyLaunch, GroupStop, NewQueuedTurn, NewRequest, NewThread, NewThreadMove,
+    PendingMoveUpdate, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn,
+    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, TaskEvidence, TaskResultPage,
+    ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{ActState, ErrorCode, TOOL_GENERATE_IMAGE};
 use crowbar_protocol::lever::{
@@ -767,6 +767,19 @@ impl<'a> Recorded<'a> {
         self.store.task_result(parent, page)
     }
 
+    pub(super) fn group_to_stop(
+        &self,
+        parent: &str,
+        group: &str,
+        by_person: bool,
+    ) -> Result<Option<GroupStop>, String> {
+        self.store.group_to_stop(parent, group, by_person)
+    }
+
+    pub(super) fn group_stop_pending(&self, group: &str) -> bool {
+        self.journal.group_stop_pending(group)
+    }
+
     pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
         self.store.review_results(target)
     }
@@ -1475,6 +1488,16 @@ impl<'a> Recorder<'a> {
         self.store.cancel_task(child)
     }
 
+    pub(super) fn stop_group(&mut self, stop: &GroupStop) -> Result<Vec<Broadcast>, String> {
+        self.journal.forget_group_return(&stop.group);
+        Ok(self
+            .store
+            .stop_group(stop, unix_now())?
+            .into_iter()
+            .map(|task| task_event(stop.parent.clone(), task))
+            .collect())
+    }
+
     pub(super) fn stop_tasks(
         &mut self,
         thread: Option<&str>,
@@ -1482,7 +1505,8 @@ impl<'a> Recorder<'a> {
         returns_from: Option<u64>,
         children: &[String],
     ) -> Result<(), String> {
-        self.store.stop_tasks(thread, turn, returns_from)?;
+        let promoted = self.store.stop_tasks(thread, turn, returns_from)?;
+        self.journal.suppressed_promoted_returns(promoted);
         self.forget_branch_returns(thread, returns_from, children);
         Ok(())
     }
@@ -1500,6 +1524,22 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
         self.journal.keep_return(target, retry);
+    }
+
+    pub(super) fn changed_returns(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        self.journal
+            .announce_returns(|parent, group| match self.store.group_tasks(group) {
+                Ok(tasks) => {
+                    events.extend(tasks.into_iter().map(|task| task_event(parent.into(), task)));
+                    true
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    false
+                }
+            });
+        events
     }
 
     pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
@@ -1768,8 +1808,9 @@ impl<'a> Recorder<'a> {
 
     /// Archives a thread, or brings it back.
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool, children: &[String]) -> Result<(), String> {
-        self.store.archive_thread(thread_id, archived)?;
+        let promoted = self.store.archive_thread(thread_id, archived)?;
         if archived {
+            self.journal.suppressed_promoted_returns(promoted);
             self.turns.retire_secret_files(thread_id);
             self.forget_branch_returns(Some(thread_id), None, children);
         }

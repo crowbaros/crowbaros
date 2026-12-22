@@ -492,6 +492,7 @@ impl Service {
             .broadcasts
             .extend(self.drain_queues_after(&starts, had_delegate_drains, log));
         effects.broadcasts.extend(self.run_machine_turns(&starts, log));
+        effects.broadcasts.extend(self.record().changed_returns(log));
         effects
             .broadcasts
             .extend(self.compact_idle_threads(std::time::Instant::now(), log));

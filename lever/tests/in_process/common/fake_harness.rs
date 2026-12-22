@@ -108,6 +108,7 @@ struct Inner {
     review_process_cwds: HashMap<String, std::path::PathBuf>,
     capabilities: HarnessCapabilities,
     decline_steer: bool,
+    confirm_bridge: bool,
     initialized: bool,
     probing_models: bool,
     listing_sessions: bool,
@@ -273,6 +274,10 @@ impl FakeHarnessHandle {
 
     pub(crate) fn set_decline_steer(&self, decline: bool) {
         self.inner.lock().unwrap().decline_steer = decline;
+    }
+
+    pub(crate) fn require_bridge_confirmation(&self) {
+        self.inner.lock().unwrap().confirm_bridge = true;
     }
 
     pub(crate) fn set_session_mode(&self, session_id: &str, mode: &str) {
@@ -527,6 +532,10 @@ impl FakeHarness {
 }
 
 impl Harness for FakeHarness {
+    fn bridge_requires_confirmation(&self) -> Option<bool> {
+        self.handle.inner.lock().unwrap().confirm_bridge.then_some(true)
+    }
+
     fn review_process_cwd(&self) -> Option<std::path::PathBuf> {
         let owner = self.owner.as_deref()?;
         self.handle

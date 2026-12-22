@@ -259,6 +259,7 @@ impl Service {
             | ClientRequest::SetModel { .. }
             | ClientRequest::SetEffort { .. }
             | ClientRequest::Stop { .. }
+            | ClientRequest::StopGroup { .. }
             | ClientRequest::StopAll => Some(error_outcome(ErrorCode::Refused, crate::thread_read::UNAVAILABLE)),
             _ => None,
         }
@@ -629,6 +630,12 @@ impl Service {
                 offset,
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
+            ClientRequest::StopGroup { thread, group } => {
+                match self.plan_group_stop(&thread, &group, super::delegation::ReviewRequester::Person) {
+                    Ok(stop) => self.stop_group(stop, log),
+                    Err(outcome) => outcome,
+                }
+            }
             ClientRequest::StopAll => self.handle_stop_all(log),
             ClientRequest::LaunchThread(_) if !matches!(self.peers.request_sender(), Some(RequestSender::Person)) => {
                 error_outcome(

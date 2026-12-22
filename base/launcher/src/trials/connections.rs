@@ -574,7 +574,13 @@ fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_
     let mut editor = None;
     launch
         .customize(id, |invitation| {
-            let command = crate::app::customize_command(&d.shell.person, invitation);
+            let token = "0123abcd".to_owned().try_into().unwrap();
+            let command = crate::app::customize_command(&d.shell.person, invitation, Some(&token));
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == "XDG_ACTIVATION_TOKEN" && value == Some("0123abcd".as_ref()))
+            );
             assert_eq!(command.get_program(), "/usr/bin/gio");
             assert_eq!(
                 command.get_args().collect::<Vec<_>>(),

@@ -215,6 +215,7 @@ enum WireEvent {
     Clipboard,
     Characters,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,
@@ -256,6 +257,7 @@ impl WireEvent {
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
             Self::Terminal => Some(Event::Terminal),
+            Self::Browser => Some(Event::Browser),
             Self::ThemeSwitcher => Some(Event::ThemeSwitcher),
             Self::BackgroundSwitcher => Some(Event::BackgroundSwitcher),
             Self::AppearanceSettings => Some(Event::AppearanceSettings),
@@ -568,6 +570,7 @@ pub(crate) fn update_minimized_order(order: &mut Vec<String>, clients: &[Client]
 pub(crate) enum Event {
     Toggle,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,

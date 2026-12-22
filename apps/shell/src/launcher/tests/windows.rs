@@ -3,7 +3,7 @@
 use super::{app_entry, opened};
 use crate::{
     agent::wire::parse_agent_event,
-    compositor::{Client, CompositorClient, Snapshot, Workspace, test_support::scripted},
+    compositor::{AGENT_WORKSPACE, Client, CompositorClient, Snapshot, Workspace, test_support::scripted},
     events::Event,
     launcher::{ItemKind, Launcher, toggle},
 };
@@ -100,6 +100,18 @@ fn enter_targets_the_selected_window_or_workspace_and_apps_follow_recent_persona
         snapshot.active = snapshot.clients[2].clone();
         m.update_snapshot(snapshot);
         assert_eq!(m.recent_window(&m.apps[0]).unwrap().address, "0x1");
+        for (workspace, found) in [(AGENT_WORKSPACE, false), (1, true), (9, true)] {
+            let mut snapshot = desktop();
+            let mut owned = snapshot.clients[0].clone();
+            owned.thread = Some("t-1".into());
+            owned.workspace.id = workspace;
+            snapshot.clients = vec![owned];
+            m.update_snapshot(snapshot);
+            assert_eq!(m.recent_window(&m.apps[0]).is_some(), found, "{workspace}");
+        }
+        let mut snapshot = desktop();
+        snapshot.active = snapshot.clients[2].clone();
+        m.update_snapshot(snapshot);
     });
     for (query, request) in [
         ("#notes", r#"{"op":"focus_window","id":"0x2"}"#),

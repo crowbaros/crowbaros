@@ -2274,6 +2274,13 @@ position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. A named review has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal
 can have an `error` and no child.
+Use the `group` ID with [Stop group](#stop-group). An independent task
+still working on a report for the parent carries `"return_pending":true`.
+Once the report is ready and waiting for the parent, each task carries
+that field.
+After a group Stop, each carries `"group_stopped":true`. Both fields
+default to false. A completed answer keeps its own outcome and link.
+
 Several tasks can name the same child. Each links to the turn with
 its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
@@ -2310,7 +2317,7 @@ A child's `list` entry and `resumed` reply carry the same `parent` link.
 A list watch carries only thread metadata. It never subscribes to the
 child's messages. On the parent, each turn in `resumed` and `turns` carries
 its `tasks` in group and position order. If a group on an older page still
-has work in progress, `resumed` includes the whole group in `earlier_tasks`.
+has work in progress or a return ready, `resumed` includes the whole group in `earlier_tasks`.
 Opening that page gives the same rows on their turn. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
@@ -2524,6 +2531,9 @@ in an idle child of this parent, give its thread ID in `reuse_child`.
 Match its folder, harness instance, Model, effort and read-only access.
 The child keeps its own history, including the person’s follow-ups.
 A busy, archived, stopped, independent or incompatible child cannot take the work.
+After a parent cancels an assignment, the child can stay unavailable until
+its harness exits or the person starts a new turn in it. A queued follow-up
+counts only when its turn starts.
 Lever never falls back to a fresh child on a request to continue.
 
 ```json
@@ -2631,8 +2641,8 @@ access and leaves the person's last pick alone.
 The parent can keep working or [change harness](#moving-a-parent).
 Its folder stays fixed while an attached review works. If its harness
 tightens access beyond what the review requires, Lever stops the
-affected work. Stop the parent to stop all attached work or stop
-the child alone.
+affected work. Stop the parent to stop all attached work, [stop one
+group](#stop-group) or stop the child alone.
 
 The child opens a fresh session in the parent's folder. Use the real
 folder path without symbolic links. Before sending the brief Lever checks
@@ -2880,11 +2890,15 @@ and report cannot authorize a review.
    task ownership, folder identity and effective access on each call.
    It refuses a missing or archived child and offsets inside a character
    or past the answer. Reading starts no turn and leaves Stop in effect.
-4. To cancel an active assignment, call `cancel_task` with the same task ID.
-   Only an attached child accepts cancellation from its parent.
-   The outcome still returns to the parent. A question the person queued
-   for the child stays in the queue, even across a restart. A person’s
-   Stop on the child also clears its queue.
+4. To stop one assignment, call `cancel_task` with `{"task":"task-a"}`.
+   Its outcome still returns. To stop the whole group, pass
+   `{"group":"group-a"}` with the group ID from the receipt. This also
+   cancels the group's pending automatic return. Give exactly one ID.
+   Lever checks the live main session, parent and folder. It leaves
+   independent threads alone, even when every child is independent and
+   only the report can be cancelled. A question the person queued for a child
+   stays in the queue, even across a restart. A person's Stop on that
+   child also clears its queue.
 
 Both giving and cancelling work follow the harness’s rules for changes.
 With **Ask before delegating** or **Only when I ask**, Lever also requires
@@ -4931,6 +4945,37 @@ Reply:
 
 Errors: `no-thread`, `invalid-request` (no such turn or text, or an `offset`
 past the text's end or within a character), `storage-error`.
+
+#### `stop-group`
+
+Choose **Stop group** beside the assignments in the drawer, or run
+`crowbar-agent stop-group THREAD GROUP` with the parent thread and the
+group ID from [tasks](#tasks). The surface and person sockets accept
+the same request.
+
+```json
+{"op":"stop-group","thread":"t-01a2b3c4d5e6","group":"group-a"}
+```
+
+Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
+and suppresses the group's automatic return together. It withdraws
+pending starts and asks unfinished attached work to stop, including native
+helpers and turns the harness started to finish the assignment. The person's
+Stop drops messages already queued behind those assignments. A later
+follow-up keeps its place in the queue even if Lever restarts. It cannot
+revive the cancelled work. **Stopping group** changes to **Group stopped**
+as the work ends. The parent, sibling groups, independent threads and
+later turns on completed assignments keep going.
+The person can still open every saved answer. If only independent threads
+are working, **Return pending** means Stop can still cancel the report
+without interrupting them.
+
+Repeating Stop is safe. Repeating the original assignment request returns
+the same receipt. A late confirmation or restart cannot launch it again.
+Lever refuses a group owned by another parent or a report already claimed
+for a parent turn. Use [Stop](#stop) on that turn to stop it. A
+`storage-error` means Lever could not read or save the request. It retries
+failed writes while it runs.
 
 #### `stop`
 
