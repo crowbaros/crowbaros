@@ -599,6 +599,9 @@ fn a_listener_that_hears_nothing_goes_with_a_killed_recorder() {
 
 #[test]
 fn a_moment_with_no_default_microphone_is_not_taken_for_none() {
+    if !super::tools::installed(&["ffmpeg"]) {
+        return;
+    }
     let recorder = Recorder::start(SCENE, Some(STUB));
     recorder.hears(&["microphone"]);
     let heard = |recorder: &Recorder| {
