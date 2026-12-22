@@ -440,13 +440,14 @@ impl OpenCodeSessionDiscoverer {
         &self,
         unseen: &mut Vec<ExternalSession>,
         known: &KnownSessions,
+        repeated_listing: bool,
         work: &mut ExportWork,
         found: &mut Classified,
         ready: &mut Vec<ExternalSession>,
     ) -> Vec<ExternalSession> {
         let mut foreground_checks = Vec::new();
         unseen.retain(|session| {
-            if self.resolve_held_result(session, known, work, found, ready) {
+            if self.resolve_held_result(session, known, repeated_listing, work, found, ready) {
                 return false;
             }
             if let Some(retry) = self.backing_off(session) {
@@ -469,6 +470,7 @@ impl OpenCodeSessionDiscoverer {
         &self,
         session: &ExternalSession,
         known: &KnownSessions,
+        repeated_listing: bool,
         work: &mut ExportWork,
         found: &mut Classified,
         ready: &mut Vec<ExternalSession>,
@@ -511,7 +513,8 @@ impl OpenCodeSessionDiscoverer {
             let ForegroundCheck::Exported(last) = check else {
                 return false;
             };
-            let startup = last.only_startup_write(known, &self.config);
+            let startup =
+                (known.startup_writes.is_none() || repeated_listing) && last.only_startup_write(known, &self.config);
             if !last.startup_expected || !startup {
                 if !last.last_attempt {
                     last.record_listing(known, startup);
@@ -582,8 +585,9 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         check.observe_writes();
         let listing = self.lister.list_sessions()?;
         if let Some(watcher) = &mut check.watcher {
-            let writes = watcher.drain_write_bound().unwrap_or_default();
-            check.writes_during_listing = writes.saturating_sub(usize::from(listing.startup_write));
+            let writes = watcher.drain_write_bound();
+            check.changed |= writes == Some(0);
+            check.writes_during_listing = writes.unwrap_or_default();
         }
         Ok(listing)
     }
@@ -600,18 +604,21 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let known_count = found.sessions.len();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.retain_listed(&unseen, known);
-        let repeated_write = work
+        let repeated = work
             .listing_write
             .as_ref()
             .is_some_and(|previous| previous.repeated(known, &self.config));
+        let repeated_write = known.listing_writes > 0 && repeated;
         if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
         {
             let writes = std::mem::take(&mut check.writes_during_listing);
-            check.changed |= writes > usize::from(known.listing_writes) || known.listing_writes > 0 && !repeated_write;
+            let expected = usize::from(known.listing_writes) + usize::from(known.startup_writes == Some(1));
+            check.changed |=
+                writes > expected || (known.startup_writes.is_some() || known.listing_writes > 0) && !repeated;
         }
         let mut ready = Vec::new();
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found, &mut ready);
-        let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found, &mut ready);
+        let mut foreground_checks = self.plan_exports(&mut unseen, known, repeated, &mut work, &mut found, &mut ready);
         if !ready.is_empty() && confirm.is_none() {
             found.repeated_confirmation =
                 repeated_write && found.sessions.len() == known_count && found.quiet.is_empty();
@@ -728,6 +735,7 @@ struct ExportWork {
 
 struct ListingWrite {
     fingerprint: u64,
+    startup: bool,
     count: u8,
     database: DatabaseVersion,
     wal: Option<(u64, u64, u64)>,
@@ -735,9 +743,11 @@ struct ListingWrite {
 
 impl ListingWrite {
     fn observe(known: &KnownSessions, config: &HarnessConfig) -> Option<Self> {
-        if known.listing_writes == 0 {
-            return None;
-        }
+        let startup = match known.startup_writes {
+            Some(1) => true,
+            None if known.listing_writes > 0 => false,
+            _ => return None,
+        };
         let db = std::fs::canonicalize(database_path(&config.env)?).ok()?;
         let database = file_version(&db)?;
         let mut path = db.into_os_string();
@@ -749,6 +759,7 @@ impl ListingWrite {
         };
         Some(Self {
             fingerprint: known.listing_fingerprint,
+            startup,
             count: known.listing_writes,
             database,
             wal,
@@ -762,7 +773,8 @@ impl ListingWrite {
         let Some(current) = Self::observe(known, config) else {
             return false;
         };
-        self.database == current.database
+        self.startup == current.startup
+            && self.database == current.database
             && match (self.wal, current.wal) {
                 (None, None) => true,
                 (Some((device, inode, size)), Some((dev, ino, len))) => device == dev && inode == ino && size <= len,
@@ -1099,7 +1111,7 @@ impl UnstampedConfirmation {
                     break;
                 }
                 if let Some(writes) = watcher.drain_write_bound() {
-                    self.changed |= writes > 1;
+                    self.changed |= writes != 1;
                     break;
                 }
             }

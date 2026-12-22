@@ -2193,11 +2193,15 @@ fn archive_in_one_drain(delayed: bool) {
         }
         reply.write_all(NONEMPTY).unwrap();
     }
+    expect_archive_recheck(&mut watcher, &exports, confirming);
+}
+
+fn expect_archive_recheck(watcher: &mut UnixStream, exports: &Path, confirming: usize) {
     let deadline = Instant::now() + Duration::from_secs(9);
     loop {
-        let retried = count_lines(&exports) > confirming;
-        write_frame(&mut watcher, &json!({"op":"list"})).unwrap();
-        let listed = read_frame(&mut watcher).unwrap();
+        let retried = count_lines(exports) > confirming;
+        write_frame(watcher, &json!({"op":"list"})).unwrap();
+        let listed = read_frame(watcher).unwrap();
         assert_eq!(listed["reply"], "list", "{listed}");
         assert_eq!(listed["threads"], json!([]));
         if retried {
@@ -2208,6 +2212,77 @@ fn archive_in_one_drain(delayed: bool) {
             "waiting for a fresh export after the archive"
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_archive_beside_a_listing_startup_write_invalidates_a_foreground_confirmation() {
+    check_confirmation_startup(false, true, true);
+}
+
+#[test]
+fn a_repeated_listing_startup_write_alone_keeps_a_foreground_confirmation() {
+    check_confirmation_startup(false, true, false);
+}
+
+#[test]
+fn a_first_write_at_listing_startup_can_archive_an_unstamped_session() {
+    for delayed in [false, true] {
+        check_confirmation_startup(delayed, false, true);
+    }
+}
+
+fn check_confirmation_startup(delayed: bool, writes_on_start: bool, archive: bool) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "edited");
+    let exports = dir.0.join("exports.log");
+    fs::write(&wal, b"initial").unwrap();
+    let stub = scripted_opencode(&dir.0, &db, writes_on_start.then_some(wal.as_path()))
+        .env("STUB_TOUCH", wal.to_str().unwrap());
+    let (_lever, mut watcher, _older, confirming) = if delayed {
+        write_sessions_file(&db, &json!([unstamped("edited")]));
+        let lever = stub.start(&dir.0, my_uid());
+        let watcher = watch_empty(&lever);
+        let mut first = wait_for_reader(&held);
+        std::thread::sleep(Duration::from_millis(700));
+        first.write_all(NONEMPTY).unwrap();
+        (lever, watcher, None, 2)
+    } else {
+        let (lever, watcher, older) = watch_stalled_with(&dir.0, &db, stub);
+        write_sessions_file(&db, &json!([session("old", 1), unstamped("edited")]));
+        for n in 2..=3 {
+            wait_for_attempt(&held, n).write_all(NONEMPTY).unwrap();
+        }
+        (lever, watcher, Some(older), 4)
+    };
+    let mut stale = wait_for_attempt(&held, confirming);
+    if delayed {
+        std::thread::sleep(Duration::from_millis(650));
+    }
+    let script = dir.0.join("script.json");
+    let contents = fs::read(&script).unwrap();
+    replace_with_fifo(&script);
+    stale.write_all(NONEMPTY).unwrap();
+    drop(stale);
+    let mut startup = wait_for_reader(&script);
+    fs::remove_file(&script).unwrap();
+    fs::write(&script, &contents).unwrap();
+    fs::remove_file(&held).unwrap();
+    if archive {
+        fs::write(&held, ARCHIVED).unwrap();
+        append_wal(&wal, b"archive");
+    } else {
+        fs::write(&held, NONEMPTY).unwrap();
+    }
+    startup.write_all(&contents).unwrap();
+    drop(startup);
+    if archive {
+        expect_archive_recheck(&mut watcher, &exports, confirming);
+    } else {
+        expect_arrival(&mut watcher, "edited", None);
+        assert_eq!(count_lines(&exports), confirming);
     }
 }
 

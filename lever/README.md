@@ -1702,10 +1702,12 @@ ACP today:
     is too late to appear in those replies, Lever can still record
     the thread.
 
-    A listing can itself write to the store. When two successive listings
-    show the same sessions, write on the same number of requests and
-    leave the database file unchanged, Lever allows one such write per
-    request that wrote when checking an unstamped result. It can record
+    A listing can itself write to the store. Lever compares successive
+    listings before it accepts an unstamped result. They must show the
+    same sessions, write on the same number of requests and leave the
+    database file unchanged. Lever allows one write per request that
+    wrote. It also allows a single write before the first request if
+    both listings made one. It can record
     that result while a stamped session in the same batch waits for
     another listing. If an unstamped export still needs a check when
     the stamped session is confirmed, that check can resume immediately.
@@ -1729,8 +1731,10 @@ ACP today:
     export. A single early write on each export can be OpenCode starting up
     if the database file itself stays unchanged. When Lever reads several
     write notifications at once, it counts each one. If Linux reports
-    that it lost notifications, Lever checks again. An extra write
-    during the confirming listing also casts doubt on the result.
+    that it lost notifications, Lever checks again. Extra writes during
+    the confirming listing, including while OpenCode starts, also call
+    for a fresh check. Even writes by OpenCode itself can use up the
+    retries if it writes to both the database and its log at startup.
     Interrupted exports still get their next turn, even if the store
     has used up its follow-ups.
 

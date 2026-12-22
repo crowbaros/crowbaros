@@ -67,8 +67,8 @@ pub struct Listing {
     pub unreadable: usize,
     /// When the first request for sessions was made, after initialization.
     pub started: Option<Instant>,
-    /// Whether the store watcher saw a write before the first request.
-    pub startup_write: bool,
+    /// The write bound before the first request, absent when the store stayed quiet.
+    pub startup_writes: Option<usize>,
     /// Whether the first of two requests for the same list saw a store write.
     pub first_list_write: bool,
     /// The store, watched since the listing was taken, when it is.
@@ -118,6 +118,8 @@ pub struct KnownSessions {
     pub listing_fingerprint: u64,
     /// How many requests for the list saw a store write.
     pub listing_writes: u8,
+    /// The write bound while the listing process started, absent if the store stayed quiet.
+    pub startup_writes: Option<usize>,
     pub writes: StoreWrites,
     /// Classifications awaiting a listing taken after a concurrent store write.
     pub unverified: HashMap<String, ExternalSession>,
@@ -263,10 +265,11 @@ impl DiscoveryRunner {
             let mut listing = discoverer.list_sessions()?;
             known.listing_started = listing.started.or(known.listing_started);
             known.listing_fingerprint = listing_fingerprint(&listing.sessions);
+            known.startup_writes = listing.startup_writes;
             known.listing_writes = u8::from(listing.first_list_write) + u8::from(listing.changed_since());
             let mut quiet_until = None;
             let mut changed_before_exports = false;
-            if (listing.startup_write || known.listing_writes > 0) && discoverer.needs_classification() {
+            if (listing.startup_writes.is_some() || known.listing_writes > 0) && discoverer.needs_classification() {
                 let (resume, ready) = mpsc::channel();
                 *resume_classification
                     .lock()
