@@ -1,0 +1,268 @@
+use super::*;
+use crowbar_protocol::lever::{TaskChild, TaskMessage, TaskMessageKind};
+use serde_json::json;
+
+fn group() -> Store {
+    let store = three_assignments_with_queued_questions();
+    store
+        .conn
+        .execute_batch(
+            "UPDATE task_groups SET kind='research',folder_id='folder';
+         INSERT INTO task_discussions(group_id) VALUES ('group');
+         UPDATE threads SET harness_instance=id,model='example',effort='high' WHERE id<>'parent';
+         UPDATE tasks SET effort='high';
+         UPDATE turns SET origin='research' WHERE thread_id<>'parent';",
+        )
+        .unwrap();
+    let mode = crate::harness::REVIEW_ACCESS.id();
+    for statement in [
+        "UPDATE tasks SET access=?1",
+        "UPDATE threads SET mode=?1 WHERE id<>'parent'",
+        "UPDATE turns SET mode=?1 WHERE thread_id<>'parent'",
+    ] {
+        store.conn.execute(statement, [&mode]).unwrap();
+    }
+    store
+}
+
+fn folder() -> ReviewFolder {
+    ReviewFolder {
+        cwd: "/tmp".into(),
+        identity: "folder".into(),
+    }
+}
+
+fn member(thread: &str) -> DiscussionScope {
+    DiscussionScope {
+        group: "group".into(),
+        parent: "parent".into(),
+        sender: TaskChild {
+            thread: thread.into(),
+            turn: 1,
+        },
+    }
+}
+
+fn post(key: usize, to: &str) -> NewTaskMessage {
+    NewTaskMessage {
+        group: None,
+        key: key.to_string(),
+        to: to.into(),
+        kind: TaskMessageKind::Message,
+        text: "Read the note".into(),
+        reply_to: None,
+    }
+}
+
+fn send(store: &Store, from: &str, post: &NewTaskMessage) -> TaskMessage {
+    let (PostResult::Sent(entry), Some(update)) = store.post_message(&member(from), &folder(), post).unwrap() else {
+        panic!("expected a message")
+    };
+    assert_eq!(update.discussion.unwrap().messages.last(), Some(&entry));
+    entry
+}
+
+fn page(store: &Store, thread: &str) -> DiscussionPage {
+    store.discussion(&member(thread), &folder()).unwrap().unwrap()
+}
+
+#[test]
+fn only_participants_and_the_parent_see_direct_messages_and_retries_are_idempotent() {
+    let peers = ["parent", "one", "two", "three"];
+    for sender in peers {
+        let store = group();
+        for (key, to) in peers.into_iter().chain(["group", "outside"]).enumerate() {
+            let mut post = post(key, to);
+            if sender == to || to == "outside" {
+                assert!(matches!(
+                    store.post_message(&member(sender), &folder(), &post).unwrap(),
+                    (PostResult::Refused(_), None)
+                ));
+                continue;
+            }
+            let saved = send(&store, sender, &post);
+            let (PostResult::Sent(retry), None) = store.post_message(&member(sender), &folder(), &post).unwrap() else {
+                panic!()
+            };
+            assert_eq!(saved, retry);
+            post.text.push('!');
+            assert!(matches!(
+                store.post_message(&member(sender), &folder(), &post).unwrap(),
+                (PostResult::Refused(_), None)
+            ));
+            for reader in peers {
+                let visible = reader == "parent" || reader == sender || reader == to || to == "group";
+                assert_eq!(
+                    page(&store, reader).messages.contains(&saved),
+                    visible,
+                    "{sender} -> {to}, {reader}"
+                );
+            }
+            assert!(
+                store.task_history("parent", None).unwrap().tasks[0]
+                    .discussion
+                    .as_ref()
+                    .unwrap()
+                    .messages
+                    .contains(&saved)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_question_only_accepts_one_parent_answer_and_private_relays_keep_the_origin_and_bound() {
+    let store = group();
+    let mut q = post(1, "parent");
+    q.kind = TaskMessageKind::Question;
+    let first = send(&store, "one", &q);
+    let mut answer = post(2, "one");
+    answer.kind = TaskMessageKind::Answer;
+    answer.reply_to = Some(first.id);
+    for thread in ["two", "three", "one"] {
+        assert!(matches!(
+            store.post_message(&member(thread), &folder(), &answer).unwrap(),
+            (PostResult::Refused(_), None)
+        ));
+    }
+    let mut last = send(&store, "parent", &answer);
+    answer.key.push('x');
+    assert!(matches!(
+        store.post_message(&member("parent"), &folder(), &answer).unwrap(),
+        (PostResult::Refused(_), None)
+    ));
+    for (from, to) in [("one", "two"), ("two", "three"), ("three", "one")] {
+        let mut relay = post(last.id as usize + 1, to);
+        relay.reply_to = Some(last.id);
+        last = send(&store, from, &relay);
+        assert_eq!(last.sender, member(from).sender);
+        assert_eq!(last.origin, first.sender);
+    }
+    let mut extra = post(6, "three");
+    extra.reply_to = Some(last.id);
+    let (PostResult::Refused(_), Some(update)) = store.post_message(&member("one"), &folder(), &extra).unwrap() else {
+        panic!()
+    };
+    assert!(update.discussion.unwrap().limited);
+    assert!(page(&store, "one").limited);
+    assert!(!page(&store, "parent").open);
+    assert_eq!(page(&store, "parent").messages.len(), 5);
+    assert!(matches!(
+        store
+            .post_message(&member("two"), &folder(), &post(7, "group"))
+            .unwrap(),
+        (PostResult::Refused(_), None)
+    ));
+    let stop = store.group_to_stop("parent", "group", true).unwrap().unwrap();
+    store.stop_group(&stop, 20).unwrap();
+    assert!(store.discussion(&member("one"), &folder()).unwrap().is_none());
+    assert_eq!(page(&store, "parent").messages.len(), 5);
+}
+
+#[test]
+fn messages_without_reply_links_still_have_a_group_budget_and_survive_restart_until_deleted() {
+    let store = group();
+    let path = store.path().to_owned();
+    for index in 0..12 {
+        send(&store, ["one", "two"][index % 2], &post(index, "group"));
+    }
+    let before = store.group_tasks("parent", "group").unwrap().remove(0);
+    let (PostResult::Refused(_), Some(update)) = store
+        .post_message(&member("three"), &folder(), &post(13, "group"))
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(update.supersedes(&before));
+    assert!(!before.supersedes(&update));
+    assert!(page(&store, "parent").limited);
+    store.conn.execute_batch("UPDATE task_groups SET delivery='suppressed'; UPDATE tasks SET ended_at=21,state='done'; UPDATE turns SET state='done',ended_at=21;").unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 22).unwrap();
+    assert_eq!(page(&store, "parent").messages.len(), 12);
+    let changing = store.delete_thread("two", 23).unwrap();
+    let latest = changing.into_iter().find(|(_, task)| task.position == 0).unwrap().1;
+    let saved = page(&store, "parent");
+    assert_eq!(saved.messages.len(), 6);
+    assert_eq!(saved.messages, latest.discussion.unwrap().messages);
+    assert!(!saved.open && saved.limited);
+    store.close().unwrap();
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn membership_requires_the_same_live_attached_assignment_and_folder() {
+    let store = group();
+    assert!(page(&store, "one").open);
+    let mut wrong = folder();
+    wrong.identity.push('x');
+    assert!(store.discussion(&member("one"), &wrong).unwrap().is_none());
+    let mut previous = member("two");
+    previous.sender.turn += 1;
+    assert!(store.discussion(&previous, &folder()).unwrap().is_none());
+    store.conn.execute_batch("INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at,folder_id,kind)
+                                VALUES ('other','parent',1,'other','hash','collecting',10,'folder','research');
+                              INSERT INTO task_discussions(group_id) VALUES ('other');
+                              UPDATE tasks SET group_id='other',position=0 WHERE child_thread='three';").unwrap();
+    for (thread, group) in [("one", "other"), ("three", "group"), ("outside", "group")] {
+        let scope = DiscussionScope {
+            group: group.into(),
+            ..member(thread)
+        };
+        assert!(store.discussion(&scope, &folder()).unwrap().is_none());
+        assert!(matches!(
+            store.post_message(&scope, &folder(), &post(1, "group")).unwrap(),
+            (PostResult::Refused(_), None)
+        ));
+    }
+    assert!(store.promote("one", "first").unwrap().pop().unwrap().1.independent);
+    assert!(store.discussion(&member("one"), &folder()).unwrap().is_none());
+    assert!(matches!(
+        store.post_message(&member("two"), &folder(), &post(1, "one")).unwrap(),
+        (PostResult::Refused(_), None)
+    ));
+    for change in [
+        "UPDATE tasks SET stop_scope='task' WHERE child_thread='two'",
+        "UPDATE turns SET origin='review' WHERE thread_id='two'",
+        "UPDATE threads SET mode='full-access' WHERE id='two'",
+        "UPDATE task_groups SET kind='review' WHERE id='group'",
+        "DELETE FROM task_discussions",
+    ] {
+        store.conn.execute_batch("SAVEPOINT policy").unwrap();
+        store.conn.execute_batch(change).unwrap();
+        assert!(
+            store.discussion(&member("two"), &folder()).unwrap().is_none(),
+            "{change}"
+        );
+        store.conn.execute_batch("ROLLBACK TO policy; RELEASE policy").unwrap();
+    }
+}
+
+#[test]
+fn inheritance_selects_only_completed_person_and_agent_text() {
+    let store = group();
+    store
+        .conn
+        .execute_batch(
+            "UPDATE turns SET state='done',answer='A',ended_at=10 WHERE thread_id='parent';
+         INSERT INTO thoughts(id,thread_id,turn_number,text,seq) VALUES ('thought','parent',1,'private',1);
+         INSERT INTO acts(id,thread_id,turn_number,harness_call_id,kind,title,state,detail,seq)
+            VALUES ('tool','parent',1,'id','read','Read','done','private',2);
+         INSERT INTO turns(thread_id,turn_number,message,state,created_at,images,documents,shares,origin,context)
+           VALUES ('parent',2,'image','done',11,'[]',NULL,NULL,NULL,NULL),
+                  ('parent',3,'document','done',12,NULL,'[]',NULL,NULL,NULL),
+                  ('parent',4,'share','done',13,NULL,NULL,'[]',NULL,NULL),
+                  ('parent',5,'report','done',14,NULL,NULL,NULL,'review',NULL),
+                  ('parent',6,'selection','done',15,NULL,NULL,NULL,NULL,'data'),
+                  ('parent',7,'interrupted','interrupted',16,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',8,'Another turn','done',17,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',9,'current','working',18,NULL,NULL,NULL,NULL,NULL);",
+        )
+        .unwrap();
+    assert_eq!(
+        store.research_history("parent", 9).unwrap(),
+        json!([
+            {"turn":1,"person":"Read","agent":"A"},{"turn":8,"person":"Another turn","agent":""}
+        ])
+    );
+}

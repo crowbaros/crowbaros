@@ -1,5 +1,6 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod discussion;
 mod forks;
 mod launches;
 mod projects;
@@ -199,6 +200,12 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                           AND NOT EXISTS (SELECT 1 FROM turns later WHERE later.thread_id=h.id AND later.turn_number>c.turn_number)
                           AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=h.id AND s.turn_number=c.turn_number))
                     ELSE 0 END AS eligible_for_recovery,
+                    CASE WHEN t.position=0 THEN (
+                        SELECT json_object('revision',d.revision,'limited',json(CASE WHEN d.limited THEN 'true' ELSE 'false' END),
+                            'messages',(SELECT json_group_array(json(m.entry) ORDER BY m.number)
+                                        FROM task_messages m WHERE m.group_id=d.group_id))
+                        FROM task_discussions d WHERE d.group_id=g.id
+                    ) END AS discussion,
                     t.ended_at IS NULL AND EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.child_thread
                       AND q.turn_number>=t.child_turn AND q.state='waiting' AND NOT EXISTS (
                         SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
@@ -266,6 +273,18 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     Ok(TaskSummary {
+        discussion: r
+            .get::<_, Option<String>>("discussion")?
+            .map(|data| {
+                serde_json::from_str(&data).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        r.as_ref().column_index("discussion").unwrap_or_default(),
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            })
+            .transpose()?,
         recovery: recovery::summary(r, independent)?,
         waiting: r.get("waiting_for_person")?,
         independent,
@@ -2797,7 +2816,10 @@ impl Store {
             let assignments: String = self.conn.query_row(
                 "SELECT json_group_array(id) FROM (
                     SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
-                    WHERE t.child_thread=?1 AND g.delivery<>'held' ORDER BY t.child_turn
+                    WHERE g.delivery<>'held' AND (t.child_thread=?1 OR
+                        (t.position=0 AND EXISTS(SELECT 1 FROM task_messages m WHERE m.group_id=g.id
+                            AND ?1 IN (m.sender,m.recipient,m.origin))))
+                    ORDER BY t.child_turn
                 )", [thread], |row| row.get(0),
             ).map_err(failed)?;
             self.conn

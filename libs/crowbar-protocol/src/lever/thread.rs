@@ -106,6 +106,40 @@ pub struct TaskChild {
     pub turn: u64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TaskMessageKind {
+    #[default]
+    Message,
+    Question,
+    Answer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskMessage {
+    pub id: u64,
+    pub sender: TaskChild,
+    pub origin: TaskChild,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<u64>,
+    pub kind: TaskMessageKind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiscussion {
+    pub revision: u64,
+    pub messages: Vec<TaskMessage>,
+    pub limited: bool,
+}
+
+impl TaskDiscussion {
+    pub const LIMIT_NOTICE: &'static str =
+        "Possible reply loop. Lever stopped new messages in this group. Use Stop group to end the work.";
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecovery {
     pub revision: u64,
@@ -149,6 +183,8 @@ impl RecoveryState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discussion: Option<Box<TaskDiscussion>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<TaskRecovery>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -268,6 +304,8 @@ impl TaskSummary {
     }
 
     pub fn supersedes(&self, previous: &Self) -> bool {
+        let messages = self.discussion.as_ref().map(|d| d.revision);
+        let prior_messages = previous.discussion.as_ref().map(|d| d.revision);
         let revision = self.recovery.map_or(0, |r| r.revision);
         let before = previous.recovery.map_or(0, |r| r.revision);
         let resumed = revision > before
@@ -285,6 +323,7 @@ impl TaskSummary {
                 .is_some_and(|(old, new)| old.thread == new.thread && old.turn < new.turn);
         self.id == previous.id
             && revision >= before
+            && messages >= prior_messages
             && self.group == previous.group
             && self.turn == previous.turn
             && self.position == previous.position
@@ -299,6 +338,7 @@ impl TaskSummary {
                 resumed
                     || self.state == previous.state
                         && (revision > before
+                            || messages > prior_messages
                             || self.group_stopped != previous.group_stopped
                             || self.return_pending != previous.return_pending
                             || previous.child.is_some()

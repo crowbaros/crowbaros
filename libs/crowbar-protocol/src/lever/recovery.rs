@@ -147,6 +147,7 @@ mod proofs {
             && !return_pending
             && matches!(state, TaskState::Interrupted);
         let task = TaskSummary {
+            discussion: None,
             group_stopped,
             return_pending,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),

@@ -442,7 +442,8 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
     let text = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains('\0');
     if let Some(research) = &review.research {
-        if review.assignments.len() != 1
+        if (review.assignments.len() != 1 && (!research.collaborate || research.reuse_child.is_some()))
+            || (research.inherit && (!research.collaborate || research.context.is_some()))
             || research
                 .context
                 .as_ref()
@@ -450,7 +451,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
+                "Give one research assignment or opt into collaboration for a group. Reuse one child at a time. Choose selected text or earlier turns for context.",
             ));
         }
         if research.reuse_child.as_deref().is_some_and(|child| !valid(child, 128)) {

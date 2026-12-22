@@ -773,6 +773,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
     ];
     first.tasks = vec![
         TaskSummary {
+            discussion: None,
             recovery: None,
             waiting: false,
             group_stopped: false,
@@ -804,6 +805,7 @@ pub(super) fn timeline_thread() -> ResumedThread {
             seq: None,
         },
         TaskSummary {
+            discussion: None,
             recovery: None,
             waiting: false,
             group_stopped: false,

@@ -992,6 +992,7 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            discussion: None,
             recovery: None,
             waiting: false,
             group_stopped: false,

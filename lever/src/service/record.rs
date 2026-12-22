@@ -753,6 +753,10 @@ impl<'a> Recorded<'a> {
         self.store.task_progress(parent, cwd)
     }
 
+    pub(super) fn research_history(&self, parent: &str, before: u64) -> Result<serde_json::Value, String> {
+        self.store.research_history(parent, before)
+    }
+
     pub(super) fn task_decisions(&self, child: &TaskChild) -> Vec<&'a crate::store::RequestRecord> {
         let mut requests: Vec<_> = self
             .turns

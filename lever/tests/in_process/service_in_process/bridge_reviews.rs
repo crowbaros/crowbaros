@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::Value;
 
+mod discussion;
+
 type Caller = (
     Service,
     FakeHarnessHandle,

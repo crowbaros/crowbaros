@@ -1897,6 +1897,7 @@ fn reviews(name: &str) -> Scene {
         row.updated = if row.working { now } else { row.started + secs };
         let state = if row.working { TaskState::Working } else { status.into() };
         ask.tasks.push(TaskSummary {
+            discussion: None,
             recovery: recovery.map(|state| TaskRecovery { revision: 1, state }),
             waiting: row.waiting,
             group_stopped: name == "reviews-stopped",

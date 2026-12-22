@@ -162,7 +162,7 @@ impl Service {
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
                 })?;
-                let request = ReviewGroup {
+                let mut request = ReviewGroup {
                     thread: thread.into(),
                     turn,
                     key,
@@ -172,6 +172,20 @@ impl Service {
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
+                if !super::super::requests::public_scope(self.secret_files(), thread, call.arguments) {
+                    return Err(bad_request("Keep private input and shares out of assignments."));
+                }
+                if let Some(research) = request.research.as_mut().filter(|r| r.inherit) {
+                    let history = self
+                        .recorded()
+                        .research_history(thread, turn)
+                        .map_err(|_| bad_request("Could not read the parent’s earlier turns."))?;
+                    if !super::super::requests::public_scope(self.secret_files(), thread, &history) {
+                        return Err(bad_request("Choose text without private input instead."));
+                    }
+                    research.history = Some(crate::format::escape_prompt_json(&history.to_string()));
+                    super::super::decode::validate_review(&request)?;
+                }
                 ReviewTool::Give(request)
             }
             mcp::TOOL_TASK_RESULT => {

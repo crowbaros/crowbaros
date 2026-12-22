@@ -29,6 +29,8 @@ pub const TOOL_LAUNCH_THREAD: &str = "launch_thread";
 pub const TOOL_REVIEW_TARGETS: &str = "review_targets";
 pub const TOOL_DELEGATE: &str = "delegate";
 pub const TOOL_TASK_RESULT: &str = "task_result";
+pub const TOOL_TASK_MESSAGE: &str = "task_message";
+pub const TOOL_TASK_MESSAGES: &str = "task_messages";
 pub const TOOL_CANCEL_TASK: &str = "cancel_task";
 pub const TOOL_SEND_THREAD: &str = "send_thread";
 pub const TOOL_STOP_THREAD: &str = "stop_thread";
@@ -175,6 +177,8 @@ mod tests {
             (TOOL_REVIEW_TARGETS, "review_targets"),
             (TOOL_DELEGATE, "delegate"),
             (TOOL_TASK_RESULT, "task_result"),
+            (TOOL_TASK_MESSAGE, "task_message"),
+            (TOOL_TASK_MESSAGES, "task_messages"),
             (TOOL_CANCEL_TASK, "cancel_task"),
             (TOOL_SEND_THREAD, "send_thread"),
             (TOOL_STOP_THREAD, "stop_thread"),
