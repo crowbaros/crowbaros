@@ -763,15 +763,23 @@ def trimmed(session, recordings, theme):
 
 
 def small(session, name):
-    """Drags the window's corner until it is as small as it gets."""
+    """Makes the window as small as it gets with Super and the right button."""
     left, top, width, height = desktop_windows._frame(desktop_windows._focused(session, VIEWER))
-    x, y = left + width - 1, top + height - 1
+    x, y = left + width - 60, top + height - 60
+
+    def press(down):
+        events = [{'type': 'key', 'data': {'down': down, 'key': {'type': 'qcode', 'data': 'meta_l'}}},
+                  {'type': 'btn', 'data': {'down': down, 'button': 'right'}}]
+        for event in events if down else reversed(events):
+            session.qmp.command('input-send-event', events=[event])
+            time.sleep(.15)
+
     session.qmp.pointer(x / 1280, y / 960)
-    session.button(True)
+    press(True)
     for step in range(1, 9):
         session.qmp.pointer((x - 50 * step) / 1280, (y - 45 * step) / 960)
         time.sleep(.05)
-    session.button(False)
+    press(False)
     time.sleep(1)
     session.capture(name)
     sized = desktop_windows._frame(desktop_windows._focused(session, VIEWER))[2:]
