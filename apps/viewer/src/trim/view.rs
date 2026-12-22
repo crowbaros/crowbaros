@@ -484,6 +484,7 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
         .child(mono(format!("End {}", precise(trim.range.time(Edge::End)))));
     let mut row = div().flex().items_center().gap(px(8.)).h(p.grow(40.)).flex_shrink_0();
     let mut words = None;
+    let mut line = None;
     let mut buttons = Vec::new();
     let saving = trim.saving.is_some();
     if let Some(to) = trim.asking {
@@ -531,9 +532,9 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
             .child(button(&mut trim.focus, play, p, w, cx))
             .child(mono(precise(position * 1000)));
         if let Some(error) = &trim.error {
-            words = Some((Role::Status, error.clone(), p.danger));
+            line = Some((error.clone(), p.danger));
         } else if let Some(note) = trim.left_out {
-            words = Some((Role::Status, note.to_owned(), p.muted));
+            line = Some((note.to_owned(), p.muted));
         }
         let ready = trim.may_save();
         buttons.push(Button {
@@ -554,10 +555,11 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
     let (role, text, ink) = words.unwrap_or((Role::Label, String::new(), p.muted));
     row = row.child(
         div()
-            .id("trim-status")
+            .id("trim-doing")
             .flex_1()
             .min_w_0()
-            .line_clamp(2)
+            .text_ellipsis()
+            .whitespace_nowrap()
             .text_color(rgb(ink))
             .when(!text.is_empty(), |d| d.role(role).aria_label(text.clone()))
             .child(text),
@@ -565,6 +567,16 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
     for b in buttons {
         row = row.child(button(&mut trim.focus, b, p, w, cx));
     }
+    let line = line.map(|(text, ink)| {
+        div()
+            .id("trim-status")
+            .debug_selector(|| "Trim status".into())
+            .role(Role::Status)
+            .aria_label(text.clone())
+            .w_full()
+            .text_color(rgb(ink))
+            .child(text)
+    });
     view.trim = Some(trim);
     let weak = cx.weak_entity();
     let controls = crowbar_ui::window_controls(p, w, move |w, cx| {
@@ -612,6 +624,7 @@ pub(crate) fn render(view: &mut Viewer, w: &mut Window, cx: &mut Context<Viewer>
                 .bg(rgb(p.surface))
                 .child(bar)
                 .child(times)
+                .children(line)
                 .child(row),
         )
         .into_any_element()

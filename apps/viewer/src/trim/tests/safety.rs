@@ -99,6 +99,60 @@ fn a_writer_that_fails_or_stands_still_leaves_only_the_original() {
     place.assert_only_the_original("no writer");
 }
 
+/// A file that plays and is not what was asked for is not saved.
+#[test]
+fn a_whole_file_that_is_not_what_was_chosen_is_refused() {
+    let place = Place::new();
+    let made = place.videos.parent().unwrap().join("made");
+    fs::create_dir(&made).unwrap();
+    let cut = |first, last, name: &str| {
+        let saved = run(&job(&place.path, first, last, None)).unwrap();
+        let path = made.join(name);
+        fs::rename(saved.path, &path).unwrap();
+        path
+    };
+    let right = cut(60, 239, "right.mp4");
+    let changed = |name: &str, options: &[&str]| {
+        let path = made.join(name);
+        let mut args = vec!["-i", right.to_str().unwrap()];
+        args.extend(options);
+        args.push(path.to_str().unwrap());
+        footage::ffmpeg(args);
+        path
+    };
+    let copy = ["-c", "copy"];
+    for (file, taken) in [
+        (right.clone(), true),
+        (cut(61, 239, "late.mp4"), false),
+        (cut(60, 238, "short.mp4"), false),
+        (cut(59, 239, "long.mp4"), false),
+        (changed("silent.mp4", &[&["-an"][..], &copy].concat()), false),
+        (
+            changed("other-parameters.mp4", &["-crf", "30", "-bf", "0", "-c:a", "copy"]),
+            false,
+        ),
+        (
+            changed("sound-that-goes-on.mp4", &["-af", "apad=pad_dur=1", "-c:v", "copy"]),
+            false,
+        ),
+    ] {
+        let mut job = place.job(true);
+        let script = format!(
+            "case \"$*\" in *faststart*) exec cat '{}';; esac; exec /usr/bin/ffmpeg \"$@\"",
+            file.display()
+        );
+        job.writer = place.writer(&script);
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if taken {
+            job.replace = None;
+            fs::remove_file(run(&job).unwrap().path).unwrap();
+        } else {
+            assert!(run(&job).unwrap_err().contains("did not come out as chosen"), "{name}");
+        }
+        place.assert_only_the_original(name);
+    }
+}
+
 /// Ordinary work resets the limit, so a long save is not taken for one that stands still.
 #[test]
 fn a_slow_writer_that_goes_on_is_let_finish() {

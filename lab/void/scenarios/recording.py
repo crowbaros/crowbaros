@@ -7,7 +7,7 @@ import time
 
 import guest
 from desktop_session import service_log
-from scenarios import notifications, screenshot
+from scenarios import notifications, screenshot, windows as desktop_windows
 from scenarios.agent_threads import StubModelSession
 
 SCREEN = (1280, 960)
@@ -728,6 +728,11 @@ def trimmed(session, recordings, theme):
     session.capture(f'recording-{theme}-trim-start')
     presses(session, ('tab',), ('shift', 'left'), ('left',), ('left',))
     session.capture(f'recording-{theme}-trim-end')
+    for other in ('dark', theme):
+        notifications.use_theme(session, other)
+        time.sleep(1.5)
+        if other != theme:
+            session.capture(f'recording-{other}-trim')
     before = recordings.files()
     session.key('ctrl', 's')
     session.wait('Save makes a new file', lambda: f'{stem.rsplit("/", 1)[1]}-trimmed.mp4' in recordings.files(), 60)
@@ -757,6 +762,22 @@ def trimmed(session, recordings, theme):
     stopped_trim(session, recordings, theme)
 
 
+def small(session, name):
+    """Drags the window's corner until it is as small as it gets."""
+    left, top, width, height = desktop_windows._frame(desktop_windows._focused(session, VIEWER))
+    x, y = left + width - 1, top + height - 1
+    session.qmp.pointer(x / 1280, y / 960)
+    session.button(True)
+    for step in range(1, 9):
+        session.qmp.pointer((x - 50 * step) / 1280, (y - 45 * step) / 960)
+        time.sleep(.05)
+    session.button(False)
+    time.sleep(1)
+    session.capture(name)
+    sized = desktop_windows._frame(desktop_windows._focused(session, VIEWER))[2:]
+    session.check('the window is at its smallest', sized[0] <= 730 and sized[1] <= 540, str(sized))
+
+
 def stopped_trim(session, recordings, theme):
     """A save that takes long shows how far it is and stops at a key, with nothing left behind."""
     person, home = session.person()
@@ -773,6 +794,7 @@ def stopped_trim(session, recordings, theme):
     session.key('ctrl', 's')
     time.sleep(9)
     session.capture(f'recording-{theme}-trim-saving')
+    small(session, f'recording-{theme}-trim-small')
     session.check('the video is being written', session.guest.ssh('pgrep -x ffmpeg', check=False).returncode == 0)
     session.key('ret')
     session.wait('Cancel ends the writer', lambda: session.guest.ssh('pgrep -x ffmpeg', check=False).returncode != 0, 5)
@@ -782,6 +804,7 @@ def stopped_trim(session, recordings, theme):
                   and session.run(f'sha256sum < {long}') == digest)
     session.key('esc')
     time.sleep(.5)
+    session.capture(f'recording-{theme}-trim-small-asks')
     session.key('tab')
     session.key('ret')
     time.sleep(1)
