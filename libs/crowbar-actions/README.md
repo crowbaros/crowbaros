@@ -206,6 +206,18 @@ conventions:
      alone, to `~/.cache/crowbaros/cores/<name>`, through Base's root helper
      behind Fulcrum's ask (`crowbar diagnostics core <name>`; see
      [Diagnostics](#diagnostics) below).
+   - Time zone and clock actions ([`src/time_zone.rs`](src/time_zone.rs)):
+     - `time-zone get` and `time-zone list` (`mutates: false`,
+       `needs_root: false`) — the machine's zone, and the zones it can be set
+       to, by city, or those that match a search
+       (`crowbar time-zone list sweden`).
+     - `time-zone set` (`mutates: true`, `needs_root: true`) — points
+       `/etc/localtime` at a zone the system has, through Base's root helper
+       (`crowbar time-zone set Europe/Paris`). The person's own program on the
+       desktop needs no ask. A thread's change goes behind Fulcrum's ask.
+     - `clock status` (`mutates: false`, `needs_root: false`) — whether the
+       clock follows a time server and when one last set or confirmed it, as
+       [chrony](src/chrony.rs) says.
    - Window and workspace actions,
      through Fulcrum's `crowbar_windows_v1` and the settings bridge
      ([Windows and workspaces](#windows-and-workspaces) below).

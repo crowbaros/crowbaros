@@ -8,10 +8,14 @@ use gpui::{
 };
 
 pub(crate) fn bar(handle: &ScrollHandle, p: Palette) -> impl IntoElement {
+    bar_named("page-scroll", handle, p)
+}
+
+pub(crate) fn bar_named(id: &'static str, handle: &ScrollHandle, p: Palette) -> impl IntoElement {
     let read = handle.clone();
     let write = handle.clone();
     track(
-        "page-scroll",
+        id,
         p,
         move || (read.bounds().size.height, read.max_offset().y, -read.offset().y),
         move |offset, _, _| write.set_offset(point(write.offset().x, -offset)),

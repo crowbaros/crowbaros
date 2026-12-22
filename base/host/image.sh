@@ -52,7 +52,8 @@ LABEL=$ROOT_LABEL	/	btrfs	rw,noatime	0 0
 tmpfs	/tmp	tmpfs	defaults,nosuid,nodev	0 0
 FSTAB
 SV="$R/etc/runit/runsvdir/default"
-for s in agetty-ttyS0 dhcpcd sshd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
+for s in agetty-ttyS0 dhcpcd chronyd sshd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
+ln -sfn /usr/share/zoneinfo/UTC "$R/etc/localtime"
 # Persist rotated service and kernel logs in /var/log/socklog across boots.
 for s in socklog-unix nanoklogd; do ln -sfn "/etc/sv/$s" "$SV/$s"; done
 install -d -m 700 "$R/root/.ssh"

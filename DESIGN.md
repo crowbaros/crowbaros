@@ -220,7 +220,7 @@ Size every role from the person's [text size](GLOSSARY.md#appearance). The sizes
 
 ## Layout
 
-Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum and opens maximized on a small display. When Fulcrum gives the app at least 704px of width and 440px of height below the titlebar, use a 176px sidebar with 16px padding, or 8px above and below when the pages need the room. Let the page list scroll when it still does not fit. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows.
 
 In a narrower or shorter window, put the current page and a chevron in a 30px header. Open the page list in the space below it. Keep **Back** in the same spot as the page name. If fewer than 88px of height remain, show the page name, any preview scope and a way to enter full screen. During a display mode change, reserve that row for the countdown, **Keep** and **Revert**. Use **Expand** and **Exit** on the narrowest screens.
 

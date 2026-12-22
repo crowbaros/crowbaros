@@ -1,5 +1,6 @@
 mod history;
 mod record;
+mod time_zone;
 mod transfer;
 
 use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
@@ -522,6 +523,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::RecordStop => record::saved(output),
         ActionId::RecordStatus | ActionId::RecordPause | ActionId::RecordResume => record::status(output),
         ActionId::RecordDiscard => "Moved the recording to the Trash.".into(),
+        ActionId::TimeZoneGet => time_zone::current(output),
+        ActionId::TimeZoneSet => time_zone::changed(output),
+        ActionId::TimeZoneList => time_zone::list(output),
+        ActionId::ClockStatus => time_zone::clock(output),
         ActionId::TransferStatus => transfer::status(output),
         ActionId::TransferSet => transfer::config(output),
         ActionId::TransferDevices => transfer::devices(output),
