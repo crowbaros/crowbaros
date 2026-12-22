@@ -103,7 +103,7 @@ impl AcpSessionDiscoverer {
     /// `self.config` and immediately terminates the child process.
     pub(crate) fn list_via_acp(&self) -> Result<Listing, String> {
         // Watch the store before spawn so startup writes are separated from post-answer writes.
-        let mut watcher = StoreWatcher::new(self.watch_specs.clone()).ok().flatten();
+        let mut watcher = StoreWatcher::watch(self.watch_specs.clone(), true).ok().flatten();
         let mut config = self.config.clone();
         if !self.sensitive_env.is_empty()
             && let Some(kr) = self.keyring.as_ref()
@@ -151,6 +151,9 @@ impl AcpSessionDiscoverer {
             deadline,
         };
 
+        let mut started = None;
+        let mut startup_writes = None;
+        let mut first_list_write = false;
         let outcome = (|| -> Result<Vec<ExternalSession>, String> {
             let init = InitializeRequest::new(ProtocolVersion::V1)
                 .client_capabilities(ClientCapabilities::new())
@@ -169,11 +172,10 @@ impl AcpSessionDiscoverer {
                 watcher = None;
                 return Ok(Vec::new());
             }
-            // Drain startup store writes after the first listing, then re-list so post-startup writes are not missed.
+            startup_writes = watcher.as_mut().and_then(StoreWatcher::drain_write_bound);
+            started = Some(Instant::now());
             rpc.list_all()?;
-            if let Some(watcher) = watcher.as_mut() {
-                let _ = watcher.drain_changed();
-            }
+            first_list_write = watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
             rpc.list_all()
         })();
 
@@ -184,6 +186,9 @@ impl AcpSessionDiscoverer {
         child.finish(Duration::from_millis(300));
         outcome.map(|sessions| Listing {
             sessions,
+            started,
+            startup_writes,
+            first_list_write,
             watcher,
             ..Listing::default()
         })
