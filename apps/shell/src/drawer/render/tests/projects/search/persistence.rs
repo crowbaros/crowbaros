@@ -1158,12 +1158,11 @@ fn focus_working_parent(view: &Entity<AgentSurface>, win: &mut VisualTestContext
     (parent, rows)
 }
 
-fn attach_child(view: &Entity<AgentSurface>, win: &mut VisualTestContext, mut rows: Value) {
-    rows["threads"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"thread":"child","title":"Check the tests","working":true,
-        "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}));
+fn attach_child(view: &Entity<AgentSurface>, win: &mut VisualTestContext, mut rows: Value, id: &str, turn: u64) {
+    rows["threads"].as_array_mut().unwrap().push(
+        json!({"thread":id,"turns":turn,"title":"Check the tests","working":true,
+        "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}),
+    );
     deliver(view, win, rows);
 }
 
@@ -1186,7 +1185,7 @@ fn stop_keeps_focus_when_the_work_changes_in_place(cx: &mut TestAppContext) {
             parent["turns"][0]["turn"] = json!(2);
             deliver(&view, win, parent);
         } else {
-            attach_child(&view, win, rows);
+            attach_child(&view, win, rows, "child", 1);
         }
         win.update(gpui::Window::simulate_next_frame);
         win.run_until_parked();
@@ -1199,6 +1198,34 @@ fn stop_keeps_focus_when_the_work_changes_in_place(cx: &mut TestAppContext) {
             matches!(sent.as_slice(), [AgentCommand::Stop {thread, turn}] if thread == "parent" && *turn == expected),
             "{control}: {sent:?}"
         );
+        view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+    }
+}
+
+#[gpui::test]
+fn returning_to_stop_all_checks_which_children_are_still_working(cx: &mut TestAppContext) {
+    for (child, turn) in [("child", 1), ("another", 1), ("child", 2)] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let (mut parent, rows) = focus_working_parent(&view, win, "Stop");
+        parent.as_object_mut().unwrap().remove("reply");
+        attach_child(&view, win, rows.clone(), "child", 1);
+        let label = "Stop all work in this thread and its attached threads";
+        assert_eq!(focused(win), label);
+        visit_old_reply(&view, win, &commands);
+        attach_child(&view, win, rows, child, turn);
+        return_to_waiting_parent(&view, win, &commands, parent);
+        let same = child == "child" && turn == 1;
+        assert_eq!(focused(win) == label, same);
+        assert!(request_choices(&commands).is_empty());
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        if same {
+            assert!(matches!(sent.as_slice(), [AgentCommand::Stop { thread, turn: None }] if thread == "parent"));
+        } else {
+            assert!(sent.is_empty(), "{child} {turn}: {sent:?}");
+        }
         view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
     }
 }
@@ -1230,7 +1257,7 @@ fn search_restores_stop_only_for_the_same_live_work(cx: &mut TestAppContext) {
                 deliver(&view, win, rows);
                 parent["turns"][0]["turn"] = json!(2);
             }
-            "attached" => attach_child(&view, win, rows),
+            "attached" => attach_child(&view, win, rows, "child", 1),
             "another command" => parent["turns"][0]["acts"][0]["act"] = json!("b"),
             _ => {}
         }

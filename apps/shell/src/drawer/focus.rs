@@ -4,7 +4,7 @@ use crate::agent::{PendingAskKind, PendingAskSnapshot};
 use gpui::{prelude::*, *};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     rc::Rc,
     sync::Arc,
 };
@@ -67,10 +67,37 @@ struct StopControl {
     control: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct StopWork {
     turn: Option<u64>,
-    attached: bool,
+    tasks: BTreeSet<(String, String, i64)>,
+    children: BTreeSet<(String, u64)>,
+}
+
+impl StopWork {
+    fn current(state: &crate::agent::AgentState) -> Self {
+        let tasks = state
+            .active_tasks()
+            .filter(|task| !task.independent)
+            .map(|task| (task.group.clone(), task.id.clone(), task.started))
+            .collect();
+        let children = state
+            .threads()
+            .iter()
+            .filter(|child| child.working || child.waiting)
+            .filter(|child| {
+                state
+                    .thread()
+                    .is_some_and(|owner| crate::agent::types::attached_to(child) == Some(owner))
+            })
+            .map(|child| (child.thread.clone(), child.turns))
+            .collect();
+        Self {
+            turn: state.current_turn(),
+            tasks,
+            children,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -99,15 +126,11 @@ impl StopFocus {
             element: element.into(),
             control: control.into(),
         };
-        let work = StopWork {
-            turn: state.current_turn(),
-            attached: state.attached_work(),
-        };
         let mut buttons = self.0.borrow_mut();
         let (current, handle) = buttons
             .entry(control)
-            .or_insert_with(|| (work, cx.focus_handle().tab_stop(true)));
-        *current = work;
+            .or_insert_with(|| (StopWork::default(), cx.focus_handle().tab_stop(true)));
+        *current = StopWork::current(state);
         handle.clone()
     }
 
@@ -115,7 +138,7 @@ impl StopFocus {
         self.0.borrow().iter().find_map(|(control, (work, handle))| {
             handle.is_focused(w).then(|| StopTarget {
                 control: control.clone(),
-                work: *work,
+                work: work.clone(),
             })
         })
     }
