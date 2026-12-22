@@ -30,6 +30,7 @@ pub(crate) mod opencode;
 pub mod probe;
 pub(crate) mod project;
 pub(crate) mod project_files;
+pub(crate) mod recorder;
 pub(crate) mod runtime_dir;
 pub mod server;
 pub mod service;

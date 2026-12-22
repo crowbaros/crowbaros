@@ -6,7 +6,9 @@ use super::{
     egl::{Context, Texture},
     *,
 };
+use crate::bubble::{Disc, Overlay, Worn, disc, tests::halves};
 use crate::picture::{LARGEST, Size};
+use crowbar_protocol::recorder::Bubble;
 use std::{
     io::Write,
     path::PathBuf,
@@ -243,6 +245,131 @@ fn a_buffer_is_read_back_in_its_place_and_colours() {
         let mut reader = PictureReader::new(&gpu, frame).unwrap();
         reader.draw(&buffer).unwrap().wait().unwrap();
         assert_quarters(reader.tick().unwrap(), frame, inside, 1.5);
+    }
+}
+
+const ORANGE: [u8; 3] = [0, 128, 255];
+const VIOLET: [u8; 3] = [255, 0, 128];
+
+fn worn(serial: u64, bubble: Bubble) -> Worn {
+    Worn {
+        face: halves(serial, ORANGE, VIOLET),
+        bubble,
+    }
+}
+
+/// A bubble in two places of a picture, one of them partly over the other.
+fn bubbles(picture: Size) -> [Bubble; 2] {
+    let of = [picture.width, picture.height].map(u32::cast_signed);
+    let side = of[0].min(of[1]) / 2;
+    [
+        Bubble { x: 0, y: 0, side, of },
+        Bubble {
+            x: side / 2,
+            y: side / 3,
+            side: side / 2 * 3,
+            of,
+        },
+    ]
+}
+
+/// Checks a frame against the same bubble drawn in memory over `plain`. The
+/// two scale the camera's frame in their own ways, so its middle is left out.
+fn assert_worn(frame: &[u8], plain: &[u8], size: Size, picture: Size, worn: &Worn, tolerance: u8) {
+    let spot: Disc = disc(worn.bubble, picture.placed_in(size));
+    let mut wanted = plain.to_vec();
+    Overlay::default().lay(&worn.face, spot, size, &mut wanted);
+    let luma = (size.width * size.height) as usize;
+    let middle = spot.x + spot.side / 2;
+    for (at, (seen, wanted)) in frame.iter().zip(&wanted).enumerate() {
+        let x = at as u32 % size.width;
+        if x.abs_diff(middle) > 8 {
+            let plane = if at < luma { "luma" } else { "chroma" };
+            assert!(
+                seen.abs_diff(*wanted) <= tolerance,
+                "{plane} {x},{} of {size:?} with {spot:?}: {seen} is not {wanted}",
+                at as u32 / size.width
+            );
+        }
+    }
+}
+
+/// Puts a bubble on, moves it, draws a new picture below it and takes it off.
+fn wears(reader: &mut PictureReader, picture: Size, frame: Size, draw: &dyn Fn(&mut PictureReader)) {
+    let settled = |reader: &mut PictureReader| {
+        for _ in 0..4 {
+            reader.tick().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        reader.tick().unwrap().to_vec()
+    };
+    draw(reader);
+    let plain = settled(reader);
+    for (serial, bubble) in (0..).zip(bubbles(picture)) {
+        let worn = worn(serial, bubble);
+        reader.wear(Some(worn.clone()));
+        assert_worn(&settled(reader), &plain, frame, picture, &worn, 3);
+        draw(reader);
+        assert_worn(&settled(reader), &plain, frame, picture, &worn, 3);
+    }
+    reader.wear(None);
+    assert!(settled(reader) == plain, "something of the bubble stays");
+}
+
+#[test]
+fn a_bubble_is_over_the_picture_and_leaves_nothing_behind_on_any_renderer() {
+    let context = match Context::surfaceless() {
+        Ok(context) => context,
+        Err(error) => return skipped(error),
+    };
+    for (picture, frame, _) in cases() {
+        let mut texture = Texture::picture(&context, picture.width, picture.height).unwrap();
+        texture.paint(&quarters(picture.width, picture.height)).unwrap();
+        let mut reader = PictureReader::on(&context, frame).unwrap();
+        wears(&mut reader, picture, frame, &|reader| {
+            reader.draw_texture(&texture).unwrap().wait().unwrap();
+        });
+    }
+}
+
+#[test]
+fn a_bubble_over_a_still_picture_is_encoded_and_taken_off() {
+    let Some((gpu, offered)) = gpu() else { return };
+    for (picture, frame, inside) in cases() {
+        let Some(mut encoder) = nvidia(&gpu, frame) else { return };
+        let mut buffer = gpu.allocate(picture, &offered).unwrap();
+        buffer.paint(&quarters(picture.width, picture.height)).unwrap();
+        encoder.draw(&buffer).unwrap().wait().unwrap();
+        let mut video = Vec::new();
+        let mut worns = vec![None];
+        worns.extend(
+            (0..)
+                .zip(bubbles(picture))
+                .map(|(serial, bubble)| Some(worn(serial, bubble))),
+        );
+        worns.push(None);
+        for worn in &worns {
+            encoder.wear(worn.clone());
+            for _ in 0..2 {
+                video.extend_from_slice(encoder.tick().unwrap());
+            }
+        }
+        video.extend_from_slice(encoder.finish().unwrap());
+        let Some(frames) = decoded(video) else { return };
+        let frames: Vec<_> = frames.chunks_exact(frame.frame_len()).collect();
+        assert_eq!(frames.len(), worns.len() * 2);
+        for (seen, worn) in frames.iter().zip(worns.iter().flat_map(|worn| [worn, worn])) {
+            let Some(worn) = worn else {
+                assert_quarters(seen, frame, inside, 4.);
+                continue;
+            };
+            let spot = disc(worn.bubble, picture.placed_in(frame));
+            let y = spot.y + spot.side / 2;
+            for (x, [blue, green, red]) in [(spot.side / 4, ORANGE), (spot.side / 4 * 3, VIOLET)] {
+                let colour = [red, green, blue].map(|value| f32::from(value) / 255.);
+                assert_colour(seen, frame, (spot.x + x, y), colour, 6.);
+            }
+        }
     }
 }
 

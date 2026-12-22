@@ -42,6 +42,8 @@ conventions:
      - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
+     - [`profile list` and `profile compare`](#appearance-profiles) (`mutates: false`, `needs_root: false`)
+     - [`profile save` and `profile apply`](#appearance-profiles) (`mutates: true`, `needs_root: false`)
      - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
      - `appearance pin`, `appearance remove`, `appearance restore` and
        `theme undo` (`mutates: true`, `needs_root: false`)
@@ -261,6 +263,7 @@ conventions:
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
      `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
+     `profile_list`, `profile_save`, `profile_compare`, `profile_apply`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
      `theme_download`, `theme_install`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
@@ -694,9 +697,13 @@ What the desktop plays is recorded unless `--no-sound` is given. The default
 microphone is recorded only with `--microphone`. `record pause` answers once no
 source is heard, and `record resume` once they are again. Both say what the
 recorder is doing, as `record status` does. `record discard` ends the recording
-and moves its file to the Trash.
+and moves its file to the Trash. When the recording is
+[the Agent's](../../lever/README.md#recording), `record status` names its
+thread. `record stop` and `record discard` end it. It cannot be paused.
 
-A second start, or a stop with nothing recording, is `conflict`. A display or
+A start while the Agent records ends that recording, saves it and then begins.
+A second start of the person's own, or a stop with nothing recording, is
+`conflict`. So is a start that the person stopped before it began. A display or
 window that is not there is `invalid-input`. A locked desktop, a nearly full
 disk or a missing service is `unavailable`. The catalog has no mark for an
 action only the person may take, so Lever lists these six to the Agent. The
@@ -876,7 +883,8 @@ small PNGs spread across a video, with its length, for a program that shows or
 hands on the file. The launcher service uses it for the shell's
 [recording card](../../apps/shell/README.md#screen-recording).
 [`crowbar_actions::ffmpeg`](src/ffmpeg.rs) holds the command lines Viewer reads
-media with.
+media with, and [`ffmpeg::trim`](src/ffmpeg/trim.rs) those it writes a
+[trimmed video](../../docs/architecture.md#trim) with.
 
 Existing entries, including symlinks, stay untouched. Pages start at 1.
 The default is 144 dpi and the range is 36 to 432. A region is
@@ -1416,7 +1424,7 @@ An invalid active reference, record or wallpaper header blocks ordinary
 reads and saves. Programs drawing the desktop can use `load_active_theme` to fall
 back to Nullkeel Dark.
 
-`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`,
+`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`, `profile apply`,
 `wallpaper set`, `wallpaper next`, `wallpaper pin`, `wallpaper follow`,
 `appearance restore` and `theme undo` return the revision each committed or the current one if unchanged.
 These fields identify the saved choice even under Studio Mode.
@@ -1691,7 +1699,7 @@ The new revision uses embedded Nullkeel Dark and Signal Feather. It
 restores Crowbar style, Comfortable density and Automatic effects.
 It clears style overrides, personal accents, fonts, icons, cursors and
 their locks, returns the text size to 13 px, turns off Studio Mode and
-pauses appearance rules. It
+pauses automatic appearance changes. It
 keeps high contrast and reduced motion. If high contrast is on, its
 colors and frame border apply to the embedded desktop too. Personal
 themes and their files stay in place. A trial ends and a draft started
@@ -2142,6 +2150,49 @@ return the saved selection, revision and any app configuration warning.
 The shell's launcher uses the same writes and returns the committed
 theme ID and revision. An optional `notice` in that successful reply
 names apps that need attention without exposing personal paths.
+
+### Appearance profiles
+
+Give the current desktop a name, then save another combination after
+editing Appearance. List and compare work offline and leave the desktop,
+history, themes and app files alone.
+
+```sh
+crowbar profile save Day
+crowbar appearance set --theme warm-paper --style soft
+crowbar profile save Reading
+crowbar profile list --json
+crowbar profile compare Reading Day
+crowbar profile compare Day --json
+```
+
+Choose up to 128 unique names of 1 to 64 characters. Matching ignores
+case. Outer spaces, a leading dash and control characters are refused.
+Pass `--expected-revision N` from `profile list` when saving a particular
+desktop. Zero denotes the initial defaults. Saving leaves the appearance
+revision untouched.
+
+With one name, `profile compare` starts at the current desktop. With two
+names it compares the saved combinations on this desktop. Each side
+reports its theme, variant, style, effective colors, personal choices and
+any missing assets. A changed theme name appears with `renamed_from`.
+The preview carries the current revision. A new wallpaper pixel revision
+is assigned only on apply.
+
+Stop after comparison to cancel. To apply the reviewed Day profile, pass
+the code from its side as `crowbar profile apply Day --review CODE`.
+The JSON input is `{"name":"Day","review":"…"}` with the full 64-character
+code. A changed desktop, profile, theme or picture requires another
+review. Without a code, `crowbar profile apply Day` resolves the current
+catalog entry. A missing required asset blocks both forms. An identical
+choice keeps the revision. Otherwise the command returns the new
+appearance and app integration report. Use `crowbar theme undo N` with
+that revision to go back.
+
+Profiles restore only the chosen design and its adjustments. Text size,
+Studio Mode, accessibility, locks, app preferences, display settings
+and pinned pictures keep their current values. [Studio Settings](../../apps/studio-settings/README.md#appearance-profiles),
+the command and Lever all call the [same actions](src/appearance/profiles/).
 
 ### Personal pictures
 

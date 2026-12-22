@@ -48,6 +48,7 @@ impl AgentController {
                 | ThreadAction::ToggleShareMenu
                 | ThreadAction::PickClipboardShare(_)
                 | ThreadAction::ClearClipboardShare
+                | ThreadAction::ClearDesktopSoundShare
                 | ThreadAction::ToggleVisualShareMenu
                 | ThreadAction::SelectVisualTarget(_)
                 | ThreadAction::PickVisualShare { .. }
@@ -1303,6 +1304,7 @@ impl AgentController {
             ThreadAction::ToggleShareMenu => self.shares.toggle_share_menu(&mut self.state),
             ThreadAction::PickClipboardShare(mode) => self.shares.pick_clipboard_share(&mut self.state, mode, effects),
             ThreadAction::ClearClipboardShare => self.shares.clear_clipboard_share(&mut self.state, effects),
+            ThreadAction::ClearDesktopSoundShare => self.shares.clear_desktop_sound_share(&mut self.state, effects),
             ThreadAction::ToggleVisualShareMenu => self.shares.toggle_visual_share_menu(&mut self.state, &self.desktop),
             ThreadAction::SelectVisualTarget(target) => {
                 self.shares.select_visual_target(&mut self.state, &self.desktop, target);

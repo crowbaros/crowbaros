@@ -76,6 +76,20 @@ const PW_METADATA: &str = r#"name=$(cat "$(dirname "$0")/default" 2>/dev/null ||
 echo "update: id:0 key:'default.audio.source' value:'{\"name\":\"$name\"}' type:'Spa:String:JSON'"
 "#;
 
+/// A stand-in that lists the microphones in a file, one to a line, each by its
+/// serial, its name and its description.
+const PW_DUMP: &str = r#"list=$(dirname "$0")/microphones
+[ -e "$list" ] || printf '58 first First Microphone\n89 second Second Microphone\n' > "$list"
+printf '['
+separator=
+while read -r serial name description; do
+  printf '%s{"id":%s,"info":{"props":{"object.serial":%s,"media.class":"Audio/Source","node.name":"%s","node.description":"%s"}}}' \
+    "$separator" "$serial" "$serial" "$name" "$description"
+  separator=,
+done < "$list"
+printf ']'
+"#;
+
 impl Recorder {
     /// Starts the service with `script` as its FFmpeg and devices that make it
     /// try NVENC and VA-API, or with the real FFmpeg and devices.
@@ -125,8 +139,14 @@ impl Recorder {
             .arg(&fulcrum.socket)
             .arg("--devices")
             .arg(if devices.exists() { &devices } else { Path::new("/dev") })
+            .arg("--system")
+            .arg(folder.join("sys"))
+            .arg("--udev")
+            .arg(folder.join("udev"))
             .arg("--home")
             .arg(folder)
+            .arg("--thread-files")
+            .arg(folder.join("threads"))
             .env("HOME", "/nonexistent")
             .env("PATH", path)
             .env(SOCKET_ENV, folder.join("person/socket"))
@@ -142,6 +162,11 @@ impl Recorder {
         child
     }
 
+    /// Asks as the shell does.
+    pub(crate) fn ask_as_shell(&self, request: &Request) -> Reply {
+        line_exchange_with_timeouts(&self.folder.path().join("surface"), request, MAX_LINE, WAIT, WAIT).unwrap()
+    }
+
     pub(crate) fn ask(&self, request: &Request) -> Reply {
         let socket = self.folder.path().join("person/socket");
         line_exchange_with_timeouts(&socket, request, MAX_LINE, WAIT, WAIT).unwrap()
@@ -153,7 +178,11 @@ impl Recorder {
         for source in sources {
             std::fs::write(tools.join(source), "").unwrap();
         }
-        for (name, script) in [("pw-record", PW_RECORD), ("pw-metadata", PW_METADATA)] {
+        for (name, script) in [
+            ("pw-record", PW_RECORD),
+            ("pw-metadata", PW_METADATA),
+            ("pw-dump", PW_DUMP),
+        ] {
             let program = tools.join(name);
             if !program.exists() {
                 std::fs::write(&program, format!("#!/bin/sh\n{script}")).unwrap();
@@ -244,7 +273,9 @@ impl Recorder {
         let stream = UnixStream::connect(self.folder.path().join("surface")).unwrap();
         stream.set_read_timeout(Some(WAIT)).unwrap();
         write_json_line(&mut &stream, &Request::Subscribe).unwrap();
-        Follower(BufReader::new(stream))
+        let mut follower = Follower(BufReader::new(stream));
+        assert_eq!(follower.next(), Event::State { status: State::Idle });
+        follower
     }
 
     pub(crate) fn videos(&self) -> PathBuf {

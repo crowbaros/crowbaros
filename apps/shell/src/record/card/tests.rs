@@ -9,15 +9,16 @@ use std::{
 
 use crowbar_protocol::recorder::{Ending, Request, Saved, Source, State, Target};
 use crowbar_ui::{TreeReport, assert_window_tree};
-use gpui::{Bounds, ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{ClipboardEntry, DisplayId, Entity, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 use super::{Fate, GONE, RETRY, RecordingCard};
 use crate::{
-    compositor::{Client as WindowClient, CompositorClient, Snapshot, test_support::scripted},
+    compositor::{Client as WindowClient, Snapshot},
     events::Event,
     launcher_client::LauncherClient,
     model::Model,
+    record::tests::{OTHER, second_display},
     recorder::{self, Place, Started},
     result_card::IDLE,
     tests::test_model,
@@ -151,7 +152,7 @@ fn a_saved_recording_shows_its_picture_length_size_and_actions(cx: &mut TestAppC
         win.run_until_parked();
         assert!(win.debug_bounds("Recording thumbnail").is_some());
         let tree = says(&mut win, DETAILS);
-        for action in ["Open", "Copy", "Ask", "Delete", "Close"] {
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete", "Close"] {
             assert!(
                 !tree.find(Role::Button, action).unwrap().disabled,
                 "{action} at {width}"
@@ -265,6 +266,59 @@ fn a_card_that_is_up_when_the_desktop_locks_comes_back_unless_its_file_went(cx: 
 }
 
 #[gpui::test]
+fn trim_names_the_recording_and_closes_the_card_once_viewer_starts(cx: &mut TestAppContext) {
+    let stuck = |request: &Value| match request["op"].as_str() {
+        Some("trim_recording") => fails(request),
+        _ => works(request),
+    };
+    for ((client, heard), works) in [(launcher(works), true), (launcher(stuck), false)] {
+        let model = desk(client, cx);
+        finish(&model, Ending::Stopped, cx);
+        click(&mut card(&model, cx).unwrap(), "Trim");
+        assert_eq!(
+            asked(&heard, "trim_recording"),
+            [json!({"op": "trim_recording", "name": NAME})]
+        );
+        assert_eq!(card(&model, cx).is_none(), works);
+        if !works {
+            says(&mut card(&model, cx).unwrap(), "Trim failed");
+        }
+    }
+}
+
+/// A display under 360 px has the text at its usual size, so the narrow card never has larger.
+#[gpui::test]
+fn every_action_has_room_for_its_whole_name_at_each_width_and_text_size(cx: &mut TestAppContext) {
+    use crate::ui::text_sizes;
+    let (client, _) = launcher(works);
+    let model = desk(client, cx);
+    finish(&model, Ending::Stopped, cx);
+    let mut win = card(&model, cx).unwrap();
+    let scale = f64::from(win.update(|w, _| w.scale_factor()));
+    for (pixels, narrow) in [(11, false), (13, false), (20, false), (13, true)] {
+        let p = text_sizes::set(&model, pixels, cx);
+        let width = if narrow { px(352.) } else { p.grow(384.) };
+        win.simulate_resize(size(width, p.grow(72.)));
+        win.run_until_parked();
+        let mut last = px(0.);
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
+            let button = win.debug_bounds(action).unwrap();
+            let name = text_sizes::shaped(&mut win, action, p.interface.font(), p.interface.px(13.));
+            let room = f64::from(f32::from(button.size.width)) * scale;
+            assert!(
+                name <= room,
+                "{action} is {name} in {room} at {pixels} px, {width:?} wide"
+            );
+            assert!(
+                button.left() >= last && button.right() <= width,
+                "{action} at {pixels} px"
+            );
+            last = button.right();
+        }
+    }
+}
+
+#[gpui::test]
 fn copy_offers_the_file_itself(cx: &mut TestAppContext) {
     let (client, _) = launcher(works);
     let model = desk(client, cx);
@@ -305,7 +359,7 @@ fn delete_moves_the_file_to_trash_and_says_so_or_leaves_everything(cx: &mut Test
                 "Could not move to Trash"
             },
         );
-        for action in ["Open", "Copy", "Ask", "Delete"] {
+        for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
             assert_eq!(tree.find(Role::Button, action).is_some(), !works, "{action}");
         }
         assert!(tree.find(Role::Button, "Close").is_some());
@@ -425,7 +479,7 @@ fn a_reading_that_comes_after_delete_changes_nothing(cx: &mut TestAppContext) {
 fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
     let mut win = card(model, cx).unwrap();
     let tree = says(&mut win, GONE);
-    for action in ["Open", "Copy", "Ask", "Delete"] {
+    for action in ["Open", "Copy", "Trim", "Ask", "Delete"] {
         assert!(tree.find(Role::Button, action).is_none(), "{action}");
     }
     cx.executor().advance_clock(IDLE);
@@ -435,7 +489,14 @@ fn is_gone(model: &Entity<Model>, cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_file_that_went_is_said_to_be_gone_by_whatever_finds_out(cx: &mut TestAppContext) {
-    for action in [None, Some("Open"), Some("Copy"), Some("Ask"), Some("Delete")] {
+    for action in [
+        None,
+        Some("Open"),
+        Some("Copy"),
+        Some("Trim"),
+        Some("Ask"),
+        Some("Delete"),
+    ] {
         let gone = Arc::new(Mutex::new(action.is_none()));
         let now = gone.clone();
         let (client, _) = launcher(move |request| {
@@ -552,30 +613,6 @@ fn a_shell_that_has_not_heard_of_the_desktop_keeps_the_card_until_it_is_unlocked
     }
 }
 
-const OTHER: &str = "Virtual-2";
-
-/// Adds a second display and gives it to Fulcrum as [`OTHER`], for `lookups` questions.
-fn second_display(model: &Entity<Model>, lookups: usize, cx: &mut TestAppContext) -> [DisplayId; 2] {
-    let first = cx.update(|cx| cx.primary_display().unwrap());
-    let other = DisplayId::new(7);
-    let place = Bounds::new(point(px(2560.), px(0.)), size(px(1280.), px(800.)));
-    cx.simulate_display_added(other, None);
-    cx.simulate_display_geometry_change(other, place, None);
-    let output = |name: &str, bounds: Bounds<gpui::Pixels>| {
-        json!({
-            "name": name, "width": 1280, "height": 800, "refresh": 60000,
-            "x": f32::from(bounds.origin.x) as i32, "y": f32::from(bounds.origin.y) as i32, "scale": 120,
-        })
-    };
-    let reply = json!({"reply": "outputs", "outputs": [output("Virtual-1", first.bounds()), output(OTHER, place)]});
-    let replies: &'static [&'static str] = Box::leak(Box::new([&*reply.to_string().leak()]));
-    let (adapter, _peer) = scripted(vec![(r#"{"op":"outputs"}"#, replies); lookups]);
-    model.update(cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
-    });
-    [first.id(), other]
-}
-
 fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
     let state = State::Recording {
         id: 1,
@@ -584,6 +621,8 @@ fn record_on_the_other(model: &Entity<Model>, cx: &mut TestAppContext) {
         paused: false,
         desktop_sound: Source::On,
         microphone: Source::Off,
+        camera: Source::Off,
+        thread: None,
     };
     happens(model, Event::Recorder(recorder::Event::State(state)), cx);
 }
@@ -661,6 +700,8 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             paused,
             desktop_sound: Source::On,
             microphone: Source::Off,
+            camera: Source::Off,
+            thread: None,
         }))
     };
     for known in [Chosen, Told, Again, Running, BeforeTheWindow] {
@@ -672,10 +713,15 @@ fn the_card_opens_where_the_recording_was_started_wherever_its_window_goes(cx: &
             cx.update(|cx| {
                 model.update(cx, |m, _| {
                     m.recording.client = client;
-                    m.recording.place = Some(Place {
+                    let place = Place {
                         output: OTHER.into(),
                         display: Some(other),
-                    });
+                    };
+                    let area = recorder::Area {
+                        display: size(px(1280.), px(800.)),
+                        recorded: None,
+                    };
+                    m.recording.chosen = Some((place, area));
                 });
                 let start = Request::Start {
                     target: target.clone(),
@@ -1045,5 +1091,52 @@ fn what_is_said_of_another_recording_is_not_said_on_the_card_that_is_up(cx: &mut
         win.run_until_parked();
         let tree = says(&mut win, words);
         assert!(tree.find(Role::Button, "Delete").is_none(), "{words}");
+    }
+}
+
+#[gpui::test]
+fn a_threads_recording_has_no_card_however_it_ends(cx: &mut TestAppContext) {
+    let late = Saved {
+        path: "/home/p/.local/state/crowbaros/threads/t-1/recordings/recording-20261221-120000.mp4".into(),
+        bytes: 7,
+        ending: Ending::TurnEnded,
+    };
+    for (end, said) in [
+        (None, None),
+        (Some(recorder::Event::Discarded), Some("Recording moved to Trash")),
+        (
+            Some(recorder::Event::SavedFirst(late)),
+            Some("Saved. Too late to discard."),
+        ),
+    ] {
+        let (client, wanted) = launcher(works);
+        let model = desk(client, cx);
+        let running = State::Recording {
+            id: 1,
+            target: Target::Display { output: OTHER.into() },
+            elapsed_ms: 0,
+            paused: false,
+            desktop_sound: Source::On,
+            microphone: Source::Off,
+            thread: Some("t-1".into()),
+            camera: Source::Off,
+        };
+        for state in [running, State::Saving, State::Idle] {
+            happens(&model, Event::Recorder(recorder::Event::State(state)), cx);
+        }
+        if let Some(end) = end {
+            happens(&model, Event::Recorder(end), cx);
+        }
+        assert!(card(&model, cx).is_none(), "{said:?}: a card shows");
+        assert!(model.read_with(cx, |m, _| m.recording.waiting.is_none()), "{said:?}");
+        assert!(wanted.lock().unwrap().is_empty(), "{said:?}: its file is asked for");
+        let notice = model.read_with(cx, |m, _| m.screenshot_notice);
+        assert_eq!(notice.is_some(), said.is_some());
+        if let (Some(notice), Some(said)) = (notice, said) {
+            let mut win = VisualTestContext::from_window(notice, cx);
+            win.simulate_resize(size(px(384.), px(72.)));
+            win.run_until_parked();
+            says(&mut win, said);
+        }
     }
 }

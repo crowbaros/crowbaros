@@ -420,6 +420,7 @@ impl Service {
                         wait.op,
                         Some(wait.answer),
                     ),
+                    ShareAnswer::Recording(request) => self.recording_share_answered(&request, &answer),
                 };
                 if outcome.reply.is_none() {
                     outcome

@@ -3042,7 +3042,13 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
             };
             assert_eq!(task.state.as_str(), state, "{}", task.id);
             assert_eq!(task.ended, Some(ended), "{}", task.id);
-            assert!(task.error.is_none());
+            if matches!(state, "failed" | "interrupted") && task.child.is_some() {
+                let reason = task.error.as_deref().unwrap();
+                assert!(reason.contains("child thread"));
+                assert!(!reason.contains("Private"));
+            } else {
+                assert!(task.error.is_none());
+            }
         }
         let mut statement = store
             .conn
@@ -3493,6 +3499,7 @@ fn check_interrupted_group_recovery(version: u32) {
         assignments: ["one", "two", "three"]
             .into_iter()
             .map(|instance| crowbar_protocol::lever::ReviewAssignment {
+                tools: None,
                 purpose: None,
                 instance: instance.into(),
                 model: "selected".into(),
@@ -3504,6 +3511,7 @@ fn check_interrupted_group_recovery(version: u32) {
             .collect(),
     };
     let launch = |name: &str| ReviewPlan::Launch {
+        tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
         continuation_key: None,
         child: name.into(),
         name: name.into(),
@@ -3515,6 +3523,10 @@ fn check_interrupted_group_recovery(version: u32) {
     };
     let (receipt, tasks) = store.begin_review(&request, &folder, &plans, 12).unwrap();
     assert_eq!(tasks.len(), 3);
+    assert_eq!(
+        store.review_session("one", "one").unwrap().unwrap().tools,
+        Some(crowbar_protocol::lever::ReviewTools::FilesOnly)
+    );
     assert_eq!(
         store
             .conn
@@ -3533,7 +3545,8 @@ fn check_interrupted_group_recovery(version: u32) {
     }
     legacy
         .execute_batch(
-            "ALTER TABLE turns DROP COLUMN done_when;
+            "ALTER TABLE threads DROP COLUMN review_tools;
+             ALTER TABLE turns DROP COLUMN done_when;
              ALTER TABLE turns DROP COLUMN stop_when;",
         )
         .unwrap();
@@ -3550,6 +3563,7 @@ fn check_interrupted_group_recovery(version: u32) {
     };
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
+        assert_eq!(store.review_session("one", "one").unwrap().unwrap().tools, None);
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
         assert!(
             store

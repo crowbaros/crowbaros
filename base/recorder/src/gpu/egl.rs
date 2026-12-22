@@ -48,13 +48,14 @@ pub(super) const GL_RG: u32 = 0x8227;
 pub(super) const GL_UNSIGNED_BYTE: u32 = 0x1401;
 pub(super) const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
 pub(super) const GL_PIXEL_PACK_BUFFER: u32 = 0x88EB;
-#[cfg(test)]
+const GL_RGBA: u32 = 0x1908;
 const GL_RGBA8: u32 = 0x8058;
 const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
 const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
 const GL_TEXTURE_WRAP_S: u32 = 0x2802;
 const GL_TEXTURE_WRAP_T: u32 = 0x2803;
 const GL_LINEAR: i32 = 0x2601;
+const GL_LINEAR_MIPMAP_LINEAR: i32 = 0x2703;
 const GL_CLAMP_TO_EDGE: i32 = 0x812F;
 const GL_FRAMEBUFFER: u32 = 0x8D40;
 const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
@@ -156,14 +157,18 @@ functions! {
         wait_fence = c"glClientWaitSync" (*mut c_void, u32, u64) -> u32;
         delete_fence = c"glDeleteSync" (*mut c_void);
         flush = c"glFlush" ();
+        enable = c"glEnable" (u32);
+        disable = c"glDisable" (u32);
+        blend = c"glBlendFunc" (u32, u32);
+        fill_texture = c"glTexSubImage2D" (u32, i32, i32, i32, i32, i32, u32, u32, *const c_void);
+        copy_into_texture = c"glCopyTexSubImage2D" (u32, i32, i32, i32, i32, i32, i32, i32);
+        shrink_texture = c"glGenerateMipmap" (u32);
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 functions! {
     Painting {
-        enable = c"glEnable" (u32);
-        disable = c"glDisable" (u32);
         scissor = c"glScissor" (i32, i32, i32, i32);
         finish = c"glFinish" ();
     }
@@ -535,6 +540,68 @@ impl Texture {
         Ok(made)
     }
 
+    /// A colour picture to be filled from memory and drawn at any size.
+    pub(super) fn shrinking(context: &Rc<Context>, width: u32, height: u32) -> Result<Self, Error> {
+        let made = Self::named(context, width, height)?;
+        let levels = signed(width.max(height).max(1).ilog2() + 1)?;
+        // SAFETY: the context is current with the new texture bound.
+        unsafe {
+            (context.gl.texture_storage)(GL_TEXTURE_2D, levels, GL_RGBA8, signed(width)?, signed(height)?);
+            (context.gl.texture_parameter)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        }
+        context.check("making a texture")?;
+        Ok(made)
+    }
+
+    /// Fills a picture of [`Texture::shrinking`] with rows of four bytes a
+    /// pixel. The context is current.
+    pub(super) fn fill(&self, pixels: &[u8]) -> Result<(), Error> {
+        if u64::try_from(pixels.len()).ok() != Some(u64::from(self.width) * u64::from(self.height) * 4) {
+            return Err(Error::Failed("the picture is not of the texture's size".to_owned()));
+        }
+        let gl = self.context.gl;
+        // SAFETY: the context is current, the texture is live, and the bytes
+        // are as many as the call reads.
+        unsafe {
+            (gl.bind_texture)(GL_TEXTURE_2D, self.texture);
+            (gl.fill_texture)(
+                GL_TEXTURE_2D,
+                0,
+                0,
+                0,
+                signed(self.width)?,
+                signed(self.height)?,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                pixels.as_ptr().cast(),
+            );
+            (gl.shrink_texture)(GL_TEXTURE_2D);
+        }
+        self.context.check("filling a texture")
+    }
+
+    /// Copies a square of `from` into this texture. The context is current.
+    pub(super) fn copy_from(&self, from: &Self, to: (u32, u32), at: (u32, u32), side: u32) -> Result<(), Error> {
+        from.bind_target();
+        let gl = self.context.gl;
+        // SAFETY: the context is current with the framebuffer that is read
+        // bound, and both textures are live. GL refuses what is outside them.
+        unsafe {
+            (gl.bind_texture)(GL_TEXTURE_2D, self.texture);
+            (gl.copy_into_texture)(
+                GL_TEXTURE_2D,
+                0,
+                signed(to.0)?,
+                signed(to.1)?,
+                signed(at.0)?,
+                signed(at.1)?,
+                signed(side)?,
+                signed(side)?,
+            );
+        }
+        Ok(())
+    }
+
     /// A colour picture of no other program's.
     #[cfg(test)]
     pub(super) fn picture(context: &Rc<Context>, width: u32, height: u32) -> Result<Self, Error> {
@@ -646,7 +713,7 @@ impl Texture {
         let (gl, painting) = (self.context.gl, self.context.painting);
         // SAFETY: the context is current with this texture's framebuffer bound.
         unsafe {
-            (painting.enable)(GL_SCISSOR_TEST);
+            (gl.enable)(GL_SCISSOR_TEST);
             for (part, [red, green, blue]) in parts {
                 (painting.scissor)(
                     signed(part.x)?,
@@ -657,7 +724,7 @@ impl Texture {
                 (gl.clear_color)(*red, *green, *blue, 1.);
                 (gl.clear)(GL_COLOR_BUFFER_BIT);
             }
-            (painting.disable)(GL_SCISSOR_TEST);
+            (gl.disable)(GL_SCISSOR_TEST);
             (painting.finish)();
         }
         self.context.check("painting a picture")

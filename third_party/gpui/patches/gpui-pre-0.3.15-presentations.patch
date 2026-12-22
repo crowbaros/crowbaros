@@ -1,0 +1,127 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1440,6 +1440,9 @@
+     fn on_appearance_changed(&self, callback: Box<dyn FnMut()>);
+     fn on_button_layout_changed(&self, _callback: Box<dyn FnMut()>) {}
+     fn draw(&self, scene: &Scene);
++    fn presentations(&self) -> usize {
++        0
++    }
+     fn schedule_frame(&self) {}
+     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas>;
+     fn is_subpixel_rendering_supported(&self) -> bool;
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2891,6 +2891,13 @@
+         self.platform_window.set_input_region(region);
+     }
+ 
++    /// How many scenes of this window were given to the compositor to show. One
++    /// that was drawn and not presented counts for nothing.
++    /// (Wayland windows only)
++    pub fn presentations(&self) -> usize {
++        self.platform_window.presentations()
++    }
++
+     /// Move an open Wayland layer-shell window by its margins from the edges
+     /// it is anchored to: top, right, bottom and left.
+     /// (Wayland layer-shell windows only)
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -70,6 +70,7 @@
+     pub(crate) a11y_commands: Vec<&'static str>,
+     layer_pixels: Option<Size<DevicePixels>>,
+     layer_mapped: bool,
++    presentations: usize,
+     layer_margin: Option<(Pixels, Pixels, Pixels, Pixels)>,
+ }
+ 
+@@ -158,6 +159,7 @@
+             a11y_commands: Vec::new(),
+             layer_pixels: None,
+             layer_mapped: true,
++            presentations: 0,
+             layer_margin: None,
+         })))
+     }
+@@ -719,6 +721,7 @@
+     fn draw(&self, scene: &Scene) {
+         let scale_factor = self.scale_factor();
+         let mut state = self.0.lock();
++        state.presentations += 1;
+         state.frame_callback_pending = true;
+         state.frame_scheduled = true;
+         let device_size: Size<DevicePixels> = state.bounds.size.to_device_pixels(scale_factor);
+@@ -799,6 +802,10 @@
+         state.a11y_commands = commands();
+     }
+ 
++    fn presentations(&self) -> usize {
++        self.0.lock().presentations
++    }
++
+     fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
+         self.0.lock().layer_margin = Some(margin);
+     }
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -1049,6 +1049,17 @@
+         self.simulate_window_visibility_change(self.window, visibility);
+     }
+ 
++    /// Runs one turn of this window's frame loop, which draws it if it changed
++    /// and presents it.
++    pub fn simulate_presentation(&self) {
++        self.test_window(self.window)
++            .simulate_frame_request(crate::RequestFrameOptions {
++                require_presentation: true,
++                ..Default::default()
++            });
++        self.run_until_parked();
++    }
++
+     /// Simulates the window moving to a display with a different scale factor.
+     pub fn simulate_scale_factor_change(&self, scale_factor: f32) {
+         self.simulate_window_scale_factor_change(self.window, scale_factor)
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -138,6 +138,7 @@
+     hovered: bool,
+     redraw_requested: bool,
+     presentation: PresentationState,
++    presentations: usize,
+     pending_frame_callback: Option<wl_callback::WlCallback>,
+     in_progress_configure: Option<InProgressConfigure>,
+     resize_throttle: bool,
+@@ -707,6 +708,7 @@
+             hovered: false,
+             redraw_requested: false,
+             presentation: PresentationState::Unpresented,
++            presentations: 0,
+             pending_frame_callback: None,
+             in_progress_window_controls: None,
+             window_controls: WindowControls::default(),
+@@ -2240,6 +2242,7 @@
+             }
+         }) {
+             state.presentation = PresentationState::Presented;
++            state.presentations += 1;
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
+             state.presentation = state.presentation.failed();
+@@ -2359,6 +2362,10 @@
+         state.surface.commit();
+     }
+ 
++    fn presentations(&self) -> usize {
++        self.borrow().presentations
++    }
++
+     fn set_layer_margin(&self, margin: (Pixels, Pixels, Pixels, Pixels)) {
+         let mut state = self.borrow_mut();
+         let state = &mut *state;

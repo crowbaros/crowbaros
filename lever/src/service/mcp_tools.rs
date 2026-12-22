@@ -15,6 +15,7 @@ mod secrets;
 use super::decode::McpCall;
 use super::instances::ProjectCaller;
 use super::shares::PendingInputOp;
+use super::thread_recordings::RecordingCaller;
 use super::wire::{Broadcast, PeerReply, RequestOutcome, error_outcome, mcp_result};
 use super::{HarnessKey, Service};
 use crate::fulcrum;
@@ -796,6 +797,25 @@ impl Service {
                     }
                 };
                 self.handle_mcp_input_tool(peer_id, &thread_id, turn, subagent_id, tool, op)
+            }
+            mcp::TOOL_START_RECORDING | mcp::TOOL_STOP_RECORDING => {
+                let turn =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
+                    };
+                if tool == mcp::TOOL_STOP_RECORDING {
+                    return self.stop_recording(peer_id, &thread_id, turn);
+                }
+                let caller = RecordingCaller {
+                    peer: peer_id,
+                    thread: &thread_id,
+                    turn,
+                };
+                self.start_recording(caller, arguments, log)
             }
             mcp::TOOL_WAIT => {
                 let (turn, subagent_id) =

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The desktop notification that says what became of a recording.
 
+use crate::camera::Loss;
 use crate::sound::Sources;
 use crowbar_protocol::notifications::{BUS_NAME, CloseReason, OBJECT_PATH};
 use crowbar_protocol::recorder::{Ending, Event, Saved, Source};
@@ -27,7 +28,9 @@ pub(crate) struct Notice {
 
 fn reason(ending: Ending) -> Option<&'static str> {
     Some(match ending {
-        Ending::Stopped => return None,
+        Ending::Stopped | Ending::PersonStopped | Ending::TimeLimit | Ending::ShareEnded | Ending::TurnEnded => {
+            return None;
+        }
         Ending::Locked => "The recording stopped when the desktop locked.",
         Ending::WindowClosed => "The recording stopped when its window closed.",
         Ending::DisplayRemoved => "The recording stopped when its display went away.",
@@ -59,12 +62,35 @@ impl Notice {
 }
 
 impl Notice {
-    /// What to tell the person of the sources of sound that were just lost.
-    pub(crate) fn of_sources(before: Sources, now: Sources) -> impl Iterator<Item = Self> {
+    /// What to tell the person of a camera that gives nothing more.
+    pub(crate) fn of_camera(loss: Loss) -> Self {
+        let (summary, body) = match loss {
+            Loss::Busy => (
+                "Camera in use",
+                "Another app is using the camera. Close it there, then turn the camera on again from the recording mark.",
+            ),
+            Loss::Gone => (
+                "Camera lost",
+                "The recording goes on without the camera. Turn it on again from the recording mark.",
+            ),
+        };
+        Self {
+            summary,
+            body: body.into(),
+        }
+    }
+
+    /// What to tell the person of the sources of sound that were just lost, in
+    /// their own recording or one `for_thread`.
+    pub(crate) fn of_sources(before: Sources, now: Sources, for_thread: bool) -> impl Iterator<Item = Self> {
         let lost = |before: Source, now: Source| now == Source::Lost && before != Source::Lost;
         let microphone = lost(before.microphone, now.microphone).then(|| Self {
             summary: "Microphone lost",
-            body: "The recording goes on without the microphone. Turn it on again from the recording mark.".into(),
+            body: if for_thread {
+                "The Agent's recording goes on without it.".into()
+            } else {
+                "The recording goes on without the microphone. Turn it on again from the recording mark.".into()
+            },
         });
         let desktop = lost(before.desktop, now.desktop).then(|| Self {
             summary: "Desktop sound lost",

@@ -373,6 +373,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "pre_move_kind", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_accent", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_model", "TEXT")?;
+    ensure_column(conn, "threads", "review_tools", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_mode", "TEXT")?;
     ensure_column(conn, "threads", "pre_move_effort", "TEXT")?;
     ensure_column(conn, "threads", "pending_mode_tightened", "INTEGER NOT NULL DEFAULT 0")?;

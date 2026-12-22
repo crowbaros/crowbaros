@@ -1072,7 +1072,7 @@ fn is_unsaved_run(cli: &Cli) -> bool {
     cli.no_session_persistence && cli.session_id.is_some()
 }
 
-fn review_control(subtype: &str, cwd: &str) -> Value {
+fn review_control(subtype: &str, cwd: &str, tools: &[&str], settings: &Value) -> Value {
     match subtype {
         "list_permission_rules" => {
             let rules: Vec<_> = [
@@ -1090,6 +1090,7 @@ fn review_control(subtype: &str, cwd: &str) -> Value {
                 "ToolSearch",
             ]
             .iter()
+            .filter(|tool| !tools.contains(tool))
             .map(|tool| json!({"source":"toolsNarrowing","rule":tool,"behavior":"deny","editability":"readonly"}))
             .collect();
             json!({"state":{"originalCwd":cwd,"workspaceDirectories":[],"managedOnly":false,"rules":rules}})
@@ -1099,7 +1100,8 @@ fn review_control(subtype: &str, cwd: &str) -> Value {
         }
         "mcp_status" => json!({"mcpServers":[]}),
         _ => {
-            json!({"effective":{"disableAllHooks":true},"applied":{"model":"claude-sonnet-4-6","effort":"high","advisor":null,"ultracode":false}})
+            json!({"effective":settings,"applied":{"model":"claude-sonnet-4-6","effort":"high","advisor":null,
+                "ultracode":false,"outsideFileToolReadsBlocked":settings["permissions"]["blockReadsOutsideWorkingDirectories"]}})
         }
     }
 }
@@ -1181,10 +1183,19 @@ fn main() -> ExitCode {
     }
 
     let review = args.iter().any(|arg| arg == "--restricted");
+    let flag = |name: &str| {
+        args.windows(2)
+            .find(|pair| pair[0] == name)
+            .map(|pair| pair[1].as_str())
+    };
+    let tools: Vec<_> = flag("--tools").into_iter().flat_map(|value| value.split(',')).collect();
+    let settings: Value = flag("--settings")
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
     let mut init = json!({
         "type":"system","subtype":"init","session_id":session_id,"cwd":cwd,"original_cwd":cwd,
         "additional_directories":[],"model":"claude-sonnet-4-6","permissionMode":cli.permission_mode,
-        "mcp_servers":[],"tools":["Glob","Grep","Read"],"plugins":[],"skills":[],"slash_commands":[]
+        "mcp_servers":[],"tools":tools,"plugins":[],"skills":[],"slash_commands":[]
     });
     for (key, value) in &script.review_init {
         init[key] = value.clone();
@@ -1326,6 +1337,8 @@ fn main() -> ExitCode {
                                     "models": models_json,
                                     "commands": cmds_json,
                                     "current_permission_mode": guard.permission_mode,
+                                    "sandbox_enabled":guard.script.review_controls.get("sandbox_enabled")
+                                        .unwrap_or(&settings["sandbox"]["enabled"]),
                                     "session_state":"idle",
                                 }
                             }
@@ -1353,7 +1366,7 @@ fn main() -> ExitCode {
                             .review_controls
                             .get(subtype)
                             .cloned()
-                            .unwrap_or_else(|| review_control(subtype, &cwd));
+                            .unwrap_or_else(|| review_control(subtype, &cwd, &tools, &settings));
                         emit(
                             &out,
                             &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":body}}),

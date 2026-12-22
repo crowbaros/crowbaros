@@ -3,23 +3,24 @@
 
 use std::time::{Duration, Instant};
 
-use crowbar_protocol::recorder::{Refusal, Request, Saved, Source, State, Target};
+use crowbar_protocol::recorder::{Refusal, Request, Saved, Source, Stage, State, Target};
+
+use super::Sight;
 
 /// What is said when a request reaches no recorder.
 const UNREACHABLE: &str = "Screen recording is unavailable. Try again.";
 const SAVING: &str = "The last recording is still being saved.";
 const UNREADABLE: &str = "The display could not be read. Try again.";
 const DISCARDED: &str = "Recording moved to Trash";
+/// What Super+Print did, where the person may have meant to begin one of theirs.
+const STOPPED_THE_AGENTS: &str = "Stopped the Agent's recording. Press Super+Print again to record.";
+const MADE_WAY: &str = "Stopped the Agent's recording to begin yours.";
 const SAVED_FIRST: &str = "Saved. Too late to discard.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Phase {
     #[default]
     Idle,
-    /// The display is read for the picker.
-    Preparing,
-    Picking,
-    Counting,
     /// A start is asked for and no frame is in yet.
     Starting {
         /// The ID of it, once the recorder has said so and takes a stop.
@@ -34,6 +35,39 @@ enum Phase {
     Saving,
 }
 
+impl Phase {
+    /// What the recorder tells, unless it is that nothing is recorded.
+    fn of(state: &State, now: Instant) -> Option<Self> {
+        match state {
+            State::Idle => None,
+            State::Starting { id, .. } => Some(Self::Starting { accepted: Some(*id) }),
+            State::Recording {
+                id,
+                elapsed_ms,
+                paused,
+                desktop_sound,
+                microphone,
+                thread,
+                ..
+            } => {
+                let elapsed = Duration::from_millis(*elapsed_ms);
+                Some(Self::Recording {
+                    since: now.checked_sub(elapsed).unwrap_or(now),
+                    seconds: elapsed.as_secs(),
+                    run: Run {
+                        id: *id,
+                        paused: *paused,
+                        desktop_sound: *desktop_sound,
+                        microphone: *microphone,
+                        by_agent: thread.is_some(),
+                    },
+                })
+            }
+            State::Saving => Some(Self::Saving),
+        }
+    }
+}
+
 /// A recording that runs, as the recorder last told of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Run {
@@ -41,6 +75,8 @@ pub(crate) struct Run {
     pub(crate) paused: bool,
     pub(crate) desktop_sound: Source,
     pub(crate) microphone: Source,
+    /// The Agent makes it. It cannot be paused, and its microphone only turned off.
+    pub(crate) by_agent: bool,
 }
 
 impl Run {
@@ -50,6 +86,34 @@ impl Run {
     }
 }
 
+/// How the camera fares that the shell holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Watching {
+    /// It is asked for or opens again, and gave no frame yet.
+    Opening,
+    /// The person sees themselves.
+    On,
+    /// It is let go of while the recording is paused.
+    Resting,
+    /// It gives nothing more until it is turned on again.
+    Lost,
+}
+
+impl Watching {
+    /// Whether the camera may be open.
+    fn may_be_open(self) -> bool {
+        matches!(self, Self::Opening | Self::On)
+    }
+}
+
+/// A camera the shell asked for.
+#[derive(Clone, Copy, Debug)]
+struct Held {
+    /// Which time a camera was asked for.
+    turn: u64,
+    fares: Watching,
+}
+
 /// What the person chose in the picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Chosen {
@@ -57,6 +121,8 @@ pub(crate) struct Chosen {
     pub(crate) pointer: bool,
     pub(crate) desktop_sound: bool,
     pub(crate) microphone: bool,
+    /// The camera they are to be seen with.
+    pub(crate) camera: Option<String>,
 }
 
 /// Whether the person has asked for the end of the recording.
@@ -96,14 +162,21 @@ pub(crate) enum Input {
     Pause(bool),
     /// The menu's microphone switch.
     Microphone(bool),
+    /// The menu's camera switch: the camera to turn on, or none.
+    Camera(Option<String>),
+    /// What the camera does that was asked for with this turn.
+    Seen(u64, Sight),
     /// The picker is open.
     Opened,
     /// The display could not be read for the picker.
     Unreadable,
     /// The person took what to record.
     Chose(Chosen),
-    /// The countdown is over, or the person skipped it.
+    /// The countdown is over.
     CountedDown,
+    /// The recording is to begin whether or not the camera gave a frame: the person skipped the
+    /// countdown, or it waited long enough.
+    Begin,
     /// The person cancelled a step, or its window went away.
     Gone(Layer),
     Lock(bool),
@@ -136,6 +209,10 @@ pub(crate) enum Effect {
     /// Close the picker or the countdown.
     Close,
     CountDown,
+    /// Hold a camera, in place of any other. The person sees that it is on from here on.
+    Watch(u64, String, Stage),
+    /// Let go of the camera of this turn. [`Sight::Closed`] says once it is.
+    Unwatch(u64),
     Send(Request),
     Say(String),
     /// Say something of a recording that has its file, once the desktop is unlocked.
@@ -145,6 +222,8 @@ pub(crate) enum Effect {
 /// What the mark says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mark {
+    /// The camera is on, and the recording has not begun.
+    Ready,
     Starting,
     /// How many whole seconds are recorded.
     Recording(u64),
@@ -153,7 +232,7 @@ pub(crate) enum Mark {
 
 impl Mark {
     pub(crate) fn can_stop(self) -> bool {
-        self != Self::Saving
+        !matches!(self, Self::Saving | Self::Ready)
     }
 }
 
@@ -161,24 +240,60 @@ impl Mark {
 #[derive(Debug, Default)]
 pub(crate) struct Flow {
     phase: Phase,
+    /// How far the person is with a recording they have yet to start. The Agent's may run beside it.
+    step: Option<Layer>,
+    /// The countdown is over, and the recording waits for the camera's first frame.
+    over: bool,
+    /// The camera the person chose while the Agent's recording was there, which has none. It is
+    /// turned on once theirs runs.
+    held_back: Option<String>,
+    /// The Agent's recording that is to end for one of the person's, and its thread. It is still
+    /// there if the person's is refused.
+    aside: Option<(Phase, Option<String>)>,
     stop: Stop,
     /// Whether a start of ours has no answer yet.
     asked: bool,
     /// Whether the person stopped that start, whose refusal is then no news to them.
     withdrawn: bool,
     chosen: Option<Chosen>,
+    /// The camera that is held. Nobody else can turn one on.
+    camera: Option<Held>,
+    turns: u64,
+    /// The turns of cameras let go of that may still be open. The recorder may open one that rested
+    /// just before it hears so.
+    closing: Vec<u64>,
     locked: bool,
+    /// The thread the recording is for, unless it is the person's own.
+    thread: Option<String>,
 }
 
 impl Flow {
+    #[cfg(test)]
+    pub(crate) fn prepare_for_tests(&mut self) {
+        self.step = Some(Layer::Preparation);
+    }
+
+    /// The thread the recording there is a mark of is for, unless it is the person's own.
+    pub(crate) fn thread(&self) -> Option<&str> {
+        self.thread.as_deref().filter(|_| self.mark().is_some())
+    }
+
     pub(crate) fn mark(&self) -> Option<Mark> {
         match self.phase {
-            Phase::Idle | Phase::Preparing | Phase::Picking | Phase::Counting => None,
+            Phase::Idle => self.watches().then_some(Mark::Ready),
             Phase::Saving => Some(Mark::Saving),
             Phase::Starting { .. } | Phase::Recording { .. } if self.stop != Stop::No => Some(Mark::Saving),
             Phase::Starting { .. } => Some(Mark::Starting),
             Phase::Recording { seconds, .. } => Some(Mark::Recording(seconds)),
         }
+    }
+
+    /// Whether the recorder has a recording, or was asked for one.
+    fn has_one(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Starting { .. } | Phase::Recording { .. } | Phase::Saving
+        )
     }
 
     /// The recording there is, unless it is ending.
@@ -194,22 +309,46 @@ impl Flow {
         matches!(self.phase, Phase::Recording { run, .. } if run.listens())
     }
 
+    pub(crate) fn camera(&self) -> Option<Watching> {
+        self.camera.map(|held| held.fares)
+    }
+
+    /// Whether the sign of the camera is up. It is from before one is opened until after it is
+    /// closed, as [`crowbar_protocol::recorder::Seen`] says.
+    pub(crate) fn watches(&self) -> bool {
+        !self.closing.is_empty() || self.camera.is_some_and(|held| held.fares.may_be_open())
+    }
+
+    /// Whether the countdown is over and waits for the camera.
+    pub(crate) fn waits_for_the_camera(&self) -> bool {
+        self.over && self.waits_for(Layer::Countdown)
+    }
+
+    /// Whether the mark shows the camera beside another sign.
+    pub(crate) fn has_both_signs(&self) -> bool {
+        self.watches() && (self.listens() || self.run().is_some_and(|run| run.paused))
+    }
+
     pub(crate) fn is_locked(&self) -> bool {
         self.locked
     }
 
     /// Whether [`Input::Toggle`] ends a recording.
     pub(crate) fn stops(&self) -> bool {
+        self.step.is_none() && self.can_stop()
+    }
+
+    fn can_stop(&self) -> bool {
         self.mark().is_some_and(Mark::can_stop)
     }
 
     pub(crate) fn waits_for(&self, layer: Layer) -> bool {
-        self.phase
-            == match layer {
-                Layer::Preparation => Phase::Preparing,
-                Layer::Picker => Phase::Picking,
-                Layer::Countdown => Phase::Counting,
-            }
+        self.step == Some(layer)
+    }
+
+    /// Whether a recording of the person's is asked for, and the recorder has yet to answer.
+    pub(crate) fn is_asked_for(&self) -> bool {
+        self.asked
     }
 
     /// How long until the mark's time changes.
@@ -244,39 +383,66 @@ impl Flow {
         match input {
             Input::Lock(locked) => {
                 self.locked = locked;
-                if locked { self.abandon() } else { Vec::new() }
+                if !locked {
+                    return Vec::new();
+                }
+                let mut effects = self.abandon();
+                effects.extend(self.unwatch());
+                effects
             }
             Input::Heard(state) => self.heard(state, now),
             Input::Lost => {
-                if self.mark().is_some() {
-                    self.phase = Phase::Idle;
-                }
                 self.stop = Stop::No;
-                Vec::new()
+                self.aside = None;
+                if !self.has_one() {
+                    return Vec::new();
+                }
+                self.phase = Phase::Idle;
+                self.thread = None;
+                if self.waits_for(Layer::Countdown) {
+                    return Vec::new();
+                }
+                self.held_back = None;
+                self.unwatch()
             }
             Input::Started => {
                 self.asked = false;
-                Vec::new()
+                self.aside = None;
+                self.show_who_waited()
             }
             Input::Discarded => self.say(DISCARDED),
             Input::SavedFirst(saved) => {
                 self.not_ended();
                 vec![Effect::SayOf(saved, SAVED_FIRST.to_owned())]
             }
+            Input::Seen(turn, sight) => self.seen(turn, sight),
             Input::Refused(asked, why) => self.refused(asked, why),
             _ if self.locked => Vec::new(),
+            Input::Toggle if self.step == Some(Layer::Preparation) => Vec::new(),
+            Input::Toggle if self.step.is_some() => self.abandon(),
             Input::Toggle if self.phase == Phase::Idle => {
-                self.phase = Phase::Preparing;
+                self.step = Some(Layer::Preparation);
+                self.held_back = None;
                 self.stop = Stop::No;
                 vec![Effect::Pick]
             }
-            Input::Toggle if matches!(self.phase, Phase::Picking | Phase::Counting) => self.abandon(),
+            Input::Toggle if self.mark() == Some(Mark::Saving) && self.thread().is_some() => {
+                self.step = Some(Layer::Preparation);
+                vec![Effect::Pick]
+            }
             Input::Toggle if self.mark() == Some(Mark::Saving) => self.say(SAVING),
+            Input::Toggle if self.thread().is_some() => {
+                let mut effects = self.stop();
+                effects.extend(self.say(STOPPED_THE_AGENTS));
+                effects
+            }
             Input::Toggle | Input::Stop => self.stop(),
             Input::Discard => self.run().map_or_else(Vec::new, |run| {
                 self.stop = Stop::Sent(Some(run.id));
                 vec![Effect::Send(Request::Discard { id: Some(run.id) })]
             }),
+            Input::Pause(_) if self.thread().is_some() => Vec::new(),
+            Input::Microphone(true) if self.thread().is_some() => Vec::new(),
             Input::Pause(pause) => self.change(|run| {
                 let id = Some(run.id);
                 (run.paused != pause).then_some(if pause {
@@ -286,43 +452,84 @@ impl Flow {
                 })
             }),
             Input::Microphone(on) => self.change(|run| Some(Request::Microphone { id: Some(run.id), on })),
-            Input::Opened if self.phase == Phase::Preparing => {
-                self.phase = Phase::Picking;
+            Input::Camera(Some(_)) if self.thread().is_some() => Vec::new(),
+            Input::Camera(camera) => match (camera, self.run()) {
+                (None, _) => {
+                    self.held_back = None;
+                    let mut effects = self.unwatch();
+                    effects.extend(self.wait_no_more());
+                    effects
+                }
+                (Some(camera), Some(run)) => self.watch(camera, Stage::During { id: run.id }),
+                (Some(_), None) => Vec::new(),
+            },
+            Input::Opened if self.waits_for(Layer::Preparation) => {
+                self.step = Some(Layer::Picker);
                 Vec::new()
             }
-            Input::Unreadable if self.phase == Phase::Preparing => {
-                self.phase = Phase::Idle;
+            Input::Unreadable if self.waits_for(Layer::Preparation) => {
+                self.step = None;
                 self.say(UNREADABLE)
             }
-            Input::Chose(chosen) if self.phase == Phase::Picking => {
-                self.phase = Phase::Counting;
-                self.chosen = Some(chosen);
-                vec![Effect::Close, Effect::CountDown]
-            }
-            Input::CountedDown if self.phase == Phase::Counting => {
-                let mut effects = self.abandon();
-                if let Some(Chosen {
-                    target,
-                    pointer,
-                    desktop_sound,
-                    microphone,
-                }) = self.chosen.take()
-                {
-                    self.phase = Phase::Starting { accepted: None };
-                    self.asked = true;
-                    self.withdrawn = false;
-                    effects.push(Effect::Send(Request::Start {
-                        target,
-                        pointer,
-                        desktop_sound,
-                        microphone,
-                    }));
+            Input::Chose(chosen) if self.waits_for(Layer::Picker) => {
+                self.step = Some(Layer::Countdown);
+                self.over = false;
+                self.held_back = chosen.camera.clone().filter(|_| self.thread().is_some());
+                let mut effects = vec![Effect::Close];
+                if let Some(camera) = chosen.camera.clone().filter(|_| self.held_back.is_none()) {
+                    let (target, pointer) = (chosen.target.clone(), chosen.pointer);
+                    effects.extend(self.watch(camera, Stage::Before { target, pointer }));
                 }
+                effects.push(Effect::CountDown);
+                self.chosen = Some(chosen);
                 effects
             }
+            Input::CountedDown if self.camera() == Some(Watching::Opening) => {
+                if self.waits_for(Layer::Countdown) {
+                    self.over = true;
+                }
+                Vec::new()
+            }
+            Input::CountedDown | Input::Begin => self.begin(),
             Input::Gone(layer) if self.waits_for(layer) => self.abandon(),
-            Input::Opened | Input::Unreadable | Input::Chose(..) | Input::CountedDown | Input::Gone(_) => Vec::new(),
+            Input::Opened | Input::Unreadable | Input::Chose(..) | Input::Gone(_) => Vec::new(),
         }
+    }
+
+    /// Asks for the recording the person chose, once its countdown is over.
+    fn begin(&mut self) -> Vec<Effect> {
+        if !self.waits_for(Layer::Countdown) {
+            return Vec::new();
+        }
+        (self.step, self.over) = (None, false);
+        let mut effects = vec![Effect::Close];
+        if let Some(Chosen {
+            target,
+            pointer,
+            desktop_sound,
+            microphone,
+            camera: _,
+        }) = self.chosen.take()
+        {
+            if self.thread().is_some() {
+                if self.can_stop() {
+                    effects.extend(self.say(MADE_WAY));
+                }
+                self.aside = Some((self.phase, self.thread.take()));
+            }
+            self.phase = Phase::Starting { accepted: None };
+            self.stop = Stop::No;
+            self.thread = None;
+            self.asked = true;
+            self.withdrawn = false;
+            effects.push(Effect::Send(Request::Start {
+                target,
+                pointer,
+                desktop_sound,
+                microphone,
+            }));
+        }
+        effects
     }
 
     /// Asks for something of the recording that runs.
@@ -331,18 +538,99 @@ impl Flow {
     }
 
     fn abandon(&mut self) -> Vec<Effect> {
-        if !matches!(self.phase, Phase::Preparing | Phase::Picking | Phase::Counting) {
+        let Some(step) = self.step.take() else {
             return Vec::new();
+        };
+        self.over = false;
+        self.held_back = None;
+        let mut effects = vec![Effect::Close];
+        if step == Layer::Countdown {
+            effects.extend(self.unwatch());
         }
-        self.phase = Phase::Idle;
-        vec![Effect::Close]
+        effects
+    }
+
+    fn watch(&mut self, camera: String, stage: Stage) -> Vec<Effect> {
+        let mut effects = self.unwatch();
+        self.turns += 1;
+        self.camera = Some(Held {
+            turn: self.turns,
+            fares: Watching::Opening,
+        });
+        effects.push(Effect::Watch(self.turns, camera, stage));
+        effects
+    }
+
+    fn unwatch(&mut self) -> Vec<Effect> {
+        let Some(Held { turn, fares }) = self.camera.take() else {
+            return Vec::new();
+        };
+        if fares.may_be_open() {
+            self.closing.push(turn);
+        }
+        vec![Effect::Unwatch(turn)]
+    }
+
+    /// What the camera does that was asked for with `turn`.
+    fn seen(&mut self, turn: u64, sight: Sight) -> Vec<Effect> {
+        if matches!(sight, Sight::Closed(_)) {
+            self.closing.retain(|closing| *closing != turn);
+        }
+        let Some(held) = self.camera.as_mut().filter(|held| held.turn == turn) else {
+            if matches!(sight, Sight::Opening(_)) && !self.closing.contains(&turn) {
+                self.closing.push(turn);
+            }
+            return Vec::new();
+        };
+        held.fares = match sight {
+            Sight::Opening(_) => Watching::Opening,
+            Sight::Frame if held.fares != Watching::Lost => Watching::On,
+            Sight::Resting if held.fares != Watching::Lost => Watching::Resting,
+            Sight::Frame | Sight::Resting | Sight::Lost | Sight::Closed(_) => Watching::Lost,
+        };
+        let mut effects = Vec::new();
+        if let Sight::Closed(why) = sight {
+            let for_thread = matches!(why, Some((Refusal::ForThread, _)));
+            if for_thread && self.waits_for(Layer::Countdown) {
+                self.held_back = self.chosen.as_ref().and_then(|chosen| chosen.camera.clone());
+            }
+            let why = why.filter(|(refusal, _)| !matches!(refusal, Refusal::NotRecording | Refusal::ForThread));
+            let gone = why.as_ref().is_none_or(|(refusal, _)| *refusal == Refusal::NoTarget);
+            if gone || self.run().is_none() {
+                effects = self.unwatch();
+            }
+            if let Some((_, message)) = why {
+                effects.extend(self.say(&message));
+            }
+        }
+        effects.extend(self.wait_no_more());
+        effects
+    }
+
+    /// Turns the camera on that the person chose while the Agent's recording was in its way, once
+    /// their own runs.
+    fn show_who_waited(&mut self) -> Vec<Effect> {
+        let Some(run) = self.run().filter(|run| !run.by_agent && !self.asked) else {
+            return Vec::new();
+        };
+        let camera = self.held_back.take().filter(|_| !self.locked);
+        camera.map_or_default(|camera| self.watch(camera, Stage::During { id: run.id }))
+    }
+
+    /// Begins a recording that waited for a camera which opens no more.
+    fn wait_no_more(&mut self) -> Vec<Effect> {
+        if self.waits_for_the_camera() && self.camera() != Some(Watching::Opening) {
+            return self.begin();
+        }
+        Vec::new()
     }
 
     fn stop(&mut self) -> Vec<Effect> {
-        if !self.stops() {
+        if !self.can_stop() {
             return Vec::new();
         }
         self.withdrawn = self.asked;
+        self.held_back = None;
         self.stop = Stop::Wanted;
         self.send_stop()
     }
@@ -362,9 +650,29 @@ impl Flow {
     }
 
     fn heard(&mut self, state: State, now: Instant) -> Vec<Effect> {
+        let agents = match &state {
+            State::Starting { thread, .. } | State::Recording { thread, .. } => thread.is_some(),
+            State::Saving if self.asked => self.aside.is_some(),
+            State::Saving => self.thread.is_some(),
+            State::Idle => false,
+        };
+        if self.asked && agents {
+            let thread = state
+                .thread()
+                .map(str::to_owned)
+                .or_else(|| self.aside.take().and_then(|(_, thread)| thread));
+            self.aside = Phase::of(&state, now).map(|phase| (phase, thread));
+            return Vec::new();
+        }
+        self.aside = None;
         let mut effects = Vec::new();
-        if state != State::Idle {
+        if state != State::Idle && !agents {
             effects = self.abandon();
+        }
+        match &state {
+            State::Starting { thread, .. } | State::Recording { thread, .. } => self.thread.clone_from(thread),
+            State::Idle => self.thread = None,
+            State::Saving => {}
         }
         let waits = self.asked && self.stop == Stop::Wanted;
         let still_ending = match (self.stop, &state) {
@@ -380,33 +688,19 @@ impl Flow {
             State::Idle => {
                 if let (Phase::Starting { accepted }, true) = (&mut self.phase, self.asked) {
                     *accepted = None;
-                } else if self.mark().is_some() {
+                } else if self.has_one() {
                     self.phase = Phase::Idle;
                 }
             }
-            State::Starting { id, .. } => self.phase = Phase::Starting { accepted: Some(id) },
-            State::Recording {
-                id,
-                elapsed_ms,
-                paused,
-                desktop_sound,
-                microphone,
-                ..
-            } => {
-                let elapsed = Duration::from_millis(elapsed_ms);
-                self.phase = Phase::Recording {
-                    since: now.checked_sub(elapsed).unwrap_or(now),
-                    seconds: elapsed.as_secs(),
-                    run: Run {
-                        id,
-                        paused,
-                        desktop_sound,
-                        microphone,
-                    },
-                };
+            State::Starting { .. } | State::Recording { .. } | State::Saving => {
+                self.phase = Phase::of(&state, now).unwrap_or_default();
             }
-            State::Saving => self.phase = Phase::Saving,
         }
+        let has_none = agents || matches!(self.phase, Phase::Idle | Phase::Saving);
+        if has_none && !self.waits_for(Layer::Countdown) {
+            effects.extend(self.unwatch());
+        }
+        effects.extend(self.show_who_waited());
         effects.extend(self.send_stop());
         effects
     }
@@ -430,21 +724,27 @@ impl Flow {
             };
         }
         self.asked = false;
-        if matches!(self.phase, Phase::Starting { .. }) {
-            self.phase = Phase::Idle;
+        let aside = self.aside.take();
+        let mut effects = Vec::new();
+        if aside.is_some() || matches!(self.phase, Phase::Starting { .. }) {
+            (self.phase, self.thread) = aside.unwrap_or_default();
+            self.held_back = None;
+            effects = self.unwatch();
         }
         if self.stop == Stop::Wanted {
             self.stop = Stop::No;
             if why.is_none() {
                 self.stop = Stop::Sent(None);
-                return vec![Effect::Send(Request::Stop { id: None })];
+                effects.push(Effect::Send(Request::Stop { id: None }));
+                return effects;
             }
         }
         if std::mem::take(&mut self.withdrawn) {
-            return Vec::new();
+            return effects;
         }
         let message = why.map_or_else(|| UNREACHABLE.to_owned(), |(_, message)| message);
-        self.say(&message)
+        effects.extend(self.say(&message));
+        effects
     }
 
     fn say(&self, message: &str) -> Vec<Effect> {
@@ -472,7 +772,39 @@ mod tests {
             paused,
             desktop_sound: Source::On,
             microphone,
+            camera: Source::Off,
+            thread: None,
         })
+    }
+
+    /// The same, for a thread.
+    fn for_a_thread(input: Input) -> Input {
+        match input {
+            Input::Heard(State::Starting { id, target, .. }) => Input::Heard(State::Starting {
+                id,
+                target,
+                thread: Some("t-1".into()),
+            }),
+            Input::Heard(State::Recording {
+                id,
+                target,
+                elapsed_ms,
+                paused,
+                desktop_sound,
+                microphone,
+                ..
+            }) => Input::Heard(State::Recording {
+                id,
+                target,
+                elapsed_ms,
+                paused,
+                desktop_sound,
+                microphone,
+                thread: Some("t-1".into()),
+                camera: Source::Off,
+            }),
+            other => other,
+        }
     }
 
     fn recording(elapsed_ms: u64) -> Input {
@@ -483,6 +815,7 @@ mod tests {
         Input::Heard(State::Starting {
             id: 1,
             target: display(),
+            thread: None,
         })
     }
 
@@ -500,6 +833,7 @@ mod tests {
             pointer,
             desktop_sound: true,
             microphone: false,
+            camera: None,
         }
     }
 
@@ -517,14 +851,29 @@ mod tests {
             3 => Just(Input::Opened),
             1 => Just(Input::Unreadable),
             3 => (0u8..9, any::<bool>()).prop_map(|(at, pointer)| {
-                Input::Chose(chosen(Target::Window { id: format!("0x{at}") }, pointer))
+                let camera = (at % 2 == 0).then(|| "a camera".to_owned());
+                Input::Chose(Chosen { camera, ..chosen(Target::Window { id: format!("0x{at}") }, pointer) })
             }),
+            3 => prop::sample::select(vec![
+                Sight::Opening(1),
+                Sight::Frame,
+                Sight::Resting,
+                Sight::Lost,
+                Sight::Closed(None),
+                Sight::Closed(Some((Refusal::NoTarget, "Why not.".to_owned()))),
+                Sight::Closed(Some((Refusal::ForThread, "Why not.".to_owned()))),
+            ]).prop_flat_map(|sight| (0u64..3).prop_map(move |ago| Input::Seen(ago, sight.clone()))),
+            2 => any::<bool>().prop_map(|on| Input::Camera(on.then(|| "another".to_owned()))),
             3 => Just(Input::CountedDown),
+            1 => Just(Input::Begin),
             1 => prop::sample::select(vec![Layer::Preparation, Layer::Picker, Layer::Countdown]).prop_map(Input::Gone),
             1 => any::<bool>().prop_map(Input::Lock),
             1 => Just(Input::Heard(State::Idle)),
             1 => Just(starting()),
             1 => (0u64..9000).prop_map(recording),
+            1 => Just(for_a_thread(starting())),
+            1 => (0u64..9000, prop::sample::select(vec![Source::Off, Source::On, Source::Lost]))
+                .prop_map(|(elapsed, microphone)| for_a_thread(told(elapsed, false, microphone))),
             1 => (0u64..9000, prop::sample::select(vec![Source::Off, Source::On, Source::Lost]))
                 .prop_map(|(elapsed, microphone)| told(elapsed, true, microphone)),
             1 => Just(Input::Discard),
@@ -591,9 +940,20 @@ mod tests {
         recording: bool,
         /// A stop or a discard was sent, and the recording goes on.
         ending: bool,
+        /// The turn of the camera that is held.
+        watching: Option<u64>,
+        turns: u64,
     }
 
     impl Desktop {
+        /// What a camera says is of one of the last that were asked for.
+        fn meant(&self, input: Input) -> Input {
+            match input {
+                Input::Seen(ago, sight) => Input::Seen(self.turns.saturating_sub(ago), sight),
+                other => other,
+            }
+        }
+
         /// An answer comes only to what was asked.
         fn can_be_told(&self, input: &Input) -> bool {
             match input {
@@ -609,8 +969,34 @@ mod tests {
             for effect in effects {
                 match effect {
                     Effect::Pick => assert_eq!(self.open.replace(Layer::Preparation), None),
-                    Effect::CountDown => assert_eq!(self.open.replace(Layer::Countdown), None),
+                    Effect::CountDown => {
+                        assert_eq!(self.open.replace(Layer::Countdown), None);
+                        assert_eq!(
+                            effects.last(),
+                            Some(effect),
+                            "a camera is turned on after a countdown that may fail"
+                        );
+                    }
                     Effect::Close => assert!(self.open.take().is_some()),
+                    Effect::Watch(turn, camera, stage) => {
+                        let wanted = match (input, stage) {
+                            (Input::Chose(chosen), Stage::Before { target, pointer }) => {
+                                assert_eq!((target, *pointer), (&chosen.target, chosen.pointer));
+                                &chosen.camera
+                            }
+                            (Input::Camera(camera), Stage::During { id: 1 }) => camera,
+                            (
+                                Input::Heard(State::Recording { thread: None, .. }) | Input::Started,
+                                Stage::During { id: 1 },
+                            ) => &self.chosen.as_ref().unwrap().camera,
+                            other => panic!("{other:?}"),
+                        };
+                        assert_eq!(wanted.as_ref(), Some(camera));
+                        assert!(*turn > self.turns, "a turn is given twice");
+                        self.turns = *turn;
+                        assert_eq!(self.watching.replace(*turn), None);
+                    }
+                    Effect::Unwatch(turn) => assert_eq!(self.watching.take(), Some(*turn)),
                     Effect::Send(_) | Effect::Say(_) | Effect::SayOf(..) => {}
                 }
             }
@@ -627,7 +1013,17 @@ mod tests {
             for layer in [Layer::Preparation, Layer::Picker, Layer::Countdown] {
                 assert_eq!(flow.waits_for(layer), self.open == Some(layer), "{layer:?}");
             }
-            assert!(self.open.is_none() || flow.mark().is_none());
+            assert!(self.open.is_none() || matches!(flow.mark(), None | Some(Mark::Ready)) || flow.thread().is_some());
+            assert_eq!(flow.camera().is_some(), self.watching.is_some());
+            assert!(!flow.waits_for_the_camera() || flow.camera() == Some(Watching::Opening));
+            assert!(
+                !flow.watches() || flow.mark().is_some(),
+                "a camera is on with no sign of it"
+            );
+            assert!(
+                self.watching.is_none() || !flow.is_locked(),
+                "a camera is held behind the lock screen"
+            );
             assert_eq!(flow.is_locked(), self.locked);
             if self.locked {
                 assert_eq!(self.open, None);
@@ -639,7 +1035,8 @@ mod tests {
             match input {
                 Input::Heard(state) => {
                     self.ending &= matches!(state, State::Recording { .. } | State::Starting { .. });
-                    self.recording = matches!(state, State::Recording { .. }) && !self.ending;
+                    let waits = self.unanswered && state.thread().is_some();
+                    self.recording = matches!(state, State::Recording { .. }) && !self.ending && !waits;
                 }
                 Input::Lost => (self.recording, self.ending) = (false, false),
                 Input::Refused(Asked::Stop, _) | Input::SavedFirst(_) => self.ending = false,
@@ -653,34 +1050,44 @@ mod tests {
                         desktop_sound,
                         microphone,
                     } => {
-                        assert_eq!((input, before), (&Input::CountedDown, Some(Layer::Countdown)));
+                        assert_eq!(before, Some(Layer::Countdown));
+                        assert!(
+                            matches!(
+                                input,
+                                Input::CountedDown | Input::Begin | Input::Seen(..) | Input::Camera(None)
+                            ),
+                            "{input:?}"
+                        );
                         let asked = Chosen {
                             target: target.clone(),
                             pointer: *pointer,
                             desktop_sound: *desktop_sound,
                             microphone: *microphone,
+                            camera: self.chosen.as_ref().and_then(|chosen| chosen.camera.clone()),
                         };
                         assert_eq!(self.chosen, Some(asked));
-                        self.unanswered = true;
+                        (self.unanswered, self.recording, self.ending) = (true, false, false);
                     }
                     Request::Pause { id } | Request::Resume { id } | Request::Microphone { id, .. } => {
                         assert!(*id == Some(1) && flow.run().is_some() && !self.locked);
                         self.changes += 1;
                     }
                     Request::Stop { .. } | Request::Discard { id: Some(1) } => {
-                        assert!(!flow.stops() && flow.run().is_none());
+                        assert!(!flow.can_stop() && flow.run().is_none());
                         (self.recording, self.ending) = (false, true);
                         self.stops += 1;
                     }
                     other => panic!("{other:?}"),
                 }
             }
+            let marks_a_recording = flow.mark().is_some_and(|mark| mark != Mark::Ready);
             match input {
-                Input::Heard(State::Idle) if !self.unanswered => assert_eq!(flow.mark(), None),
-                Input::Heard(State::Starting { .. } | State::Recording { .. } | State::Saving) => {
-                    assert!(flow.mark().is_some());
+                Input::Heard(State::Idle) if !self.unanswered => assert!(!marks_a_recording),
+                Input::Heard(state) if *state != State::Idle => {
+                    let waits = self.unanswered && (state.thread().is_some() || *state == State::Saving);
+                    assert!(waits || flow.mark().is_some());
                 }
-                Input::Lost => assert_eq!(flow.mark(), None),
+                Input::Lost => assert!(!marks_a_recording),
                 _ => {}
             }
         }
@@ -695,6 +1102,10 @@ mod tests {
         has_one: bool,
         unanswered: bool,
         withdrawn: bool,
+        /// What the recorder last told of is the Agent's.
+        agents: bool,
+        /// Whether there is one of the Agent's to end again if the start is refused.
+        aside: Option<bool>,
     }
 
     impl Press {
@@ -706,25 +1117,40 @@ mod tests {
                 return usize::from(self.has_one);
             }
             match input {
-                Input::Heard(State::Starting { .. } | State::Recording { .. }) => {
+                Input::Heard(state @ (State::Starting { .. } | State::Recording { .. })) => {
+                    self.agents = state.thread().is_some();
+                    if self.agents && self.unanswered {
+                        self.aside = Some(true);
+                        return 0;
+                    }
+                    self.aside = None;
                     self.has_one = true;
                     usize::from(std::mem::take(&mut self.waits))
                 }
-                Input::Heard(State::Idle | State::Saving) => {
+                Input::Heard(State::Saving) if self.unanswered && self.aside.is_some() => {
+                    self.aside = Some(false);
+                    0
+                }
+                Input::Heard(state @ (State::Idle | State::Saving)) => {
+                    self.agents &= *state == State::Saving;
+                    self.aside = None;
                     self.has_one = false;
                     self.waits &= self.unanswered;
                     0
                 }
                 Input::Lost => {
                     (self.has_one, self.waits) = (false, false);
+                    (self.agents, self.aside) = (false, None);
                     0
                 }
                 Input::Started => {
                     self.unanswered = false;
+                    self.aside = None;
                     0
                 }
                 Input::Refused(Asked::Start, why) => {
                     self.unanswered = false;
+                    self.has_one = self.aside.take().unwrap_or(self.has_one);
                     usize::from(std::mem::take(&mut self.waits) && why.is_none())
                 }
                 _ => {
@@ -735,6 +1161,7 @@ mod tests {
                         .iter()
                         .any(|request| matches!(request, Request::Start { .. }))
                     {
+                        self.aside = self.agents.then_some(self.has_one);
                         (self.unanswered, self.withdrawn, self.has_one) = (true, false, false);
                     }
                     0
@@ -756,10 +1183,15 @@ mod tests {
                 if !desktop.can_be_told(&input) {
                     continue;
                 }
-                if matches!(input, Input::Discard) {
+                if matches!(input, Input::Discard | Input::Seen(..)) {
                     continue;
                 }
-                let ends = matches!(input, Input::Toggle | Input::Stop) && flow.stops() && !flow.is_locked();
+                let ends = !flow.is_locked()
+                    && match input {
+                        Input::Toggle => flow.stops(),
+                        Input::Stop => flow.can_stop(),
+                        _ => false,
+                    };
                 let effects = flow.step(input.clone(), now);
                 desktop.follow(&flow, &input, &effects);
                 let owed = press.owes(&input, ends, &effects);
@@ -787,6 +1219,7 @@ mod tests {
                 if !desktop.can_be_told(&input) {
                     continue;
                 }
+                let input = desktop.meant(input);
                 let effects = flow.step(input.clone(), now);
                 desktop.follow(&flow, &input, &effects);
 
@@ -802,6 +1235,15 @@ mod tests {
                 let effects = pressed.step(Input::Toggle, now);
                 if desktop.locked {
                     prop_assert_eq!(effects, vec![]);
+                } else if desktop.open == Some(Layer::Preparation) {
+                    prop_assert_eq!(effects, vec![]);
+                } else if desktop.open.is_some() {
+                    let unwatch = desktop.watching.map(Effect::Unwatch);
+                    prop_assert_eq!(effects, [Effect::Close].into_iter().chain(unwatch).collect::<Vec<_>>());
+                    prop_assert_eq!(pressed.mark(), mark);
+                    if matches!(mark, None | Some(Mark::Ready)) {
+                        prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
+                    }
                 } else if flow.stops() {
                     let sent = requests(&effects).len();
                     prop_assert_eq!(pressed.mark(), Some(Mark::Saving));
@@ -810,18 +1252,11 @@ mod tests {
                         requests(&pressed.step(input, now)).len()
                     });
                     prop_assert_eq!(sent + later.iter().sum::<usize>(), 1);
-                } else if mark == Some(Mark::Saving) {
+                } else if mark == Some(Mark::Saving) && flow.thread().is_none() {
                     prop_assert_eq!(effects, vec![Effect::Say(SAVING.to_owned())]);
                     prop_assert_eq!(pressed.mark(), mark);
                 } else {
-                    match desktop.open {
-                        None if flow.mark().is_none() => prop_assert_eq!(effects, vec![Effect::Pick]),
-                        Some(Layer::Picker | Layer::Countdown) => {
-                            prop_assert_eq!(effects, vec![Effect::Close]);
-                            prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
-                        }
-                        _ => prop_assert_eq!(effects, vec![]),
-                    }
+                    prop_assert_eq!(effects, vec![Effect::Pick]);
                 }
             }
         }
@@ -854,6 +1289,262 @@ mod tests {
         }
 
         #[test]
+        fn a_threads_recording_is_stopped_with_a_word_and_never_paused_or_given_a_microphone(
+            elapsed in 0u64..600_000,
+            microphone in prop::sample::select(vec![Source::Off, Source::On, Source::Lost]),
+            starts in any::<bool>(), locked in any::<bool>(), waits in any::<bool>(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let told = for_a_thread(if starts { starting() } else { told(elapsed, false, microphone) });
+            flow.step(told, now);
+            prop_assert_eq!(flow.thread(), Some("t-1"));
+            prop_assert!(flow.run().is_none_or(|run| run.by_agent));
+            for refused in [Input::Pause(true), Input::Pause(false), Input::Microphone(true)] {
+                prop_assert_eq!(flow.step(refused, now), vec![]);
+            }
+            let off = Effect::Send(Request::Microphone { id: Some(1), on: false });
+            prop_assert_eq!(flow.step(Input::Microphone(false), now), if starts { vec![] } else { vec![off] });
+            if locked {
+                flow.step(Input::Lock(true), now);
+                prop_assert_eq!(flow.step(Input::Toggle, now), vec![]);
+                return Ok(());
+            }
+            let stop = Effect::Send(Request::Stop { id: Some(1) });
+            prop_assert_eq!(flow.step(Input::Toggle, now), vec![stop, Effect::Say(STOPPED_THE_AGENTS.into())]);
+            let mut pressed = flow.clone();
+            prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick], "it was told to press again");
+            flow.step(Input::Heard(State::Saving), now);
+            prop_assert_eq!(flow.thread(), Some("t-1"), "what is saved is still the thread's");
+            let mut pressed = flow.clone();
+            prop_assert_eq!(pressed.step(Input::Toggle, now), vec![Effect::Pick]);
+            pressed.step(Input::Opened, now);
+            pressed.step(Input::Chose(chosen(display(), true)), now);
+            if waits {
+                pressed.step(Input::Heard(State::Idle), now);
+            }
+            let sent = pressed.step(Input::CountedDown, now);
+            prop_assert!(requests(&sent).len() == 1 && sent.len() == 2, "{sent:?}");
+            flow.step(Input::Heard(State::Idle), now);
+            prop_assert_eq!(flow.thread(), None);
+            prop_assert_eq!(flow.step(Input::Toggle, now), vec![Effect::Pick]);
+            flow.step(Input::Opened, now);
+            prop_assert_eq!(flow.step(for_a_thread(starting()), now), vec![]);
+            prop_assert!(flow.waits_for(Layer::Picker) && flow.mark().is_some(), "it closed the picker");
+            flow.step(Input::Heard(State::Idle), now);
+            prop_assert_eq!(flow.step(recording(0), now), vec![Effect::Close]);
+            prop_assert_eq!(flow.thread(), None, "the person's own is taken for the thread's");
+        }
+
+        #[test]
+        fn a_threads_recording_goes_on_beside_the_persons_picker_and_makes_way_when_theirs_starts(
+            begins in 0usize..4, saves in any::<bool>(), refused in any::<bool>(), stopped in any::<bool>(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let agents = for_a_thread(told(5_000, false, Source::On));
+            let choice = chosen(display(), true);
+            let mut said = Vec::new();
+            let steps = [Input::Toggle, Input::Opened, Input::Chose(choice), Input::CountedDown];
+            for (at, step) in steps.into_iter().enumerate() {
+                if at == begins {
+                    prop_assert_eq!(flow.step(agents.clone(), now), vec![]);
+                }
+                if begins == 0 && at == 0 {
+                    flow.step = Some(Layer::Preparation);
+                    continue;
+                }
+                said = flow.step(step, now);
+                let ours = at == 3;
+                prop_assert_eq!(flow.thread().is_some(), at >= begins && !ours, "{}", at);
+            }
+            let made_way = said.contains(&Effect::Say(MADE_WAY.into()));
+            prop_assert!(made_way && requests(&said).len() == 1, "{said:?}");
+            prop_assert_eq!(flow.mark(), Some(Mark::Starting));
+            prop_assert_eq!(flow.step(agents, now), vec![], "the Agent's is taken for the person's");
+            prop_assert_eq!((flow.mark(), flow.thread()), (Some(Mark::Starting), None));
+            if stopped {
+                prop_assert_eq!(flow.step(Input::Toggle, now), vec![], "it stops what is not the person's");
+            }
+            if refused {
+                let why = Some((Refusal::AlreadyRecording, "Why not.".to_owned()));
+                flow.step(Input::Refused(Asked::Start, why), now);
+                prop_assert_eq!((flow.mark(), flow.thread()), (Some(Mark::Recording(5)), Some("t-1")));
+                return Ok(());
+            }
+            if saves {
+                flow.step(Input::Heard(State::Saving), now);
+                prop_assert_eq!(flow.thread(), None);
+            }
+            flow.step(Input::Heard(State::Idle), now);
+            let State::Starting { target, .. } = (match starting() {
+                Input::Heard(state) => state,
+                _ => unreachable!(),
+            }) else {
+                unreachable!()
+            };
+            let sent = flow.step(Input::Heard(State::Starting { id: 9, target, thread: None }), now);
+            let stop = Effect::Send(Request::Stop { id: Some(9) });
+            prop_assert_eq!(sent, if stopped { vec![stop] } else { vec![] });
+        }
+
+        #[test]
+        fn a_camera_chosen_beside_the_agents_recording_comes_on_once_the_persons_runs(
+            refused_in_the_count in any::<bool>(), answered in 0usize..4,
+            gives_up in prop::option::of(prop::sample::select(vec![
+                Input::Gone(Layer::Countdown), Input::Lock(true), Input::Refused(Asked::Start, None), Input::Stop,
+            ])),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let agents = || for_a_thread(told(5_000, false, Source::Off));
+            let camera = Some("a".to_owned());
+            if !refused_in_the_count {
+                flow.step(agents(), now);
+                flow.step = Some(Layer::Picker);
+            } else {
+                flow.step(Input::Toggle, now);
+                flow.step(Input::Opened, now);
+            }
+            let watches = |effects: &[Effect]| effects.iter().any(|effect| matches!(effect, Effect::Watch(..)));
+            let chose = flow.step(Input::Chose(Chosen { camera, ..chosen(display(), true) }), now);
+            prop_assert_eq!(watches(&chose), refused_in_the_count);
+            if refused_in_the_count {
+                flow.step(agents(), now);
+                let why = Some((Refusal::ForThread, "Why not.".to_owned()));
+                let told = flow.step(Input::Seen(1, Sight::Closed(why)), now);
+                prop_assert!(!told.iter().any(|effect| matches!(effect, Effect::Say(_))), "{told:?}");
+            }
+            prop_assert_eq!(flow.camera(), None);
+            if let Some(Input::Gone(_) | Input::Lock(_)) = gives_up {
+                flow.step(gives_up.clone().unwrap(), now);
+                flow.step(Input::Lock(false), now);
+                prop_assert!(!watches(&flow.step(recording(0), now)));
+                return Ok(());
+            }
+            let sent = flow.step(Input::CountedDown, now);
+            prop_assert!(requests(&sent).len() == 1 && !watches(&sent), "{sent:?}");
+            if let Some(gives_up) = gives_up {
+                flow.step(Input::Heard(State::Saving), now);
+                flow.step(Input::Heard(State::Idle), now);
+                flow.step(gives_up, now);
+                flow.step(starting(), now);
+                prop_assert!(!watches(&flow.step(recording(0), now)));
+                return Ok(());
+            }
+            let mut told = vec![Input::Heard(State::Saving), Input::Heard(State::Idle), recording(0)];
+            told.insert(answered, Input::Started);
+            let last = told.pop().unwrap();
+            for input in told {
+                prop_assert!(!watches(&flow.step(input, now)));
+            }
+            let on = flow.step(last, now);
+            let held = matches!(on.as_slice(), [Effect::Watch(_, camera, Stage::During { id: 1 })] if camera == "a");
+            prop_assert!(held, "{on:?}");
+            prop_assert!(!watches(&flow.step(recording(1_000), now)), "it is turned on twice");
+        }
+
+        #[test]
+        fn a_lock_lets_go_of_the_camera_whatever_the_recording_does(
+            paused in any::<bool>(), seen in prop::option::of(prop::sample::select(vec![Sight::Frame, Sight::Resting, Sight::Lost])),
+            stops in any::<bool>(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            flow.step(told(0, paused, Source::On), now);
+            flow.step(Input::Camera(Some("a".into())), now);
+            if let Some(sight) = seen {
+                flow.step(Input::Seen(1, sight), now);
+            }
+            if stops {
+                flow.step(Input::Stop, now);
+            }
+            let open = flow.watches();
+            prop_assert_eq!(flow.step(Input::Lock(true), now), vec![Effect::Unwatch(1)]);
+            prop_assert_eq!((flow.camera(), flow.watches()), (None, open));
+            flow.step(Input::Seen(1, Sight::Closed(None)), now);
+            prop_assert!(!flow.watches());
+            prop_assert_eq!(flow.step(Input::Camera(Some("a".into())), now), vec![]);
+        }
+
+        #[test]
+        fn a_camera_that_is_lost_stays_so_until_it_is_turned_on_again(
+            seen in prop::collection::vec(prop::sample::select(vec![Sight::Frame, Sight::Resting, Sight::Lost]), 0..8),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            flow.step(recording(0), now);
+            flow.step(Input::Camera(Some("a".into())), now);
+            prop_assert_eq!(flow.camera(), Some(Watching::Opening));
+            let mut wanted = Watching::Opening;
+            for sight in seen {
+                if wanted != Watching::Lost {
+                    wanted = match sight {
+                        Sight::Frame => Watching::On,
+                        Sight::Resting => Watching::Resting,
+                        _ => Watching::Lost,
+                    };
+                }
+                prop_assert_eq!(flow.step(Input::Seen(1, sight), now), vec![]);
+                prop_assert_eq!(flow.camera(), Some(wanted));
+            }
+            flow.step(Input::Camera(Some("a".into())), now);
+            prop_assert_eq!(flow.camera(), Some(Watching::Opening));
+        }
+
+        #[test]
+        fn the_count_waits_for_the_camera_unless_it_is_skipped(
+            before in prop::option::of(prop::sample::select(vec![Sight::Frame, Sight::Lost, Sight::Closed(None)])),
+            after in prop::sample::select(vec![Sight::Frame, Sight::Resting, Sight::Lost, Sight::Closed(None)]),
+            skips in any::<bool>(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let camera = Some("a".to_owned());
+            for input in [Input::Toggle, Input::Opened, Input::Chose(Chosen { camera, ..chosen(display(), true) })] {
+                flow.step(input, now);
+            }
+            if let Some(sight) = before.clone() {
+                flow.step(Input::Seen(1, sight), now);
+            }
+            let starts = |effects: &[Effect]| {
+                requests(effects).iter().any(|request| matches!(request, Request::Start { .. }))
+            };
+            let over = flow.step(Input::CountedDown, now);
+            prop_assert_eq!((starts(&over), flow.waits_for_the_camera()), (before.is_some(), before.is_none()));
+            prop_assert!(starts(&over) != flow.waits_for(Layer::Countdown));
+            if before.is_none() {
+                prop_assert_eq!(flow.step(Input::Seen(1, Sight::Opening(1)), now), vec![]);
+                let last = if skips { Input::Begin } else { Input::Seen(1, after) };
+                prop_assert!(starts(&flow.step(last, now)));
+            }
+            prop_assert!(!flow.waits_for_the_camera());
+        }
+
+        #[test]
+        fn a_camera_that_is_refused_in_a_recording_stays_lost_unless_it_is_gone(
+            during in any::<bool>(), gone in any::<bool>(),
+        ) {
+            let now = Instant::now();
+            let mut flow = Flow::default();
+            let refusal = if gone { Refusal::NoTarget } else { Refusal::Unavailable };
+            let why = || Sight::Closed(Some((refusal, "Why not.".to_owned())));
+            if during {
+                flow.step(recording(0), now);
+                flow.step(Input::Camera(Some("a".into())), now);
+            } else {
+                let camera = Some("a".to_owned());
+                for input in [Input::Toggle, Input::Opened, Input::Chose(Chosen { camera, ..chosen(display(), true) })] {
+                    flow.step(input, now);
+                }
+            }
+            let told = flow.step(Input::Seen(1, why()), now);
+            prop_assert!(told.contains(&Effect::Say("Why not.".to_owned())));
+            prop_assert_eq!(flow.camera(), (during && !gone).then_some(Watching::Lost));
+            prop_assert!(!flow.watches());
+        }
+
+        #[test]
         fn a_change_told_after_a_stop_does_not_bring_the_recording_back(
             discards in any::<bool>(), paused in any::<bool>(), elapsed in 0u64..9000,
         ) {
@@ -871,6 +1562,8 @@ mod tests {
                 paused: false,
                 desktop_sound: Source::Off,
                 microphone: Source::Off,
+                camera: Source::Off,
+                thread: None,
             };
             flow.step(Input::Heard(other), now);
             prop_assert_eq!(flow.mark(), Some(Mark::Recording(0)));

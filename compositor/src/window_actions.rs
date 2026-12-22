@@ -204,6 +204,15 @@ fn is_under_lever(cgroup_file: Option<&[u8]>, threads: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"/"))
 }
 
+/// Whether a `/proc/<pid>/cgroup` file puts its process in the group Lever
+/// itself runs in, beside its threads' groups.
+fn is_levers_own(cgroup_file: Option<&[u8]>, threads: &str) -> bool {
+    cgroup_file
+        .and_then(unified_group)
+        .and_then(|group| group.strip_prefix(levers_group(threads).as_bytes()))
+        .is_some_and(|rest| rest == b"/lever")
+}
+
 /// What a caller whose control group could not be read is called.
 const UNATTRIBUTED: &str = "(unattributed)";
 
@@ -266,6 +275,15 @@ impl State {
         self.window_actions.thread_cgroups().is_some_and(|threads| {
             let file = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/cgroup")).ok());
             is_under_lever(file.as_deref(), &threads)
+        })
+    }
+
+    /// Whether a process is Lever itself, and none that a thread runs. True of
+    /// any where nothing says where threads' groups are.
+    pub(crate) fn is_levers_process(&self, pid: Option<u32>) -> bool {
+        self.window_actions.thread_cgroups().is_none_or(|threads| {
+            let file = pid.and_then(|pid| std::fs::read(format!("/proc/{pid}/cgroup")).ok());
+            is_levers_own(file.as_deref(), &threads)
         })
     }
 

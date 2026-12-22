@@ -2491,6 +2491,7 @@ mod tests {
         ManagedHarness {
             desktop: None,
             review: review.then(|| ReviewSession {
+                tools: None,
                 cwd: "/tmp".into(),
                 model: "m".into(),
                 effort: "high".into(),

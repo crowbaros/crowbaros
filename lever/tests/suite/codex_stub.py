@@ -3,6 +3,7 @@ import os
 import subprocess
 import time
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 if "--version" in sys.argv:
@@ -47,7 +48,8 @@ def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
-def call_tools(bridge, calls):
+@contextmanager
+def tool_server(bridge):
     proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -56,6 +58,14 @@ def call_tools(bridge, calls):
         return json.loads(proc.stdout.readline())["result"]
 
     try:
+        yield rpc
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=3)
+
+
+def call_tools(bridge, calls):
+    with tool_server(bridge) as rpc:
         rpc("initialize", {})
         listed = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
         replies = []
@@ -91,9 +101,6 @@ def call_tools(bridge, calls):
                         time.sleep(.05)
                 replies.append(result)
         return {"tools": listed, "replies": replies}
-    finally:
-        proc.stdin.close()
-        proc.wait(timeout=3)
 
 
 def run_council(bridge):
@@ -529,6 +536,11 @@ for line in sys.stdin:
             done(json.dumps(call_tools(bridge, json.loads((home / "desktop-calls").read_text()))))
         elif text == "Use the review tools":
             done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
+        elif forks and not review and Path(__file__).with_name("visual_turn.py").is_file():
+            from visual_turn import respond
+            with tool_server(bridge) as rpc:
+                answer = respond(home, owner, sid, text, rpc)
+            done(answer)
         elif text == "Run the council":
             done(run_council(bridge))
         elif text.startswith("Review results for turn ") and (home / "council").exists():

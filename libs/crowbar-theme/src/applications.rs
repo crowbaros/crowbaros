@@ -106,7 +106,7 @@ pub enum AppDesign<'a> {
 }
 
 impl AppChoice {
-    pub(crate) fn follows_tone(&self) -> bool {
+    pub fn follows_tone(&self) -> bool {
         matches!(self, Self::AlwaysDark | Self::AlwaysLight)
     }
 

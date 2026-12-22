@@ -201,6 +201,7 @@ fn launch(peer: &mut UnixStream, parent: &str, dir: &Path, case: &str) -> Value 
     assert_eq!(efforts["reply"], "efforts", "{efforts}");
     let targets = call(peer, json!({"op":"review-targets","thread":parent,"instance":ID}));
     assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    assert_eq!(targets["targets"][0]["capabilities"]["tools"], "files-only");
     assert_eq!(
         targets["targets"][0]["models"],
         json!([{"id":NEON,"efforts":["high"]}]),
@@ -230,11 +231,12 @@ fn antigravity_reassignment_keeps_the_checked_session() {
     let receipt = call(
         &mut peer,
         json!({"op":"research","thread":parent,"turn":1,"key":"again","instance":ID,
-        "model":NEON,"effort":"high","brief":"Check the count","reuse_child":first["child"]}),
+        "model":NEON,"effort":"high","brief":"Check the count","tools":"files-only","reuse_child":first["child"]}),
     );
     assert_eq!(receipt["child"], first["child"], "{receipt}");
     let task = review_ended(&mut peer, &receipt);
     assert_eq!(task["state"], "done", "{task}");
+    assert_eq!(task["tools"], "files-only");
     assert_eq!(task["child"]["turn"], 2);
     let log = calls(&dir.0);
     for name in ["session/new", "session/resume", "Check the count"] {

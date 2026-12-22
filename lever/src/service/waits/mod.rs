@@ -79,6 +79,7 @@ impl Service {
         let mut fds = self.waits.poll_fds();
         fds.extend(self.later.poll_fds());
         fds.extend(self.root_ask_wake_fd());
+        fds.extend(self.recording_wake_fd());
         fds.extend(self.pending_actions.wake_fd());
         fds
     }

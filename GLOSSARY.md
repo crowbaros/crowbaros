@@ -233,16 +233,24 @@ _Avoid_: Agent settings, preferences
 Where the Agent's clients reach Lever. It serves the person's account and no other.
 
 **Recording**:
-A video of a display, a window or a region, with desktop sound and the microphone where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. One runs at a time. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
+A video of a display, a window or a region, with desktop sound, the microphone and the camera bubble where the person wants them, which they start with Super+Print, Record Screen in the Command Launcher or `crowbar record`. The Agent can make one of a window or a display for its thread, for ten minutes at most, with a share of what it shows, another of the desktop's sound, and a yes for the microphone, and never with the camera. One runs at a time, whoever makes it. It holds what the display shows, less asks, notification cards, Screenshot's controls, the countdown and the recording mark, and it ends and is saved when the desktop locks. A paused one stands still, and Discard moves its file to the Trash.
 _Avoid_: Screencast, capture (which is one picture)
 
 **Recording mark**:
-The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears. It is apart from the Agent's mark.
+The red sign in the bar, or floating over a fullscreen window, that a recording is running, with its elapsed time, Stop, and a menu for the rest. It shows when the recording is paused and when the microphone hears or the camera is on, and names the thread when the Agent records. It is apart from the Agent's mark.
 _Avoid_: Recording indicator
+
+**Camera bubble**:
+The person's own picture from their camera, round, in a recording and on the desktop while they record. They move and resize it, and it stays inside what is recorded. It is mirrored on the desktop and not in the video. The camera is never the Agent's.
+_Avoid_: Webcam overlay, facecam, picture in picture
 
 **Result card**:
 The small card above the dock that shows what a capture made, with what can be done with it. A screenshot's and a finished recording's are the same card. It takes no keyboard focus and leaves on its own.
 _Avoid_: Toast, preview window, notification card (which an app sends)
+
+**Trim**:
+Cutting the start and end off a video in Viewer, with a handle at each end of what is kept. **Save** makes a new file beside the original. **Replace original** gives the new file its name and moves the original to the Trash.
+_Avoid_: Crop (which cuts the edges off a picture), clip, edit
 
 **Mark**:
 The small sign of what the Agent is doing, across every thread: working, using a window, done, waiting for the person, or looking. It is in the bar, and over a fullscreen window while the Agent works, uses a window, finishes, looks, or waits. The Agent's surface never comes up on its own; the mark is how the person knows.
@@ -252,7 +260,7 @@ _Avoid_: Notification, indicator, badge
 What the Agent gets only when it explicitly asks: the title and app ID of the window with the keyboard, every window by workspace, and the displays. Never what a window or the clipboard holds.
 
 **Share**:
-The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, or the use of one. A share is for once, or it is an allowance.
+The person's act, in the Agent's surface, that gives the Agent the clipboard or primary selection, a capture of one of the person's windows or displays, what the desktop plays in a recording, or the use of a window or display. A share is for once, or it is an allowance.
 _Avoid_: Attach, grant
 
 **Use share**:
@@ -260,7 +268,7 @@ A share that gives the Agent the use of one of the person's windows, or of every
 _Avoid_: Control, remote control, takeover
 
 **Allowance**:
-A standing allowance that lasts for one thread: either a share — letting the Agent take the clipboard, primary selection, or captures of the pinned window or display again without asking, or go on using it — or a root allowance, turned on only by a yes, letting that thread act as root without per-act asks. A share allowance ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. A root allowance ends with the thread, when the person switches it off, or when Fulcrum, Lever, or the machine restarts, continues while the desktop is locked, and shows in the thread's header and in the mark. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it. A window or display the Agent is watching, frame after frame, keeps its outline for as long as it watches.
+A standing allowance that lasts for one thread: either a share — letting the Agent take the clipboard, primary selection, or captures and recordings of the pinned window or display, or the desktop's sound in a recording, again without asking, or go on using it — or a root allowance, turned on only by a yes, letting that thread act as root without per-act asks. A share allowance ends with the thread, when the person switches it off, when a pinned window closes, or when Fulcrum, Lever, or the machine restarts, and nothing of the person's is taken or used while the desktop is locked. A root allowance ends with the thread, when the person switches it off, or when Fulcrum, Lever, or the machine restarts, continues while the desktop is locked, and shows in the thread's header and in the mark. Each take shows in the mark, in an outline the compositor draws around what was captured, and in the thread. A window in use keeps its outline for as long as the Agent's pointer is at work in it. A window or display the Agent is watching, frame after frame, keeps its outline for as long as it watches.
 _Avoid_: Permission, consent
 
 **Tree**:
@@ -315,7 +323,7 @@ A harness's own question to the person before an act, by the rules of the thread
 _Avoid_: Approval, permission prompt
 
 **Ask**:
-A request for a yes to an act CrowbarOS guards — an act as root on the real system, an ordered list of them, a thread's root allowance, or turning YOLO mode on — drawn by the compositor itself with the exact act it will carry out. Its title names the act, the line beneath says who asked, naming a thread by its title beside its ID, and an act as root shows the sentence and rows the root helper words it in; a batch is titled by its count, with each act numbered. A thread's ask draws over the Agent's surface, waits through a restart, never brings the surface up, and shows in the mark; the person's own act as root on the desktop draws at once as a centered overlay and dims every display. One ask shows at a time, and it says how many wait behind it. One yes answers one ask. What the Agent types into a shell under a use share raises no ask.
+A request for a yes to an act CrowbarOS guards — an act as root on the real system, an ordered list of them, a thread's root allowance, turning YOLO mode on, or the person's microphone in a recording the Agent makes — drawn by the compositor itself with the exact act it will carry out. Its title names the act, the line beneath says who asked, naming a thread by its title beside its ID, and an act as root shows the sentence and rows the root helper words it in; a batch is titled by its count, with each act numbered. A thread's ask draws over the Agent's surface, waits through a restart, never brings the surface up, and shows in the mark; the person's own act as root on the desktop draws at once as a centered overlay and dims every display. One ask shows at a time, and it says how many wait behind it. One yes answers one ask. What the Agent types into a shell under a use share raises no ask.
 _Avoid_: Prompt, approval, confirmation dialog
 
 **Yes**:
@@ -326,7 +334,7 @@ _Avoid_: Approval, consent
 Ctrl+Alt+Enter. The compositor takes it before any app hears it. It answers the ask that is showing once ready, and with none showing it does nothing.
 
 **YOLO mode**:
-A switch for the whole machine, a shield in the bar left of the clock, apart from any thread's mode, turned on for 15 minutes, 1 hour, 1 day, or until the person turns it off. While it is on nothing raises an ask: the Agent may act as root, and may take the clipboard and captures and use any app's window without a share. `sudo` and the root helper take no password, at a console and over SSH too, so anything running as the person has full root. A sudoers rule the root helper writes is its record. Each take and each use still shows as it does under an allowance, and the shield stays amber while it is on, and a persistent YOLO state shows over fullscreen windows, each with one-click off. Only a yes turns it on; turning it off needs none. A timed one ends at its deadline or at the next boot; one until turned off goes on through every restart, a reboot included. Either goes on through a restart of the compositor. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
+A switch for the whole machine, a shield in the bar left of the clock, apart from any thread's mode, turned on for 15 minutes, 1 hour, 1 day, or until the person turns it off. While it is on, one thing still raises an ask: a recording by the Agent with the microphone. The Agent may act as root, and may take the clipboard and captures, record what the person sees and hears of the desktop, and use any app's window without a share. `sudo` and the root helper take no password, at a console and over SSH too, so anything running as the person has full root. A sudoers rule the root helper writes is its record. Each take and each use still shows as it does under an allowance, and the shield stays amber while it is on, and a persistent YOLO state shows over fullscreen windows, each with one-click off. Only a yes turns it on; turning it off needs none. A timed one ends at its deadline or at the next boot; one until turned off goes on through every restart, a reboot included. Either goes on through a restart of the compositor. While the desktop is locked, captures, the clipboard, and use of the person's windows are refused, while acts as root continue.
 
 **Root helper**:
 The Base service that carries out acts as root for the person's account: typed OS actions, explicit commands, or an ordered list of them, plus read-only root queries with no ask. On the desktop it acts only on the compositor's word: the person's yes to that exact act, a live root allowance for that thread, or YOLO mode being on. It sends the compositor each act in its own words, a title, a sentence, and rows of label and value, whose titles and labels are fixed phrases and never a caller's text, and a yes counts only when the compositor echoes every word back unchanged. Lever's word is never enough. The person's own change of time zone on the desktop is the one act that needs no word. Off the desktop — at a text console, over SSH, or when the compositor is absent — a non-thread caller authenticates with the person's password instead, unless YOLO mode is on. It keeps YOLO mode's record, the sudoers rule that lets `sudo` take no password.

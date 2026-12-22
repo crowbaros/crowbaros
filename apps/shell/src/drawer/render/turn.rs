@@ -2019,6 +2019,7 @@ impl AgentSurface {
                         | agent::TimelineItem::LegacyCompaction(_)
                         | agent::TimelineItem::Thought(_)
                         | agent::TimelineItem::InspectViewer(..)
+                        | agent::TimelineItem::Recording(..)
                         | agent::TimelineItem::GeneratedImage(_)
                         | agent::TimelineItem::WorkBurst { .. }
                         | agent::TimelineItem::Subagent(_)
@@ -2113,6 +2114,9 @@ impl AgentSurface {
                 }
                 agent::TimelineItem::InspectViewer(id, presentation) => self
                     .viewer_offer(id, presentation.clone(), &reading.handle, p, window, cx)
+                    .into_any_element(),
+                agent::TimelineItem::Recording(id, recording) => self
+                    .recording_offer(id, recording, &reading.handle, p, window, cx)
                     .into_any_element(),
                 agent::TimelineItem::GeneratedImage(card) => self
                     .generated_image(
@@ -2783,6 +2787,10 @@ impl AgentSurface {
                 .id(SharedString::from(id.to_owned()))
                 .role(Role::Label)
                 .aria_label(format!("Delegation target: {label}"))
+                .when_some(delegate.tools, |d, tools| {
+                    d.aria_description(tools.description())
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tools.description(), p)).into())
+                })
                 .h(p.grow(26.))
                 .px(px(10.))
                 .rounded(px(style::RADIUS_S))

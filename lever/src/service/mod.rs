@@ -47,6 +47,7 @@ mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;
 mod thread_access;
+mod thread_recordings;
 mod titles;
 mod trees;
 mod turns;
@@ -886,6 +887,16 @@ impl Service {
         self.fulcrum.waiting_on_person(thread) || self.recorded().waiting_on_person(thread)
     }
 
+    /// What Lever polls to hear of a thread's recording.
+    fn recording_wake_fd(&self) -> Option<RawFd> {
+        self.captures.recording_wake_fd()
+    }
+
+    /// Whether the Agent's surface is there to ask the person in.
+    fn has_surface(&self) -> bool {
+        self.peers.has_surface()
+    }
+
     /// What Lever polls to hear the root helper answer an ask.
     fn root_ask_wake_fd(&self) -> Option<RawFd> {
         self.root_asks.wake_fd()
@@ -1673,8 +1684,10 @@ impl Service {
         let fulcrum_reconnect = self.next_fulcrum_reconnect();
         let title_timeout = self.titles.next_timeout();
         let capability_timeout = self.pending_actions.next_capability_timeout();
+        let recording_timeout = self.captures.next_recording_timeout();
         [
             retry,
+            recording_timeout,
             stop,
             quiet,
             discovery,

@@ -6,8 +6,9 @@
 //! offers. [`NvidiaEncoder`] turns their pictures into H.264 without a copy
 //! through the CPU. [`PictureReader`] turns them into NV12 in memory for a
 //! program that encodes. Both scale a picture into a frame of one size and
-//! are used the same way: `draw` takes a new picture, `tick` gives the bytes
-//! of one frame and repeats the last picture when there is no new one.
+//! are used the same way: `draw` takes a new picture, `wear` the camera's
+//! bubble over it, and `tick` gives the bytes of one frame and repeats the last
+//! picture when there is no new one.
 //!
 //! Fulcrum sends `ready` once a picture is complete, so a buffer is drawn from
 //! with no wait. `draw` returns a [`Reading`], and the buffer goes back to
@@ -31,6 +32,7 @@ mod formats;
 mod gbm;
 mod nvenc;
 mod nvidia;
+mod overlay;
 mod readback;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -159,6 +159,11 @@ fn windows_and_workspaces(contract: &mut Contract) {
         &Json::Number(3)
     );
 
+    reply(&mut control, r#"{"op":"focus_workspace","id":3}"#);
+    answered(contract, &mut control, "follow_window");
+    contract.assert_event("window_bounds", &event(&mut control, "window_bounds"));
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+
     answered(contract, &mut control, "minimize_window");
     assert_eq!(
         window(&snapshot(&mut control), PERSONS_WINDOW).field("minimized"),

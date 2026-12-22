@@ -265,7 +265,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_ops_v1" version="3">
+  <interface name="crowbar_agent_ops_v1" version="4">
     <description summary="per-thread Agent input ops, clipboard reads, and thread events">
       Offered only on a thread's Wayland socket; never offered to the shell,
       the person's apps, or Lever's manager connection. Every request is scoped
@@ -488,9 +488,83 @@
       <arg name="id" type="new_id" interface="crowbar_agent_op_v1"/>
       <arg name="window_id" type="string"/>
     </request>
+
+    <request name="record" since="4">
+      <description summary="ask to have a window or a display recorded">
+        Asks that the recorder record one of the person's windows or displays,
+        or a window of this thread's own, for this thread. Exactly one of
+        window_id and display is given. Taken from Lever's process alone.
+        Fulcrum decides under the thread's shares, and raises an ask for a
+        microphone, which nothing but the person's yes to that ask allows.
+        seconds is the longest the recording may be, from 1 to 600.
+        microphone is the PipeWire serial of the one to be heard, or null for
+        none, with its node's name and description. The ask names it by its
+        description.
+      </description>
+      <arg name="id" type="new_id" interface="crowbar_agent_recording_v1"/>
+      <arg name="window_id" type="string" allow-null="true"/>
+      <arg name="display" type="string" allow-null="true"/>
+      <arg name="desktop_sound" type="uint"/>
+      <arg name="seconds" type="uint"/>
+      <arg name="microphone" type="string" allow-null="true"/>
+      <arg name="microphone_name" type="string" allow-null="true"/>
+      <arg name="microphone_description" type="string" allow-null="true"/>
+    </request>
   </interface>
 
-  <interface name="crowbar_agent_op_v1" version="3">
+  <interface name="crowbar_agent_recording_v1" version="4">
+    <description summary="one recording a thread asked for">
+      Created by crowbar_agent_ops_v1.record. Fulcrum sends asking when it has
+      raised an ask, and then ticket or refused once. A ticket starts one
+      recording, once, within ten seconds, by way of the recorder. The
+      recording lasts no longer than this object: destroying it withdraws the
+      request, its ask and its ticket, and ends the recording.
+    </description>
+
+    <enum name="reason">
+      <entry name="not_shared" value="0"/>
+      <entry name="locked" value="1"/>
+      <entry name="stopped" value="2" summary="the person stopped the Agent"/>
+      <entry name="not_found" value="3" summary="there is no such window or display"/>
+      <entry name="declined" value="4" summary="the person did not allow the microphone"/>
+      <entry name="busy" value="5" summary="this thread already asks for or makes a recording"/>
+      <entry name="recording" value="6" summary="another recording is being made"/>
+      <entry name="invalid_request" value="7"/>
+      <entry name="unavailable" value="8"/>
+    </enum>
+
+    <enum name="missing" bitfield="true">
+      <entry name="picture" value="1" summary="the window or display is not shared"/>
+      <entry name="desktop_sound" value="2" summary="what the desktop plays is not shared"/>
+    </enum>
+
+    <event name="asking">
+      <description summary="an ask for the microphone waits for the person"/>
+    </event>
+
+    <event name="ticket">
+      <description summary="the recording is allowed">
+        ticket is secret. It stands for this thread, target, desktop sound,
+        microphone and length together, and for nothing else.
+      </description>
+      <arg name="ticket" type="string"/>
+    </event>
+
+    <event name="refused">
+      <description summary="the recording is not allowed">
+        missing says which shares are lacking when reason is not_shared, and
+        is 0 otherwise.
+      </description>
+      <arg name="reason" type="uint" enum="reason"/>
+      <arg name="missing" type="uint" enum="missing"/>
+    </event>
+
+    <request name="destroy" type="destructor">
+      <description summary="withdraw the request or end the recording"/>
+    </request>
+  </interface>
+
+  <interface name="crowbar_agent_op_v1" version="4">
     <description summary="result of one Agent input or wait op">
       Created by each input or wait request on crowbar_agent_ops_v1. Fulcrum
       sends either done or refused exactly once. Destroying this object while
@@ -531,7 +605,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_clipboard_read_v1" version="3">
+  <interface name="crowbar_agent_clipboard_read_v1" version="4">
     <description summary="result of one Agent clipboard or primary selection read">
       Created by crowbar_agent_ops_v1.read_clipboard. On success Fulcrum emits
       clipboard/clipboard_empty and/or selection/selection_empty according to
@@ -589,7 +663,7 @@
     </request>
   </interface>
 
-  <interface name="crowbar_agent_tree_v1" version="3">
+  <interface name="crowbar_agent_tree_v1" version="4">
     <description summary="a live read of one window's tree of controls">
       Created by crowbar_agent_ops_v1.read_tree. The tree's vocabulary is
       AccessKit's: a role is AccessKit's role name in snake_case, and the

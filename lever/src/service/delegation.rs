@@ -13,7 +13,8 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
-    Reply, ReviewModel, ReviewStatus, ReviewTarget, SendDelegate, TaskSummary, TurnDelegate, resolve_delegate_target,
+    Reply, ReviewCapacity, ReviewModel, ReviewStatus, ReviewTarget, ReviewTools, SendDelegate, TaskSummary,
+    TurnDelegate, resolve_delegate_target,
 };
 
 pub(super) struct ReviewTargetsQuery<'a> {
@@ -115,32 +116,29 @@ impl ReviewAccessProblem {
 }
 
 enum ReviewChoice {
-    Available(String),
+    Available(String, ReviewTools),
     Unavailable(&'static str),
+    MissingTools(&'static str),
 }
 
-#[derive(serde::Serialize)]
-pub(super) struct ReviewCapacity {
-    limit: usize,
-    active: usize,
-    available: usize,
+struct ChildTools {
+    required: Option<ReviewTools>,
+    offered: ReviewTools,
 }
 
-impl ReviewCapacity {
-    fn require(&self, count: usize) -> Result<(), RequestOutcome> {
-        if count > self.available {
-            let need = if count == 1 {
-                "A new task needs a free place.".to_owned()
-            } else {
-                format!("This group needs {count} places.")
-            };
-            return Err(refused(&format!(
-                "{need} This parent has {} of {} places free. Wait for a task or a follow-up to finish.",
-                self.available, self.limit
-            )));
-        }
-        Ok(())
+fn require_capacity(capacity: ReviewCapacity, count: usize) -> Result<(), RequestOutcome> {
+    if count > capacity.available {
+        let need = if count == 1 {
+            "A new task needs a free place.".to_owned()
+        } else {
+            format!("This group needs {count} places.")
+        };
+        return Err(refused(&format!(
+            "{need} This parent has {} of {} places free. Wait for a task or a follow-up to finish.",
+            capacity.available, capacity.limit
+        )));
     }
+    Ok(())
 }
 
 fn evidence_reply(thread: String, evidence: Option<crowbar_protocol::lever::ReviewEvidence>) -> RequestOutcome {
@@ -473,11 +471,18 @@ impl Service {
         )?;
         let directory = self.review_directory(Some(&source.thread), &source.cwd, result)?;
         match self
-            .review_choice(&source.instance, &source.model, &source.effort, directory, &limits)
+            .review_choice(
+                &source.instance,
+                &source.model,
+                &source.effort,
+                None,
+                directory,
+                &limits,
+            )
             .map_err(|status| refused(status.label()))?
         {
-            ReviewChoice::Available(name) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
-            ReviewChoice::Unavailable(reason) => {
+            ReviewChoice::Available(name, _) => Ok((turn, name, directory.folders.map(FolderFingerprint::checked))),
+            ReviewChoice::Unavailable(reason) | ReviewChoice::MissingTools(reason) => {
                 Err(refused(&format!("Side needs a verified read-only session. {reason}")))
             }
         }
@@ -537,7 +542,7 @@ impl Service {
                 "Choose an existing parent turn.",
             ));
         }
-        self.review_capacity(&request.thread)?.require(1)?;
+        require_capacity(self.review_capacity(&request.thread)?, 1)?;
         Ok(parent)
     }
 
@@ -695,6 +700,7 @@ impl Service {
         instance: &str,
         model: &str,
         effort: &str,
+        required: Option<ReviewTools>,
         directory: CatalogDirectory<'_>,
         limits: &[&ProjectDelegation],
     ) -> Result<ReviewChoice, ReviewStatus> {
@@ -720,7 +726,15 @@ impl Service {
                 "That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD.",
             ));
         }
-        Ok(ReviewChoice::Available(target.name))
+        let Some(capabilities) = target.capabilities else {
+            return Ok(ReviewChoice::Unavailable(ReviewStatus::Unverified.label()));
+        };
+        Ok(
+            match factory::select_review_tools(inst.kind, capabilities.tools, required) {
+                Ok(tools) => ReviewChoice::Available(target.name, tools),
+                Err(reason) => ReviewChoice::MissingTools(reason),
+            },
+        )
     }
 
     fn research_continuation(
@@ -728,8 +742,8 @@ impl Service {
         request: &ReviewGroup,
         child: &str,
         folder: &ReviewFolder,
-        instance: &str,
         name: String,
+        tools: ChildTools,
         checked: Option<&ProjectResult>,
     ) -> Result<ReviewPlan, RequestOutcome> {
         let record = self.recorded();
@@ -738,6 +752,10 @@ impl Service {
                 "Choose an idle child of this parent with the same folder, harness, Model, effort and access, or start fresh.",
             )
         };
+        let [assignment] = request.assignments.as_slice() else {
+            return Err(unavailable());
+        };
+        let instance = &assignment.instance;
         if !self.free_for_machine_turn(child) || record.return_waits_for_work(child) {
             if !self.machine_turns_stopped(child)
                 && !record.being_deleted(child)
@@ -779,6 +797,19 @@ impl Service {
         {
             return Err(unavailable());
         }
+        let saved = record
+            .review_session(child, instance)
+            .map_err(storage)?
+            .ok_or_else(unavailable)?;
+        if tools.required.is_some() && saved.tools != Some(tools.offered)
+            || saved.tools.is_some_and(|original| {
+                factory::select_review_tools(harness.kind, tools.offered, Some(original)) != Ok(original)
+            })
+        {
+            return Err(refused(
+                "The child’s review tools do not match. Use its original tools or start a new task.",
+            ));
+        }
         Ok(ReviewPlan::Resume {
             child: child.into(),
             name,
@@ -805,9 +836,17 @@ impl Service {
             result.matches(),
         )?;
         let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
+        let selected = match requester {
+            ReviewRequester::Person => None,
+            ReviewRequester::Agent => self
+                .recorded()
+                .turn_delegate(&request.thread, request.turn)
+                .map_err(storage)?,
+        };
         let mut plans = Vec::new();
         let mut targets = std::collections::BTreeSet::new();
         let mut refusals = Vec::new();
+        let mut missing_tools = Vec::new();
         for (index, choice) in request.assignments.iter().enumerate() {
             if matches!(request.assignment, AssignmentKind::Desktop)
                 && !self.desktop_eligible(&request.thread, parent, &choice.instance)
@@ -816,11 +855,28 @@ impl Service {
                     "Desktop tasks need a parent with confirmed Full access, a supported harness and a working desktop with control groups.",
                 ));
             }
+            let selected_tools = selected
+                .as_ref()
+                .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
+                .and_then(|target| target.tools);
+            let required = choice.tools.or(selected_tools);
             let plan = match self
-                .review_choice(&choice.instance, &choice.model, &choice.effort, directory, &limits)
+                .review_choice(
+                    &choice.instance,
+                    &choice.model,
+                    &choice.effort,
+                    required,
+                    directory,
+                    &limits,
+                )
                 .map_err(|status| requester.unavailable(status.label()))?
             {
-                ReviewChoice::Available(name) if let Some(child) = request.reuse_child() => {
+                ReviewChoice::Available(_, tools) if selected_tools.is_some_and(|expected| tools != expected) => {
+                    let reason = "The reviewer’s tools differ from the selected tools. Check the available reviewers.";
+                    missing_tools.push(reason);
+                    ReviewPlan::Refused(reason)
+                }
+                ReviewChoice::Available(name, tools) if let Some(child) = request.reuse_child() => {
                     if self.review_verification(&choice.instance) == Some(factory::ReviewVerification::Store) {
                         targets.insert(choice.instance.clone());
                     }
@@ -828,12 +884,15 @@ impl Service {
                         request,
                         child,
                         folder,
-                        &choice.instance,
                         name,
+                        ChildTools {
+                            required,
+                            offered: tools,
+                        },
                         check.targets.as_ref().map(|_| result),
                     )?
                 }
-                ReviewChoice::Available(name) => {
+                ReviewChoice::Available(name, tools) => {
                     let continuation_key = if self.review_verification(&choice.instance).is_some() {
                         targets.insert(choice.instance.clone());
                         result.first_assignment_key(self, &choice.instance)
@@ -842,10 +901,15 @@ impl Service {
                             .filter(|key| factory::private_review_store(key))
                     };
                     ReviewPlan::Launch {
+                        tools,
                         child: format!("t-{}", crate::sys::random_hex(6)),
                         continuation_key,
                         name,
                     }
+                }
+                ReviewChoice::MissingTools(reason) => {
+                    missing_tools.push(reason);
+                    ReviewPlan::Refused(reason)
                 }
                 ReviewChoice::Unavailable(reason) => {
                     refusals.push(format!(
@@ -859,11 +923,15 @@ impl Service {
             };
             plans.push(plan);
         }
-        let count = plans.len() - refusals.len();
+        let count = plans.len() - refusals.len() - missing_tools.len();
         if count == 0 {
+            if refusals.is_empty() {
+                return Err(refused(&missing_tools.join("\n")));
+            }
+            refusals.extend(missing_tools.into_iter().map(str::to_owned));
             return Err(requester.unavailable(&refusals.join("\n")));
         }
-        self.review_capacity(&request.thread)?.require(count)?;
+        require_capacity(self.review_capacity(&request.thread)?, count)?;
         if let Some((original, expected)) = &check.targets {
             if original != folder || expected != &targets || !result.bindings_current(self, &targets) {
                 return Err(
@@ -896,9 +964,7 @@ impl Service {
             .map_err(storage)?
             .ok_or_else(|| refused("This read-only thread is no longer available."))?;
         if source.desktop && !active.from_person && !self.desktop_current(child) {
-            return Err(refused(
-                "The desktop task lost its workspace or access. No message was sent.",
-            ));
+            return Err(refused(crate::harness::review_failure::WORKSPACE));
         }
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
@@ -963,10 +1029,20 @@ impl Service {
             return Err(refused("The read-only session is no longer in the checked folder."));
         }
         match self
-            .review_choice(instance, &session.model, &session.effort, directory, &limits)
+            .review_choice(
+                instance,
+                &session.model,
+                &session.effort,
+                session.tools,
+                directory,
+                &limits,
+            )
             .map_err(|status| refused(status.label()))?
         {
-            ReviewChoice::Available(_) => Ok(parent_ready),
+            ReviewChoice::Available(_, tools) if session.tools.is_none_or(|saved| saved == tools) => Ok(parent_ready),
+            ReviewChoice::Available(_, _) | ReviewChoice::MissingTools(_) => {
+                Err(refused(crate::harness::review_failure::CHANGED))
+            }
             ReviewChoice::Unavailable(message) => Err(refused(message)),
         }
     }
@@ -1255,7 +1331,7 @@ impl Service {
         let (query_cwd, has_copy) = match thread {
             Some(tid) => {
                 let parent = self.review_parent(tid)?;
-                self.review_capacity(tid)?.require(1)?;
+                require_capacity(self.review_capacity(tid)?, 1)?;
                 let copy = match self.recorded().copy_for_thread(tid) {
                     Ok(copy) => copy.is_some(),
                     Err(error @ ProjectError::Storage(_)) => {
@@ -1284,7 +1360,7 @@ impl Service {
                 if self.recorded().being_deleted(tid) || self.recorded().stop_pending(Some(tid)) {
                     return Err(refused("The parent is being deleted or stopped."));
                 }
-                self.review_capacity(tid)?.require(1)?;
+                require_capacity(self.review_capacity(tid)?, 1)?;
                 let parent_inst = check
                     .parent_instance
                     .map(str::to_owned)
@@ -1483,16 +1559,21 @@ impl Service {
                     .thread
                     .zip(parent)
                     .is_some_and(|(thread, parent)| self.desktop_parent_fits(thread, parent)));
-        let targets = instances
+        let targets: Vec<_> = instances
             .iter()
             .filter(|inst| !query.desktop || factory::supports_desktop_assignment(inst.kind))
             .map(|inst| self.review_target(inst, directory, compatible, limits))
             .collect();
+        let capacity = query
+            .thread
+            .filter(|_| targets.iter().any(|t| t.status == ReviewStatus::Available))
+            .and_then(|thread| self.review_capacity(thread).ok());
         let reply = Reply::ReviewTargets {
             thread: query.thread.unwrap_or_default().into(),
             parent_mode: mode,
             delegation: self.delegation_settings().map(|settings| settings.when),
             required_access: REVIEW_ACCESS.id(),
+            capacity,
             targets,
         };
         RequestOutcome {
@@ -1564,6 +1645,9 @@ impl Service {
             Ok(models) => (ReviewStatus::Unverified, models),
         };
         ReviewTarget {
+            capabilities: (status == ReviewStatus::Available).then(|| {
+                factory::review_capabilities(inst, instance.version.as_deref(), directory.cwd.unwrap_or_default())
+            }),
             instance: inst.id.clone(),
             name: inst.name.clone(),
             status,
@@ -1672,6 +1756,7 @@ mod tests {
             .unwrap();
         store.finish_turn("parent", turn, &TurnState::Done, None, 3).unwrap();
         let request = ReviewRequest {
+            tools: None,
             thread: "parent".into(),
             turn,
             key: "worker".into(),
@@ -1683,6 +1768,7 @@ mod tests {
             stop_when: None,
         };
         let launch = ReviewPlan::Launch {
+            tools: crowbar_protocol::lever::ReviewTools::FilesOnly,
             child: "child".into(),
             name: "Reviewer".into(),
             continuation_key: None,

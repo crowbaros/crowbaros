@@ -3,6 +3,7 @@ use crowbar_protocol::lever::{ReviewRequest, TaskKind};
 
 fn task() -> ReviewRequest {
     ReviewRequest {
+        tools: None,
         thread: "parent".into(),
         turn: 1,
         key: "work".into(),
@@ -21,6 +22,7 @@ fn launch(store: &Store, request: &ReviewGroup, child: &str) -> String {
         identity: "1:2".into(),
     };
     let launch = ReviewPlan::Launch {
+        tools: crowbar_protocol::lever::ReviewTools::Commands,
         child: child.into(),
         name: "Example".into(),
         continuation_key: Some("store".into()),

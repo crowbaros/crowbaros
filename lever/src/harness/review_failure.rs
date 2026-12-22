@@ -1,0 +1,82 @@
+use crowbar_protocol::lever::ReviewStatus;
+
+pub(crate) const TOOLS: &str =
+    "The harness could not verify the folder, Model, effort and read-only tools. Check the instance settings.";
+pub(crate) const ACCESS: &str =
+    "Read-only access could not be verified. Check the child thread and the instance settings.";
+pub(crate) const MODEL: &str = "The requested Model or effort is unavailable. Check the choices in Lever Settings.";
+pub(crate) const SANDBOX: &str =
+    "Command isolation could not be verified. Check the harness and sandbox tools before trying again.";
+pub(crate) const START: &str =
+    "Claude Code exited before the command review began. Check its sign-in and the sandbox tools before trying again.";
+pub(crate) const SETTINGS: &str = "The harness could not verify its settings. Check the instance in Lever Settings.";
+pub(crate) const HOOKS: &str =
+    "The harness could not confirm that hooks are off. Choose an instance without required hooks.";
+pub(crate) const SERVERS: &str =
+    "The harness could not confirm that tool servers are off. Check the instance configuration.";
+pub(crate) const DESKTOP: &str =
+    "The harness could not verify the desktop tools for this task. Check the instance’s tool servers.";
+pub(crate) const WORKSPACE: &str = "The desktop task lost its workspace or access. No message was sent.";
+pub(crate) const CHANGED: &str = "The session’s access changed. Check the child thread before starting another task.";
+
+pub(crate) fn explanation(error: Option<&str>, checked_folder: bool) -> &'static str {
+    match error {
+        Some(TOOLS) => TOOLS,
+        Some(ACCESS | "The live session does not match the requested read-only settings.") => ACCESS,
+        Some(MODEL) => MODEL,
+        Some(CHANGED) => CHANGED,
+        Some(SETTINGS) => SETTINGS,
+        Some(SANDBOX) => SANDBOX,
+        Some(START) => START,
+        Some(HOOKS) => HOOKS,
+        Some(SERVERS) => SERVERS,
+        Some(DESKTOP) => DESKTOP,
+        Some(WORKSPACE) => WORKSPACE,
+        Some("The harness exited unexpectedly.") => {
+            "The harness exited unexpectedly. Check the child thread before trying again."
+        }
+        Some(
+            "The task’s folder changed before the message was sent."
+            | "The read-only session is no longer in the checked folder."
+            | "Could not check the read-only session’s folder."
+            | "The task folder could not be checked.",
+        ) => "The folder could not be verified. Check the project location before trying again.",
+        Some(reason)
+            if reason == ReviewStatus::DelegationOff.label() || reason == ReviewStatus::ProjectRestricted.label() =>
+        {
+            "Delegation is disabled for this task. Check the project and instance in Lever Settings."
+        }
+        Some(reason) if reason == ReviewStatus::NotSignedIn.label() => {
+            "The harness needs a sign-in. Open Lever Settings to connect it."
+        }
+        _ if !checked_folder => "The task failed during setup. Open the child thread to check what happened.",
+        _ => "The cause is unknown. Open the child thread to check its work.",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reason_is_always_ours_and_an_unknown_cause_says_so() {
+        for reason in [
+            TOOLS, ACCESS, MODEL, SANDBOX, START, SETTINGS, HOOKS, SERVERS, DESKTOP, WORKSPACE, CHANGED,
+        ] {
+            assert_eq!(explanation(Some(reason), true), reason);
+        }
+        for (reason, expected) in [
+            (ReviewStatus::NotSignedIn.label(), "needs a sign-in"),
+            (ReviewStatus::DelegationOff.label(), "Delegation is disabled"),
+            (ReviewStatus::ProjectRestricted.label(), "Delegation is disabled"),
+            ("The task folder could not be checked.", "folder could not be verified"),
+            ("The harness exited unexpectedly.", "exited unexpectedly"),
+        ] {
+            assert!(explanation(Some(reason), true).contains(expected), "{reason}");
+        }
+        for private in [Some("Private detail in a personal folder"), Some(""), None] {
+            assert!(explanation(private, true).contains("cause is unknown"));
+            assert!(explanation(private, false).contains("failed during setup"));
+        }
+    }
+}

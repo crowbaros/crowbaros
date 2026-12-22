@@ -2,6 +2,7 @@
 //! The routes through the GPU: Fulcrum draws into its memory, and the picture
 //! goes to NVENC there or is read back as NV12 for FFmpeg to encode.
 
+use crate::bubble::Worn;
 use crate::encode::{Attempt, BUFFERS, DmabufOffer, Memory, Offer, Plan, Route};
 use crate::ffmpeg::{self, Encoding};
 use crate::gpu::{self, Buffer, Gpu, NvidiaEncoder, PictureReader, Reading};
@@ -109,6 +110,13 @@ impl Route for Graphics {
 
     fn next(&self) -> Option<Plan> {
         self.next.clone()
+    }
+
+    fn wear(&mut self, bubble: Option<Worn>) {
+        match &mut self.way {
+            Way::Nvidia(encoder) => encoder.wear(bubble),
+            Way::Readback(reader) => reader.wear(bubble),
+        }
     }
 
     fn emit(&mut self, by: By<'_>) -> io::Result<()> {
@@ -232,6 +240,12 @@ impl Route for Fitting {
 
     fn show(&mut self, buffer: usize) -> io::Result<()> {
         self.chosen()?.show(buffer)
+    }
+
+    fn wear(&mut self, bubble: Option<Worn>) {
+        if let Some(route) = &mut self.chosen {
+            route.wear(bubble);
+        }
     }
 
     fn emit(&mut self, by: By<'_>) -> io::Result<()> {

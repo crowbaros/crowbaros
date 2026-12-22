@@ -448,6 +448,14 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
             "Give one desktop task in a fresh child thread.",
         ));
     }
+    if matches!(review.assignment, crate::store::AssignmentKind::Desktop)
+        && review.assignments.iter().any(|a| a.tools.is_some())
+    {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Omit tools for a desktop task. Its commands stay read-only.",
+        ));
+    }
     if let Some(research) = review.research() {
         if review.assignments.len() != 1
             || research
@@ -1442,6 +1450,7 @@ fn send_delegate(value: &Value) -> Decoded<Option<SendDelegate>> {
             instance,
             model,
             effort,
+            ..
         } if valid_part(instance) && valid_part(model) && valid_part(effort) => Ok(Some(delegate)),
         SendDelegate::Named { name }
             if !name.trim().is_empty()
@@ -1747,6 +1756,7 @@ mod tests {
                     name: some("notes.pdf"),
                 }],
                 delegate: Some(crowbar_protocol::lever::SendDelegate::Exact {
+                    tools: None,
                     instance: "claude-code".into(),
                     model: "claude-opus-4-6".into(),
                     effort: "high".into(),
@@ -1997,6 +2007,7 @@ mod tests {
                 ..Default::default()
             }),
             ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
+                tools: None,
                 thread: thread(),
                 turn: 3,
                 key: "check".into(),
@@ -2008,6 +2019,7 @@ mod tests {
                 stop_when: None,
             }),
             ClientRequest::Desktop(crowbar_protocol::lever::ReviewRequest {
+                tools: None,
                 thread: thread(),
                 turn: 3,
                 key: "workspace".into(),
@@ -2019,6 +2031,7 @@ mod tests {
                 stop_when: some("Stop when someone takes over."),
             }),
             ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+                tools: None,
                 thread: thread(),
                 turn: 3,
                 key: "check".into(),

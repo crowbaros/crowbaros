@@ -877,6 +877,7 @@ impl Service {
         }
         let (folder, resolved_delegate) = if let Some(delegate) = &queued.delegate {
             let exact = crowbar_protocol::lever::SendDelegate::Exact {
+                tools: delegate.tools,
                 instance: delegate.instance.clone(),
                 model: delegate.model.clone(),
                 effort: delegate.effort.clone(),

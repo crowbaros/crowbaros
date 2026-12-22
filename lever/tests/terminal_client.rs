@@ -1756,7 +1756,17 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     assert!(!behind.err.contains("went away"), "{behind:?}");
     let targets = lab.run(&["reviewers", "t-01a2b3c4d5e6"], "");
     assert_eq!(targets.status, 0, "{targets:?}");
-    for part in ["Full access", "Read only", "work/one", "low, high", "unverified"] {
+    for part in [
+        "Full access",
+        "Read only",
+        "work/one",
+        "low, high",
+        "unverified",
+        "2 of 3 places free",
+        "commands-with-scratch",
+        "run offline",
+        "contact its provider",
+    ] {
         assert!(targets.out.contains(part), "{targets:?}");
     }
 
@@ -1768,6 +1778,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "task-a",
         "work/one",
         "high",
+        "Commands and scratch space",
         "done",
         "t-abcdef012345",
     ] {
@@ -1945,6 +1956,17 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     );
     let origin = tasks("child");
     assert_eq!(origin.out, format!("first-task from {parent} · turn 1 · group-03\n"));
+    db.execute_batch(
+        "UPDATE tasks SET state='failed' WHERE id='first-task';
+         UPDATE turns SET state='failed',error='Private diagnostic' WHERE thread_id='child' AND turn_number=1;",
+    )
+    .unwrap();
+    let failed = tasks(&parent);
+    assert!(failed.out.contains("failed · child turn 1"));
+    assert!(failed.out.contains("Open the child thread"));
+    assert!(!failed.out.contains("Private"));
+    db.execute("UPDATE tasks SET state='done' WHERE id='first-task'", [])
+        .unwrap();
     db.execute("DELETE FROM threads WHERE id='child'", []).unwrap();
     let removed = tasks(&parent);
     assert!(

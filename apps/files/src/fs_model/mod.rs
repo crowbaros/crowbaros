@@ -19,7 +19,7 @@ pub(crate) use entry::{
     format_permissions, format_short_date,
 };
 pub(crate) use ops::{
-    copy_entry, create_folder, delete_permanently, duplicate_entry, item_identity, move_entry, rename_entry,
+    Moves, copy_entry, create_folder, delete_permanently, duplicate_entry, item_identity, rename_entry,
 };
 pub(crate) use paths::{
     breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, picker_path, rename_stem_end,

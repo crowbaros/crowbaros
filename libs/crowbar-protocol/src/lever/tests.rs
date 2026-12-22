@@ -222,11 +222,14 @@ fn client_request_and_reply_roundtrip() {
             kind: "window".into(),
             target: Some("0x5".into()),
             label: Some("Editor — notes.md".into()),
+            hears: None,
+            desktop_sound: false,
             state: "waiting".into(),
             answer: None,
         },
     };
     let encoded_ev = serde_json::to_value(&share_ev).unwrap();
+    assert_eq!(encoded_ev.get("desktop_sound"), None);
     assert_eq!(serde_json::from_value::<Event>(encoded_ev).unwrap(), share_ev);
 
     let turn_shares = Event::TurnShares {

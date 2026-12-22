@@ -1,5 +1,5 @@
 #!/bin/sh
-# Root prepares /run/crowbar-recorder (2750 setgid so the surface socket gets the crowbar-shell group) before chpst drops to the person, with the group that alone opens Fulcrum's recorder socket.
+# Root prepares /run/crowbar-recorder (2750 setgid so the surface socket gets the crowbar-shell group) before chpst drops to the person, with the group that alone opens Fulcrum's recorder socket and the one that opens cameras, which the person's own programs lack.
 set -eu
 exec 2>&1
 PERSON_UID=1003
@@ -10,9 +10,10 @@ PERSON_HOME=$(getent passwd "$PERSON_UID" | cut -d: -f6)
 SHELL_UID=$(id -u crowbar-shell)
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder
-exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" \
+exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder:video" \
   /usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin HOME=/var/empty \
   /usr/local/bin/crowbar-recorder \
   --surface-socket /run/crowbar-recorder/surface --shell-uid "$SHELL_UID" \
   --fulcrum-wayland-socket /run/crowbar-trusted/recorder/wayland \
-  --home "$PERSON_HOME" --devices /dev
+  --home "$PERSON_HOME" --devices /dev \
+  --thread-files "$PERSON_HOME/.local/state/crowbaros/threads"

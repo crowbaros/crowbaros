@@ -112,6 +112,9 @@ jobs:
           persist-credentials: false
           sparse-checkout: hone
 
+      - name: Check review case preparation with synthetic inputs
+        run: python3 -m unittest hone.h0a.test_cases
+
       - name: Prepare the locked Hone environment
         run: |
           python3 -m pip --isolated --disable-pip-version-check install \

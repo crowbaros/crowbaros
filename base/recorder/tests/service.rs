@@ -3,11 +3,15 @@
 //! a stand-in for it.
 
 #[cfg(test)]
+mod camera;
+#[cfg(test)]
 mod fulcrum;
 #[cfg(test)]
 mod program;
 #[cfg(test)]
 mod sound;
+#[cfg(test)]
+mod threads;
 #[cfg(test)]
 mod tools;
 
@@ -27,7 +31,6 @@ use tools::installed;
 fn a_recording_is_one_at_a_time_and_followed_from_start_to_file() {
     let recorder = Recorder::start(SCENE, Some(STUB));
     let mut follower = recorder.follow();
-    assert_eq!(follower.next(), Event::State { status: State::Idle });
     assert_eq!(
         refusal(recorder.ask(&Request::Stop { id: None })),
         Refusal::NotRecording

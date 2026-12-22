@@ -1,5 +1,5 @@
 use super::{Model, Value, json};
-use crate::harness::ReviewSession;
+use crate::harness::{ReviewSession, review_failure};
 use crate::mcp::{self, McpServerSpec};
 use std::collections::BTreeSet;
 
@@ -86,7 +86,7 @@ impl Review {
                     .iter()
                     .any(|level| level.reasoning_effort == self.session.effort)
         }) {
-            return Err("Codex did not offer the requested Model and effort.".into());
+            return Err(review_failure::MODEL.into());
         }
         Ok(())
     }
@@ -96,7 +96,7 @@ impl Review {
             || config["web_search"] != "disabled"
             || DISABLED.iter().any(|flag| config["features"][*flag] != false)
         {
-            return Err("Lever could not verify that Codex disabled extra tools for this read-only session.".into());
+            return Err(review_failure::TOOLS.into());
         }
         for setting in ["notify", "hooks", "profile"] {
             if !config[setting].is_null() {
@@ -116,7 +116,7 @@ impl Review {
             .ok_or("Codex did not report its tool servers.")?;
         self.servers = servers.keys().cloned().collect();
         if self.desktop && self.servers.contains(mcp::MCP_SERVER_NAME) {
-            return Err("Use a Codex instance without a separate crowbar server for a desktop task.".into());
+            return Err(review_failure::DESKTOP.into());
         }
         Ok(())
     }
@@ -153,9 +153,9 @@ impl Review {
 
     pub(super) fn check_tools(&self, result: &Value) -> Result<(), String> {
         let error = if self.desktop {
-            "Codex did not confirm the restricted desktop tools."
+            review_failure::DESKTOP
         } else {
-            "Codex did not confirm that every tool server is disabled."
+            review_failure::SERVERS
         };
         let rows = result["data"].as_array().ok_or(error)?;
         let mut expected = self.servers.clone();
@@ -196,6 +196,7 @@ mod tests {
             cwd: "/project".into(),
             model: "sample".into(),
             effort: "medium".into(),
+            tools: None,
         }
     }
 
