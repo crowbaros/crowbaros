@@ -347,7 +347,8 @@ impl OpenCodeSessionDiscoverer {
                             summary,
                             startup_write: held.startup_write,
                             database: database_version(&self.config),
-                            watcher: StoreWatcher::new(self.watch_specs()).ok().flatten(),
+                            watcher: StoreWatcher::watch(self.watch_specs(), true).ok().flatten(),
+                            writes_during_listing: 0,
                             changed: false,
                         }),
                     ));
@@ -390,6 +391,8 @@ impl OpenCodeSessionDiscoverer {
                     }
                 }
             } else {
+                work.verifications
+                    .insert(held.id, ForegroundCheck::Relisted { delayed: true });
                 found.sessions.push(session);
             }
         }
@@ -471,6 +474,13 @@ impl OpenCodeSessionDiscoverer {
         ready: &mut Vec<ExternalSession>,
     ) -> bool {
         let id = &session.harness_session_id;
+        if let Some(&ForegroundCheck::Relisted { delayed }) = work.verifications.get(id) {
+            work.verifications.remove(id);
+            if known.unverified.contains_key(id) {
+                work.record_inconclusive(session, delayed, Instant::now());
+            }
+            return false;
+        }
         let Some(held) = known.unverified.get(id) else {
             return false;
         };
@@ -511,7 +521,7 @@ impl OpenCodeSessionDiscoverer {
                 work.record_inconclusive(session, false, Instant::now());
                 return false;
             }
-            work.verifications.remove(id);
+            *check = ForegroundCheck::Relisted { delayed: false };
         }
         found.sessions.push(verified);
         true
@@ -572,7 +582,8 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         check.observe_writes();
         let listing = self.lister.list_sessions()?;
         if let Some(watcher) = &mut check.watcher {
-            watcher.drain_changed();
+            let writes = watcher.drain_write_count().unwrap_or_default();
+            check.writes_during_listing = writes.saturating_sub(usize::from(listing.startup_write));
         }
         Ok(listing)
     }
@@ -595,7 +606,8 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             .is_some_and(|previous| previous.repeated(known, &self.config));
         if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
         {
-            check.changed |= known.listing_writes > 0 && !repeated_write;
+            let writes = std::mem::take(&mut check.writes_during_listing);
+            check.changed |= writes > usize::from(known.listing_writes) || known.listing_writes > 0 && !repeated_write;
         }
         let mut ready = Vec::new();
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found, &mut ready);
@@ -989,12 +1001,13 @@ enum ForegroundCheck {
     Required,
     StartupWriter,
     Exported(ForegroundExport),
+    Relisted { delayed: bool },
 }
 
 impl ForegroundCheck {
     fn start(&self, started: Instant, known: &KnownSessions, config: &HarnessConfig) -> ForegroundExport {
         let (startup_expected, last_attempt) = match self {
-            Self::Required => (false, false),
+            Self::Required | Self::Relisted { .. } => (false, false),
             Self::StartupWriter => (true, false),
             Self::Exported(last) => (last.only_startup_write(known, config), true),
         };
@@ -1067,6 +1080,7 @@ struct UnstampedConfirmation {
     startup_write: bool,
     database: Option<DatabaseVersion>,
     watcher: Option<StoreWatcher>,
+    writes_during_listing: usize,
     changed: bool,
 }
 
@@ -1081,7 +1095,11 @@ impl UnstampedConfirmation {
             };
             while let Some(left) = EXPORT_FLOOR.checked_sub(started.elapsed()) {
                 let wait = left.as_millis().max(1) as i32;
-                if !matches!(sys::poll(std::slice::from_mut(&mut fd), wait), Ok(1)) || watcher.drain_changed() {
+                if !matches!(sys::poll(std::slice::from_mut(&mut fd), wait), Ok(1)) {
+                    break;
+                }
+                if let Some(writes) = watcher.drain_write_count() {
+                    self.changed |= writes > 1;
                     break;
                 }
             }

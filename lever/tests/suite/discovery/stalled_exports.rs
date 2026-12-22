@@ -903,32 +903,45 @@ fn watch_through_reconciliation(dir: &Path, dirty: bool) -> (RunningLever, UnixS
     std::thread::sleep(Duration::from_millis(750));
     replace_with_fifo(&data);
     fs::write(&wal, b"begin").unwrap();
+    reconcile_while_writing(&data, &wal, &snapshot, &mut client, dirty);
+    (lever, watcher, older)
+}
+
+fn reconcile_while_writing(data: &Path, wal: &Path, snapshot: &Value, client: &mut UnixStream, dirty: bool) {
     for _ in 0..4 {
-        let reply = hold_listing_reply(&data, &snapshot);
-        replace_with_fifo(&data);
-        write_during_request(&wal, &mut client);
+        let reply = hold_listing_reply(data, snapshot);
+        replace_with_fifo(data);
+        write_during_request(wal, client);
         drop(reply);
     }
     let started = Instant::now();
     std::thread::sleep(Duration::from_millis(600));
-    let delayed = hold_listing_reply(&data, &snapshot);
+    let delayed = hold_listing_reply(data, snapshot);
     assert!(started.elapsed() >= Duration::from_secs(4));
-    replace_with_fifo(&data);
+    replace_with_fifo(data);
     if dirty {
-        write_during_request(&wal, &mut client);
+        write_during_request(wal, client);
     }
     drop(delayed);
     std::thread::sleep(Duration::from_millis(250));
-    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
-    (lever, watcher, older)
+    assert_eq!(ask_lever(client, json!({"op":"list"}))["threads"], json!([]));
 }
 
 #[test]
 fn a_new_write_during_an_independent_listing_after_reconciliation_brings_a_fresh_listing() {
+    new_session_after_reconciliation(false);
+}
+
+#[test]
+fn a_busy_reconciliation_still_allows_a_fresh_listing_for_an_independent_burst() {
+    new_session_after_reconciliation(true);
+}
+
+fn new_session_after_reconciliation(dirty: bool) {
     let dir = TempDir::new();
     let wal = dir.0.join("opencode.db-wal");
     let data = dir.0.join("sessions");
-    let (lever, mut watcher, mut older) = watch_through_reconciliation(&dir.0, false);
+    let (lever, mut watcher, mut older) = watch_through_reconciliation(&dir.0, dirty);
     let mut client = handshake(&lever.person);
     fs::write(&wal, b"independent").unwrap();
     let reply = hold_listing_reply(&data, &json!([session("old", 1)]));
@@ -945,6 +958,62 @@ fn a_new_write_during_an_independent_listing_after_reconciliation_brings_a_fresh
     assert_eq!(
         fs::read_to_string(dir.0.join("exports.log")).unwrap(),
         "ses_old\nses_new\n"
+    );
+}
+
+#[test]
+fn writes_during_confirmation_after_reconciliation_cannot_strand_an_interrupted_export() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let old = hold_export(&dir.0, "old");
+    let mid = hold_export(&dir.0, "mid");
+    fs::write(&db, b"data").unwrap();
+    write_sessions_file(&data, &json!([unstamped("old")]));
+    let lever = opencode(&dir.0, &data)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut client = handshake(&lever.person);
+    let mut older = wait_for_reader(&old);
+    let snapshot = json!([unstamped("old"), session("mid", 2)]);
+    write_sessions_file(&data, &snapshot);
+    fs::write(&db, b"new session").unwrap();
+    let interrupted = wait_for_reader(&mid);
+    fs::remove_file(&mid).unwrap();
+    fs::write(&mid, NONEMPTY).unwrap();
+    replace_with_fifo(&data);
+    fs::write(&wal, b"begin").unwrap();
+    wait_for_export_end(interrupted);
+    reconcile_while_writing(&data, &wal, &snapshot, &mut client, true);
+
+    fs::remove_file(&old).unwrap();
+    fs::write(&old, NONEMPTY).unwrap();
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    let confirming = hold_listing_reply(&data, &snapshot);
+    replace_with_fifo(&data);
+    write_during_request(&wal, &mut client);
+    drop(confirming);
+    let relisted = hold_listing_reply(&data, &snapshot);
+    write_sessions_file(&data, &snapshot);
+    write_during_request(&wal, &mut client);
+    drop(relisted);
+
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "mid", None);
+    expect_arrival(&mut watcher, "old", None);
+    assert_eq!(
+        ask_lever(&mut client, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("exports.log")).unwrap(),
+        "ses_old\nses_mid\nses_old\nses_mid\nses_old\n"
     );
 }
 
@@ -1930,6 +1999,24 @@ enum StartupWrite {
     QueuedWal,
 }
 
+fn pause_before_watcher_drain(lever: &RunningLever) {
+    lever.signal(libc::SIGSTOP);
+    wait_until("Lever to stop before reading the store watcher", || {
+        fs::read_to_string(format!("/proc/{}/status", lever.pid()))
+            .unwrap()
+            .contains("State:\tT")
+    });
+}
+
+fn append_wal(wal: &Path, bytes: &[u8]) {
+    fs::OpenOptions::new()
+        .append(true)
+        .open(wal)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
 fn check_write_before_listing_startup(write: StartupWrite) {
     let dir = TempDir::new();
     let (lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, true);
@@ -1949,22 +2036,12 @@ fn check_write_before_listing_startup(write: StartupWrite) {
     let wal = dir.0.join("store/opencode.db-wal");
     let one_drain = !matches!(write, StartupWrite::Separate);
     if one_drain {
-        lever.signal(libc::SIGSTOP);
-        wait_until("Lever to stop before reading the store watcher", || {
-            fs::read_to_string(format!("/proc/{}/status", lever.pid()))
-                .unwrap()
-                .contains("State:\tT")
-        });
+        pause_before_watcher_drain(&lever);
     }
     if matches!(write, StartupWrite::QueuedDatabase) {
         write_sessions_file(&dir.0.join("store/opencode.db"), &json!([unstamped("slow")]));
     } else {
-        fs::OpenOptions::new()
-            .append(true)
-            .open(&wal)
-            .unwrap()
-            .write_all(b"first message")
-            .unwrap();
+        append_wal(&wal, b"first message");
     }
     if !one_drain {
         assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
@@ -2077,12 +2154,76 @@ fn a_second_wal_write_during_confirmation_invalidates_an_unstamped_export() {
 }
 
 #[test]
-fn an_archive_in_the_wal_while_a_listing_answers_invalidates_the_confirmation() {
-    archive_in_the_wal_during_listing(false);
-    archive_in_the_wal_during_listing(true);
+fn two_wal_appends_in_one_watcher_drain_invalidate_a_foreground_export() {
+    archive_in_one_drain(false);
 }
 
-fn archive_in_the_wal_during_listing(second: bool) {
+#[test]
+fn two_wal_appends_in_one_watcher_drain_invalidate_a_delayed_confirmation() {
+    archive_in_one_drain(true);
+}
+
+fn archive_in_one_drain(delayed: bool) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "edited");
+    let exports = dir.0.join("exports.log");
+    fs::write(&wal, b"initial").unwrap();
+    write_sessions_file(&db, &json!([unstamped("edited")]));
+    let lever = opencode(&dir.0, &db).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut client = handshake(&lever.person);
+    let confirming = if delayed { 2 } else { 3 };
+    for attempt in 1..=confirming {
+        let mut reply = wait_for_attempt(&held, attempt);
+        if attempt == confirming {
+            fs::remove_file(&held).unwrap();
+            fs::write(&held, ARCHIVED).unwrap();
+            pause_before_watcher_drain(&lever);
+        }
+        append_wal(&wal, b"startup");
+        if attempt == confirming {
+            append_wal(&wal, b"archive");
+            lever.signal(libc::SIGCONT);
+        }
+        assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
+        if delayed {
+            std::thread::sleep(Duration::from_millis(650));
+        }
+        reply.write_all(NONEMPTY).unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(9);
+    loop {
+        let retried = count_lines(&exports) > confirming;
+        write_frame(&mut watcher, &json!({"op":"list"})).unwrap();
+        let listed = read_frame(&mut watcher).unwrap();
+        assert_eq!(listed["reply"], "list", "{listed}");
+        assert_eq!(listed["threads"], json!([]));
+        if retried {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "waiting for a fresh export after the archive"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_archive_in_the_wal_while_a_listing_answers_invalidates_the_confirmation() {
+    archive_in_the_wal_during_listing(false, false);
+    archive_in_the_wal_during_listing(true, false);
+}
+
+#[test]
+fn an_extra_write_when_both_listing_requests_write_invalidates_a_delayed_confirmation() {
+    archive_in_the_wal_during_listing(false, true);
+    archive_in_the_wal_during_listing(true, true);
+}
+
+fn archive_in_the_wal_during_listing(second: bool, requests_write: bool) {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let wal = dir.0.join("opencode.db-wal");
@@ -2091,10 +2232,12 @@ fn archive_in_the_wal_during_listing(second: bool) {
     let snapshot = json!([unstamped("old")]);
     fs::write(&db, b"data").unwrap();
     write_sessions_file(&data, &snapshot);
-    let lever = scripted_opencode(&dir.0, &data, Some(&wal))
-        .env("OPENCODE_DB", db.to_str().unwrap())
-        .env("STUB_TOUCH", wal.to_str().unwrap())
-        .start(&dir.0, my_uid());
+    let stub = if requests_write {
+        opencode_writing_on_list(&dir.0, &data, &db, &wal)
+    } else {
+        scripted_opencode(&dir.0, &data, Some(&wal)).env("OPENCODE_DB", db.to_str().unwrap())
+    };
+    let lever = stub.env("STUB_TOUCH", wal.to_str().unwrap()).start(&dir.0, my_uid());
     let mut watcher = watch_empty(&lever);
     let mut first = wait_for_reader(&held);
     std::thread::sleep(Duration::from_millis(800));
@@ -2102,6 +2245,9 @@ fn archive_in_the_wal_during_listing(second: bool) {
     drop(first);
     let mut stale = wait_for_attempt(&held, 2);
     replace_with_fifo(&data);
+    if requests_write {
+        std::thread::sleep(Duration::from_millis(650));
+    }
     let mut listing = wait_for_reader(&data);
     if second {
         replace_with_fifo(&data);
@@ -2112,7 +2258,11 @@ fn archive_in_the_wal_during_listing(second: bool) {
     fs::remove_file(&held).unwrap();
     fs::write(&held, ARCHIVED).unwrap();
     write_sessions_file(&data, &snapshot);
-    fs::write(&wal, b"archive").unwrap();
+    if requests_write {
+        append_wal(&wal, b"archive");
+    } else {
+        fs::write(&wal, b"archive").unwrap();
+    }
     stale.write_all(NONEMPTY).unwrap();
     drop(stale);
     serde_json::to_writer(&mut listing, &snapshot).unwrap();

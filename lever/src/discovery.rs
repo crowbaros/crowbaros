@@ -474,7 +474,9 @@ impl DiscoverySchedule {
     }
 
     pub(crate) fn store_events(&mut self, now: Instant, busy: bool, writes: usize) {
-        self.writes.previous = [self.writes.latest.replace(now), self.writes.previous[0]];
+        for _ in 0..writes.clamp(1, self.writes.previous.len() + 1) {
+            self.writes.previous = [self.writes.latest.replace(now), self.writes.previous[0]];
+        }
         if busy {
             self.busy_writes = match writes {
                 0 => self.busy_writes,
@@ -487,6 +489,7 @@ impl DiscoverySchedule {
         if !self.classification_pending && writes > 0 {
             self.writes.idle = Some(now);
         }
+        self.unchanged_followups = 0;
         self.revisit_after_write(now, true);
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
@@ -823,7 +826,7 @@ mod tests {
 
     #[test]
     fn only_the_expected_listing_writes_can_overlap_a_new_classification() {
-        for pattern in 0u8..64 {
+        for pattern in 0usize..4096 {
             let (mut schedule, start) = schedule();
             let at = |tick| start + Duration::from_millis(tick);
             let since = at(1);
@@ -831,10 +834,13 @@ mod tests {
             let mut during = 0;
             let mut after = false;
             for tick in 0..6 {
-                if pattern & (1 << tick) != 0 {
+                let count = (pattern >> (2 * tick)) & 3;
+                if count > 0 {
                     let write = at(tick);
-                    schedule.store_changed(write, true);
-                    during += u8::from((since..classified).contains(&write));
+                    schedule.store_events(write, true, count);
+                    if (since..classified).contains(&write) {
+                        during += count;
+                    }
                     after |= write >= classified;
                 }
             }
@@ -847,8 +853,8 @@ mod tests {
                 };
                 assert_eq!(
                     check.needs_listing(schedule.writes),
-                    after || during > expected,
-                    "writes {pattern:06b}, expected {expected}"
+                    after || during > usize::from(expected),
+                    "writes {pattern:012b}, expected {expected}"
                 );
             }
         }
@@ -1019,6 +1025,15 @@ mod tests {
 
     #[test]
     fn a_clean_listing_lets_another_run_of_writes_request_bounded_follow_ups() {
+        bounded_follow_ups_after_reconciliation(false);
+    }
+
+    #[test]
+    fn a_fresh_burst_after_a_busy_reconciliation_can_only_restart_immediate_follow_ups() {
+        bounded_follow_ups_after_reconciliation(true);
+    }
+
+    fn bounded_follow_ups_after_reconciliation(dirty: bool) {
         let unchanged = PassEnd::Listed {
             fingerprint: 1,
             changed_after: true,
@@ -1033,7 +1048,7 @@ mod tests {
         s.rechecking = true;
         let allowed = now + debounce * (MAX_UNCHANGED_FOLLOWUPS + 1);
         for run in 0..4 {
-            if run > 1 {
+            if run > 1 && !dirty {
                 s.request_followup(now);
                 assert!(s.take_due(now));
                 s.pass_finished(now, unchanged);
@@ -1050,6 +1065,9 @@ mod tests {
                 assert_eq!(s.wait(now), Some(RECONCILE_AFTER));
                 now += RECONCILE_AFTER;
                 assert!(s.take_due(now));
+                if dirty {
+                    s.store_changed(now, true);
+                }
                 s.pass_finished(now, unchanged);
             }
             assert_eq!(s.wait(now), None);
@@ -1204,7 +1222,12 @@ mod tests {
                 }
                 s.pass_finished(now, listed(1));
                 s.reconcile_write(now, start);
-                assert_eq!(s.writes.previous[0], Some(if second.is_some() { due } else { start }));
+                let previous = match second {
+                    None if first < 2 => start,
+                    Some(count) if count >= 2 => now,
+                    _ => due,
+                };
+                assert_eq!(s.writes.previous[0], Some(previous));
                 assert_eq!(s.writes.foreground, Some(start));
                 let extra = first.saturating_add(second.unwrap_or_default()) >= 2;
                 let last = if second.unwrap_or_default() > 0 { now } else { due };

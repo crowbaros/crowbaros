@@ -1627,9 +1627,10 @@ ACP today:
     later looks once more. The same limit applies to Lever's own running
     harness, where a write during listing can be its own turn's or the
     person's. A pass that finishes without an overlapping write ends
-    that run of follow-ups. A later burst can bring up to three more
-    while an export is still running, without renewing the delayed pass
-    or the export's deadline.
+    that run of follow-ups. A write between passes can bring up to
+    three more while an export is still running, even if the delayed
+    pass saw a write. It renews neither that delayed pass nor the
+    export's deadline.
     A failed pass brings at most one follow-up. A listing that fails
     while a session waits to be tried again or to be written, or a session a
     pass found and could not write, brings another pass after a wait that
@@ -1726,9 +1727,14 @@ ACP today:
 
     Without a stamp, Lever also checks for writes throughout the confirming
     export. A single early write on each export can be OpenCode starting up
-    if the database file itself stays unchanged. Other writes cast doubt
-    on the result. An unstamped foreground result affected by a write
-    gets up to two further checks. A background export that cannot be
+    if the database file itself stays unchanged. When Lever reads several
+    write notifications at once, it counts each one. An extra write
+    during the confirming listing also casts doubt on the result.
+    Interrupted exports still get their next turn, even if the store
+    has used up its follow-ups.
+
+    An unstamped foreground result affected by a write gets up to
+    two further checks. A background export that cannot be
     confirmed gets one more pair of checks. If the result is still
     inconclusive, Lever tries again after 5 s and once more after a
     further 10 s. Other sessions can still appear during those waits.
