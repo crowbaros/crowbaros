@@ -134,10 +134,10 @@ pub(crate) trait Route {
 }
 
 /// The most frames an encoder may be behind while recording: two seconds. Past
-/// that the older half is cut, so the end of a recording never has more to wait
-/// for. They are cut together, since the sound is cut with them.
+/// that all of them are cut, so the end of a recording never has more to wait
+/// for. They are cut together, since the sound is cut with them, and all of
+/// them, since the further behind it is the fewer pictures it shows.
 const MOST_BEHIND: u64 = 2 * RATE as u64;
-const LEFT_BEHIND: u64 = MOST_BEHIND / 2;
 /// Frames written before looking for a newer picture.
 const BATCH: u64 = 8;
 /// How long an encoder that failed or stopped reading has to finish its file.
@@ -475,9 +475,12 @@ impl Handover {
         tally: &mut Tally,
     ) -> io::Result<()> {
         if tally.owed(elapsed) > MOST_BEHIND {
-            tally.cut_to(elapsed, LEFT_BEHIND);
+            tally.cut_to(elapsed, 0);
         }
-        self.lock().cut = tally.cut;
+        {
+            let mut inner = self.lock();
+            (inner.cut, inner.frame) = (tally.cut, tally.next_frame());
+        }
         for _ in 0..tally.owed(elapsed).min(BATCH) {
             if !*fresh && self.is_time_for_another(tally.next_frame()) {
                 return Ok(());
@@ -821,9 +824,15 @@ mod tests {
         handover
             .write_owed(route.as_mut(), elapsed, &mut false, patient(), &mut tally)
             .unwrap();
-        assert_eq!(written.load(Ordering::Relaxed), BATCH);
-        assert_eq!(tally.owed(elapsed), LEFT_BEHIND - BATCH);
+        assert_eq!((written.load(Ordering::Relaxed), tally.owed(elapsed)), (0, 0));
         assert_eq!(handover.timing().cut, tally.cut);
+        assert_eq!(handover.timing().frame, tally.next_frame());
+        let later = elapsed + Duration::from_millis(500);
+        handover
+            .write_owed(route.as_mut(), later, &mut false, patient(), &mut tally)
+            .unwrap();
+        assert_eq!(written.load(Ordering::Relaxed), BATCH);
+        assert_eq!(handover.timing().frame + 1, tally.next_frame());
         assert!(tally.cut > 0);
     }
 

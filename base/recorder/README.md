@@ -16,7 +16,7 @@ draws the picture and what is left out of it. The messages are
 | `clock.rs` | The recording's time, less its pauses, which the picture, the sound and the mark go by |
 | `sound/` | Listens through `pw-record`, keeps each source in step with the clock, and mixes them into FFmpeg's second input |
 | `recording.rs` | One recording, from its first picture to its file, and every way it ends |
-| `encode.rs`, `pace.rs` | Hand pictures to a writer thread that owes 60 frames for each second. A still picture is repeated. A picture the encoder has no time for is dropped. No picture is in a frame from before it was captured. Once two seconds of frames are owed, the older second is cut. |
+| `encode.rs`, `pace.rs` | Hand pictures to a writer thread that owes 60 frames for each second. A still picture is repeated. A picture the encoder has no time for is dropped. No picture is in a frame from before it was captured. Once two seconds of frames are owed, they are cut. |
 | `graphics.rs`, `gpu/` | The routes through the GPU. All of the crate's `unsafe` code is in `gpu/`, which loads each library when it is first used. |
 | `shm.rs`, `picture.rs` | The route through ordinary memory, and fitting a picture into the video's frame |
 | `ffmpeg.rs` | Every command line of `ffmpeg` |
@@ -39,6 +39,8 @@ each sample was heard from when the samples arrive, and reads them by the
 recording's clock. When the picture has frames cut, as many samples are left
 out. The sound is written 60 ms behind the picture, or up to 250 ms when a
 source is late, since a gap is heard sooner than a repeated picture is seen.
+When the encoder falls behind, the sound waits with the picture, never more than
+100 ms ahead of it.
 FFmpeg holds the picture while it waits for sound. Base's FFmpeg 6.1 holds
 eight frames and then takes no more, so pictures are lost while a source is
 more than 130 ms late, and not otherwise. FFmpeg 9.1 has no such limit.
