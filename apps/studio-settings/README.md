@@ -724,7 +724,9 @@ For an app it has yet to see, it uses the desktop file name without
 the same visit restores that app's custom frame if it had one.
 Otherwise the row stays open
 while you choose a frame. **Remove override** returns the app to the global
-rule. Lever Settings always opens beside the drawer and has no override.
+rule. **Lever** in the picker is the Agent's surface popped out into a
+window of its own. Set its placement with the guide. Lever Settings always
+opens beside the drawer and has no override.
 Tab or use the arrow keys to move through controls, Home and End to reach
 the first or last, Enter or Space to choose and Escape to leave a picker.
 F5 refreshes the placement and available windows.
