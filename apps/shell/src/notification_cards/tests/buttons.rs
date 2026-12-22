@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 
-use super::{DOCK_HEIGHT, resize, sync, window};
+use super::{DOCK_HEIGHT, cards_window, resize, sync, window};
 use crate::{
     channel::channel, launcher_client::LauncherClient, model::Model, notification_cards::receive, notifications::start,
     tests::test_model, ui::text_sizes,
 };
 use crowbar_ipc::frames::{FramedStream, VERSION_1};
 use crowbar_protocol::notifications::{CardAction, CloseReason, MAX_FRAME, ToService, ToShell, Urgency};
-use gpui::{Entity, TestAppContext, point, px};
+use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px};
 use std::time::{Duration, Instant};
 
-fn actions() -> Vec<CardAction> {
-    [("switch", "Switch"), ("keep", "Keep")]
+const OFFERED: [&str; 2] = ["Switch", "Keep"];
+const LONGEST: [&str; 2] = ["WWWWWWWWWWWWWWWWWWWWWWWW", "MMMMMMMMMMMMMMMMMMMMMMMM"];
+
+fn actions(labels: [&str; 2]) -> Vec<CardAction> {
+    [("switch", labels[0]), ("keep", labels[1])]
         .map(|(key, label)| CardAction {
             key: key.into(),
             label: label.into(),
@@ -19,7 +22,7 @@ fn actions() -> Vec<CardAction> {
         .to_vec()
 }
 
-fn show(model: &Entity<Model>, id: u32, cx: &mut TestAppContext) {
+fn show(model: &Entity<Model>, id: u32, labels: [&str; 2], cx: &mut TestAppContext) {
     model.update(cx, |m, _| {
         let shown = m
             .notifications
@@ -32,7 +35,7 @@ fn show(model: &Entity<Model>, id: u32, cx: &mut TestAppContext) {
                 None,
             )
             .unwrap();
-        m.notifications.add_buttons(shown.seq, &actions());
+        m.notifications.add_buttons(shown.seq, &actions(labels));
     });
     cx.update(|cx| sync(model, cx));
     cx.run_until_parked();
@@ -54,7 +57,7 @@ fn service(model: &Entity<Model>, label: &str, cx: &mut TestAppContext) -> Frame
             body: String::new(),
             urgency: Urgency::Critical,
             timeout_ms: None,
-            actions: actions(),
+            actions: actions(OFFERED),
         })
         .unwrap();
     let (number, message) = loop {
@@ -119,44 +122,84 @@ fn a_click_beside_the_buttons_only_dismisses_the_card(cx: &mut TestAppContext) {
     );
 }
 
+fn inline(model: &Entity<Model>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| {
+        let window = cards_window(model.read(cx)).unwrap();
+        window.read(cx).unwrap().layout.inline
+    })
+}
+
+fn bounds(win: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
+    win.debug_bounds(name.leak())
+}
+
+fn assert_buttons_fit(model: &Entity<Model>, cards: u32, at: &str, cx: &mut TestAppContext) {
+    let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
+    let inline = inline(model, cx);
+    let mut win = window(model, cx);
+    let mut above = px(0.);
+    for card in (1..=cards).rev() {
+        let source = bounds(&mut win, format!("notification-source-{card}")).unwrap();
+        assert!(source.top() >= above, "{at}: card {card} starts over the one above");
+        above = source.bottom();
+        let buttons = [0, 1].map(|n| bounds(&mut win, format!("notification-button-{card}-{n}")));
+        if inline {
+            assert_eq!(buttons, [None, None], "{at}");
+            continue;
+        }
+        let message = ["summary", "body"]
+            .into_iter()
+            .filter_map(|part| bounds(&mut win, format!("notification-{part}-{card}")))
+            .map(|part| part.bottom())
+            .fold(source.bottom(), Pixels::max);
+        assert!(message > source.bottom(), "{at}: card {card} has no message");
+        let [Some(first), Some(second)] = buttons else {
+            panic!("{at}: card {card} has the buttons {buttons:?}");
+        };
+        assert!(first.right() <= second.left(), "{at}: {first:?} over {second:?}");
+        for button in [first, second] {
+            assert!(
+                button.top() >= message,
+                "{at}: {button:?} over a message to {message:?}"
+            );
+            assert!(
+                button.size.height >= px(24.) && button.size.width >= px(40.),
+                "{at}: {button:?}"
+            );
+            assert!(
+                button.left() >= px(1.) && button.right() < px(place.width) && button.bottom() < px(place.height),
+                "{at}: {button:?} in {place:?}"
+            );
+        }
+        above = first.bottom().max(second.bottom());
+    }
+}
+
 #[gpui::test]
-fn buttons_stay_inside_their_card_clear_of_its_text_at_every_size(cx: &mut TestAppContext) {
+fn both_buttons_stay_clear_of_the_message_and_each_other_inside_every_card(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
-    for id in 1..=3 {
-        show(&model, id, cx);
-        for (width, height) in [(1280, 800), (640, 480), (640, 400), (320, 480), (320, 240)] {
-            resize(width, height, cx);
-            for pixels in text_sizes::WALK {
-                text_sizes::set(&model, pixels, cx);
-                cx.update(|cx| sync(&model, cx));
-                cx.run_until_parked();
-                let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
-                let at = format!("{id} cards at {width}×{height} and {pixels} px");
-                assert!(
-                    place.top + place.height + DOCK_HEIGHT < height as f32,
-                    "{at}: {place:?}"
-                );
-                let mut win = window(&model, cx);
-                let mut above = px(0.);
-                for card in (1..=id).rev() {
-                    let source = win
-                        .debug_bounds(&*format!("notification-source-{card}").leak())
-                        .unwrap();
-                    assert!(source.top() >= above, "{at}: card {card} starts over the one above");
-                    above = source.bottom();
-                    let buttons: Vec<_> = (0..2)
-                        .filter_map(|n| win.debug_bounds(&*format!("notification-button-{card}-{n}").leak()))
-                        .collect();
-                    assert!(buttons.is_empty() || buttons.len() == 2, "{at}");
-                    for button in buttons {
-                        assert!(button.top() >= source.bottom(), "{at}: {button:?} over {source:?}");
-                        assert!(button.size.height >= px(24.), "{at}: {button:?}");
-                        assert!(
-                            button.right() <= px(place.width) && button.bottom() <= px(place.height),
-                            "{at}: {button:?} in {place:?}"
-                        );
-                        above = button.bottom();
+    for labels in [OFFERED, LONGEST] {
+        for cards in 1..=3 {
+            model.update(cx, |m, _| m.notifications.clear());
+            for id in 1..=cards {
+                show(&model, id, labels, cx);
+            }
+            for (width, height) in [(1280, 800), (640, 480), (640, 400), (320, 800), (320, 480), (320, 240)] {
+                resize(width, height, cx);
+                for pixels in text_sizes::WALK {
+                    text_sizes::set(&model, pixels, cx);
+                    cx.update(|cx| sync(&model, cx));
+                    cx.run_until_parked();
+                    let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
+                    let at = format!("{cards} cards of {labels:?} at {width}×{height} and {pixels} px");
+                    assert!(
+                        place.top + place.height + DOCK_HEIGHT < height as f32,
+                        "{at}: {place:?}"
+                    );
+                    if height >= 480 || cards == 1 {
+                        assert!(!inline(&model, cx), "{at}: a regular card lost its buttons");
                     }
+                    assert_buttons_fit(&model, cards, &at, cx);
                 }
             }
         }

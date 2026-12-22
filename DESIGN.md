@@ -317,7 +317,7 @@ Buttons are compact and direct: 40px high, with 16px horizontal padding, the con
 
 The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. In a compact window, use 28px rows for the page list and 24px actions. A single primary action anchors each decision.
 
-A notification card's buttons, two at most, sit in one row under its text. They are 26px high with 12px semibold labels, 6px corners and a one-pixel line, on the surface color. None is primary, so a card that comes up on its own never pulls harder than the work under it. The card takes no keyboard, so whatever a button does must also be reachable by keyboard elsewhere.
+A notification card's buttons, two at most, sit in one row under its text. They are 26px high with 12px semibold labels, 6px corners and a one-pixel line, on the surface color. None is primary, so a card that comes up on its own never pulls harder than the work under it. The card takes no keyboard. When a button on one of CrowbarOS's own cards changes the machine, the same change must be reachable by keyboard elsewhere, as **Switch** is in Date & Time. A button that changes nothing needs no other route: **Keep** has the same immediate result as leaving the card alone, and only spares the person the next offer.
 
 ### Window titlebar and controls
 

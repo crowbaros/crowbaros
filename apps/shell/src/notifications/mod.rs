@@ -159,7 +159,6 @@ impl Cards {
         Some(shown)
     }
 
-    /// Gives the showing `seq` its buttons, bounded and cleaned again.
     pub(crate) fn add_buttons(&mut self, seq: u64, actions: &[CardAction]) {
         if let Some(card) = self.shown.iter_mut().find(|card| card.seq == seq) {
             card.actions = card_actions(actions.iter().map(|a| (a.key.as_str(), a.label.as_str())));

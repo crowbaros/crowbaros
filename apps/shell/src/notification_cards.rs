@@ -176,6 +176,7 @@ impl CardsView {
             .when(lines.summary > 0, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| format!("notification-summary-{id}"))
                         .h(p.interface.line(SUMMARY_LINE) * lines.summary as f32)
                         .flex_none()
                         .text_size(p.interface.px(SUMMARY_SIZE))
@@ -190,6 +191,7 @@ impl CardsView {
             .when(lines.body > 0, |d| {
                 d.child(
                     div()
+                        .debug_selector(|| format!("notification-body-{id}"))
                         .h(p.interface.line(BODY_LINE) * lines.body as f32)
                         .flex_none()
                         .text_size(p.interface.px(BODY_SIZE))

@@ -114,7 +114,6 @@ impl Link {
         let _ = self.answers.try_send((number, ToService::Closed { id, reason }));
     }
 
-    /// Tells service `number` the person pressed the button `key` on a card.
     pub(crate) fn pressed(&self, number: u64, id: u32, key: String) {
         let _ = self.answers.try_send((number, ToService::Pressed { id, key }));
     }
