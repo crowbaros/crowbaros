@@ -140,8 +140,8 @@ fn valid_id(id: &str) -> bool {
         && !id.chars().any(char::is_control)
 }
 
-fn installed(paths: &FolderApps) -> [Vec<DesktopEntry>; 2] {
-    paths.entries(&std::env::var_os("PATH").unwrap_or_default(), &apps::current_locale())
+fn catalog(paths: &FolderApps) -> apps::Catalog {
+    paths.catalog(&std::env::var_os("PATH").unwrap_or_default(), &apps::current_locale())
 }
 
 fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidate> {
@@ -164,15 +164,14 @@ fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidat
     choices
 }
 
-fn snapshot([installed, system]: &[Vec<DesktopEntry>; 2], personal: &str, defaults: &str) -> DefaultApps {
+fn snapshot(catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultApps {
     let categories = AppCategory::ALL
         .into_iter()
         .map(|category| {
-            let candidates = choices(category, installed);
+            let candidates = choices(category, &catalog.entries);
             let mut handlers = category.mimes().iter().map(|mime| {
                 if category == AppCategory::Terminal
-                    && let Some(terminal) = apps::default_terminal(Some(personal), Some(defaults), installed)
-                        .or_else(|| apps::default_terminal(None, None, system))
+                    && let Some(terminal) = catalog.terminal(Some(personal), Some(defaults))
                 {
                     return Some(terminal.id.as_str());
                 }
@@ -202,7 +201,7 @@ fn snapshot([installed, system]: &[Vec<DesktopEntry>; 2], personal: &str, defaul
 pub fn get(paths: &FolderApps) -> Result<DefaultApps, ActionError> {
     let personal = store::personal(paths)?;
     let defaults = store::system(paths)?;
-    Ok(snapshot(&installed(paths), &personal, &defaults))
+    Ok(snapshot(&catalog(paths), &personal, &defaults))
 }
 
 /// Check the desktop entry again and save every type in one category together.
@@ -212,13 +211,17 @@ pub fn set(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<DefaultApps,
             "Choose a desktop entry ID from default-apps get.",
         ));
     }
-    let installed = installed(paths);
-    let app = installed[0].iter().find(|entry| entry.id == args.id).ok_or_else(|| {
-        ActionError::unavailable(format!(
-            "{} is not installed or is unavailable. Refresh the list and choose another app.",
-            args.id
-        ))
-    })?;
+    let catalog = catalog(paths);
+    let app = catalog
+        .entries
+        .iter()
+        .find(|entry| entry.id == args.id)
+        .ok_or_else(|| {
+            ActionError::unavailable(format!(
+                "{} is not installed or is unavailable. Refresh the list and choose another app.",
+                args.id
+            ))
+        })?;
     if !args.category.accepts(app) {
         return Err(ActionError::invalid_input(format!(
             "{} cannot handle {}. Choose another app.",
@@ -228,5 +231,5 @@ pub fn set(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<DefaultApps,
     }
     let defaults = store::system(paths)?;
     let personal = store::save(paths, args)?;
-    Ok(snapshot(&installed, &personal, &defaults))
+    Ok(snapshot(&catalog, &personal, &defaults))
 }

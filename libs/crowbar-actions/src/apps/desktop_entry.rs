@@ -648,8 +648,12 @@ mod tests {
     #[test]
     fn an_entry_is_parsed_from_the_last_of_each_repeated_key() {
         let text = "[Desktop Entry]\nType=Link\nType=Application\nName=One\nName=Two\nExec=a\nIcon=x\nIcon=y\n\
-                    [Other]\nName=Three\nIcon=z\n";
+                    Categories=WebBrowser;\nCategories=System; TerminalEmulator;System;;\n\
+                    MimeType=text/html;\nMimeType=text/plain; text/markdown;text/plain;;\n\
+                    [Other]\nName=Three\nIcon=z\nCategories=Utility;\nMimeType=image/png;\n";
         let entry = parse_desktop_entry_with("a.desktop".into(), "/a.desktop".into(), text, "en_US", |_| true).unwrap();
         assert_eq!((entry.name.as_str(), entry.icon_name.as_str()), ("Two", "y"));
+        assert_eq!(entry.categories, ["System", "TerminalEmulator"]);
+        assert_eq!(entry.mime_types, ["text/plain", "text/markdown"]);
     }
 }

@@ -2,33 +2,35 @@
 
 use super::{ActionError, DefaultAppsSetArgs, FolderApps, apps};
 use crowbar_fs::{FileTarget, ReadError};
+use std::fs::TryLockError;
 use std::io;
 
-fn read(result: Result<String, ReadError>) -> Result<String, ActionError> {
+fn read(file: &str, result: Result<String, ReadError>) -> Result<String, ActionError> {
     match result {
         Ok(text) => Ok(text),
         Err(ReadError::NotFound(_)) => Ok(String::new()),
-        Err(ReadError::PermissionDenied(_)) => Err(ActionError::permission_denied(
-            "Cannot read the default apps. Check the permissions on mimeapps.list and choose Refresh.",
-        )),
-        Err(ReadError::TooLarge { .. }) => Err(ActionError::corrupt_state(
-            "The default apps list exceeds 64 KiB. Shorten mimeapps.list and try again.",
-        )),
+        Err(ReadError::PermissionDenied(_)) => Err(ActionError::permission_denied(format!(
+            "Cannot read {file}. Check its permissions and try again."
+        ))),
+        Err(ReadError::TooLarge { .. }) => Err(ActionError::corrupt_state(format!(
+            "{file} exceeds 64 KiB. Shorten the list and try again."
+        ))),
         Err(ReadError::Io(error)) if error.kind() == io::ErrorKind::InvalidData => Err(ActionError::corrupt_state(
-            "The default apps list is not valid UTF-8. Check mimeapps.list and try again.",
+            format!("Cannot read {file}. Save the list as UTF-8 and try again."),
         )),
-        Err(_) => Err(ActionError::io(
-            "Cannot read the default apps. Check that mimeapps.list is a regular file without links and try again.",
-        )),
+        Err(_) => Err(ActionError::io(format!(
+            "Cannot read {file}. Check its owner and make sure it is a regular file without links."
+        ))),
     }
 }
 
 pub(super) fn personal(paths: &FolderApps) -> Result<String, ActionError> {
-    read(paths.personal_defaults())
+    read("~/.config/mimeapps.list", paths.personal_defaults())
 }
 
 pub(super) fn system(paths: &FolderApps) -> Result<String, ActionError> {
     read(
+        apps::SYSTEM_MIMEAPPS,
         crowbar_fs::read_regular_bounded(&paths.system_mimeapps, apps::MAX_DESKTOP_ENTRY_BYTES)
             .and_then(|data| String::from_utf8(data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e).into())),
     )
@@ -52,8 +54,10 @@ pub(super) fn save(paths: &FolderApps, args: &DefaultAppsSetArgs) -> Result<Stri
     crowbar_fs::refuse_symlink_ancestors(dir).map_err(write_error)?;
     crowbar_fs::ensure_dir(dir, 0o700).map_err(write_error)?;
     let lock = std::fs::File::open(dir).map_err(write_error)?;
-    lock.try_lock()
-        .map_err(|_| ActionError::conflict("Another save is in progress. Try again."))?;
+    lock.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => ActionError::conflict("Another save is in progress. Try again."),
+        TryLockError::Error(error) => write_error(error),
+    })?;
     let target = FileTarget::inspect(&path).map_err(write_error)?;
     let original = personal(paths)?;
     let next = apps::set_defaults(&original, args.category.mimes(), &args.id);

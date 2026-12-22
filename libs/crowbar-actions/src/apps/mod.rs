@@ -48,6 +48,7 @@ pub use desktop_entry::{
     matches_app_id, parse_desktop_entry, parse_desktop_entry_with, try_exec_runs, try_exec_runs_with_lstat,
     validate_args_for_desktop_file,
 };
+pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
 #[cfg(test)]
 pub(crate) use launch::start_with;

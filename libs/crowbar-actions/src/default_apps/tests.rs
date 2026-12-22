@@ -3,6 +3,7 @@
 use super::*;
 use crate::ErrorKind;
 use proptest::prelude::*;
+use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::TempDir;
@@ -175,6 +176,48 @@ fn a_terminal_category_and_a_handler_both_supply_choices_to_the_launcher() {
 }
 
 #[test]
+fn a_personal_terminal_mask_changes_both_the_choice_and_the_launchers_fallback() {
+    let desktop = Desktop::new();
+    let category = AppCategory::Terminal;
+    desktop.install(apps::FALLBACK_TERMINAL, "Name=Foot\nCategories=TerminalEmulator;");
+    desktop.install("term.desktop", "Name=System terminal\nCategories=TerminalEmulator;");
+    let personal = apps::personal_application_dir_in(&desktop.paths.home);
+    fs::create_dir_all(&personal).unwrap();
+    let path = personal.join("term.desktop");
+    fs::write(
+        &path,
+        "[Desktop Entry]\nType=Application\nName=My terminal\nExec=local\nCategories=System;TerminalEmulator;\n",
+    )
+    .unwrap();
+    let saved = desktop.choose(category, "term.desktop").unwrap();
+    assert_eq!(saved.row(category).current_label(), "My terminal");
+    assert_eq!(desktop.paths.terminal("".as_ref(), "en").unwrap(), path);
+    let before = desktop.read();
+    fs::write(&path, "[Desktop Entry]\nHidden=true\n").unwrap();
+    let masked = get(&desktop.paths).unwrap();
+    let terminal = masked.row(category);
+    assert_eq!(terminal.current_label(), "Foot");
+    assert!(!terminal.has_alternatives());
+    assert_eq!(
+        desktop.paths.terminal("".as_ref(), "en").unwrap(),
+        desktop.paths.system_applications[0].join(apps::FALLBACK_TERMINAL)
+    );
+    assert_eq!(
+        desktop.choose(category, "term.desktop").unwrap_err().kind,
+        ErrorKind::Unavailable
+    );
+    fs::write(personal.join(apps::FALLBACK_TERMINAL), "[Desktop Entry]\nHidden=true\n").unwrap();
+    let hidden = get(&desktop.paths).unwrap();
+    assert!(hidden.row(category).candidates.is_empty());
+    assert_eq!(hidden.row(category).current.as_deref(), Some(apps::FALLBACK_TERMINAL));
+    assert_eq!(
+        desktop.paths.terminal("".as_ref(), "en").unwrap(),
+        desktop.paths.system_applications[0].join(apps::FALLBACK_TERMINAL)
+    );
+    assert_eq!(desktop.read(), before);
+}
+
+#[test]
 fn the_first_installed_choice_wins_and_distinct_names_survive_the_shared_reader() {
     let desktop = Desktop::new();
     for (id, name) in [
@@ -224,6 +267,55 @@ fn a_bad_or_oversized_list_is_never_replaced_and_a_success_keeps_permissions() {
 }
 
 #[test]
+fn an_overlapping_save_reports_a_conflict_and_a_retry_keeps_the_other_edit() {
+    let desktop = Desktop::new();
+    desktop.install("editor.desktop", "Categories=TextEditor;");
+    let save = || desktop.choose(AppCategory::TextEditor, "editor.desktop");
+    let original = "[Default Applications]\ninode/directory=one.desktop\n";
+    desktop.personal(original);
+    let path = desktop.paths.personal_mimeapps();
+    let lock = fs::File::open(path.parent().unwrap()).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(save().unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(desktop.read(), original);
+    desktop.personal("[Default Applications]\ninode/directory=two.desktop\n# keep this edit\n");
+    drop(lock);
+    let saved = save().unwrap();
+    assert_eq!(
+        saved.row(AppCategory::FileManager).current.as_deref(),
+        Some("two.desktop")
+    );
+    assert!(
+        desktop
+            .read()
+            .ends_with("inode/directory=two.desktop\n# keep this edit\n")
+    );
+    assert_eq!(get(&desktop.paths).unwrap(), saved);
+}
+
+#[test]
+fn a_read_error_names_the_list_that_needs_attention_and_leaves_the_other_alone() {
+    let desktop = Desktop::new();
+    desktop.install("editor.desktop", "Categories=TextEditor;");
+    let original = "[Default Applications]\ninode/directory=files.desktop\n";
+    desktop.personal(original);
+    fs::write(&desktop.paths.system_mimeapps, [0xff]).unwrap();
+    for action in [
+        get(&desktop.paths),
+        desktop.choose(AppCategory::TextEditor, "editor.desktop"),
+    ] {
+        let error = action.unwrap_err();
+        assert_eq!(error.kind, ErrorKind::CorruptState);
+        assert!(error.message.contains(apps::SYSTEM_MIMEAPPS));
+    }
+    assert_eq!(desktop.read(), original);
+    fs::remove_file(&desktop.paths.system_mimeapps).unwrap();
+    desktop.personal([0xff]);
+    let error = get(&desktop.paths).unwrap_err();
+    assert!(error.message.contains("~/.config/mimeapps.list"));
+}
+
+#[test]
 fn a_link_or_a_special_file_cannot_redirect_a_save() {
     let desktop = Desktop::new();
     desktop.install("editor.desktop", "Categories=TextEditor;");
@@ -269,7 +361,7 @@ proptest! {
         for other in AppCategory::ALL {
             for mime in other.mimes() {
                 let entry = format!("  {mime} = {data}");
-                original.push_str(&format!("{entry}\n"));
+                writeln!(original, "{entry}").unwrap();
                 if category != other {
                     untouched.push(entry);
                 }
@@ -281,7 +373,7 @@ proptest! {
         );
         untouched.extend(tail.lines().map(str::to_owned));
         original.push_str(&tail);
-        original.push_str(&format!("{}=old.desktop", category.mimes()[0]));
+        write!(original, "{}=old.desktop", category.mimes()[0]).unwrap();
         let original = original.replace('\n', newline);
         let edited = apps::set_defaults(&original, category.mimes(), &id);
         prop_assert_eq!(apps::set_defaults(&edited, category.mimes(), &id), edited.as_str());
