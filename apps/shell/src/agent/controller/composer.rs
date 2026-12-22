@@ -661,6 +661,11 @@ impl Composer {
         }
     }
 
+    pub(super) fn take_blank(&mut self, id: &str) -> Option<UnsentThreadDraft> {
+        let index = self.empty_drafts.iter().position(|draft| draft.id == id)?;
+        Some(self.empty_drafts.swap_remove(index))
+    }
+
     pub(super) fn blank_for(
         &mut self,
         project: Option<&crowbar_protocol::lever::ProjectSummary>,

@@ -505,30 +505,40 @@ impl AgentController {
                     self.in_hand.before_list = before_list;
                     return listed;
                 }
-                let Some(previous) = self.previous_destination(&previous) else {
-                    let listed = self.apply_action(ThreadAction::List, effects);
-                    self.in_hand.before_list = None;
-                    return listed;
-                };
-                if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
-                    self.in_hand.remember(thread.clone(), place);
-                }
-                let input = match &self.in_hand.before_visit {
+                let mut input = match &self.in_hand.before_visit {
                     Some(Visit::Search { unsaved_input, .. }) => unsaved_input.clone(),
                     _ => None,
                 };
-                let returned = self.apply_action(previous, effects);
-                if returned
-                    && let Some((key, text)) = input
-                    && self.state.thread().is_none()
-                    && !self.state.list_view()
-                    && (key.is_empty() || self.current_draft_key() == key)
-                    && self.current_draft().is_empty()
-                {
-                    self.set_composer_text(text, effects);
-                    self.reconcile_ui(effects);
+                if self.project.saving && input.is_some() {
+                    return false;
                 }
-                return returned;
+                if let Some((key, text)) = &mut input
+                    && let Some(mut blank) = self.composer.take_blank(key)
+                {
+                    blank.text = std::mem::take(text);
+                    self.open_draft(blank, effects);
+                } else {
+                    let Some(previous) = self.previous_destination(&previous) else {
+                        let listed = self.apply_action(ThreadAction::List, effects);
+                        self.in_hand.before_list = None;
+                        return listed;
+                    };
+                    if let (ThreadAction::Open(thread), Some(place)) = (&previous, place) {
+                        self.in_hand.remember(thread.clone(), place);
+                    }
+                    let returned = self.apply_action(previous, effects);
+                    if returned
+                        && let Some((key, text)) = input
+                        && self.state.thread().is_none()
+                        && !self.state.list_view()
+                        && (key.is_empty() || self.current_draft_key() == key)
+                        && self.current_draft().is_empty()
+                    {
+                        self.set_composer_text(text, effects);
+                        self.reconcile_ui(effects);
+                    }
+                    return returned;
+                }
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if self.project.saving {
@@ -537,33 +547,7 @@ impl AgentController {
                 let Some(saved) = self.composer.unsent_threads.iter().find(|d| d.id == draft_id).cloned() else {
                     return false;
                 };
-                self.composer.put_away_blank(&self.state);
-                self.asks.put_away(&mut self.composer.drafts);
-                self.in_hand.leave_thread();
-                self.shares.close_share_menu();
-                self.project.close();
-                self.shares.clear_new_thread_shares();
-                self.composer.sticky_quote_target = None;
-                self.composer.notices = Default::default();
-                if self.state.select_thread(None) {
-                    self.in_hand.wait_until_opened();
-                    if self.state.configured() {
-                        effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
-                    }
-                }
-                self.composer.restore_selection(&mut self.state, &saved);
-                if let Some(side) = &saved.side {
-                    self.in_hand.review.open_side(&side.thread, effects);
-                }
-                let draft = self.composer.drafts.get(&draft_id).cloned().unwrap_or(saved.text);
-                self.set_composer_text(draft, effects);
-                self.sync_pending_question(effects);
-                self.unfolded.fold_all();
-                self.fetches.forget_commands();
-                self.slash_menu.provider = None;
-                self.slash_menu.effort_after = None;
-                effects.push(AgentEffect::ResetScroll);
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                self.open_draft(saved, effects);
             }
             ThreadAction::DiscardDraft(draft_id) => {
                 let was_active = self.composer.active_unsent.as_deref() == Some(draft_id.as_str());
@@ -1379,6 +1363,36 @@ impl AgentController {
         self.in_hand
             .launch
             .start(request, project, self.current_draft_key(), effects);
+        effects.push(AgentEffect::Focus(FocusTarget::Composer));
+    }
+
+    fn open_draft(&mut self, saved: UnsentThreadDraft, effects: &mut Vec<AgentEffect>) {
+        self.composer.put_away_blank(&self.state);
+        self.asks.put_away(&mut self.composer.drafts);
+        self.in_hand.leave_thread();
+        self.shares.close_share_menu();
+        self.project.close();
+        self.shares.clear_new_thread_shares();
+        self.composer.sticky_quote_target = None;
+        self.composer.notices = Default::default();
+        if self.state.select_thread(None) {
+            self.in_hand.wait_until_opened();
+            if self.state.configured() {
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::Select { thread: None }));
+            }
+        }
+        self.composer.restore_selection(&mut self.state, &saved);
+        if let Some(side) = &saved.side {
+            self.in_hand.review.open_side(&side.thread, effects);
+        }
+        let draft = self.composer.drafts.get(&saved.id).cloned().unwrap_or(saved.text);
+        self.set_composer_text(draft, effects);
+        self.sync_pending_question(effects);
+        self.unfolded.fold_all();
+        self.fetches.forget_commands();
+        self.slash_menu.provider = None;
+        self.slash_menu.effort_after = None;
+        effects.push(AgentEffect::ResetScroll);
         effects.push(AgentEffect::Focus(FocusTarget::Composer));
     }
 

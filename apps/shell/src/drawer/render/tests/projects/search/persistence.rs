@@ -665,7 +665,13 @@ fn a_title_visit_offers_to_load_missing_or_newer_messages_and_keeps_back(cx: &mu
 
 #[gpui::test]
 fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx: &mut TestAppContext) {
-    for project in [None, Some("one")] {
+    for (project, change) in [
+        (None, None),
+        (Some("one"), None),
+        (Some("two"), Some("replaced")),
+        (Some("two"), Some("moved")),
+        (Some("two"), Some("removed")),
+    ] {
         let model = model(cx);
         model.update(cx, |m, _| {
             let new = project.map_or(ThreadAction::New, |id| ThreadAction::NewInProject(id.into()));
@@ -686,6 +692,18 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
         });
         commands.try_iter().for_each(drop);
         visit_old_reply(&view, win, &commands);
+        if let Some(change) = change {
+            let mut projects = json!({"event":"projects","projects":[
+                {"id":"one","name":"Books","primary":"/studio/Books","folders":["/library"]},
+                {"id":"two","name":"Routes","primary":"/walks"}
+            ]});
+            match change {
+                "removed" => projects["projects"].as_array_mut().unwrap().truncate(1),
+                "moved" => projects["projects"][1]["primary"] = json!("/new/walks"),
+                _ => projects["projects"][1]["folder_identities"] = json!({"/walks":"different"}),
+            }
+            deliver(&view, win, projects);
+        }
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
         assert_eq!(focused(win), "Find work or a command");
@@ -703,7 +721,22 @@ fn back_restores_a_new_composers_command_and_selection_without_saving_a_draft(cx
             assert!(v.input.focus_handle(cx).is_focused(w));
             assert_eq!(agent.unsent_drafts().len(), 1);
         });
-        no_harness(&commands.try_iter().collect::<Vec<_>>());
+        if change.is_some() {
+            let warning = "The project folder changed. Choose a destination with Ctrl+Shift+P.";
+            assert!(has(win, Role::Alert, warning));
+            assert!(has(win, Role::Button, "Choose destination"));
+            win.simulate_keystrokes("enter");
+            win.run_until_parked();
+            view.read_with(win, |v, cx| {
+                let agent = &v.model.read(cx).agent;
+                assert_eq!(agent.state().cwd(), Some("/walks"));
+                assert_eq!(agent.current_draft(), text);
+                assert!(!agent.state().sending());
+            });
+        }
+        let sent: Vec<_> = commands.try_iter().collect();
+        no_harness(&sent);
+        assert!(!sent.iter().any(|cmd| matches!(cmd, AgentCommand::Send { .. })));
     }
 }
 
