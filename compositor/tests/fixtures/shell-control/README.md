@@ -143,6 +143,7 @@ word.
 | `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
 | `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
 | `terminal` | [`terminal.event.json`](terminal.event.json) | The person pressed Super+Enter |
+| `browser` | [`browser.event.json`](browser.event.json) | The person pressed Super+Shift+Enter |
 | `theme_switcher` | [`theme_switcher.event.json`](theme_switcher.event.json) | The person pressed Super+Shift+T |
 | `background_switcher` | [`background_switcher.event.json`](background_switcher.event.json) | The person pressed Super+Shift+B |
 | `appearance_settings` | [`appearance_settings.event.json`](appearance_settings.event.json) | The person pressed Super+Shift+A |

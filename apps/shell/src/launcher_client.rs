@@ -59,6 +59,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal.
     TerminalLaunch(Result<(), String>),
+    BrowserLaunch(Result<(), String>),
     FolderLaunch(u64, Result<(), String>),
 }
 
@@ -636,15 +637,28 @@ impl LauncherClient {
     /// Starts the person's default terminal through the launcher service,
     /// which reads which it is from their `mimeapps.list`.
     pub(crate) fn open_terminal(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenTerminal { activation_token };
+        self.open_default(request, Event::TerminalLaunch, compositor, tx);
+    }
+
+    /// Opens a new window of the person's default browser, as
+    /// [`Self::open_terminal`] starts their terminal.
+    pub(crate) fn open_browser(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenBrowser { activation_token };
+        self.open_default(request, Event::BrowserLaunch, compositor, tx);
+    }
+
+    fn open_default(
+        &self,
+        request: fn(Option<ActivationToken>) -> Request,
+        wrap: fn(Result<(), String>) -> Event,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+    ) {
         let client = self.clone();
         std::thread::spawn(move || {
-            let token = activation_token(&compositor);
-            let result = client
-                .done(&Request::OpenTerminal {
-                    activation_token: token,
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(Event::TerminalLaunch(result));
+            let result = client.done(&request(activation_token(&compositor)));
+            let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -794,6 +808,7 @@ mod tests {
             json!({"op":"launch_action","desktop":desktop,"action":"new"}),
             json!({"op":"open_folder","folder":folder}),
             json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
             json!({"op":"customize_theme","trial_id":"1"}),
             json!({"op":"launch","desktop":crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP}),
         ];
@@ -823,7 +838,7 @@ mod tests {
                     (&stream).write_all(b"{\"ok\":true}\n").unwrap();
                 }
             });
-            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 6]);
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 7]);
             let compositor = CompositorClient::from_adapter(Arc::new(compositor));
             let client = LauncherClient::with_socket(path);
             let (tx, rx) = crate::channel::channel();
@@ -834,8 +849,10 @@ mod tests {
             assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(Some(_))))));
             client.open_folder(7, folder.clone(), compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
-            client.open_terminal(compositor.clone(), tx);
+            client.open_terminal(compositor.clone(), tx.clone());
             assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+            client.open_browser(compositor.clone(), tx);
+            assert!(matches!(rx.recv_blocking(), Ok(Event::BrowserLaunch(Ok(())))));
             client.customize(Some("1".into()), &compositor).unwrap();
             client.customize(None, &compositor).unwrap();
             service.join().unwrap();

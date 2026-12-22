@@ -538,6 +538,11 @@ historical behavior evidence, not a current Fedora workflow.
   launcher service (`open_terminal`), which picks the entry and starts it.
   Locked, the chord does nothing. The Agent reads a terminal's text only in
   foot; in another terminal it sees pictures.
+- Super+Shift+Enter opens a new window of the person's default browser: the
+  app Studio Settings saved for Web Browser (`x-scheme-handler/https`), or
+  Chromium, which Base sets, when none is chosen or the one chosen is gone.
+  The launcher service (`open_browser`) starts its `new-window` action where
+  it has one. Locked, the chord does nothing.
 - Super+L, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
   full height, above every window including a fullscreen one. It opens at

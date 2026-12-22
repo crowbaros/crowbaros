@@ -57,7 +57,8 @@ pub use launch::{
 };
 pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
 pub use terminal::{
-    FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_terminal,
+    FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_browser,
+    default_terminal,
 };
 pub use types::{
     AppInfo, AppList, AppStartResult, AppsListArgs, AppsStartArgs, Caller, DesktopAction, DesktopEntry, Launch,

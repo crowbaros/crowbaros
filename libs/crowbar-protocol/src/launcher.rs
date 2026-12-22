@@ -515,6 +515,18 @@ pub enum Request {
         )]
         activation_token: Option<ActivationToken>,
     },
+    /// Open a new window of the person's default web browser: the app their
+    /// `mimeapps.list` names for `x-scheme-handler/https`, or the system's.
+    /// Replies with [`Done`].
+    OpenBrowser {
+        /// Fulcrum's token for this launch, when the shell has one.
+        #[serde(
+            default,
+            deserialize_with = "deserialize_non_null",
+            skip_serializing_if = "Option::is_none"
+        )]
+        activation_token: Option<ActivationToken>,
+    },
     /// Save a screenshot in the person's home. The PNG follows the request
     /// line on the same connection. Replies with [`ScreenshotSaved`].
     SaveScreenshot {
@@ -1244,7 +1256,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 52;
+    const REQUEST_VARIANTS: usize = 53;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1300,6 +1312,7 @@ mod tests {
             Request::CaptureWindowPlacement { .. } => 49,
             Request::SetTextSize { .. } => 50,
             Request::OpenUrl { .. } => 51,
+            Request::OpenBrowser { .. } => 52,
         }
     }
 
@@ -1528,6 +1541,12 @@ mod tests {
                     activation_token: Some(token()),
                 },
                 json!({"op": "open_terminal", "activation_token":TOKEN}),
+            ),
+            (
+                Request::OpenBrowser {
+                    activation_token: Some(token()),
+                },
+                json!({"op": "open_browser", "activation_token":TOKEN}),
             ),
             (
                 Request::SaveScreenshot {
@@ -1999,6 +2018,7 @@ mod tests {
             json!({"op": "launch", "desktop": FOOT}),
             json!({"op": "launch_action", "desktop": FOOT, "action": "new"}),
             json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
             json!({"op": "open_folder", "folder": selected_folder()}),
             json!({"op": "customize_theme", "trial_id": REVISION}),
         ] {

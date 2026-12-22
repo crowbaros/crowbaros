@@ -128,7 +128,7 @@ field code as `%f`. It passes `--` before the desktop entry path and arguments
 to `gio launch` so a filename starting with `-` is never parsed as an option.
 
 On the shell's socket, `launch`, `launch_action`, `open_folder`,
-`open_terminal` and `customize_theme` also take an optional
+`open_terminal`, `open_browser` and `customize_theme` also take an optional
 `activation_token`: Fulcrum's one-use token for that launch, 1 to 128 ASCII
 letters and digits. The launcher puts it in the app's environment as
 `XDG_ACTIVATION_TOKEN` and `DESKTOP_STARTUP_ID`, so an app that hands the
@@ -149,6 +149,11 @@ hidden foot from the launcher. Only `~/.config/mimeapps.list` is read, never a
 file `XDG_CONFIG_HOME` names, and with the same checks as the person's own
 launcher entries: a regular file they own, with no link along its path. A file
 there that fails them is logged and left unread.
+
+`{"op":"open_browser"}` opens a new window of the person's default browser for
+Super+Shift+Enter. It reads the default for `x-scheme-handler/https` in the
+same way, and starts that entry's `new-window` action, or the entry itself
+where it has none. Base's own `mimeapps.list` names Chromium.
 
 Why a second socket at `/run/user/<uid>/crowbar-launcher/socket`:
 `/run/crowbar-launch/socket` stays owned by `root:crowbar-shell` (`0750`
