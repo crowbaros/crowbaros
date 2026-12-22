@@ -2158,14 +2158,15 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let parent = matches!(intent, AgentIntent::StopParent { .. });
-        let id = if parent { "stop-parent" } else { "stop" };
+        let (id, element, in_thread) = match &intent {
+            AgentIntent::StopParent { .. } => ("stop-parent".into(), "stop-review-parent".into(), false),
+            AgentIntent::StopGroup { group, .. } => {
+                (format!("stop-group:{group}"), format!("stop-group:{group}"), true)
+            }
+            _ => ("stop".into(), "stop-agent-turn".into(), false),
+        };
         div()
-            .id(if parent {
-                "stop-review-parent"
-            } else {
-                "stop-agent-turn"
-            })
+            .id(SharedString::from(element))
             .relative()
             .flex_none()
             .role(Role::Button)
@@ -2203,7 +2204,7 @@ impl AgentSurface {
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
             .children(label)
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
-            .child(tracked(&self.frame, id.into(), false))
+            .child(tracked(&self.frame, id, in_thread))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
             .map(|button| {
                 activate_once(
@@ -2292,6 +2293,81 @@ impl AgentSurface {
                     .map(|button| activate_once(button, activate, cx))
             })
             .child(label)
+    }
+
+    fn launch_notice(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        use crate::agent::controller::LaunchNotice;
+
+        let notice = controller.launch.as_ref()?;
+        let enabled = controller.state.connected() && !controller.state.is_busy();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(p.interface.px(style::SMALL));
+        let status = |label: String, role| {
+            div()
+                .id("launch-status")
+                .role(role)
+                .aria_label(label.clone())
+                .flex_1()
+                .min_w_0()
+                .max_h(p.grow(90.))
+                .overflow_y_scroll()
+                .text_color(rgb(p.muted))
+                .child(label)
+        };
+        let (row, key) = match notice {
+            LaunchNotice::Starting => return Some(row.child(status("Starting a thread…".into(), Role::Status))),
+            LaunchNotice::Unconfirmed { key, reason } => {
+                let label = match reason {
+                    Some(reason) => format!("Launch unconfirmed. {reason}"),
+                    None => "Launch unconfirmed.".into(),
+                };
+                (
+                    row.child(status(label, Role::Alert)).child(
+                        self.button(
+                            "retry-launch",
+                            "Retry launch",
+                            ThreadAction::RetryLaunch(key.clone()),
+                            enabled,
+                            p,
+                            cx,
+                        )
+                        .flex_none()
+                        .aria_description("Start the thread if needed or recover the same link."),
+                    ),
+                    key,
+                )
+            }
+            LaunchNotice::Started { thread, title } => {
+                let id = format!("launched-thread:{thread}");
+                let target = thread.clone();
+                let link = forks::relation(&id, format!("Open thread · {title}"), enabled, p)
+                    .flex_1()
+                    .child(self.control(id, false))
+                    .when(enabled, |button| {
+                        activate_button(
+                            button,
+                            move |this, w, cx| {
+                                this.action(ThreadAction::VisitActivity(target.clone()), w, cx);
+                            },
+                            cx,
+                        )
+                    });
+                (row.child(link), thread)
+            }
+        };
+        let dismiss = ThreadAction::DismissLaunch(key.clone());
+        Some(
+            row.child(
+                self.button("dismiss-launch", "", dismiss, !controller.state.is_busy(), p, cx)
+                    .aria_label("Dismiss launch notice")
+                    .flex_none()
+                    .px(px(6.))
+                    .child(icon("close", p.muted, 14.)),
+            ),
+        )
     }
 
     fn message_check(&self, controller: &AgentRenderSnapshot, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -2711,6 +2787,9 @@ impl AgentSurface {
                     gpui::ParentElement::child,
                 )
                 .when_some(self.message_check(controller, p, cx), gpui::ParentElement::child)
+                .when(!minimal && !tools && !list_open && ask.is_none(), |area| {
+                    area.when_some(self.launch_notice(controller, p, cx), gpui::ParentElement::child)
+                })
                 .child(
                     div()
                         .w_full()

@@ -192,6 +192,16 @@ where the client has no input. The
 [design system](../DESIGN.md#window-titlebar-and-controls) gives
 the measurements.
 
+### Terminal and browser shortcuts
+
+On the unlocked desktop Fulcrum sends the shell a `terminal` event for
+Super+Enter and a `browser` event for Super+Shift+Enter. The shell cannot
+read the person's settings, so it asks the
+[launcher service](../base/launcher/README.md) for `open_terminal` or
+`open_browser` with the launch's token. The launcher service reads the
+person's default apps and starts the terminal or a new browser window as
+the person.
+
 ### Screenshot
 
 On the unlocked desktop Fulcrum sends the shell a `screenshot` event for
@@ -201,6 +211,15 @@ to place the overlay on the pointer’s display. Its reply includes the
 pointer and window bounds in output-local logical pixels. For a new capture
 the shell freezes that output once. The guides, loupe, color sample and
 final crop all use that frame’s native pixels.
+
+Choosing what to capture and showing the result are parts of the shell
+that any capture can host. The [picker](../apps/shell/src/picker.rs) takes
+its modes, switches and words from its host and returns the part of the
+display the person took. The
+[result card](../apps/shell/src/result_card.rs) shows its host's thumbnail,
+details and actions. Neither knows what is captured. Layers, undo history,
+recent captures and pins stay in
+[`screenshot`](../apps/shell/src/screenshot.rs), which alone offers Smart.
 
 The preview stays on the capture display even if the pointer moves.
 An empty recall inside the picker shows a message there. Standalone
@@ -343,18 +362,23 @@ At startup the shell obtains the document from that service and validates
 it before clearing the live rules. It replays one flat request per rule
 over the existing settings bridge, within Fulcrum's 4096-byte request limit.
 
-For resolution and refresh changes, Studio Settings sends `trial_output`
-with the connector and exact mode. Fulcrum switches without saving, starts
-a 15-second timer and replies with the output name and a deadline in
+Studio Settings and the `crowbar displays` actions share one client,
+[`crowbar_actions::displays`](../libs/crowbar-actions/README.md#displays).
+It refuses a place over another display before Fulcrum is asked to change
+anything. `displays configure` also refuses a mode the display lacks.
+
+For resolution and refresh changes, that client sends `trial_output` with
+the connector and exact mode. Fulcrum switches without saving, starts a
+15-second timer and replies with the output name and a deadline in
 nanoseconds on `CLOCK_MONOTONIC`. Settings uses that deadline for its
-countdown and echoes both fields in `confirm_output` or `revert_output`.
-Fulcrum saves the new placement only on confirmation before the deadline.
-It restores the previous mode on Revert or expiry, even if the client
-exits. If the driver repeatedly refuses that mode, Fulcrum tries other
-advertised defaults without saving them or retrying the unconfirmed mode.
-A disconnect ends the trial and the saved layout survives a restart.
-One trial at a time keeps other layout writes from saving a temporary
-placement.
+countdown and `displays configure` returns it as the trial's ID. Both echo
+the two fields in `confirm_output` or `revert_output`. Fulcrum saves the new
+placement only on confirmation before the deadline. It restores the previous
+mode on Revert or expiry, even if the client exits. If the driver repeatedly
+refuses that mode, Fulcrum tries other advertised defaults without saving
+them or retrying the unconfirmed mode. A disconnect ends the trial and the
+saved layout survives a restart. One trial at a time keeps other layout
+writes from saving a temporary placement.
 
 A saved mode takes precedence. On first connection, if the preferred
 mode disagrees with the physical aspect ratio, Fulcrum tries the largest
@@ -551,6 +575,22 @@ that takes no other program's word for who is asking.
 - **A window a thread opens is the thread's.** The thread lists, captures, and
   uses it with no share. Another thread needs a share to reach it, as every
   thread does to reach one of the person's windows.
+- **The person's launch brings the window that answers it.** An app a thread
+  started may answer a launch from the shell. For each launch the shell
+  announces, Fulcrum gives it a token that works once. The shell passes it to
+  the launcher service, which sets it in the app's environment
+  (`XDG_ACTIVATION_TOKEN`), and the app's process that answers presents it
+  through xdg-activation. That window comes to the person's workspace and
+  stays the thread's ([`compositor/src/activation.rs`](../compositor/src/activation.rs)).
+  A window the person opens from one of the thread's windows on their own
+  workspace, moments after their own key or button there, comes to them too.
+  Studio Settings and Lever Settings hand a second start to the running copy
+  over their control sockets, and GPUI cannot present a token there. The second
+  process finds the running window by its app ID and presents the token for it
+  with `activate_window` on `crowbar_windows_v1`.
+  Fulcrum never matches a window by its app ID. The launcher service takes a
+  token on the shell's socket alone, and one a client asks Fulcrum for
+  activates nothing.
 - **Fulcrum holds every share and allowance and enforces them**
   ([`compositor/src/shares/`](../compositor/src/shares/)).
   The shell asks for one over its control channel, and Fulcrum takes the
@@ -1715,6 +1755,15 @@ from what [Lever supports today](../lever/README.md#review).
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
   resume it.
+- **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
+  the scope on each unfinished attached assignment and suppression of
+  the unsent report in one transaction. Promotion ends the parent's control
+  of a child. The group can still cancel its report even when every child
+  is independent. Stop covers native helpers and any turn the harness
+  began while the assignment remained open. A parent's cancellation
+  keeps the person's queued messages.
+  A person's Stop also clears the queues behind the stopped assignments.
+  Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live
   activity preview while working or a bounded single-line excerpt of a finished
@@ -1979,8 +2028,8 @@ it. Where no check does, a reviewer holds it.
       the service scripts state too, [Base's tests](#bases-tests). No check
       holds the person's launcher-entry, program, and icon folders
       (`PERSONAL_APPLICATIONS`, `PERSONAL_BIN`, and `PERSONAL_ICONS` in
-      `crowbar_actions::apps`) or their screenshots
-      folder (`crowbar_fs::screenshot::dir`), which are named the same way.
+      `crowbar_actions::apps`) or their captures' folders
+      (`crowbar_fs::capture::Kind::dir`), which are named the same way.
 11. **`unsafe` code is in a file named for it.** Outside `compositor/`, put
     it in a small module behind a safe interface, declare it with
     `#[expect(unsafe_code, reason = "...")]`, and name the file in

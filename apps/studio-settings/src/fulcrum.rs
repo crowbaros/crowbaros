@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! OS port for the displays Fulcrum reports and configures, and the socket
-//! its client reaches Fulcrum's settings bridge at (`CROWBAR_DISPLAY_SOCKET`).
+//! OS port for the displays Fulcrum reports and configures.
 //!
-//! The requests and replies themselves are `crowbar_actions::displays`.
+//! Every read and change goes through `crowbar_actions::displays`, which the
+//! `displays` actions share.
 
 use crate::displays::{DisplayError, PartialApply};
 use crowbar_actions::displays::{
     self, ApplyStopped, DisplayMode, OutputDecision, OutputDraft, OutputInfo, OutputTrial,
 };
-use crowbar_actions::fulcrum::{FulcrumError, SOCKET_ENV};
-use std::env;
+use crowbar_actions::fulcrum::{FulcrumError, SocketFulcrumBridge};
+#[cfg(test)]
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -22,7 +22,10 @@ fn into_partial_apply(stopped: ApplyStopped) -> PartialApply {
 
 fn into_display_error(err: FulcrumError) -> DisplayError {
     match err {
-        FulcrumError::NotConfigured(msg) | FulcrumError::Unavailable(msg) => DisplayError::Unavailable(msg),
+        FulcrumError::NotConfigured(_) => {
+            DisplayError::Unavailable("Display controls are available on the CrowbarOS Fulcrum desktop.".into())
+        }
+        FulcrumError::Unavailable(msg) => DisplayError::Unavailable(msg),
         FulcrumError::Rejected(msg) | FulcrumError::Failed(msg) => DisplayError::Failed(msg),
     }
 }
@@ -39,58 +42,43 @@ pub(crate) trait FulcrumControl: Send + Sync {
     }
 }
 
-/// Bounded Unix-socket client for Fulcrum's display settings bridge.
-#[derive(Debug, Clone, Default)]
+/// Fulcrum's displays, over its settings bridge.
+#[derive(Debug, Clone)]
 pub(crate) struct SocketFulcrumControl {
-    explicit_path: Option<PathBuf>,
+    bridge: SocketFulcrumBridge,
 }
 
 impl SocketFulcrumControl {
     pub(crate) fn from_env() -> Self {
-        Self { explicit_path: None }
+        Self {
+            bridge: SocketFulcrumBridge::from_env(),
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn at(path: impl Into<PathBuf>) -> Self {
         Self {
-            explicit_path: Some(path.into()),
+            bridge: SocketFulcrumBridge::at(path),
         }
-    }
-
-    fn resolve_path(&self) -> Result<PathBuf, DisplayError> {
-        if let Some(path) = &self.explicit_path {
-            return Ok(path.clone());
-        }
-        env::var_os(SOCKET_ENV)
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| {
-                DisplayError::Unavailable("Display controls are available on the CrowbarOS Fulcrum desktop.".into())
-            })
     }
 }
 
 impl FulcrumControl for SocketFulcrumControl {
     fn fetch_outputs(&self) -> Result<Vec<OutputInfo>, DisplayError> {
-        let path = self.resolve_path()?;
-        displays::fetch_outputs(&path).map_err(into_display_error)
+        displays::fetch_outputs(&self.bridge).map_err(into_display_error)
     }
 
     fn apply_outputs(&self, live: &[OutputInfo], drafts: &[OutputDraft]) -> Result<Vec<String>, PartialApply> {
-        let path = self.resolve_path().map_err(|error| PartialApply {
-            applied: Vec::new(),
-            error,
-        })?;
-        displays::apply_outputs(&path, live, drafts).map_err(into_partial_apply)
+        displays::apply_outputs(&self.bridge, live, drafts).map_err(into_partial_apply)
     }
 
     fn trial_output(&self, name: &str, mode: DisplayMode) -> Result<(OutputTrial, Duration), DisplayError> {
-        let trial = displays::trial_output(&self.resolve_path()?, name, mode).map_err(into_display_error)?;
+        let trial = displays::trial_output(&self.bridge, name, mode).map_err(into_display_error)?;
         let remaining = displays::trial_remaining(&trial);
         Ok((trial, remaining))
     }
 
     fn decide_output(&self, trial: &OutputTrial, decision: OutputDecision) -> Result<(), DisplayError> {
-        displays::decide_output(&self.resolve_path()?, trial, decision).map_err(into_display_error)
+        displays::decide_output(&self.bridge, trial, decision).map_err(into_display_error)
     }
 }

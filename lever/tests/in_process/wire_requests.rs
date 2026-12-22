@@ -48,6 +48,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::Stop { .. }
+        | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll
         | ClientRequest::Answer { .. }
         | ClientRequest::AnswerSecret { .. }
@@ -267,6 +268,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::Stop {
             thread: thread(),
             turn: None,
+        },
+        ClientRequest::StopGroup {
+            thread: thread(),
+            group: "g-missing".into(),
         },
         ClientRequest::StopAll,
         ClientRequest::Answer {

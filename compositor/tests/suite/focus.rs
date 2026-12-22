@@ -121,7 +121,7 @@ fn configure_details(client: &mut Client, toplevel: u32) -> Vec<(i32, i32, bool)
     results
 }
 
-fn configure_activated_states(client: &mut Client, toplevel: u32) -> Vec<bool> {
+pub(super) fn configure_activated_states(client: &mut Client, toplevel: u32) -> Vec<bool> {
     configure_details(client, toplevel)
         .into_iter()
         .map(|(_, _, activated)| activated)

@@ -45,7 +45,7 @@ impl Service {
         if caller != SendCaller::Person {
             return Vec::new();
         }
-        self.turns.lift_held_stop(thread_id);
+        self.turns.personal_message_accepted(thread_id);
         self.lift_waits(thread_id, log)
     }
 

@@ -8,8 +8,8 @@ use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     CancelCapabilityRequest, CapabilityAvailability, CapabilityBackend, CapabilityResolvedTarget, CapabilityTarget,
     ClientRequest, ErrorCode, GenerateImageRequest, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstancesSnapshot, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus, Reply,
-    ReviewMembers, ReviewRequest, ThreadState,
+    InstanceModelsConfig, InstancesSnapshot, LaunchThread, NewThreadStart, PROMOTION_EXPLANATION, ProviderKeyStatus,
+    Reply, ReviewMembers, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -865,16 +865,19 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         if let Some(activity) = page.parent_activity {
             println!("{}", activity.label());
         }
-        let mut group = None;
-        for task in &page.tasks {
-            if group != Some(&task.group) {
-                if let Some(purpose) = &task.group_purpose {
-                    print!("{} · ", plain(purpose));
-                }
-                println!("{} · turn {}", plain(&task.group), task.turn);
-                group = Some(&task.group);
+        for group in page.tasks.chunk_by(|a, b| a.group == b.group) {
+            let first = &group[0];
+            if let Some(purpose) = &first.group_purpose {
+                print!("{} · ", plain(purpose));
             }
-            println!("  {}", task_line(task));
+            print!("{} · turn {}", plain(&first.group), first.turn);
+            if let Some(status) = crowbar_protocol::lever::TaskSummary::group_status(group) {
+                print!(" · {status}");
+            }
+            println!();
+            for task in group {
+                println!("  {}", task_line(task));
+            }
         }
         let Some(cursor) = page.before else {
             return Ok(Ended::Done);
@@ -895,11 +898,69 @@ pub(crate) enum Assignment {
     },
 }
 
+fn retry_key() -> Result<String> {
+    let mut bytes = [0; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(format!("{:032x}", u128::from_be_bytes(bytes)))
+}
+
+pub(crate) fn projects(lever: &mut Connection) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Projects { watch: false })?;
+    let Reply::Projects { projects, .. } = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    if projects.is_empty() {
+        eprintln!("No projects yet. Open a folder in the Agent drawer to add one.");
+    }
+    for project in projects {
+        println!(
+            "{}  {}  {}",
+            plain(&project.id),
+            plain(&project.name),
+            plain(&project.primary)
+        );
+    }
+    Ok(Ended::Done)
+}
+
+pub(crate) fn launch(lever: &mut Connection, mut request: LaunchThread) -> Result<Ended> {
+    let key = match request.request_id {
+        Some(key) => key,
+        None => retry_key()?,
+    };
+    eprintln!("To retry this launch, use --key {}", plain(&key));
+    request.request_id = Some(key);
+    let named = request.project.is_some();
+    let reply = lever.request(&ClientRequest::LaunchThread(request))?;
+    let Reply::ThreadLaunched(receipt) = reply else {
+        if refused(&reply) == Some(&ErrorCode::InvalidRequest) && named {
+            eprintln!("Use crowbar-agent projects to check project IDs and folders.");
+        }
+        return Ok(Ended::Failed);
+    };
+    println!("{}", plain(&receipt.link));
+    eprintln!(
+        "{} · {} · {}{} · {}",
+        plain(&receipt.cwd),
+        plain(&receipt.harness_name),
+        plain(&receipt.model),
+        receipt
+            .effort
+            .as_deref()
+            .map_or_else(String::new, |effort| format!(" · {}", plain(effort))),
+        mode_name(&receipt.mode),
+    );
+    eprintln!(
+        "Open the thread with crowbar-agent --resume {}",
+        plain(&receipt.thread_id)
+    );
+    Ok(Ended::Done)
+}
+
 pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
     if request.key.is_empty() {
-        let mut bytes = [0; 16];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-        request.key = format!("{:032x}", u128::from_be_bytes(bytes));
+        request.key = retry_key()?;
     }
     let noun = match task {
         Assignment::Review => "review",
@@ -1139,11 +1200,18 @@ pub(crate) fn free_models(lever: &mut Connection, instance: Option<&str>, enable
 }
 
 /// `crowbar-agent --stop ID`: stop a working turn in a thread.
-pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
-    let reply = lever.request(&ClientRequest::Stop {
-        thread: thread.to_string(),
-        turn: None,
-    })?;
+pub(crate) fn stop(lever: &mut Connection, thread: &str, group: Option<&str>) -> Result<Ended> {
+    let request = match group {
+        Some(group) => ClientRequest::StopGroup {
+            thread: thread.into(),
+            group: group.into(),
+        },
+        None => ClientRequest::Stop {
+            thread: thread.into(),
+            turn: None,
+        },
+    };
+    let reply = lever.request(&request)?;
     if refused(&reply).is_some() {
         return Ok(Ended::Failed);
     }
@@ -1151,7 +1219,13 @@ pub(crate) fn stop(lever: &mut Connection, thread: &str) -> Result<Ended> {
         return Ok(Ended::Failed);
     }
     // Lever only acknowledges the stop request here; `--resume` or `--list` shows whether the turn stopped.
-    eprintln!("Asked the Agent to stop.");
+    match group {
+        Some(group) => eprintln!(
+            "Asked the Agent to stop group {}. Its results won’t return automatically.",
+            plain(group)
+        ),
+        None => eprintln!("Asked the Agent to stop."),
+    }
     Ok(Ended::Done)
 }
 

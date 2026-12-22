@@ -4,6 +4,7 @@ use crate::{
     event_loop::TimerId,
     model::{
         ids::{ClientId, SurfaceId},
+        launches::Launches,
         window_placement::WindowPlacementConfig,
     },
 };
@@ -52,6 +53,7 @@ pub(crate) struct WindowActionsState {
     closes: Vec<(u64, PendingClose)>,
     next_close: u64,
     placement: WindowPlacementConfig,
+    launches: Launches,
 }
 
 impl Default for WindowActionsState {
@@ -67,6 +69,7 @@ impl Default for WindowActionsState {
             closes: Vec::new(),
             next_close: 0,
             placement: WindowPlacementConfig::default(),
+            launches: Launches::default(),
         }
     }
 }
@@ -78,6 +81,14 @@ impl WindowActionsState {
 
     pub(crate) fn placement_mut(&mut self) -> &mut WindowPlacementConfig {
         &mut self.placement
+    }
+
+    pub(crate) fn launches(&self) -> &Launches {
+        &self.launches
+    }
+
+    pub(crate) fn launches_mut(&mut self) -> &mut Launches {
+        &mut self.launches
     }
 
     /// Says where Lever's threads' control groups are.

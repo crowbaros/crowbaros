@@ -961,7 +961,11 @@ impl Composer {
 
 pub(super) fn has_meaningful_draft_text(text: &str) -> bool {
     let trimmed = text.trim();
-    !trimmed.is_empty() && matches!(slash::typed(trimmed), slash::Typed::Words)
+    match slash::typed(trimmed) {
+        slash::Typed::Words => !trimmed.is_empty(),
+        slash::Typed::Command { name, arg } => !arg.is_empty() && name.eq_ignore_ascii_case(slash::Own::Launch.name()),
+        slash::Typed::Name(_) => false,
+    }
 }
 
 /// The key a thread's unsent words are kept under: its ID, or nothing for

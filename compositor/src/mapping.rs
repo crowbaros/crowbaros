@@ -43,15 +43,21 @@ impl State {
             self.queue_redraw_all();
             return;
         }
+        let launched = matches!(role, XdgRole::Toplevel { .. }) && self.opens_for_the_person(surface);
         if let XdgRole::Toplevel { .. } = role
-            && !self.place_new_toplevel(surface)
+            && !self.place_new_toplevel(surface, launched)
         {
             self.reconcile_toplevel_activated(surface);
             return;
         }
         self.update_outputs_of(surface);
         self.queue_redraw_for(surface);
-        self.focus_new_window(surface);
+        self.launches_mut().forget(surface);
+        if launched {
+            self.bring_launched_window(surface);
+        } else {
+            self.focus_new_window(surface);
+        }
         let needs_size_configure = self.windows.iter().any(|window| {
             window.surface == surface
                 && (window.restore.is_some()
@@ -72,12 +78,12 @@ impl State {
         self.window_shown(surface);
         // Mark unfocused human windows as needing attention, but not thread windows (shown in their agent workspace).
         let focused = self.keyboard_focus_surface().map(|focus| self.root_of(focus)) == Some(surface);
-        if let Some(window) = self.window_mut(surface) {
+        if !launched && let Some(window) = self.window_mut(surface) {
             window.attention = !focused && window.thread.is_none();
         }
     }
 
-    fn place_new_toplevel(&mut self, surface: SurfaceId) -> bool {
+    fn place_new_toplevel(&mut self, surface: SurfaceId, launched: bool) -> bool {
         if let Some(parent) = self.xdg[&surface].toplevel.parent {
             self.auto_restore_for_prompt(parent);
             self.closing_window_opened(parent, surface);
@@ -85,7 +91,7 @@ impl State {
         let thread = self.thread_of_surface_client(surface);
         let over = self.place_over_parent(surface);
         let made = thread.as_deref().map(|thread| self.ensure_agent_workspace(thread));
-        let agent = if over.is_none() { made } else { None };
+        let agent = made.filter(|_| over.is_none() && !launched);
         let output = over
             .map(|(output, _, _)| output)
             .or_else(|| self.output_for_new_window());

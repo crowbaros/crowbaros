@@ -115,7 +115,7 @@ fn ignoring_ends_with_the_edit_and_cancelling_keeps_the_original_label(cx: &mut 
         assert!(e.label.is_none());
         let mark = e.picture().layers[0].clone();
         let p = e
-            .viewport(canvas(crate::screenshot::input::window_size(w), Default::default()))
+            .viewport(canvas(crate::capture_ui::window_size(w), Default::default()))
             .screen(mark.start);
         (mark, point(px(p.x + 5.), px(p.y + 5.)))
     });

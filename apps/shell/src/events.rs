@@ -6,6 +6,8 @@ pub(crate) enum Event {
     Toggle,
     /// The person pressed Super+Enter for their default terminal.
     Terminal,
+    /// The person pressed Super+Shift+Enter for a new browser window.
+    Browser,
     ThemeSwitcher,
     YoloSwitch(bool),
     DevicesChanged,
@@ -54,6 +56,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal through Base's launcher service.
     TerminalLaunch(Result<(), String>),
+    BrowserLaunch(Result<(), String>),
     FolderLaunch(u64, Result<(), String>),
     /// The unlock helper's answer to the person's password: `Ok` once the
     /// compositor unlocked, or why not.
@@ -113,6 +116,7 @@ impl From<crate::compositor::Event> for Event {
         match event {
             Told::Toggle => Event::Toggle,
             Told::Terminal => Event::Terminal,
+            Told::Browser => Event::Browser,
             Told::ThemeSwitcher => Event::ThemeSwitcher,
             Told::BackgroundSwitcher => Event::BackgroundSwitcher,
             Told::AppearanceSettings => Event::AppearanceSettings,
@@ -152,6 +156,7 @@ impl From<crate::launcher_client::Event> for Event {
             Launched::AgentLaunch(result) => Event::AgentLaunch(result),
             Launched::SettingsLaunch(result) => Event::SettingsLaunch(result),
             Launched::TerminalLaunch(result) => Event::TerminalLaunch(result),
+            Launched::BrowserLaunch(result) => Event::BrowserLaunch(result),
             Launched::FolderLaunch(request, result) => Event::FolderLaunch(request, result),
         }
     }

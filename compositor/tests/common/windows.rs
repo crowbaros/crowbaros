@@ -272,6 +272,19 @@ impl WindowsClient {
         self.answer(id)
     }
 
+    pub(crate) fn activate_window(&mut self, window: &str, token: &str) -> Result<Answer, WireFailure> {
+        let id = self.raw.alloc_id();
+        self.raw.send(
+            self.windows,
+            crowbar_windows_v1::Request::ActivateWindow {
+                id: NewId(id),
+                window: window.to_string(),
+                token: token.to_string(),
+            },
+        )?;
+        self.answer(id)
+    }
+
     /// Asks a window to close and waits for the answer. An app on the same
     /// thread as the caller cannot answer meanwhile; use [`Self::ask_close`].
     pub(crate) fn close_window(&mut self, window: &str) -> Result<Answer, WireFailure> {

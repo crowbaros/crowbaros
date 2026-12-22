@@ -408,17 +408,20 @@ impl State {
     /// Whether a window is the Agent's surface: the shell's own, with the
     /// Agent's app ID. An app cannot make one, whatever it calls its window.
     pub(crate) fn is_agent_window(&self, surface: SurfaceId) -> bool {
-        let from_shell = self
-            .surfaces
-            .get(&surface)
-            .and_then(|surface| self.clients.get(&surface.client))
-            .is_some_and(|client| matches!(client.identity, Identity::Shell));
-        from_shell
-            && self
-                .xdg
-                .get(&surface)
-                .is_some_and(|xdg| xdg.mapped && xdg.toplevel.app_id == AGENT_APP_ID)
+        self.is_agent_toplevel(surface)
+            && self.xdg.get(&surface).is_some_and(|xdg| xdg.mapped)
             && self.windows.iter().any(|window| window.surface == surface)
+    }
+
+    pub(crate) fn is_agent_toplevel(&self, surface: SurfaceId) -> bool {
+        self.xdg.get(&surface).is_some_and(|xdg| {
+            matches!(xdg.role, XdgRole::Toplevel { .. })
+                && xdg.toplevel.app_id == AGENT_APP_ID
+                && self
+                    .clients
+                    .get(&xdg.client)
+                    .is_some_and(|client| client.identity.is_shell())
+        })
     }
 
     /// The Agent's surface, while it is shown: the drawer, or the window it
@@ -559,6 +562,30 @@ impl State {
 
     pub(crate) fn window_placement_mut(&mut self) -> &mut WindowPlacementConfig {
         self.window_actions.placement_mut()
+    }
+
+    pub(crate) fn launches_mut(&mut self) -> &mut crate::model::launches::Launches {
+        self.window_actions.launches_mut()
+    }
+
+    /// Whether a toplevel that is not mapped yet answers the person's launch.
+    pub(crate) fn answers_a_launch(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_opening(surface, std::time::Instant::now())
+    }
+
+    /// Whether a toplevel that is not mapped yet was marked as one the person
+    /// opens from another window.
+    pub(crate) fn is_marked_following(&self, surface: SurfaceId) -> bool {
+        self.window_actions
+            .launches()
+            .is_following(surface, std::time::Instant::now())
+    }
+
+    /// Whether a thread said a little while ago that it was starting an app.
+    pub(crate) fn an_app_is_starting(&self) -> bool {
+        self.window_actions.an_app_is_starting()
     }
 
     /// Whether the person is typing now.

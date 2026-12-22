@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::LauncherClient;
+use super::{LauncherClient, activation_token};
+use crate::compositor::CompositorClient;
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_actions::appearance::{ConnectedTrial, FavoriteResult, ThemePreviewArgs};
@@ -160,11 +161,14 @@ impl LauncherClient {
         })
     }
 
-    pub(crate) fn customize(&self, trial_id: Option<String>) -> Result<()> {
+    pub(crate) fn customize(&self, trial_id: Option<String>, compositor: &CompositorClient) -> Result<()> {
         if let Some(trial_id) = trial_id {
-            return self.done(&Request::CustomizeTheme { trial_id });
+            return self.done(&Request::CustomizeTheme {
+                trial_id,
+                activation_token: activation_token(compositor),
+            });
         }
-        self.launch_desktop_sync(STUDIO_SETTINGS_DESKTOP)
+        self.launch_desktop_sync(STUDIO_SETTINGS_DESKTOP, compositor)
     }
 }
 

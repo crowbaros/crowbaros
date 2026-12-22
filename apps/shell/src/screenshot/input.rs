@@ -4,26 +4,19 @@ use crowbar_ui::TextInput;
 use gpui::{prelude::*, *};
 
 use super::{
-    Output, Overlay, SHORTCUT_HEIGHT, Screen, Sheet, coords,
+    Output, Overlay, Screen, Sheet,
+    choose::asks_agent,
     editor::{LabelInput, Tool, ToolStyle, canvas, color_for_key, step_size},
-    menu::{Choice, EditMenu, navigate},
-    picker::Mode,
+    menu::{Choice, EditMenu},
 };
 use crate::{
-    capture::{PixelRect, Selection},
-    model::Popover,
+    capture::PixelRect,
+    capture_ui::{Shortcuts, asks_for_help, navigate, position, window_size},
+    model::{Model, Popover},
+    picker::{Event, Host, Picker},
     theme::Palette,
     ui::display_palette,
 };
-
-pub(super) fn window_size(w: &Window) -> Pt {
-    let size = w.viewport_size();
-    Pt::from_xy(size.width.into(), size.height.into())
-}
-
-fn position(p: Point<Pixels>) -> Pt {
-    Pt::from_xy(p.x.into(), p.y.into())
-}
 
 pub(super) fn sample(preview: &RenderImage, crop: PixelRect, at: Pt) -> Option<u32> {
     if preview.size(0) != size(crop.width.into(), crop.height.into()) {
@@ -50,30 +43,38 @@ pub(super) enum Action {
     Export(Output),
 }
 
-impl Overlay {
-    pub(super) fn ask_agent(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.sheet.is_some() || !self.active(w, cx) {
-            return;
-        }
+impl Host for Overlay {
+    fn model(&self) -> &Entity<Model> {
+        &self.model
+    }
+
+    fn picker(&mut self) -> Option<&mut Picker> {
         match &mut self.screen {
-            Screen::Pick(picker, _) if !picker.dragging() => {
-                if picker.mode != Mode::Smart
-                    && let Some(selection) = picker.selection()
-                {
-                    picker.ask = true;
-                    picker.annotate = false;
-                    self.capture(selection, w, cx);
-                } else {
-                    picker.ask = !picker.ask;
-                    picker.annotate = false;
-                    cx.notify();
-                }
-            }
-            Screen::Edit(_) => self.action(Action::Export(Output::Ask), w, cx),
-            Screen::Pick(..) => {}
+            Screen::Pick(picker) => Some(picker),
+            Screen::Edit(_) => None,
         }
     }
 
+    fn ready(&self) -> bool {
+        !self.busy && self.sheet.is_none()
+    }
+
+    fn picked(&mut self, event: Event, w: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Began => self.empty_recall = None,
+            Event::Took(selection) => self.capture(selection, w, cx),
+            Event::Sampled(color) => {
+                if self.active(w, cx) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(format!("#{color:06X}")));
+                    self.close(w, cx);
+                }
+            }
+            Event::Cancelled => self.close(w, cx),
+        }
+    }
+}
+
+impl Overlay {
     pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.busy && self.sheet.is_none() && self.active(w, cx) {
             self.close(w, cx);
@@ -96,12 +97,7 @@ impl Overlay {
             return;
         }
         match &mut self.screen {
-            Screen::Pick(picker, _) => {
-                if picker.cancel_drag() {
-                    cx.notify();
-                    return;
-                }
-            }
+            Screen::Pick(_) => {}
             Screen::Edit(editor) => {
                 if editor.label.is_some() {
                     self.finish_text(w, cx);
@@ -137,60 +133,44 @@ impl Overlay {
     }
 
     pub(super) fn enter(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || self.sheet.is_some() {
+        let Screen::Edit(editor) = &mut self.screen else { return };
+        if self.busy || self.sheet.is_some() || editor.dragging() {
             return;
         }
-        match &mut self.screen {
-            Screen::Pick(picker, frozen) => {
-                self.empty_recall = None;
-                if let Some(selection) = picker.enter(frozen) {
-                    self.capture(selection, w, cx);
-                } else {
-                    cx.notify();
-                }
-            }
-            Screen::Edit(editor) => {
-                if editor.dragging() {
-                    return;
-                }
-                if editor.label.is_some() {
-                    self.finish_text(w, cx);
-                } else if let Some(index) = editor.selected
-                    && let Shape::Text { .. } = editor.picture().layers[index].shape
-                {
-                    let start = editor.picture().layers[index].start;
-                    self.begin_text(start, Some(index), w, cx);
-                } else {
-                    let output = if self.pin.is_some() { Output::Pin } else { Output::Both };
-                    self.action(Action::Export(output), w, cx);
-                }
-            }
+        if editor.label.is_some() {
+            self.finish_text(w, cx);
+        } else if let Some(index) = editor.selected
+            && let Shape::Text { .. } = editor.picture().layers[index].shape
+        {
+            let start = editor.picture().layers[index].start;
+            self.begin_text(start, Some(index), w, cx);
+        } else {
+            let output = if self.pin.is_some() { Output::Pin } else { Output::Both };
+            self.action(Action::Export(output), w, cx);
         }
     }
 
     pub(super) fn shortcuts(&mut self, cx: &mut Context<Self>) {
-        let available = match &self.screen {
-            Screen::Pick(picker, _) => !picker.dragging(),
-            Screen::Edit(editor) => editor.label.is_none() && !editor.dragging(),
-        };
-        if !self.busy && available {
-            self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
-                None
-            } else {
-                Some(Sheet::Shortcuts(ScrollHandle::new()))
-            });
-            cx.notify();
+        if self.busy {
+            return;
         }
-    }
-
-    pub(super) fn choose_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if matches!(self.sheet, Some(Sheet::Modes(_)))
-            && let Screen::Pick(picker, _) = &mut self.screen
-        {
-            picker.set_mode(mode);
-            self.set_sheet(None);
-            cx.notify();
+        match &mut self.screen {
+            Screen::Pick(_) => {
+                self.set_sheet(None);
+                if let Screen::Pick(picker) = &mut self.screen {
+                    picker.toggle_shortcuts();
+                }
+            }
+            Screen::Edit(editor) if editor.label.is_none() && !editor.dragging() => {
+                self.set_sheet(if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
+                    None
+                } else {
+                    Some(Sheet::Shortcuts(Shortcuts::default()))
+                });
+            }
+            Screen::Edit(_) => {}
         }
+        cx.notify();
     }
 
     pub(super) fn close_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -292,21 +272,10 @@ impl Overlay {
         }
         match &mut self.sheet {
             Some(Sheet::Edit { .. }) => return self.edit_menu_key(event, w, cx),
-            Some(Sheet::Shortcuts(scroll)) => {
-                let max = scroll.max_offset().y;
-                let step = px(text.grow(SHORTCUT_HEIGHT));
-                let page = (scroll.bounds().size.height - step).max(step);
-                let offset = scroll.offset().y;
-                let next = match key {
-                    "home" => px(0.),
-                    "end" => -max,
-                    "up" => offset + step,
-                    "down" => offset - step,
-                    "pageup" => offset + page,
-                    "pagedown" => offset - page,
-                    _ => return,
-                };
-                scroll.set_offset(point(px(0.), next.clamp(-max, px(0.))));
+            Some(Sheet::Shortcuts(shortcuts)) => {
+                if !shortcuts.key(key, text) {
+                    return;
+                }
             }
             Some(Sheet::Recents(index)) => {
                 let count = self.model.read(cx).screenshots.recent().len();
@@ -326,22 +295,6 @@ impl Overlay {
                     _ => return,
                 };
             }
-            Some(Sheet::Modes(mode)) => {
-                if crowbar_ui::is_activate_key(event) {
-                    let choice = *mode;
-                    self.choose_mode(choice, cx);
-                    return;
-                }
-                *mode = match key {
-                    "home" => Mode::Smart,
-                    "end" => Mode::Display,
-                    "tab" if mods.shift => mode.step(3),
-                    "left" => mode.step(3),
-                    "right" | "tab" => mode.step(1),
-                    "up" | "down" => mode.step(2),
-                    _ => return,
-                };
-            }
             None => return,
         }
         cx.notify();
@@ -351,12 +304,8 @@ impl Overlay {
         if self.busy {
             return;
         }
-        if event.is_held {
-            if self.repeat_key.as_ref() != Some(&event.keystroke) {
-                return;
-            }
-        } else {
-            self.repeat_key = Some(event.keystroke.clone());
+        if !self.repeat.allows(event) {
+            return;
         }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
@@ -365,10 +314,7 @@ impl Overlay {
             cx.stop_propagation();
             return;
         }
-        if !event.is_held
-            && !matches!(&self.screen, Screen::Edit(e) if e.label.is_some())
-            && (key == "?" || (key == "/" && modifiers.shift) || event.keystroke.key_char.as_deref() == Some("?"))
-        {
+        if !matches!(&self.screen, Screen::Edit(e) if e.label.is_some()) && asks_for_help(event) {
             self.shortcuts(cx);
             return;
         }
@@ -389,8 +335,8 @@ impl Overlay {
             cx.stop_propagation();
             return;
         }
-        if modifiers.control && modifiers.shift && !modifiers.alt && key == "a" && !event.is_held {
-            self.ask_agent(w, cx);
+        if asks_agent(&event.keystroke) && !event.is_held {
+            self.action(Action::Export(Output::Ask), w, cx);
             cx.stop_propagation();
             return;
         }
@@ -399,54 +345,16 @@ impl Overlay {
             return;
         }
         match &mut self.screen {
-            Screen::Pick(picker, frozen) => {
-                if modifiers.control && !modifiers.shift && key == "a" && !event.is_held {
-                    self.capture(Selection::Display, w, cx);
-                    return;
-                }
-                if modifiers.control || modifiers.platform || modifiers.function {
-                    return;
-                }
-                let step = if modifiers.shift { 10 } else { 1 };
-                match key {
-                    "left" | "up" if picker.mode == Mode::Window => picker.step_window(true),
-                    "right" | "down" if picker.mode == Mode::Window => picker.step_window(false),
-                    "left" => picker.nudge((-step, 0), frozen),
-                    "right" => picker.nudge((step, 0), frozen),
-                    "up" => picker.nudge((0, -step), frozen),
-                    "down" => picker.nudge((0, step), frozen),
-                    _ if event.is_held => return,
-                    "space" => picker.space(true, frozen),
-                    "z" => picker.loupe.toggle(),
-                    "c" => {
-                        let color = frozen.rgb(frozen.pixel_at(picker.crosshair()));
-                        if let Some(color) = color
-                            && self.active(w, cx)
-                        {
-                            cx.write_to_clipboard(ClipboardItem::new_string(format!("#{color:06X}")));
-                            self.close(w, cx);
-                        }
-                        return;
-                    }
-                    _ if modifiers.alt => return,
-                    "m" if !picker.dragging() => {
-                        let mode = picker.mode;
-                        self.set_sheet(Some(Sheet::Modes(mode)));
-                    }
-                    "h" if !picker.dragging() => {
-                        if self.model.read(cx).screenshots.recent().is_empty() {
-                            return self.recall(0, w, cx);
-                        }
+            Screen::Pick(picker) => {
+                let plain = !(modifiers.control || modifiers.alt || modifiers.platform || modifiers.function);
+                if key == "h" && plain && !event.is_held && !picker.dragging() {
+                    if self.model.read(cx).screenshots.recent().is_empty() {
+                        self.recall(0, w, cx);
+                    } else {
                         self.set_sheet(Some(Sheet::Recents(0)));
+                        cx.notify();
                     }
-                    "tab" => picker.cycle_aspect(modifiers.shift, frozen),
-                    "e" | "a" => picker.toggle_edit(),
-                    "r" => picker.restore(self.model.read(cx).last_region.as_ref()),
-                    "d" => picker.set_mode(Mode::Display),
-                    "w" => picker.set_mode(Mode::Window),
-                    _ => return,
                 }
-                cx.notify();
             }
             Screen::Edit(editor) => {
                 if editor.label.is_some() || editor.dragging() {
@@ -670,13 +578,7 @@ impl Overlay {
             return;
         }
         match &mut self.screen {
-            Screen::Pick(picker, _) => {
-                if e.button == MouseButton::Left && e.click_count == 1 {
-                    self.empty_recall = None;
-                    picker.press(coords(&picker.target, e.position, w));
-                }
-                cx.notify();
-            }
+            Screen::Pick(_) => cx.notify(),
             Screen::Edit(editor) => {
                 let pos = position(e.position);
                 let viewport = editor.viewport(area);
@@ -751,52 +653,37 @@ impl Overlay {
             return;
         }
         let area = self.area(w, cx);
-        match &mut self.screen {
-            Screen::Pick(picker, _) => {
-                if let Some(button) = release {
-                    if button == MouseButton::Left
-                        && let Some(selection) = picker.release(coords(&picker.target, pos, w))
-                    {
-                        self.capture(selection, w, cx);
-                    }
+        let Screen::Edit(editor) = &mut self.screen else { return };
+        if !editor.dragging() {
+            return;
+        }
+        if release.is_some_and(|button| {
+            button
+                != if editor.panning() {
+                    MouseButton::Middle
                 } else {
-                    picker.move_to(coords(&picker.target, pos, w));
+                    MouseButton::Left
                 }
-                cx.notify();
-            }
-            Screen::Edit(editor) => {
-                if !editor.dragging() {
-                    return;
-                }
-                if release.is_some_and(|button| {
-                    button
-                        != if editor.panning() {
-                            MouseButton::Middle
-                        } else {
-                            MouseButton::Left
-                        }
-                }) {
-                    return;
-                }
-                let pan = editor.panning();
-                let at = if pan {
-                    position(pos)
-                } else {
-                    editor.viewport(area).image(position(pos))
-                };
-                let redraw = editor.motion(at, modifiers.shift, modifiers.alt);
-                if pan {
-                    editor.clamp_pan(area);
-                }
-                if release.is_some() {
-                    editor.finish();
-                }
-                if redraw || (release.is_some() && !pan) {
-                    self.redraw(w, cx);
-                } else {
-                    cx.notify();
-                }
-            }
+        }) {
+            return;
+        }
+        let pan = editor.panning();
+        let at = if pan {
+            position(pos)
+        } else {
+            editor.viewport(area).image(position(pos))
+        };
+        let redraw = editor.motion(at, modifiers.shift, modifiers.alt);
+        if pan {
+            editor.clamp_pan(area);
+        }
+        if release.is_some() {
+            editor.finish();
+        }
+        if redraw || (release.is_some() && !pan) {
+            self.redraw(w, cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -807,14 +694,8 @@ impl Overlay {
         let area = self.area(w, cx);
         let delta = position(event.delta.pixel_delta(px(24.)));
         let editor = match &mut self.screen {
-            Screen::Pick(picker, _) => {
-                if picker.loupe.scroll(delta.y / 24.) {
-                    cx.notify();
-                }
-                return;
-            }
             Screen::Edit(editor) if !editor.dragging() && editor.label.is_none() => editor,
-            Screen::Edit(_) => return,
+            _ => return,
         };
         if event.modifiers.control {
             if delta.y == 0. {

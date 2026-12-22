@@ -25,7 +25,7 @@ pub(super) fn message_source(controller: &AgentRenderSnapshot) -> Option<(&Threa
     Some((current, enabled))
 }
 
-fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div> {
+pub(super) fn relation(id: &str, label: String, enabled: bool, p: Palette) -> Stateful<Div> {
     div()
         .id(SharedString::from(id.to_owned()))
         .role(Role::Link)

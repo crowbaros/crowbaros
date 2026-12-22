@@ -246,10 +246,9 @@ impl State {
                 self.unlock();
                 Ok(ok_reply())
             }),
-            "launching" => only(&[], &request).map(|()| {
-                self.note_launching();
-                ok_reply()
-            }),
+            "launching" => only(&[], &request)
+                .and_then(|()| self.announce_launch())
+                .map(|token| format!(r#"{{"reply":"launching","token":{}}}"#, quote(&token))),
             "configure_output" => only(&["name", "width", "height", "refresh", "x", "y", "scale"], &request)
                 .and_then(|()| self.configure_output(&request))
                 .map(|()| ok_reply()),

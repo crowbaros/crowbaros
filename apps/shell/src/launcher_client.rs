@@ -13,11 +13,12 @@ pub(crate) mod watch;
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
+use crowbar_fs::capture;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
-    BrightnessReply, Done, LEVER_SETTINGS_DESKTOP, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES,
+    self as wire, AGENT_SIGN_IN_DESKTOP, ActivationToken, AppearanceChanged, AttachmentInspected, AudioReply,
+    BluetoothReply, BrightnessReply, Done, LEVER_SETTINGS_DESKTOP, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES,
     MAX_APPEARANCE_REPLY_BYTES, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
     PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
     ThemeApplied, TransferStatus, WifiReply,
@@ -41,6 +42,13 @@ use crate::quick_status::{
 };
 use crate::theme::Appearance;
 
+fn activation_token(compositor: &CompositorClient) -> Option<ActivationToken> {
+    compositor
+        .launching()
+        .inspect_err(|e| log::warn!("Launching: {e}"))
+        .ok()
+}
+
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
@@ -51,6 +59,7 @@ pub(crate) enum Event {
     SettingsLaunch(Result<(), String>),
     /// Starting the person's default terminal.
     TerminalLaunch(Result<(), String>),
+    BrowserLaunch(Result<(), String>),
     FolderLaunch(u64, Result<(), String>),
 }
 
@@ -230,7 +239,7 @@ impl LauncherClient {
             .read_line(&mut line)?;
         match serde_json::from_str(&line)? {
             Reply::Accepted(ScreenshotSaved { name }) => Some(name)
-                .filter(|name| crowbar_fs::screenshot::valid_filename(name))
+                .filter(|name| capture::Kind::Screenshot.valid_filename(name))
                 .context("Invalid screenshot filename"),
             Reply::Refused(error) => bail!("Could not save screenshot: {error}"),
         }
@@ -241,7 +250,7 @@ impl LauncherClient {
     }
 
     pub(crate) fn open_screenshot(&self, name: &str) -> Result<()> {
-        if !crowbar_fs::screenshot::valid_filename(name) {
+        if !capture::Kind::Screenshot.valid_filename(name) {
             bail!("Invalid screenshot filename");
         }
         self.done(&Request::OpenScreenshot { name: name.to_owned() })
@@ -437,9 +446,9 @@ impl LauncherClient {
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
     /// service via `crowbar-actions`.
-    pub(crate) fn launch_desktop_sync(&self, desktop: &str) -> Result<()> {
+    pub(crate) fn launch_desktop_sync(&self, desktop: &str, compositor: &CompositorClient) -> Result<()> {
         let socket = self.socket.as_deref().context("No launcher service")?;
-        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[])
+        crowbar_actions::apps::launch_desktop_at(socket, Path::new(desktop), &[], activation_token(compositor))
             .map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
     }
 
@@ -581,7 +590,7 @@ impl LauncherClient {
         self.launch_async(
             compositor,
             tx,
-            move |socket| crowbar_actions::apps::launch_desktop_at(socket, &path, &args),
+            move |socket, token| crowbar_actions::apps::launch_desktop_at(socket, &path, &args, token),
             wrap,
         );
     }
@@ -590,20 +599,18 @@ impl LauncherClient {
         &self,
         compositor: CompositorClient,
         tx: Sender<Event>,
-        launch: impl FnOnce(&Path) -> Result<(), crowbar_actions::ActionError> + Send + 'static,
+        launch: impl FnOnce(&Path, Option<ActivationToken>) -> Result<(), crowbar_actions::ActionError> + Send + 'static,
         wrap: impl FnOnce(Result<(), String>) -> Event + Send + 'static,
     ) {
         let client = self.clone();
         std::thread::spawn(move || {
-            if let Err(e) = compositor.launching() {
-                log::warn!("Launching: {e}");
-            }
+            let token = activation_token(&compositor);
             let result = (|| -> Result<()> {
                 let socket = client
                     .socket
                     .as_deref()
                     .context("Could not start the desktop launcher")?;
-                launch(socket).map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
+                launch(socket, token).map_err(|e| anyhow::anyhow!("Launcher service: {}", e.message))
             })();
             let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
@@ -618,13 +625,11 @@ impl LauncherClient {
     ) {
         let socket = self.socket.clone();
         std::thread::spawn(move || {
-            if let Err(e) = compositor.launching() {
-                log::warn!("Launching: {e}");
-            }
+            let token = activation_token(&compositor);
             let result = socket
                 .as_deref()
                 .ok_or_else(|| "No launcher service".to_string())
-                .and_then(|socket| crowbar_actions::apps::open_folder_at(socket, folder).map_err(|e| e.message));
+                .and_then(|socket| crowbar_actions::apps::open_folder_at(socket, folder, token).map_err(|e| e.message));
             let _ = tx.send(Event::FolderLaunch(request, result));
         });
     }
@@ -632,13 +637,28 @@ impl LauncherClient {
     /// Starts the person's default terminal through the launcher service,
     /// which reads which it is from their `mimeapps.list`.
     pub(crate) fn open_terminal(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenTerminal { activation_token };
+        self.open_default(request, Event::TerminalLaunch, compositor, tx);
+    }
+
+    /// Opens a new window of the person's default browser, as
+    /// [`Self::open_terminal`] starts their terminal.
+    pub(crate) fn open_browser(&self, compositor: CompositorClient, tx: Sender<Event>) {
+        let request = |activation_token| Request::OpenBrowser { activation_token };
+        self.open_default(request, Event::BrowserLaunch, compositor, tx);
+    }
+
+    fn open_default(
+        &self,
+        request: fn(Option<ActivationToken>) -> Request,
+        wrap: fn(Result<(), String>) -> Event,
+        compositor: CompositorClient,
+        tx: Sender<Event>,
+    ) {
         let client = self.clone();
         std::thread::spawn(move || {
-            if let Err(e) = compositor.launching() {
-                log::warn!("Launching: {e}");
-            }
-            let result = client.done(&Request::OpenTerminal {}).map_err(|e| e.to_string());
-            let _ = tx.send(Event::TerminalLaunch(result));
+            let result = client.done(&request(activation_token(&compositor)));
+            let _ = tx.send(wrap(result.map_err(|e| e.to_string())));
         });
     }
 
@@ -659,14 +679,14 @@ impl LauncherClient {
         self.launch_async(
             compositor,
             tx,
-            move |socket| match target {
-                SearchLaunch::App(path) => apps::launch_desktop_at(socket, &path, &[]),
-                SearchLaunch::Action(path, id) => apps::launch_action_at(socket, &path, id),
-                SearchLaunch::Folder(folder) => apps::open_folder_at(socket, folder),
+            move |socket, token| match target {
+                SearchLaunch::App(path) => apps::launch_desktop_at(socket, &path, &[], token),
+                SearchLaunch::Action(path, id) => apps::launch_action_at(socket, &path, id, token),
+                SearchLaunch::Folder(folder) => apps::open_folder_at(socket, folder, token),
                 SearchLaunch::ProjectSettings(id) => {
                     let uri = crowbar_protocol::settings::lever_project_uri(&id)
                         .ok_or_else(|| crowbar_actions::ActionError::invalid_input("Unknown project"))?;
-                    apps::launch_desktop_at(socket, Path::new(LEVER_SETTINGS_DESKTOP), &[uri])
+                    apps::launch_desktop_at(socket, Path::new(LEVER_SETTINGS_DESKTOP), &[uri], token)
                 }
             },
             move |result| Event::Launch(result.map(|()| Some(choice))),
@@ -734,6 +754,7 @@ impl LauncherClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compositor::test_support::{LAUNCHING, scripted};
     use crate::theme::{Preferences, ThemeCatalog};
     use crowbar_protocol::launcher::OriginalArtwork;
     use serde_json::json;
@@ -768,6 +789,75 @@ mod tests {
             matches!(&event, Some(Event::TerminalLaunch(Err(text))) if text == "No launcher service"),
             "{event:?}"
         );
+    }
+
+    #[test]
+    fn every_announced_launch_carries_fulcrums_token_and_goes_ahead_without_one() {
+        const TOLD: &[&str] = &[LAUNCHING];
+        const REFUSED: &[&str] = &[r#"{"reply":"error","message":"no"}"#];
+        const ASK: &str = r#"{"op":"launching"}"#;
+        let desktop = "/usr/share/applications/foot.desktop";
+        let folder = wire::FolderLaunch {
+            app: wire::FolderApp::Files,
+            path: "/docs".into(),
+            identity: crowbar_protocol::lever::DirectoryIdentity("1:3".into()),
+        };
+        let choice = || usage::Choice::new("foot.desktop", "");
+        let mut lines = [
+            json!({"op":"launch","desktop":desktop}),
+            json!({"op":"launch_action","desktop":desktop,"action":"new"}),
+            json!({"op":"open_folder","folder":folder}),
+            json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
+            json!({"op":"customize_theme","trial_id":"1"}),
+            json!({"op":"launch","desktop":crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP}),
+        ];
+        for (replies, token) in [(TOLD, Some("0123456789abcdef")), (REFUSED, None)] {
+            if let Some(token) = token {
+                lines
+                    .iter_mut()
+                    .for_each(|line| line["activation_token"] = json!(token));
+            } else {
+                for line in &mut lines {
+                    line.as_object_mut().unwrap().remove("activation_token");
+                }
+            }
+            let dir = tempfile::Builder::new()
+                .prefix("cb-launch-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let path = dir.path().join("launch.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let expected = lines.clone();
+            let service = std::thread::spawn(move || {
+                for line in expected {
+                    let (stream, _) = listener.accept().unwrap();
+                    let mut sent = String::new();
+                    BufReader::new(&stream).read_line(&mut sent).unwrap();
+                    assert_eq!(serde_json::from_str::<Value>(&sent).unwrap(), line);
+                    (&stream).write_all(b"{\"ok\":true}\n").unwrap();
+                }
+            });
+            let (compositor, fulcrum) = scripted(vec![(ASK, replies); 7]);
+            let compositor = CompositorClient::from_adapter(Arc::new(compositor));
+            let client = LauncherClient::with_socket(path);
+            let (tx, rx) = crate::channel::channel();
+            client.launch(desktop.into(), compositor.clone(), tx.clone());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(None)))));
+            let action = SearchLaunch::Action(desktop.into(), "new".into());
+            client.launch_from_search(action, compositor.clone(), tx.clone(), choice());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::Launch(Ok(Some(_))))));
+            client.open_folder(7, folder.clone(), compositor.clone(), tx.clone());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::FolderLaunch(7, Ok(())))));
+            client.open_terminal(compositor.clone(), tx.clone());
+            assert!(matches!(rx.recv_blocking(), Ok(Event::TerminalLaunch(Ok(())))));
+            client.open_browser(compositor.clone(), tx);
+            assert!(matches!(rx.recv_blocking(), Ok(Event::BrowserLaunch(Ok(())))));
+            client.customize(Some("1".into()), &compositor).unwrap();
+            client.customize(None, &compositor).unwrap();
+            service.join().unwrap();
+            fulcrum.join().unwrap();
+        }
     }
 
     #[test]

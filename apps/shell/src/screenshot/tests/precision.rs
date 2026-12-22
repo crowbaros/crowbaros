@@ -22,30 +22,30 @@ fn the_first_frame_uses_the_pointer_on_the_selected_output_without_motion(cx: &m
     assert!(win.debug_bounds("Capture guides").is_some());
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        assert_eq!(picker.pointer, pointer);
+        assert_eq!(picker.pointer(), pointer);
     });
 }
 
 fn center(win: &mut gpui::VisualTestContext) -> ((u32, u32), Option<u8>) {
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        (frozen.pixel_at(picker.crosshair()), picker.loupe.scale())
+        (picker.sampled(), picker.loupe_scale())
     })
 }
 
 fn selected(win: &mut gpui::VisualTestContext) -> crate::capture::PixelRect {
     win.update(|w, cx| {
         let view = w.root::<Overlay>().unwrap().unwrap();
-        let Screen::Pick(picker, frozen) = &view.read(cx).screen else {
+        let Screen::Pick(picker) = &view.read(cx).screen else {
             panic!("not picking")
         };
-        frozen.pixel_rect(picker.selection().unwrap()).unwrap()
+        picker.pixels().unwrap()
     })
 }
 

@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, menu_item};
-use crate::screenshot::{
-    editor::Editor,
-    menu::{Choice, EditMenu},
+use super::{Overlay, Palette, Pt, Screen, Sheet};
+use crate::{
+    capture_ui::{button, menu_item},
+    screenshot::{
+        editor::Editor,
+        menu::{Choice, EditMenu},
+    },
+    ui::hint,
 };
 use crowbar_ui::Icon;
 use gpui::{prelude::*, *};

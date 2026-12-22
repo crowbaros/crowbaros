@@ -187,8 +187,9 @@ historical behavior evidence, not a current Fedora workflow.
   use the icon from their launcher entry. After a start from the dock, the
   icon pulses until the window opens, the start fails or 12 seconds pass. The pulse steps eight times a second, and the
   dock draws nothing for it while no app is starting. Only a window
-  whose app has a launcher entry is shown in the main slots, and never a
-  thread's window. An app whose windows are all minimized shows a 4 px hollow
+  whose app has a launcher entry is shown in the main slots. A thread's window
+  counts while it is on one of the person's workspaces, and not in its Agent's
+  workspace. An app whose windows are all minimized shows a 4 px hollow
   ring instead of a filled running dot (tinted in the accent color if any
   window wants attention). A click cycles visible windows first (the
   current workspace before others) or restores a minimized window when none is
@@ -364,8 +365,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread title or project to switch there directly.
 - Up and Down or Ctrl+P and Ctrl+N move through results. The wheel scrolls
   and Page Up and Page Down move by the number of visible rows. Enter on
-  an app switches to its most recently active personal window or starts
-  the app. **Shift+Enter** on an app or a window with a known app
+  an app switches to its most recently active window on the person's
+  workspaces, a thread's window there included, or starts the app. **Shift+Enter** on an app or a window with a known app
   requests a new window even when one is open.
   The launcher uses the app's `new-window` action when available. Otherwise
   it starts the app again, and the app decides whether to reuse a window.
@@ -537,6 +538,11 @@ historical behavior evidence, not a current Fedora workflow.
   launcher service (`open_terminal`), which picks the entry and starts it.
   Locked, the chord does nothing. The Agent reads a terminal's text only in
   foot; in another terminal it sees pictures.
+- Super+Shift+Enter opens a new window of the person's default browser: the
+  app Studio Settings saved for Web Browser (`x-scheme-handler/https`), or
+  Chromium, which Base sets, when none is chosen or the one chosen is gone.
+  The launcher service (`open_browser`) starts its `new-window` action where
+  it has one. Locked, the chord does nothing.
 - Super+L, the summon gesture, brings up the Agent's surface:
   a drawer on the right of the display the pointer is on, that display's
   full height, above every window including a fullscreen one. It opens at
@@ -771,7 +777,7 @@ historical behavior evidence, not a current Fedora workflow.
   the highlighted row has scrolled out of sight, the first press brings it
   back into view. Escape closes the list and keeps what you typed.
   The drawer lists its own commands first, including `/model`, `/effort`,
-  `/mode`, `/default-mode`, `/settings`, `/new`, `/threads` and, where they
+  `/mode`, `/default-mode`, `/settings`, `/new`, `/launch`, `/threads` and, where they
   apply, `/free-models`, `/sign-in`, `/project`, `/stop`, `/archive` and
   `/delete`. An unavailable command shows why. If the turn finishes while
   the list is open, `/stop` stays in place and cannot stop a later turn.
@@ -1210,7 +1216,16 @@ historical behavior evidence, not a current Fedora workflow.
   status row without a user message bubble. Messages sent during compaction wait for the turn
   to finish.
 - A [research task](../../lever/README.md#research) or [review](../../lever/README.md#tasks)
-  renders inline at its chronological place on the parent turn as flat one-line agent rows
+  appears on the parent turn under the group's purpose and ID. **Stop group**
+  (`stop-group:<id>`) stops unfinished attached assignments and cancels that
+  group's automatic return. **Return pending** appears when the report
+  waits for independent threads to finish or for the parent to take it.
+  In either case **Stop group** cancels just the report.
+  The same control works beside a child. The heading shows **Stopping group**
+  until the attached work ends, then **Group stopped**. Completed results stay
+  readable. Other groups and threads marked **Independent** beside the timer
+  keep working.
+  Each assignment renders inline at its chronological place as a row
   (`task:<id>`) showing the harness mark (with a tooltip naming the Model and assigned turn),
   purpose or title, optional **Waiting for you** badge, live activity or settled excerpt,
   optional `Draft` / `May be stale` indicators, and elapsed time or completion time. Clicking
@@ -1386,7 +1401,7 @@ historical behavior evidence, not a current Fedora workflow.
   display's logical pixels, for checks to click: `answer:<request>:<answer>`,
   `burst:<first-act-id>`, `act:<id>`, `act-whole:<id>`, `read-act:<turn>:<id>`,
   `thought:<id>`, `read-thought:<turn>:<id>`, `subagent:<id>`,
-  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `working-footer:<turn>`,
+  `parent-subagent:<id>`, `subagent-close`, `task:<id>`, `stop-group:<id>`, `working-footer:<turn>`,
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
@@ -1600,6 +1615,29 @@ historical behavior evidence, not a current Fedora workflow.
   Summoning returns to the view left behind.
   Opening a record reads Lever's history without starting its harness. Tab and
   Shift+Tab move among controls. Enter activates the focused control.
+- To start independent work and stay here, type `/launch Check the ending`
+  and press Enter. Search by project name or folder. With several matches,
+  check the folders and click one or use Up or Down and Enter. Choose
+  **No project** to start at home. Escape leaves the command in the box.
+  Use `/launch` alone to create an empty thread.
+  Only the message after the command goes to the new thread. Quotes,
+  attachments, delegation targets, Shares and allowances stay behind.
+  Explicit harness, Model, effort and mode picks on a draft take precedence
+  over the destination's preferences, then Lever Settings. From an existing
+  thread the new one takes its choices from the destination.
+- [Lever](../../lever/README.md#launch-thread) returns a link above the
+  message box. Follow it to visit the thread and use **Back** to return.
+  If the reply is lost, **Retry launch** repeats the same request and
+  recovers the link if the thread already started. If Lever refuses a
+  retry, the drawer keeps the original request for the next attempt.
+- If Lever refuses the first attempt or you dismiss an unconfirmed
+  launch, the message returns to the box with `/launch`. If you have moved on or started
+  typing, find it as a draft in **Threads**. Dismissing the notice leaves
+  the work alone and forgets the retry key. Sending the command again
+  starts a separate request. Check **Threads** first.
+  Restarting the shell loses a pending launch's message and retry key.
+  Stop on the source leaves independent work running. Super+Escape stops
+  all Agent work.
 - A new thread reuses an empty draft at that destination. Once you type
   a message, stage a quote or attach a file, **Threads** keeps a separate
   **Draft** row for it. You can have several in the same project. Open a

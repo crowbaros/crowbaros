@@ -2,6 +2,15 @@ use super::*;
 use std::collections::HashSet;
 
 #[test]
+fn what_lever_tells_the_agent_of_a_display_mode_says_it_reverts_and_what_saves_it() {
+    let configure = descriptor_for(ActionId::DisplaysConfigure).summary;
+    for part in ["on its own", "15 seconds", "displays keep", "person first", "same turn"] {
+        assert!(configure.contains(part), "{part}: {configure}");
+    }
+    assert!(descriptor_for(ActionId::DisplaysKeep).summary.contains("15 seconds"));
+}
+
+#[test]
 fn a_field_marked_write_only_is_secret_and_no_other_is() {
     let mut with_secret = descriptor_for(ActionId::AppsStart);
     with_secret.input_schema = json!({

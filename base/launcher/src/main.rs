@@ -40,12 +40,13 @@ use crowbar_actions::git::{GitCloneArgs, GitEnvironment};
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
 use crowbar_actions::windows::placement::{self, PlacementCaptureArgs, WINDOWS_FILE_NAME, WindowsPaths};
+use crowbar_fs::capture;
 use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
-    BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES,
-    PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace,
-    SavedPreferences, ScreenshotSaved, person_socket,
+    ActivationToken, BrightnessReply, Done, GitCloneReply, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES,
+    MAX_SHELL_REQUEST_BYTES, PersonRequest, PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins,
+    SavedDrawerPlace, SavedPreferences, ScreenshotSaved, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -214,13 +215,23 @@ fn saved_preferences(preferences: Option<Value>) -> Value {
 fn run_launch_request(
     desktop: &str,
     args: &[String],
+    token: Option<&ActivationToken>,
     person: &Account,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
     let entry = app::desktop_path(desktop)?;
     app::validate_launch_args(args)?;
     crowbar_actions::apps::validate_args_for_desktop_file(&entry, args)?;
-    runner.launch(&mut app::launch_command(&entry, args, person))?;
+    launch_activated(app::launch_command(&entry, args, person), token, runner)
+}
+
+fn launch_activated(
+    mut command: Command,
+    token: Option<&ActivationToken>,
+    runner: &mut dyn CommandRunner,
+) -> Result<Value, String> {
+    app::set_activation(&mut command, token);
+    runner.launch(&mut command)?;
     Ok(done())
 }
 
@@ -244,6 +255,7 @@ fn run_viewer_request(
 
 fn run_folder_request(
     folder: &crowbar_protocol::launcher::FolderLaunch,
+    token: Option<&ActivationToken>,
     person: &Account,
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
@@ -254,8 +266,7 @@ fn run_folder_request(
     if let Some(dir) = launch.directory {
         command.current_dir(&dir).env("PWD", dir);
     }
-    runner.launch(&mut command)?;
-    Ok(done())
+    launch_activated(command, token, runner)
 }
 
 fn dispatch(
@@ -328,9 +339,16 @@ fn dispatch(
             person_state::theme_thumbnail(person, &id, design, &background)
         }
         Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
-        Request::CustomizeTheme { trial_id } => {
+        Request::CustomizeTheme {
+            trial_id,
+            activation_token,
+        } => {
             writes.trials.customize(&trial_id, |invitation| {
-                runner.launch(&mut app::customize_command(person, invitation))
+                runner.launch(&mut app::customize_command(
+                    person,
+                    invitation,
+                    activation_token.as_ref(),
+                ))
             })?;
             Ok(done())
         }
@@ -401,27 +419,47 @@ fn dispatch(
             &app::app_path(person),
         )),
         Request::InspectViewer { presentation } => run_viewer_request(&presentation, person),
-        Request::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
-        Request::LaunchAction { desktop, action } => {
+        Request::Launch {
+            desktop,
+            args,
+            activation_token,
+        } => run_launch_request(&desktop, &args, activation_token.as_ref(), person, runner),
+        Request::LaunchAction {
+            desktop,
+            action,
+            activation_token,
+        } => {
             let entry = app::desktop_path(&desktop)?;
-            runner.launch(&mut app::action_command(&entry, &action, person)?)?;
-            Ok(done())
+            let command = app::action_command(&entry, &action, person)?;
+            launch_activated(command, activation_token.as_ref(), runner)
         }
-        Request::OpenFolder { folder } => run_folder_request(&folder, person, runner),
-        Request::OpenTerminal {} => {
+        Request::OpenFolder {
+            folder,
+            activation_token,
+        } => run_folder_request(&folder, activation_token.as_ref(), person, runner),
+        Request::OpenTerminal { activation_token } => {
             let entry = terminal::entry(&terminal::for_person(person), &app::app_path(person))?;
-            runner.launch(&mut app::launch_command(&entry, &[], person))?;
-            Ok(done())
+            let command = app::launch_command(&entry, &[], person);
+            launch_activated(command, activation_token.as_ref(), runner)
+        }
+        Request::OpenBrowser { activation_token } => {
+            let browser = terminal::browser(&terminal::for_person(person), &app::app_path(person))?;
+            let new_window = browser.actions.iter().find(|action| action.id == "new-window");
+            let command = match new_window {
+                Some(action) => app::action_command(&browser.path, &action.id, person)?,
+                None => app::launch_command(&browser.path, &[], person),
+            };
+            launch_activated(command, activation_token.as_ref(), runner)
         }
         Request::SaveScreenshot { stamp, bytes } => {
-            let name = crowbar_fs::screenshot::save(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
+            let name = capture::save_screenshot(&person.dir, &stamp, bytes, payload).map_err(|e| e.to_string())?;
             Ok(Reply::Accepted(ScreenshotSaved { name }).to_value())
         }
         Request::OpenScreenshot { name } => {
-            if !crowbar_fs::screenshot::valid_filename(&name) {
+            if !capture::Kind::Screenshot.valid_filename(&name) {
                 return Err("Invalid screenshot name".into());
             }
-            let path = crowbar_fs::screenshot::dir(&person.dir).join(name);
+            let path = capture::Kind::Screenshot.dir(&person.dir).join(name);
             runner.launch(
                 app::app_command("/usr/bin/gio", person, &app::system_locale(Path::new(app::LOCALE)))
                     .arg("open")
@@ -575,8 +613,8 @@ fn dispatch_person(
             Err("A theme trial needs a connection".into())
         }
         PersonRequest::InspectViewer { presentation } => run_viewer_request(&presentation, person),
-        PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
-        PersonRequest::OpenFolder { folder } => run_folder_request(&folder, person, runner),
+        PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, None, person, runner),
+        PersonRequest::OpenFolder { folder } => run_folder_request(&folder, None, person, runner),
         PersonRequest::SaveDrawerPlace { fraction, popped } => {
             let _guard = WriteLocks::lock(&writes.drawer_place);
             person_state::save_drawer_place(person, fraction, popped)
@@ -1542,6 +1580,77 @@ mod tests {
         request.as_object_mut().unwrap().remove("exec");
         request["action"] = json!("missing");
         assert!(query(&request).1.is_empty());
+    }
+
+    #[test]
+    fn the_browser_shortcut_opens_a_new_window_of_the_chosen_browser() {
+        let home = Home::new();
+        let person = person(home.path());
+        let apps = home.path().join(".local/share/applications");
+        std::fs::create_dir_all(&apps).unwrap();
+        let entry = |name: &str, actions: &str| {
+            let text = format!("[Desktop Entry]\nType=Application\nName={name}\nExec={name}\n{actions}");
+            std::fs::write(apps.join(format!("{name}.desktop")), text).unwrap();
+        };
+        entry(
+            "tabs",
+            "Actions=private;new-window;\n[Desktop Action private]\nName=Private\nExec=tabs --private\n[Desktop Action new-window]\nName=New Window\nExec=tabs --new-window\n",
+        );
+        entry("plain", "");
+        let open = |browser: &str| {
+            std::fs::write(
+                home.path().join(".config/mimeapps.list"),
+                format!("[Default Applications]\nx-scheme-handler/https={browser}.desktop\n"),
+            )
+            .unwrap();
+            let (reply, ran) = ask(b"{\"op\":\"open_browser\"}\n", SHELL_UID, &person);
+            assert_eq!(reply, json!({"ok":true}), "{browser}");
+            assert_eq!(ran.len(), 1);
+            ran[0].args.clone()
+        };
+        assert_eq!(open("tabs"), ["launch", "/proc/self/fd/0"]);
+        assert_eq!(open("plain"), ["launch", apps.join("plain.desktop").to_str().unwrap()]);
+    }
+
+    #[test]
+    fn every_kind_of_shell_launch_hands_its_activation_token_to_the_app() {
+        let home = Home::new();
+        let person = person(home.path());
+        let entry = home.path().join(".local/share/applications/my-terminal.desktop");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "[Desktop Entry]\nType=Application\nName=My terminal\nExec=my-terminal\nActions=new;\n[Desktop Action new]\nName=New\nExec=true\n").unwrap();
+        std::fs::write(
+            home.path().join(".config/mimeapps.list"),
+            "[Default Applications]\nx-scheme-handler/terminal=my-terminal.desktop\nx-scheme-handler/https=my-terminal.desktop\n",
+        )
+        .unwrap();
+        let folder = home.path().canonicalize().unwrap();
+        let identity = crowbar_protocol::lever::DirectoryIdentity::from(&folder.metadata().unwrap());
+        for mut request in [
+            json!({"op":"launch","desktop":entry}),
+            json!({"op":"launch_action","desktop":entry,"action":"new"}),
+            json!({"op":"open_terminal"}),
+            json!({"op":"open_browser"}),
+            json!({"op":"open_folder","folder":{"path":folder,"identity":identity,"app":"terminal"}}),
+        ] {
+            for token in [None, Some("0123456789abcdef")] {
+                if let Some(token) = token {
+                    request["activation_token"] = json!(token);
+                }
+                let (reply, ran) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+                assert_eq!(reply, json!({"ok":true}), "{request}");
+                for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+                    let given = ran[0].env.iter().find(|(key, _)| key == name);
+                    let wanted = token.map(|token| (name.into(), Some(token.into())));
+                    assert_eq!(given, wanted.as_ref(), "{request}");
+                }
+            }
+            request["activation_token"] = json!("not a token");
+            let (reply, ran) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+            assert_eq!(reply["ok"], false);
+            assert!(!reply.to_string().contains("not a token"), "{reply}");
+            assert!(ran.is_empty());
+        }
     }
 
     #[test]
@@ -2587,9 +2696,11 @@ mod tests {
             json!({"op": "launcher_entries"}),
             json!({"op": "launch_action", "desktop": entry, "action": "new-window"}),
             json!({"op": "open_terminal"}),
+            json!({"op": "open_browser"}),
             json!({"op": "power", "action": "reboot"}),
             json!({"op": "apply_theme", "id": "nord"}),
             json!({"op": "launch", "desktop": entry, "extra": true}),
+            json!({"op": "launch", "desktop": entry, "activation_token": "0123456789abcdef"}),
         ] {
             let mut runner = FakeRunner::new();
             let line = format!("{bad}\n");

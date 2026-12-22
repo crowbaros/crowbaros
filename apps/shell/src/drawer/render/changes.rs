@@ -181,8 +181,6 @@ impl AgentSurface {
         if previous.is_none() && later.is_none() {
             return row.child(number);
         }
-        let mut face = literal_font(p.interface);
-        std::sync::Arc::make_mut(&mut face.features.0).push(("tnum".into(), 1));
         let total = state.turns().len();
         let number = if state.earlier_before().is_none()
             && state.turns().last().is_some_and(|last| last.turn == total as u64)
@@ -244,7 +242,12 @@ impl AgentSurface {
             "Previous turn",
             &back,
         ))
-        .child(div().font(face).text_size(p.interface.px(style::UI)).child(number))
+        .child(
+            div()
+                .font(tabular_font(p.interface))
+                .text_size(p.interface.px(style::UI))
+                .child(number),
+        )
         .child(arrow(
             later.map(jump),
             "later-change",

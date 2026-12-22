@@ -66,6 +66,7 @@ fn active_turns(state: &AgentState, asks: &super::Asks) -> HashMap<String, Activ
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
     pub(super) forks: super::forks::Forks,
+    pub(super) launch: super::launch::Launch,
     pub(super) history: super::types::DrawerHistory,
     pub(super) opening_request: Option<RequestLink>,
     pub(super) before_visit: Option<(ThreadAction, Option<ReadingPlace>)>,
@@ -100,6 +101,7 @@ impl ThreadsInHand {
         Self {
             review: Default::default(),
             forks: Default::default(),
+            launch: Default::default(),
             history: Default::default(),
             opening_request: None,
             before_visit: None,
@@ -171,6 +173,7 @@ impl ThreadsInHand {
 
     pub(super) fn on_event(&mut self, event: &AgentEvent, effects: &mut Vec<AgentEffect>) {
         self.forks.on_event(event, effects);
+        self.launch.on_event(event);
         match event {
             AgentEvent::Error {
                 code, request: None, ..

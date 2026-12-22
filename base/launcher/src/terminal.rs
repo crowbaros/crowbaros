@@ -1,5 +1,5 @@
-//! The person's default terminal, for the shell's Super+Enter: the shell
-//! cannot read the person's `mimeapps.list` or their own launcher entries, so the launcher service
+//! The person's default terminal and web browser, for the shell's Super+Enter
+//! and Super+Shift+Enter: the shell cannot read the person's `mimeapps.list` or their own launcher entries, so the launcher service
 //! finds the entry to start.
 
 use crate::sys::Account;
@@ -18,6 +18,13 @@ pub(super) fn for_person(person: &Account) -> Places {
 
 pub(super) fn entry(places: &Places, path: &str) -> Result<PathBuf, String> {
     places.terminal(
+        path.as_ref(),
+        &crate::app::system_locale(std::path::Path::new(crate::app::LOCALE)),
+    )
+}
+
+pub(super) fn browser(places: &Places, path: &str) -> Result<actions_apps::DesktopEntry, String> {
+    places.browser(
         path.as_ref(),
         &crate::app::system_locale(std::path::Path::new(crate::app::LOCALE)),
     )

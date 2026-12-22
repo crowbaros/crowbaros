@@ -121,7 +121,7 @@ fn window(lever: &mut LeverWayland, title: &str) -> ContextWindow {
 
 /// A program a thread runs that was not written for CrowbarOS: it speaks
 /// the standard virtual keyboard and virtual pointer on the thread's socket.
-struct Hands {
+pub(super) struct Hands {
     client: Client,
     seat: u32,
     keyboards: u32,
@@ -130,7 +130,7 @@ struct Hands {
 }
 
 impl Hands {
-    fn connect(path: &Path) -> Hands {
+    pub(super) fn connect(path: &Path) -> Hands {
         let mut client = common::connect(path).expect("a thread's socket takes the person's programs");
         let seat = client.bind("wl_seat", 7).unwrap();
         let keyboards = client.bind(zwp_virtual_keyboard_manager_v1::NAME, 1).unwrap();
@@ -146,7 +146,7 @@ impl Hands {
         }
     }
 
-    fn keyboard(&mut self) -> u32 {
+    pub(super) fn keyboard(&mut self) -> u32 {
         let id = self.client.new_id(zwp_virtual_keyboard_v1::NAME);
         self.client
             .request(
@@ -193,7 +193,7 @@ impl Hands {
             .unwrap();
     }
 
-    fn tap(&mut self, keyboard: u32, key: u32) {
+    pub(super) fn tap(&mut self, keyboard: u32, key: u32) {
         self.key(keyboard, key, true);
         self.key(keyboard, key, false);
         self.client.roundtrip().unwrap();
@@ -292,7 +292,7 @@ impl Hands {
 
     /// Gives a window the thread's Agent's keyboard: `None` when done, or
     /// the reason it was refused.
-    fn give_keyboard(&mut self, window: &str) -> Option<u32> {
+    pub(super) fn give_keyboard(&mut self, window: &str) -> Option<u32> {
         let id = self.client.new_id(crowbar_agent_op_v1::NAME);
         self.client
             .request(

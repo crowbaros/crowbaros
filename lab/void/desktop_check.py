@@ -23,7 +23,7 @@ if (here := str(Path(__file__).resolve().parent)) not in sys.path:
 import desktop_session
 import guest
 from scenarios import agent_surface, agent_threads, apps, compact_notifications, default_apps, documents, drawer, fulcrum, launcher_entries, lever_settings, notifications, portal, screenshot, shell, snapshots, text_size
-from scenarios import drafts, forks, launcher_agent, project_desktop, project_history, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
+from scenarios import drafts, forks, group_stop, launcher_agent, project_desktop, project_history, project_launch, project_moves, project_organization, project_preferences, side, thread_links, turn_changes, viewer_actions, viewer_originals, windows
 
 void_base = guest.void_base
 
@@ -112,6 +112,10 @@ def run_forks(session, built):
     run_drawer(session, built, forks)
 
 
+def run_group_stop(session, built):
+    run_drawer(session, built, group_stop)
+
+
 def run_project_history(session, built):
     run_drawer(session, built, project_history)
 
@@ -122,6 +126,10 @@ def run_project_preferences(session, built):
                                     'crowbar-launcher'),
                    'Shell, Fulcrum, Lever, Lever Settings and the launcher service match the build')
     project_preferences.run(session)
+
+
+def run_project_launch(session, built):
+    run_drawer(session, built, project_launch)
 
 
 def run_project_moves(session, built):
@@ -242,10 +250,10 @@ def run_snapshots(session, built):
 
 
 ONLY = {'appearance': run_appearance, 'default-apps': run_default_apps, 'drawer': run_drawer,
-        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks,
+        'drafts': run_drafts, 'editor': run_editor, 'forks': run_forks, 'group-stop': run_group_stop,
         'portal': run_portal, 'launcher': run_launcher_entries, 'launcher-agent': run_launcher_agent,
         'project-desktop': run_project_desktop, 'project-history': run_project_history,
-        'project-moves': run_project_moves,
+        'project-launch': run_project_launch, 'project-moves': run_project_moves,
         'project-organization': run_project_organization,
         'lever-settings-install': run_lever_settings_install, 'snapshots': run_snapshots,
         'project-preferences': run_project_preferences,

@@ -5,6 +5,7 @@ mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
 mod cursor;
+mod displays;
 mod drafts;
 mod export;
 mod history;
@@ -128,11 +129,15 @@ pub enum ActionId {
     WindowsPlacementSet,
     WindowsPlacementCapture,
     WindowsPlacementReset,
+    DisplaysList,
+    DisplaysConfigure,
+    DisplaysKeep,
+    DisplaysRevert,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 90;
+    pub const COUNT: usize = 94;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -226,6 +231,10 @@ impl ActionId {
         Self::WindowsPlacementSet,
         Self::WindowsPlacementCapture,
         Self::WindowsPlacementReset,
+        Self::DisplaysList,
+        Self::DisplaysConfigure,
+        Self::DisplaysKeep,
+        Self::DisplaysRevert,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -321,6 +330,10 @@ impl ActionId {
             Self::WindowsPlacementSet => 87,
             Self::WindowsPlacementCapture => 88,
             Self::WindowsPlacementReset => 89,
+            Self::DisplaysList => 90,
+            Self::DisplaysConfigure => 91,
+            Self::DisplaysKeep => 92,
+            Self::DisplaysRevert => 93,
         }
     }
 
@@ -344,6 +357,7 @@ impl ActionId {
             | Self::ViewerJump => "viewer",
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
+            Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
@@ -408,6 +422,7 @@ impl ActionId {
             | Self::WindowsList
             | Self::ServicesList
             | Self::VendorAppsList
+            | Self::DisplaysList
             | Self::ThemeList => "list",
             Self::AppsStart | Self::ServicesStart => "start",
             Self::AppsOpenFolder => "open-folder",
@@ -466,6 +481,9 @@ impl ActionId {
             Self::IdleArtGet => "get",
             Self::IdleArtSet => "set",
             Self::IdleArtDisable => "disable",
+            Self::DisplaysConfigure => "configure",
+            Self::DisplaysKeep => "keep",
+            Self::DisplaysRevert => "revert",
             Self::WindowsPlacementGet => "placement-get",
             Self::WindowsPlacementSet => "placement-set",
             Self::WindowsPlacementCapture => "placement-capture",
@@ -544,6 +562,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SpellingRemove => spelling::remove(id),
         ActionId::InputGet => settings::describe(id, settings::Action::InputGet),
         ActionId::InputSet => settings::describe(id, settings::Action::InputSet),
+        ActionId::DisplaysList => displays::describe(id, displays::Action::List),
+        ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
+        ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),
+        ActionId::DisplaysRevert => displays::describe(id, displays::Action::Revert),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),

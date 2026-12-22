@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::client::for_a_while;
 use super::protocol::snapshot_from;
-use super::test_support::{VERSION, exchange_versions, framed, read_frame, scripted};
+use super::test_support::{LAUNCHING, VERSION, exchange_versions, framed, read_frame, scripted};
 use super::*;
 use crate::channel::{Receiver, channel};
 use std::{
@@ -38,7 +38,7 @@ fn the_shell_states_the_version_first_and_each_message_is_a_frame() {
         let mut request = [0u8; 22];
         theirs.read_exact(&mut request).unwrap();
         assert_eq!(&request, b"\0\0\0\x12{\"op\":\"launching\"}");
-        theirs.write_all(b"\0\0\0\x0e{\"reply\":\"ok\"}").unwrap();
+        theirs.write_all(&framed(LAUNCHING)).unwrap();
         theirs
     });
     let compositor = Compositor::new(ours, None).unwrap();
@@ -153,7 +153,7 @@ fn super_tapped_alone_toggles_the_launcher_and_a_launch_is_announced() {
     let peer = std::thread::spawn(move || {
         assert_eq!(read_frame(&mut theirs), r#"{"op":"launching"}"#);
         theirs
-            .write_all(&[&launcher[14..], &framed(r#"{"reply":"ok"}"#)].concat())
+            .write_all(&[&launcher[14..], &framed(LAUNCHING)].concat())
             .unwrap();
     });
     compositor.launching().unwrap();
@@ -708,7 +708,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         compositor.close_window("0x1").unwrap();
         compositor.show_agent_workspace("t-1").unwrap();
         compositor.return_window("0x4").unwrap();
-        compositor.launching().unwrap();
+        let _ = compositor.launching();
         compositor
             .set_theme(&crowbar_theme::ThemeColors {
                 focus: 0x49d7e8,
@@ -970,6 +970,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
         | (Some(Event::Terminal), Some(Event::Terminal))
+        | (Some(Event::Browser), Some(Event::Browser))
         | (Some(Event::ThemeSwitcher), Some(Event::ThemeSwitcher))
         | (Some(Event::BackgroundSwitcher), Some(Event::BackgroundSwitcher))
         | (Some(Event::AppearanceSettings), Some(Event::AppearanceSettings))
@@ -1142,6 +1143,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
+        ("browser.event.json", Event::Browser),
         ("theme_switcher.event.json", Event::ThemeSwitcher),
         ("background_switcher.event.json", Event::BackgroundSwitcher),
         ("appearance_settings.event.json", Event::AppearanceSettings),
@@ -1260,6 +1262,12 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     assert_eq!(caps.unwrap(), "1 false true true true");
     covered.insert("frame_capabilities.reply.json".to_string());
 
+    let (token, closed) = run_reply("launching.reply.json", |c| Ok(c.launching()?.as_str().to_owned()));
+    assert!(!closed);
+    let written: serde_json::Value = serde_json::from_str(&reply_text("launching.reply.json")).unwrap();
+    assert_eq!(token.unwrap(), written["token"]);
+    covered.insert("launching.reply.json".to_string());
+
     let ack_cases: [(&str, ReplyCall); _] = [
         ("clear_window_placement.reply.json", |c| {
             c.clear_window_placement(serde_json::json!({"op":"clear_window_placement","all":true}))
@@ -1288,7 +1296,9 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
         ("bind_share.reply.json", |c| {
             c.bind_share("pending:1", "t-1").map(|()| String::new())
         }),
-        ("clipboard_clear.reply.json", |c| c.launching().map(|()| String::new())),
+        ("clipboard_clear.reply.json", |c| {
+            c.start_screensaver().map(|()| String::new())
+        }),
         ("clipboard_start.reply.json", |c| {
             c.clipboard_start().map(|()| String::new())
         }),
@@ -1315,7 +1325,6 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
             c.grant_shares("t-1", &SharesGrantRequest::default())
                 .map(|()| String::new())
         }),
-        ("launching.reply.json", |c| c.launching().map(|()| String::new())),
         ("start_screensaver.reply.json", |c| {
             c.start_screensaver().map(|()| String::new())
         }),
@@ -1657,7 +1666,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
             exchange_versions(&mut theirs);
             read_frame(&mut theirs);
             theirs.write_all(&framed(&frame_owned)).unwrap();
-            theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+            theirs.write_all(&framed(LAUNCHING)).unwrap();
         });
         let compositor = Compositor::new(ours, Some(tx)).unwrap();
         compositor
@@ -1679,7 +1688,7 @@ fn awkward_frames_are_classified_and_handled_consistently_in_exchange_and_pump()
         exchange_versions(&mut theirs);
         read_frame(&mut theirs);
         theirs.write_all(&framed(both_valid)).unwrap();
-        theirs.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        theirs.write_all(&framed(LAUNCHING)).unwrap();
     });
     let compositor = Compositor::new(ours, Some(tx)).unwrap();
     compositor.launching().unwrap();

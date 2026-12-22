@@ -189,6 +189,9 @@ choice in the Agent's surface.
    reach for the same one. The Agent sees its own workspace without a share.
    The person can go there at any time, watch, and work in it beside the
    Agent: to sign in where the Agent is stuck, or to show it the way.
+   When the person launches an app that already runs there, a window that
+   answers the launch comes to the person's workspace, and the Agent can
+   still use it. So does a window the person opens from that one.
    The Agent sees and uses the person's own windows only when the person
    asks, under a share. To be seen and to be used are two shares, and the
    person's own hand in a window comes before the Agent's. Where an app can

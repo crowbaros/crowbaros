@@ -13,6 +13,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod activation;
 mod agent_input;
 mod agent_ops;
 mod agent_socket;

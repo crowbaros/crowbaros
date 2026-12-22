@@ -25,10 +25,11 @@ fn a_declared_action_fits_the_shell_request_limit_including_its_newline() {
     let envelope = Request::LaunchAction {
         desktop: desktop.into(),
         action: String::new(),
+        activation_token: None,
     };
     let room = MAX_SHELL_REQUEST_BYTES - serde_json::to_vec(&envelope).unwrap().len() - 1;
     for (length, kind) in [(room, ErrorKind::Unavailable), (room + 1, ErrorKind::InvalidInput)] {
-        let error = launch_action_at(&socket, Path::new(desktop), "a".repeat(length)).unwrap_err();
+        let error = launch_action_at(&socket, Path::new(desktop), "a".repeat(length), None).unwrap_err();
         assert_eq!(error.kind, kind);
     }
     validate_launch_size(&PersonRequest::Launch {

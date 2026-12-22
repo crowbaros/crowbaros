@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 use anyhow::{Result, bail};
+use crowbar_protocol::launcher::ActivationToken;
 pub(crate) use crowbar_protocol::lever::AGENT_WORKSPACE;
 use crowbar_protocol::lever::{
     SHARE_KIND_CLIPBOARD, SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW,
@@ -214,6 +215,7 @@ enum WireEvent {
     Clipboard,
     Characters,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,
@@ -255,6 +257,7 @@ impl WireEvent {
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
             Self::Terminal => Some(Event::Terminal),
+            Self::Browser => Some(Event::Browser),
             Self::ThemeSwitcher => Some(Event::ThemeSwitcher),
             Self::BackgroundSwitcher => Some(Event::BackgroundSwitcher),
             Self::AppearanceSettings => Some(Event::AppearanceSettings),
@@ -567,6 +570,7 @@ pub(crate) fn update_minimized_order(order: &mut Vec<String>, clients: &[Client]
 pub(crate) enum Event {
     Toggle,
     Terminal,
+    Browser,
     ThemeSwitcher,
     BackgroundSwitcher,
     AppearanceSettings,
@@ -902,6 +906,11 @@ pub(crate) struct SharesGrantRequest<'a> {
 }
 
 #[derive(Deserialize)]
+pub(super) struct LaunchingReply {
+    pub(super) token: ActivationToken,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub(super) enum FrameReply {
     FrameCapabilities(FrameCapabilities),
@@ -1063,9 +1072,9 @@ pub(crate) trait Adapter: Send + Sync {
     fn close_window(&self, address: &str) -> Result<()>;
     /// Sends a thread's window back to its thread's Agent's workspace.
     fn return_window(&self, address: &str) -> Result<()>;
-    /// Says the person is launching an app, whose first window then takes
-    /// the keyboard.
-    fn launching(&self) -> Result<()>;
+    /// Says the person is launching an app. The token is for that app, whose
+    /// window it brings to the person.
+    fn launching(&self) -> Result<ActivationToken>;
     /// Reads the events the compositor sent while no request was waiting.
     fn pump(&self);
     /// Waits up to `timeout` for the compositor to send something.

@@ -1,5 +1,7 @@
 use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
-use crowbar_protocol::lever::{HarnessKind, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest};
+use crowbar_protocol::lever::{
+    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest,
+};
 use std::collections::BTreeMap;
 
 pub(crate) const USAGE: &str = "\
@@ -7,6 +9,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent \"<request>\"              one turn, and out
        crowbar-agent --harness ID [\"<req>\"]   start a thread on harness instance ID
        crowbar-agent --list                   list the threads
+       crowbar-agent projects                 list project names, IDs and folders
+       crowbar-agent launch PROJECT|--no-project [--harness ID] [--model M]
+                     [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE]
+                                              start independent work by name or ID and print its link
        crowbar-agent --archive ID             hide a thread, keeping its record
        crowbar-agent --delete ID              delete a stopped thread and its session
        crowbar-agent --resume ID [--harness H]
@@ -39,6 +45,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
+       crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
        crowbar-agent promote THREAD           make a child and its attached work independent
        crowbar-agent reviewers THREAD [--harness ID]
                                               check read-only review and research choices
@@ -140,12 +147,18 @@ pub(crate) enum Command {
         id: String,
     },
     List,
+    Projects,
+    Launch(LaunchThread),
     Lifecycle {
         op: String,
         thread: String,
     },
     Stop {
         thread: String,
+    },
+    StopGroup {
+        thread: String,
+        group: String,
     },
     Modes {
         instance: Option<String>,
@@ -383,6 +396,46 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_launch(args: &[String]) -> Result<Command, String> {
+    let usage = "Use launch PROJECT|--no-project [--harness ID] [--model M] [--effort E] [--mode MODE] [--title TITLE] [--key KEY] [MESSAGE].";
+    let Some((destination, mut rest)) = args.split_first() else {
+        return Err(usage.into());
+    };
+    let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
+    let mut launch = LaunchThread::default();
+    match destination.as_str() {
+        "--no-project" => launch.plain_talk = true,
+        name if valid(name) => launch.project = Some(name.to_owned()),
+        _ => return Err(usage.into()),
+    }
+    while let [flag, value, tail @ ..] = rest {
+        if flag == "--" {
+            break;
+        }
+        let choice = match flag.as_str() {
+            "--harness" => &mut launch.instance,
+            "--model" => &mut launch.model,
+            "--effort" => &mut launch.effort,
+            "--mode" => &mut launch.mode,
+            "--title" => &mut launch.title,
+            "--key" if value.len() <= 128 => &mut launch.request_id,
+            _ => return Err(usage.into()),
+        };
+        if !valid(value) || choice.is_some() {
+            return Err(usage.into());
+        }
+        *choice = Some(value.clone());
+        rest = tail;
+    }
+    launch.message = match rest {
+        [] => None,
+        [message] if !message.starts_with('-') && !message.trim().is_empty() => Some(message.clone()),
+        [end, message] if end == "--" && !message.trim().is_empty() => Some(message.clone()),
+        _ => return Err(usage.into()),
+    };
+    Ok(Command::Launch(launch))
+}
+
 fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
     let usage = if research {
         "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] [--reuse-child ID] [--done-when TEXT] [--stop-when TEXT] BRIEF."
@@ -601,6 +654,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "harnesses" {
             return parse_harnesses_subcommand(&args[1..]);
         }
+        if first == "projects" {
+            return if args.len() == 1 {
+                Ok(Command::Projects)
+            } else {
+                Err("projects takes no arguments".into())
+            };
+        }
+        if first == "launch" {
+            return parse_launch(&args[1..]);
+        }
         if matches!(first, "capabilities" | "capability-status") {
             return match &args[1..] {
                 [] => Ok(Command::CapabilityStatus { json: false }),
@@ -625,6 +688,16 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "stop-group" {
+            let id = |value: &str| !value.is_empty() && !value.starts_with('-') && !value.contains(char::is_whitespace);
+            return match &args[1..] {
+                [thread, group] if id(thread) && id(group) => Ok(Command::StopGroup {
+                    thread: thread.clone(),
+                    group: group.clone(),
+                }),
+                _ => Err("Use stop-group THREAD GROUP with the group ID from tasks THREAD.".into()),
+            };
         }
         if matches!(first, "tasks" | "promote") {
             return match &args[1..] {
@@ -1092,6 +1165,61 @@ mod tests {
     }
 
     #[test]
+    fn launch_keeps_only_the_explicit_choices_and_never_moves_or_delegates() {
+        assert_eq!(read(&["projects"]), Ok(Command::Projects));
+        assert_eq!(
+            read(&["launch", "My book"]),
+            Ok(Command::Launch(LaunchThread {
+                project: Some("My book".into()),
+                ..Default::default()
+            }))
+        );
+        assert_eq!(
+            read(&[
+                "launch",
+                "--no-project",
+                "--harness",
+                "work",
+                "--model",
+                "writer",
+                "--effort",
+                "high",
+                "--mode",
+                "ask-first",
+                "--key",
+                "retry",
+                "--title",
+                "Check",
+                "--",
+                "- read this"
+            ]),
+            Ok(Command::Launch(LaunchThread {
+                plain_talk: true,
+                instance: Some("work".into()),
+                model: Some("writer".into()),
+                effort: Some("high".into()),
+                mode: Some("ask-first".into()),
+                request_id: Some("retry".into()),
+                title: Some("Check".into()),
+                message: Some("- read this".into()),
+                ..Default::default()
+            }))
+        );
+        for option in ["--harness", "--model", "--effort", "--mode", "--key", "--title"] {
+            assert!(read(&["launch", "Book", option]).is_err());
+            assert!(read(&["launch", "Book", option, " "]).is_err());
+            assert!(read(&["launch", "Book", option, "one", option, "two"]).is_err());
+        }
+        for option in ["--project", "--path", "--resume", "--delegate", "--no-project"] {
+            assert!(read(&["launch", "Book", option, "other"]).is_err());
+        }
+        assert!(read(&["launch"]).is_err());
+        assert!(read(&["launch", " ", "message"]).is_err());
+        assert!(read(&["launch", "Book", "--key", &"é".repeat(65)]).is_err());
+        assert!(read(&["projects", "message"]).is_err());
+    }
+
+    #[test]
     fn home_requires_explicit_paths_scopes_and_full_revisions() {
         let path = "global/instructions/style.md";
         assert_eq!(read(&["home", "--help"]), Ok(Command::HomeHelp));
@@ -1386,6 +1514,22 @@ mod tests {
                 thread: "t-k3f9q2xz".into()
             })
         );
+        assert_eq!(
+            read(&["stop-group", "parent", "g-1"]),
+            Ok(Command::StopGroup {
+                thread: "parent".into(),
+                group: "g-1".into(),
+            })
+        );
+        for args in [
+            &["stop-group"][..],
+            &["stop-group", "parent"],
+            &["stop-group", "parent", ""],
+            &["stop-group", "parent", "--stop"],
+            &["stop-group", "parent", "one", "two"],
+        ] {
+            assert!(read(args).is_err());
+        }
         assert_eq!(read(&["modes"]), Ok(Command::Modes { instance: None }));
         assert_eq!(
             read(&["modes", "--harness", "work"]),

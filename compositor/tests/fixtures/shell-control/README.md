@@ -99,7 +99,7 @@ more. The last column says what such a reply is written for.
 | `close_window` | [`close_window.request.json`](close_window.request.json) | [`close_window.reply.json`](close_window.reply.json) | Asks a window to close |  |
 | `show_agent_workspace` | [`show_agent_workspace.request.json`](show_agent_workspace.request.json) | [`show_agent_workspace.reply.json`](show_agent_workspace.reply.json) | The person goes to a thread's Agent's workspace |  |
 | `return_window` | [`return_window.request.json`](return_window.request.json) | [`return_window.reply.json`](return_window.reply.json) | Sends a thread's window back to its Agent's workspace |  |
-| `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person started an app |  |
+| `launching` | [`launching.request.json`](launching.request.json) | [`launching.reply.json`](launching.reply.json) | Says the person is starting an app | The token for the app, 32 hex digits, new for each launch |
 | `frame_capabilities` | [`frame_capabilities.request.json`](frame_capabilities.request.json) | [`frame_capabilities.reply.json`](frame_capabilities.reply.json) | Reports support for frame style version 1, blur, shadows, icon treatments and cursors | Both renderers |
 | `set_frame_style` | [`set_frame_style.request.json`](set_frame_style.request.json) | [`set_frame_style.reply.json`](set_frame_style.reply.json) | Sets colors, border, radius, shadow, opacity, icon treatment and cursor together | |
 | `set_theme` | [`set_theme.request.json`](set_theme.request.json) | [`set_theme.reply.json`](set_theme.reply.json) | Sets the colours of the frames and the background |  |
@@ -143,6 +143,7 @@ word.
 | `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
 | `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
 | `terminal` | [`terminal.event.json`](terminal.event.json) | The person pressed Super+Enter |
+| `browser` | [`browser.event.json`](browser.event.json) | The person pressed Super+Shift+Enter |
 | `theme_switcher` | [`theme_switcher.event.json`](theme_switcher.event.json) | The person pressed Super+Shift+T |
 | `background_switcher` | [`background_switcher.event.json`](background_switcher.event.json) | The person pressed Super+Shift+B |
 | `appearance_settings` | [`appearance_settings.event.json`](appearance_settings.event.json) | The person pressed Super+Shift+A |

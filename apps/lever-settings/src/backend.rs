@@ -720,7 +720,7 @@ impl LeverBackend for LiveLeverBackend {
         let arg = format!("crowbar-agent-signin://{instance_id}");
         let desktop = Path::new(AGENT_SIGN_IN_DESKTOP);
         if self.launcher_socket.exists() {
-            crowbar_actions::apps::launch_desktop_at(&self.launcher_socket, desktop, &[arg])
+            crowbar_actions::apps::launch_desktop_at(&self.launcher_socket, desktop, &[arg], None)
                 .map_err(|e| BackendError::Transport(format!("Could not open sign-in terminal: {e}")))
         } else {
             std::process::Command::new("gio")

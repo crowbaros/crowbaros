@@ -8,7 +8,7 @@ use crowbar_actions::apps::{
 #[cfg(test)]
 pub(super) use crowbar_person::app_environment::app_environment;
 pub(super) use crowbar_person::app_environment::{LOCALE, app_command, app_path, system_locale};
-use crowbar_protocol::launcher::{LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
+use crowbar_protocol::launcher::{ActivationToken, LAUNCH_TIMEOUT, MAX_LAUNCH_ARG_BYTES, MAX_LAUNCH_ARGS};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,16 @@ pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) ->
     command
 }
 
+/// Gives a launch Fulcrum's token for it, under the names Wayland and X11
+/// toolkits read.
+pub(super) fn set_activation(command: &mut Command, token: Option<&ActivationToken>) {
+    if let Some(token) = token {
+        command
+            .env("XDG_ACTIVATION_TOKEN", token.as_str())
+            .env("DESKTOP_STARTUP_ID", token.as_str());
+    }
+}
+
 pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result<Command, String> {
     use crowbar_actions::apps::{MAX_DESKTOP_ENTRY_BYTES, action_entry, try_exec_runs};
     let data = crowbar_fs::read_regular_bounded(entry, MAX_DESKTOP_ENTRY_BYTES).map_err(|e| e.to_string())?;
@@ -82,10 +92,11 @@ pub(super) fn action_command(entry: &Path, id: &str, person: &Account) -> Result
     Ok(command)
 }
 
-pub(super) fn customize_command(person: &Account, invitation: &str) -> Command {
+pub(super) fn customize_command(person: &Account, invitation: &str, token: Option<&ActivationToken>) -> Command {
     use crowbar_protocol::launcher::{STUDIO_SETTINGS_DESKTOP, TRIAL_INVITATION_ENV};
     let mut command = launch_command(Path::new(STUDIO_SETTINGS_DESKTOP), &[], person);
     command.env(TRIAL_INVITATION_ENV, invitation);
+    set_activation(&mut command, token);
     command
 }
 
@@ -243,6 +254,34 @@ Exec=/usr/bin/true
         assert_eq!(result.stdout, b"--private two words $HOME My Browser --icon browser\n");
         std::fs::write(&entry, "x".repeat(65537)).unwrap();
         assert!(action_command(&entry, "private", &person).is_err());
+    }
+
+    #[test]
+    fn the_app_and_its_actions_get_the_launchs_token_and_nothing_else_does() {
+        let home = TempDir::new().unwrap();
+        let entry = home.path().join("app.desktop");
+        std::fs::write(
+            &entry,
+            "[Desktop Entry]\nType=Application\nName=App\nExec=/usr/bin/env\nActions=new;\n[Desktop Action new]\nName=New\nExec=/usr/bin/env\n",
+        )
+        .unwrap();
+        let person = person(home.path());
+        let token: ActivationToken = "0123456789abcdef".to_owned().try_into().unwrap();
+        for given in [Some(&token), None] {
+            for mut command in [
+                launch_command(&entry, &[], &person),
+                action_command(&entry, "new", &person).unwrap(),
+            ] {
+                set_activation(&mut command, given);
+                let result = command.output().unwrap();
+                assert!(result.status.success(), "{result:?}");
+                let env = String::from_utf8(result.stdout).unwrap();
+                for name in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+                    let value = env.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+                    assert_eq!(value, given.map(ActivationToken::as_str), "{name}");
+                }
+            }
+        }
     }
 
     #[test]

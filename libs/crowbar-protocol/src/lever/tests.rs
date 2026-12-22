@@ -2117,6 +2117,56 @@ fn promotion_updates_a_finished_summary_without_allowing_a_late_event_to_reattac
 }
 
 #[test]
+fn a_group_stop_preserves_outcomes_and_cannot_be_undone_by_a_late_event() {
+    let mut member: TaskSummary = serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    for state in [
+        "starting",
+        "working",
+        "done",
+        "failed",
+        "stopped",
+        "interrupted",
+        "refused",
+    ] {
+        member.state = TaskState::from(state.to_string());
+        member.ended = (!member.state.is_active()).then_some(2);
+        for independent in [false, true] {
+            member.independent = independent;
+            assert_eq!(member.can_stop_group(), member.state.is_active() && !independent);
+            let mut stopped = member.clone();
+            stopped.group_stopped = true;
+            assert!(stopped.supersedes(&member));
+            assert!(!member.supersedes(&stopped));
+            assert!(!stopped.can_stop_group());
+            let expected = if member.can_stop_group() {
+                "Stopping group"
+            } else {
+                "Group stopped"
+            };
+            assert_eq!(
+                TaskSummary::group_status(std::slice::from_ref(&stopped)),
+                Some(expected)
+            );
+            let mut pending = member.clone();
+            pending.return_pending = true;
+            assert!(pending.can_stop_group());
+            assert!(pending.supersedes(&member));
+            assert!(member.supersedes(&pending));
+            assert!(stopped.supersedes(&pending));
+            assert!(!pending.supersedes(&stopped));
+            if !member.state.is_active() {
+                stopped.state = TaskState::Working;
+                assert!(!stopped.supersedes(&pending));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
     for value in [
         json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),

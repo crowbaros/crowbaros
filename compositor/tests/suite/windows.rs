@@ -3,7 +3,10 @@
 
 use crate::common;
 
-use common::{Compositor, control::Control};
+use common::{
+    Compositor,
+    control::{Control, launch_token},
+};
 use crowbar_compositor::{NEW_WINDOW_OFFSET, identity::Identity};
 use crowbar_probe::{Client, LayerRequest, Toplevel};
 use fulcrum_wire::{
@@ -444,11 +447,7 @@ fn super_w_asks_only_the_focused_window_to_close() {
         !common::keys_heard(&mut second).contains(&KEY_W),
         "the focused window heard W from Super+W"
     );
-    assert_eq!(
-        control.ask(r#"{"op":"launching"}"#),
-        r#"{"reply":"ok"}"#,
-        "Super+W also sent a launcher event"
-    );
+    launch_token(&control.ask(r#"{"op":"launching"}"#));
     assert_eq!(compositor.with(|state| state.window_rects().len()), 2);
 
     second.request(two.toplevel, xdg_toplevel::Request::Destroy).unwrap();
@@ -1148,6 +1147,44 @@ fn defaults_leave_children_lever_settings_and_initial_modes_alone() {
             Rect::new(0, 0, 1280, 800),
         );
     }
+}
+
+#[test]
+fn the_agents_window_opens_where_the_rules_say_each_time_it_opens() {
+    use crowbar_compositor::{agent::AGENT_APP_ID, geometry::Rect};
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut shell = compositor.shell();
+    let ok = r#"{"reply":"ok"}"#;
+    let default = r#"{"op":"configure_window_default","x_bp":2500,"y_bp":2500,"width_bp":5000,"height_bp":5000}"#;
+    let custom = r#"{"op":"configure_window_app","app_id":"com.crowbaros.Agent","mode":"custom","x_bp":5000,"y_bp":5000,"width_bp":4000,"height_bp":4000,"apply_size":true}"#;
+    let opt_out = r#"{"op":"configure_window_app","app_id":"com.crowbaros.Agent","mode":"app_default"}"#;
+    for (rule, size, rect) in [
+        (default, (636, 366), Rect::new(322, 232, 636, 366)),
+        (custom, (508, 286), Rect::new(642, 432, 508, 286)),
+        (opt_out, (0, 0), Rect::new(48, 48, 300, 200)),
+    ] {
+        assert_eq!(control.ask(rule), ok);
+        for _ in 0..2 {
+            shell.events.clear();
+            let agent = shell.open_toplevel("Agent", AGENT_APP_ID, (300, 200), RED).unwrap();
+            let first = shell.take_event(agent.toplevel, "configure").unwrap();
+            assert!(
+                matches!(first.args.as_slice(), [fulcrum_wire::Arg::Int(w), fulcrum_wire::Arg::Int(h), _] if (*w, *h) == size),
+                "{first:?}"
+            );
+            assert_eq!(compositor.with(|state| state.window_rects()), [rect]);
+            super::focus::close_window(&mut shell, &agent);
+        }
+    }
+    let other = shell
+        .open_toplevel("Shell", "com.crowbaros.Shell", (300, 200), RED)
+        .unwrap();
+    assert_eq!(last_configure_size(&mut shell, &other), (0, 0));
+    assert_eq!(
+        compositor.with(|state| state.window_rects()),
+        [Rect::new(48, 48, 300, 200)]
+    );
 }
 
 #[test]

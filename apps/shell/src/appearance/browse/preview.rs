@@ -2,6 +2,7 @@
 
 use super::{Browser, Choice};
 use crate::{
+    compositor::CompositorClient,
     launcher_client::{
         LauncherClient, THEME_STUDIO_DESKTOP,
         switcher::{PendingPreview, PictureKey},
@@ -100,14 +101,16 @@ pub(crate) enum Operation {
 }
 
 impl Operation {
-    fn execute(&self, client: &LauncherClient) -> anyhow::Result<Option<ThemeApplied>> {
+    fn execute(&self, client: &LauncherClient, compositor: &CompositorClient) -> anyhow::Result<Option<ThemeApplied>> {
         match self {
             Self::Favorite(hint, favorite) => client.favorite_theme(hint, *favorite)?,
             Self::Follow { id, revision, picture } => {
                 return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
             }
-            Self::Customize(owner) => client.customize(owner.as_ref().map(|trial| trial.info().trial_id.clone()))?,
-            Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP)?,
+            Self::Customize(owner) => {
+                client.customize(owner.as_ref().map(|trial| trial.info().trial_id.clone()), compositor)?;
+            }
+            Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP, compositor)?,
             Self::Keep(owner) => return client.keep_preview(owner).map(Some),
         }
         Ok(None)
@@ -408,11 +411,12 @@ impl Browser {
         cx.notify();
         let model = self.model.clone();
         let client = model.read(cx).launcher_client.clone();
+        let compositor = model.read(cx).compositor.clone();
         let work = cx.background_executor().spawn(async move {
             let result = if handoff.as_ref().is_some_and(|preview| !preview.current()) {
                 Err(anyhow::anyhow!("Preview ended"))
             } else {
-                action.execute(&client)
+                action.execute(&client, &compositor)
             };
             (action, result, handoff)
         });
