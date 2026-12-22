@@ -2965,7 +2965,7 @@ impl AgentSurface {
                                     )
                                 })
                                 .child(if let Some(q) = question {
-                                    self.answer_field(q, focused && self.reachable, window, beside_input, p, cx)
+                                    self.answer_field(self.input.clone(), q, view, window, beside_input, cx)
                                 } else if inline_actions {
                                     div()
                                         .w_full()

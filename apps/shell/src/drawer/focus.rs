@@ -137,6 +137,25 @@ impl DecisionFocus {
     }
 }
 
+impl AgentSurface {
+    pub(super) fn decision_button(&self, button: Stateful<Div>, key: DecisionButton, cx: &App) -> Stateful<Div> {
+        button.when_some(self.decision_focus(), |b, focus| b.track_focus(&focus.button(key, cx)))
+    }
+
+    pub(super) fn scrolling_decision_button(
+        &self,
+        button: Stateful<Div>,
+        key: DecisionButton,
+        scroll: &ScrollHandle,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let target = self.decision_focus().map(|focus| focus.button(key, cx));
+        let (button, focus) = track_picker_focus_with(button, target.as_ref(), window, cx);
+        button.when(focus.reveal, |b| b.child(reveal_picker_row(&[scroll])))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PickerFocus {
     pub(super) focused: bool,

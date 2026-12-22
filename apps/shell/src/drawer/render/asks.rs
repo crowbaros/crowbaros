@@ -636,25 +636,6 @@ impl AgentSurface {
         box_div
     }
 
-    pub(super) fn decision_button(&self, button: Stateful<Div>, key: DecisionButton, cx: &App) -> Stateful<Div> {
-        button.when_some(self.decision_focus(), |b, focus| b.track_focus(&focus.button(key, cx)))
-    }
-
-    fn scrolling_decision_button(
-        &self,
-        button: Stateful<Div>,
-        key: DecisionButton,
-        scroll: &ScrollHandle,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Stateful<Div> {
-        let target = self.decision_focus().map(|focus| focus.button(key, cx));
-        let (button, focus) = super::super::focus::track_picker_focus_with(button, target.as_ref(), window, cx);
-        button.when(focus.reveal, |b| {
-            b.child(super::super::focus::reveal_picker_row(&[scroll]))
-        })
-    }
-
     fn docked_ask_header(&self, header: DockedAskHeader, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let DockedAskHeader {
             toggle_id,
@@ -1473,13 +1454,15 @@ impl AgentSurface {
 
     pub(super) fn answer_field(
         &self,
+        input: Entity<composer::Composer>,
         q: &agent::PendingQuestionSnapshot,
-        focused: bool,
+        view: chrome::ComposerView,
         window: &Window,
         actions: Option<Div>,
-        p: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        let p = view.palette;
+        let focused = view.focused && self.reachable;
         let tiny = chrome::tiny_display(window, p);
         let tight = tiny || actions.is_some();
         let short = style::shorter_than(window, 560., p);
@@ -1586,7 +1569,7 @@ impl AgentSurface {
                             .min_h(px(0.))
                             .h(composer::box_height(1, p) + px(2.))
                     })
-                    .child(self.input.clone())
+                    .child(input)
                     .when(tiny, |input| {
                         div()
                             .w_full()
