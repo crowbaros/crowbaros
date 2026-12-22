@@ -3,6 +3,7 @@ import shlex
 
 from desktop_session import AGENT_SUMMON, AGENT_TERMINAL_SETUP, CANVAS, canvas_fraction, drawer_reached_lever_idle, frames_differ, like
 import guest
+from scenarios import launcher_entries
 from scenarios.agent_threads import StubModelSession
 
 
@@ -23,6 +24,27 @@ PRIVATE_REQUESTS = [
         'label': 'Reading list code', 'reason': 'Verify the reading list.', 'timeoutMs': 15000}},
      'after_tool': 'The code expired.'},
 ]
+
+
+def preview_activity(session, terminal):
+    def below_mark(name):
+        return session.region('drawer-' + name, 853, 28, 427, 60)
+
+    def undisturbed():
+        return not session.agent_view()['drawer_up'] and session.snapshot()['active'].get('address') == terminal
+
+    away = below_mark('19-waiting-away')
+    session.qmp.pointer(1072 / 1280, 12 / 960)
+    session.wait('hovering the mark shows a summary', lambda: below_mark('19a-mark-hover') != away)
+    session.check('the summary leaves the drawer down and the terminal focused', undisturbed())
+    session.qmp.pointer(0.5, 0.7)
+    session.wait('moving away dismisses the summary', lambda: below_mark('19b-mark-left') == away)
+    launcher_entries._open_launcher(session)
+    session.type('>agent activity')
+    session.capture('drawer-19c-mark-keyboard')
+    session.check('reading the summary by keyboard leaves the drawer down', not session.agent_view()['drawer_up'])
+    session.key('esc')
+    session.wait('Escape returns to the terminal', undisturbed)
 
 
 def frame(session, stage, *, previous=None, terminal=None, min_canvas=0.50, chooser=False):
@@ -739,6 +761,7 @@ def exercise_project_requests(stub, terminal):
                   and hidden['state']['mark'] == 'waiting' and not hidden['drawer_up']
                   and session.snapshot()['active']['address'] == terminal)
     frame(session, '19-waiting-away', terminal=terminal)
+    preview_activity(session, terminal)
     session.key(*AGENT_SUMMON)
     session.wait('the drawer opens by request', lambda: session.agent_view()['drawer_up'])
     session.key('ctrl', 'n')
