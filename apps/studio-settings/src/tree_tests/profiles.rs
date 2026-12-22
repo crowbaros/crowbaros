@@ -194,6 +194,16 @@ fn profiles_protect_drafts_and_stay_reachable_in_a_narrow_window(cx: &mut TestAp
             .is_some()
     );
     keypress(cx, "ctrl-z");
+    resize(cx, 213., 133.);
+    keypress(cx, "ctrl-f");
+    for control in ["Previous themes", "Next themes", "Profiles"] {
+        keypress(cx, "tab");
+        focused(cx, Role::Button, control);
+    }
+    keypress(cx, "enter");
+    focused(cx, Role::TextInput, "Profile name");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Profiles");
     resize(cx, 340., 490.);
     keypress(cx, "ctrl-p");
     focused(cx, Role::TextInput, "Profile name");

@@ -712,7 +712,6 @@ impl AppearancePage {
                 )
             })
             .when(themes && !small, |d| d.child(div().flex_1()))
-            .when(themes, |d| d.child(super::profiles::link(self, &tools)))
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper
@@ -720,18 +719,6 @@ impl AppearancePage {
                         .when(!separate, gpui::Styled::flex_1)
                         .when(separate, |d| d.w_full().flex_none())
                         .min_w_0(),
-                )
-            })
-            .when(themes && !small && tools.width() >= p.text_size().grow(544.), |d| {
-                let label = match count {
-                    1 => "1 theme".to_owned(),
-                    _ => format!("{count} themes"),
-                };
-                d.child(
-                    div()
-                        .text_size(p.interface.px(13.))
-                        .text_color(rgb(p.muted))
-                        .child(label),
                 )
             })
             .when(!themes && paged, |d| {
@@ -746,6 +733,19 @@ impl AppearancePage {
             .when(paged && row.uses_arrows(&self.state, window), |d| {
                 d.child(self.pager(row, false, p, window, cx))
                     .child(self.pager(row, true, p, window, cx))
+            })
+            .when(themes, |d| d.child(super::profiles::link(self, &tools)))
+            .when(themes && !small && tools.width() >= p.text_size().grow(544.), |d| {
+                let label = match count {
+                    1 => "1 theme".to_owned(),
+                    _ => format!("{count} themes"),
+                };
+                d.child(
+                    div()
+                        .text_size(p.interface.px(13.))
+                        .text_color(rgb(p.muted))
+                        .child(label),
+                )
             })
     }
 
