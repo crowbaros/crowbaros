@@ -991,7 +991,18 @@ the person's Chromium gives its window and no controls; that the probe's
 window is refused as having no tree, with the reason; that a click through
 QEMU at the place a tree gives presses the control; that the bridge gives the
 change it makes; and that a read is refused once its share ends and while the
-desktop is locked. Then a thread's Chromium (#545): that a start
+desktop is locked.
+
+Calculator exercises the app protocol (#544). The check verifies the
+Calculator and tree driver binaries against the build. It reads one
+Standard tree with a clickable Scientific button and the named Calculator
+commands, with no bus watch. It sends Alt+2 and Alt+1 through a thread's
+input ops. Each op must report a draw. The first read after each draw
+must show the change in the `sin(` button, first present and then absent,
+without retrying. The check also tries a read before sharing, while locked,
+after unlocking and after revoking the use share.
+
+For a thread's Chromium (#545), the check verifies that a start
 with the person's profile, on a thread's socket, is handed to the person's
 running Chromium and loses the flag; that Base's wrapper, given the thread's
 ID as Lever sets it, starts Chromium as a process of its own with the

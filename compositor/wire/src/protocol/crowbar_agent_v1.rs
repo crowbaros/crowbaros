@@ -527,7 +527,7 @@ pub mod crowbar_agent_ops_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_ops_v1";
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 
     pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "pointer_move", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "pointer_button", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "state", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "click", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "count", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "drag", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "from_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "from_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "to_y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "button", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "scroll", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dx", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "dy", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "key", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "key", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "text", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "text", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "wait", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "wait_ms", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "read_clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_clipboard_read_v1") }, ArgInfo { name: "kind", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "source", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "token", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "read_tree", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_tree_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, MessageInfo { name: "give_keyboard", since: 2, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::NewId, nullable: false, interface: Some("crowbar_agent_op_v1") }, ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ] }, ], events: &[MessageInfo { name: "share_take", since: 1, destructor: false, args: &[ArgInfo { name: "kind", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "target", kind: ArgKind::String, nullable: true, interface: None }, ] }, MessageInfo { name: "hold", since: 1, destructor: false, args: &[ArgInfo { name: "window_id", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "stop", since: 1, destructor: false, args: &[ArgInfo { name: "active", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, ] };
 
@@ -914,7 +914,7 @@ pub mod crowbar_agent_op_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_op_v1";
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 
     pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "drawn", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
 
@@ -1035,7 +1035,7 @@ pub mod crowbar_agent_clipboard_read_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_clipboard_read_v1";
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 
     pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "clipboard", since: 1, destructor: false, args: &[ArgInfo { name: "mime_type", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "fd", kind: ArgKind::Fd, nullable: false, interface: None }, ] }, MessageInfo { name: "clipboard_empty", since: 1, destructor: false, args: &[] }, MessageInfo { name: "selection", since: 1, destructor: false, args: &[ArgInfo { name: "mime_type", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "fd", kind: ArgKind::Fd, nullable: false, interface: None }, ] }, MessageInfo { name: "selection_empty", since: 1, destructor: false, args: &[] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
 
@@ -1183,9 +1183,9 @@ pub mod crowbar_agent_tree_v1 {
     use super::*;
 
     pub const NAME: &str = "crowbar_agent_tree_v1";
-    pub const VERSION: u32 = 2;
+    pub const VERSION: u32 = 3;
 
-    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "removed", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "focus", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
+    pub static INFO: InterfaceInfo = InterfaceInfo { name: NAME, version: VERSION, requests: &[MessageInfo { name: "destroy", since: 1, destructor: true, args: &[] }, ], events: &[MessageInfo { name: "node", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "parent", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "index", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "role", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "name", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "value", kind: ArgKind::String, nullable: false, interface: None }, ArgInfo { name: "states", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "actions", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "x", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "y", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "width", kind: ArgKind::Int, nullable: false, interface: None }, ArgInfo { name: "height", kind: ArgKind::Int, nullable: false, interface: None }, ] }, MessageInfo { name: "removed", since: 1, destructor: false, args: &[ArgInfo { name: "id", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "done", since: 1, destructor: false, args: &[ArgInfo { name: "focus", kind: ArgKind::Uint, nullable: false, interface: None }, ] }, MessageInfo { name: "refused", since: 1, destructor: false, args: &[ArgInfo { name: "reason", kind: ArgKind::Uint, nullable: false, interface: None }, ArgInfo { name: "message", kind: ArgKind::String, nullable: false, interface: None }, ] }, MessageInfo { name: "commands", since: 3, destructor: false, args: &[ArgInfo { name: "names", kind: ArgKind::String, nullable: false, interface: None }, ] }, ] };
 
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
@@ -1256,6 +1256,10 @@ pub mod crowbar_agent_tree_v1 {
             reason: u32,
             message: String,
         },
+        /// the commands the app offers in this window
+        Commands {
+            names: String,
+        },
     }
 
     impl Event {
@@ -1265,6 +1269,7 @@ pub mod crowbar_agent_tree_v1 {
                 Self::Removed { .. } => 1,
                 Self::Done { .. } => 2,
                 Self::Refused { .. } => 3,
+                Self::Commands { .. } => 4,
             }
         }
 
@@ -1293,6 +1298,9 @@ pub mod crowbar_agent_tree_v1 {
                 3 => Self::Refused {
                     reason: args.uint()?,
                     message: args.string()?,
+                },
+                4 => Self::Commands {
+                    names: args.string()?,
                 },
                 _ => return Err(DecodeError::UnknownOpcode(opcode)),
             };
@@ -1325,6 +1333,9 @@ pub mod crowbar_agent_tree_v1 {
                 Self::Refused { reason, message } => {
                     out.uint(reason);
                     out.string(&message);
+                }
+                Self::Commands { names } => {
+                    out.string(&names);
                 }
             }
         }
@@ -1369,6 +1380,18 @@ pub mod crowbar_agent_tree_v1 {
         pub const SHOW_CONTEXT_MENU: u32 = 128;
         pub const REPLACE_SELECTED_TEXT: u32 = 256;
         pub const SCROLL_INTO_VIEW: u32 = 512;
+        pub const BLUR: u32 = 1024;
+        pub const CUSTOM_ACTION: u32 = 2048;
+        pub const HIDE_TOOLTIP: u32 = 4096;
+        pub const SHOW_TOOLTIP: u32 = 8192;
+        pub const SCROLL_DOWN: u32 = 16384;
+        pub const SCROLL_LEFT: u32 = 32768;
+        pub const SCROLL_RIGHT: u32 = 65536;
+        pub const SCROLL_UP: u32 = 131072;
+        pub const SCROLL_TO_POINT: u32 = 262144;
+        pub const SET_SCROLL_OFFSET: u32 = 524288;
+        pub const SET_TEXT_SELECTION: u32 = 1048576;
+        pub const SET_SEQUENTIAL_FOCUS_NAVIGATION_STARTING_POINT: u32 = 2097152;
     }
 
     pub mod reason {

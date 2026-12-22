@@ -27,6 +27,7 @@ pub(crate) enum Role {
 /// Requests since the last commit.
 #[derive(Debug, Default)]
 pub(crate) struct Pending {
+    pub(crate) tree: Option<Rc<crate::model::trees::Tree>>,
     /// `Some(None)` attaches no buffer, which unmaps the surface.
     pub(crate) buffer: Option<Option<BufferId>>,
     pub(crate) layer_resize: Option<u32>,

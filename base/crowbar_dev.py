@@ -367,6 +367,8 @@ def classify_changed_paths(repo_root, paths, include_lab=False):
                     chosen_programs[prog_name] = proj_dir
             if path.startswith(("compositor/wire/", "compositor/protocols/", "compositor/Cargo.toml")):
                 seed_pkgs.add("fulcrum-wire")
+            if path == "compositor/protocols/crowbar-app-tree-v1.xml":
+                seed_pkgs |= gpui_pkgs
             continue
 
         if path.startswith("base/system/") or path in system_desktop_files:

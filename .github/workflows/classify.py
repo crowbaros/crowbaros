@@ -146,6 +146,7 @@ SCRIPT_TEST_SOURCES = {
     b"compositor/src/ask/mod.rs",
     b"compositor/src/model/ask_act.rs",
     b"compositor/src/policy.rs",
+    b"compositor/tests/suite/table.rs",
     b"lever/src/opencode/review.rs",
     b"libs/crowbar-actions/src/apps/output.rs",
     b"libs/crowbar-actions/src/idle_art.rs",
@@ -413,6 +414,8 @@ def classify(repo_root, env):
             boot = True
             if f.startswith((b"compositor/wire/", b"compositor/protocols/")) or f == b"compositor/Cargo.toml":
                 seed_pkgs.add("fulcrum-wire")
+            if f == b"compositor/protocols/crowbar-app-tree-v1.xml":
+                seed_pkgs |= gpui_pkgs
             known_contract = False
             for contract, readers in CONTRACT_READERS.items():
                 if f.startswith(contract):

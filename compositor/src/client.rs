@@ -114,6 +114,7 @@ pub(crate) enum ObjectKind {
     AgentClipboardRead,
     /// Lever's bridge from the accessibility bus (`crowbar_agent_tree_bridge_v1`).
     AgentTreeBridge,
+    AppTree,
     /// One change to a window's tree, from the bridge (`crowbar_agent_tree_update_v1`).
     AgentTreeUpdate,
     /// One live read of a window's tree on a thread's socket (`crowbar_agent_tree_v1`).

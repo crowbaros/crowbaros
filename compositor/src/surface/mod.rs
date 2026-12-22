@@ -94,6 +94,7 @@ impl Pending {
                 older.damage(rect, true);
             }
         }
+        older.tree = self.tree.or(older.tree);
         older.frames.extend(self.frames);
         if self.release.is_some() {
             crate::explicit_sync::signal_release(older.release.take());

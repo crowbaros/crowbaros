@@ -8,7 +8,8 @@ mod input;
 #[cfg(test)]
 pub(crate) use clipboard::decode_and_bound_png;
 pub(crate) use clipboard::{read_clipboard_on_socket, read_selection_on_socket};
-pub(crate) use input::{PendingDrawWait, ThreadInputOp, send_input_op_on_socket};
+pub(crate) use input::PendingDrawWait;
+pub use input::{ThreadInputOp, send_input_op_on_socket};
 
 use crate::{
     fulcrum::FulcrumError,
@@ -45,7 +46,7 @@ pub(crate) fn connect_thread_ops(socket_path: &Path, deadline: Instant) -> Resul
         }
     }
     let ops_id = raw
-        .bind_global(crowbar_agent_ops_v1::NAME, 1, deadline)
+        .bind_global(crowbar_agent_ops_v1::NAME, crowbar_agent_ops_v1::VERSION, deadline)
         .map_err(|e| FulcrumError::Unavailable(e.to_string()))?;
     Ok((raw, ops_id))
 }

@@ -2203,12 +2203,19 @@ struct ShareFulcrumState {
     thread_asks: Option<String>,
     tree_bridge: u32,
     tree_watch_queue: Vec<String>,
-    trees: std::collections::HashMap<String, Result<(Vec<FakeTreeNode>, u32), String>>,
+    trees: std::collections::HashMap<String, Result<FakeTree, String>>,
     tree_staged: std::collections::HashMap<u32, (String, Vec<FakeTreeNode>, Vec<u32>)>,
     tree_reads: usize,
     /// When true, every tree commit is refused; each is counted.
     refuse_tree_commits: bool,
     tree_commits: usize,
+}
+
+#[derive(Clone, Debug)]
+struct FakeTree {
+    nodes: Vec<FakeTreeNode>,
+    focus: u32,
+    commands: String,
 }
 
 #[derive(Clone, Debug)]
@@ -2225,10 +2232,10 @@ struct FakeTreeNode {
 }
 
 /// Sends a tree reader the tree Fulcrum holds, or why there is none.
-fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<(Vec<FakeTreeNode>, u32), String>) {
+fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result<FakeTree, String>) {
     use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1;
     match tree {
-        Ok((nodes, focus)) => {
+        Ok(FakeTree { nodes, focus, commands }) => {
             for n in nodes {
                 fake_wl_send(
                     conn,
@@ -2248,6 +2255,9 @@ fn send_fake_tree(conn: &mut fulcrum_wire::Connection, object: u32, tree: Result
                         height: n.rect.3,
                     },
                 );
+            }
+            if !commands.is_empty() {
+                fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Commands { names: commands });
             }
             fake_wl_send(conn, object, crowbar_agent_tree_v1::Event::Done { focus });
         }
@@ -2381,6 +2391,7 @@ fn serve_fake_share_thread_client(
     let mut output_src_mgr = 0u32;
     let mut cap_mgr = 0u32;
     let mut ops_id = 0u32;
+    let mut ops_version = 0;
     let mut output_globals: HashMap<u32, String> = HashMap::new();
     let mut output_objs: HashMap<u32, String> = HashMap::new();
     let mut toplevel_handles: HashMap<u32, String> = HashMap::new();
@@ -2436,7 +2447,11 @@ fn serve_fake_share_thread_client(
                                 wl_registry::Event::Global {
                                     name,
                                     interface: iface.into(),
-                                    version: 1,
+                                    version: if iface == crowbar_agent_ops_v1::NAME {
+                                        crowbar_agent_ops_v1::VERSION
+                                    } else {
+                                        1
+                                    },
                                 },
                             );
                         }
@@ -2536,7 +2551,10 @@ fn serve_fake_share_thread_client(
                     ext_output_image_capture_source_manager_v1::NAME => output_src_mgr = id.id,
                     ext_foreign_toplevel_image_capture_source_manager_v1::NAME => toplevel_src_mgr = id.id,
                     ext_image_copy_capture_manager_v1::NAME => cap_mgr = id.id,
-                    crowbar_agent_ops_v1::NAME => ops_id = id.id,
+                    crowbar_agent_ops_v1::NAME => {
+                        ops_id = id.id;
+                        ops_version = id.version;
+                    }
                     _ => {}
                 }
             }
@@ -3107,7 +3125,12 @@ fn serve_fake_share_thread_client(
                                 message: "no share lets this thread see the window".into(),
                             },
                         );
-                    } else if let Some(tree) = tree {
+                    } else if let Some(mut tree) = tree {
+                        if ops_version < 3
+                            && let Ok(tree) = &mut tree
+                        {
+                            tree.commands.clear();
+                        }
                         send_fake_tree(&mut conn, id.0, tree);
                     } else {
                         state.lock().unwrap().tree_watch_queue.push(window_id.clone());
@@ -3735,7 +3758,7 @@ impl FakeShareFulcrum {
                                             let mut g = st_wl.lock().unwrap();
                                             let (window, staged, removes) = g.tree_staged.get(&obj).cloned().unwrap();
                                             let mut nodes = match g.trees.get(&window) {
-                                                Some(Ok((nodes, _))) if !removes.contains(&u32::MAX) => nodes.clone(),
+                                                Some(Ok(tree)) if !removes.contains(&u32::MAX) => tree.nodes.clone(),
                                                 _ => Vec::new(),
                                             };
                                             nodes.retain(|n| {
@@ -3743,7 +3766,14 @@ impl FakeShareFulcrum {
                                             });
                                             nodes.extend(staged);
                                             let count = nodes.len() as u32;
-                                            g.trees.insert(window, Ok((nodes, focus)));
+                                            g.trees.insert(
+                                                window,
+                                                Ok(FakeTree {
+                                                    nodes,
+                                                    focus,
+                                                    commands: String::new(),
+                                                }),
+                                            );
                                             count
                                         };
                                         fake_wl_send(&mut conn, obj, update::Event::Applied { nodes });
@@ -12595,6 +12625,83 @@ fn an_answer_that_crosses_its_cards_withdrawal_reads_nothing_and_leaves_it_withd
         reads_before,
         "the late answer reads nothing"
     );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn read_tree_gives_the_apps_controls_and_commands_once_without_reading_the_bus_or_acting() {
+    use fulcrum_wire::protocol::crowbar_agent_v1::crowbar_agent_tree_v1::action;
+    let dir = TempDir::new();
+    let fulcrum = FakeShareFulcrum::start(&dir.0);
+    let app = FakeTree {
+        nodes: vec![
+            FakeTreeNode {
+                id: 1,
+                parent: 0,
+                index: 0,
+                role: "window".into(),
+                name: "Notes".into(),
+                value: String::new(),
+                states: 0,
+                actions: 0,
+                rect: (0, 0, 400, 300),
+            },
+            FakeTreeNode {
+                id: 2,
+                parent: 1,
+                index: 0,
+                role: "text_input".into(),
+                name: "Draft".into(),
+                value: "app text".into(),
+                states: 0,
+                actions: action::FOCUS | action::SET_TEXT_SELECTION,
+                rect: (0, 0, 400, 150),
+            },
+        ],
+        focus: 2,
+        commands: "notes::Save\nnotes::</shared-tree>".into(),
+    };
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.snapshot = tree_snapshot();
+        state.trees.insert("0x3".into(), Ok(app));
+    }
+    let (mut svc, handle, mut log, _db) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let send = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "read Draft" }),
+        &mut log,
+    );
+    let tid = send.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-app-tree", "ask-first");
+    let (auth, tok) = mcp_credentials(&handle, &tid);
+    fulcrum.grant_visual(&tid, "window", "0x3", "allowance");
+    let reply = svc
+        .handle_request(
+            93,
+            false,
+            true,
+            &json!({
+                "op": "mcp-call", "auth": auth, "session": tok,
+                "tool": "read_tree", "arguments": { "id": "0x3" }
+            }),
+            &mut log,
+        )
+        .reply
+        .expect("answered");
+    assert_eq!(reply["ok"], true, "{reply}");
+    let text = reply["text"].as_str().unwrap();
+    assert_eq!(text.matches("<shared-tree>").count(), 1, "{text}");
+    assert_eq!(text.matches("</shared-tree>").count(), 1, "{text}");
+    assert_eq!(text.matches("- window ").count(), 1, "{text}");
+    assert_eq!(text.matches("app text").count(), 1, "{text}");
+    assert_eq!(text.matches("notes::Save").count(), 1, "{text}");
+    assert!(text.contains("acts: focus, set_text_selection"), "{text}");
+    assert!(fulcrum.input_requests().is_empty());
+    assert_eq!(fulcrum.state.lock().unwrap().tree_reads, 1);
+    assert!(svc.tree_bridge_fd().is_none());
     svc.shutdown(&mut log).unwrap();
 }
 

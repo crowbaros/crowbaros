@@ -23,6 +23,8 @@ use fulcrum_wire::protocol::{
 
 use super::agent_socket::ask_reply;
 
+mod app;
+
 const OVERLAY: u32 = 3;
 const SHORT: Duration = Duration::from_millis(300);
 const THREAD: &str = "t-tree";
@@ -117,6 +119,7 @@ struct World {
     reader: TreeReader,
     _drawer: crowbar_probe::Client,
     app: crowbar_probe::Client,
+    window: crowbar_probe::Toplevel,
     id: String,
     socket: std::path::PathBuf,
 }
@@ -129,7 +132,8 @@ fn world() -> World {
     let mut lever = compositor.lever_wayland();
     lever.bind_tree_bridge().unwrap();
     let mut app = compositor.app();
-    app.open_toplevel("Notes", "org.example.Notes", (300, 200), 0xffee_3322)
+    let window = app
+        .open_toplevel("Notes", "org.example.Notes", (300, 200), 0xffee_3322)
         .unwrap();
     app.roundtrip().unwrap();
     let drawer = open_drawer(&compositor, &mut control);
@@ -150,6 +154,7 @@ fn world() -> World {
         reader,
         _drawer: drawer,
         app,
+        window,
         id,
         socket,
     }
