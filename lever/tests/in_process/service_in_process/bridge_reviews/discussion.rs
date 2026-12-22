@@ -24,6 +24,8 @@ fn only_explicit_collaboration_opens_a_discussion_and_the_retry_cannot_change_it
         json!({"collaborate":null}),
         json!({"collaborate":true, "reuse_child":"other"}),
         json!({"collaborate":true,"context":"chosen","inherit":true}),
+        json!({"collaborate":true,"history":"unverified"}),
+        json!({"collaborate":true,"grants":["window"]}),
     ] {
         assert_eq!(ask(&mut svc, &mut log, delegate(&auth, "pair", options))["ok"], false);
     }
@@ -226,5 +228,63 @@ fn a_group_stop_breaks_a_wait_and_withholds_late_messages_without_waking_the_par
             .unwrap(),
         1
     );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn waiting_for_a_message_ends_at_the_deadline_and_rechecks_the_folder_before_delivery() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, db, _, auth, _) = setup_caller(&dir, HarnessKind::OpenCode, true);
+    let accepted = payload(ask(
+        &mut svc,
+        &mut log,
+        delegate(&auth, "pair", json!({"collaborate":true})),
+    ));
+    let group = &accepted["group"];
+    for options in [
+        json!({"group":group,"wait_ms":30001}),
+        json!({"group":group,"after":u64::MAX}),
+        json!({"group":group,"thread":"another"}),
+        json!({"group":group,"sender":"another"}),
+        json!({"group":group,"wait_ms":-1}),
+    ] {
+        assert_eq!(
+            ask(&mut svc, &mut log, tool(&auth, "task_messages", options))["ok"],
+            false
+        );
+    }
+    let started = std::time::Instant::now();
+    let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30}));
+    let page = payload(ask(&mut svc, &mut log, read));
+    assert!(started.elapsed() >= Duration::from_millis(30));
+    assert_eq!(page["open"], true);
+    assert_eq!(page["messages"], json!([]));
+    let read = tool(&auth, "task_messages", json!({"group":group,"wait_ms":30000}));
+    for peer in [23, 24] {
+        assert!(svc.handle_request(peer, false, true, &read, &mut log).reply.is_none());
+    }
+    for _ in 0..20 {
+        assert!(
+            !svc.on_wake(&mut log)
+                .replies
+                .iter()
+                .any(|r| matches!(r.peer_id, 23 | 24))
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    svc.on_peer_gone(24);
+    db.execute_batch("UPDATE task_groups SET folder_id='replacement'; UPDATE task_discussions SET limited=1;")
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let replies = svc.on_wake(&mut log).replies;
+        assert!(!replies.iter().any(|r| r.peer_id == 24));
+        if let Some(reply) = replies.into_iter().find(|r| r.peer_id == 23) {
+            assert_eq!(reply.message["ok"], false);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
     svc.shutdown(&mut log).unwrap();
 }

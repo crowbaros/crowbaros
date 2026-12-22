@@ -1469,3 +1469,76 @@ pub struct TextSliceWire {
     pub bytes: u64,
     pub slice: String,
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    fn member(outcome: u8, revision: u64, stopped: bool) -> TaskSummary {
+        let state = match outcome {
+            0 => TaskState::Starting,
+            1 => TaskState::Working,
+            2 => TaskState::Done,
+            3 => TaskState::Failed,
+            4 => TaskState::Stopped,
+            5 => TaskState::Interrupted,
+            6 => TaskState::Refused,
+            _ => TaskState::Other(String::new()),
+        };
+        TaskSummary {
+            discussion: Some(Box::new(TaskDiscussion {
+                revision,
+                ..TaskDiscussion::default()
+            })),
+            recovery: None,
+            waiting: false,
+            independent: false,
+            kind: TaskKind::Research,
+            id: String::new(),
+            group: String::new(),
+            group_stopped: stopped,
+            return_pending: false,
+            group_purpose: None,
+            purpose: None,
+            turn: 1,
+            position: 0,
+            ended: (!state.is_active()).then_some(2),
+            state,
+            instance: String::new(),
+            model: String::new(),
+            effort: None,
+            child: None,
+            started: 1,
+            error: None,
+            activity: None,
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
+            excerpt: None,
+            at: None,
+            seq: None,
+        }
+    }
+
+    /// For the same task and outcome, an update advances the discussion or
+    /// sets Stop, never reversing either. Covers every pair of u64 revisions
+    /// and Stop flags, all task states and one unknown state. Message lists
+    /// and strings are empty and other metadata is fixed. Unwind 3 covers
+    /// comparisons of these empty collections. No assumptions or stubs.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn discussion_updates_never_undo_stop_or_restore_an_older_record() {
+        let state = kani::any();
+        let before: u64 = kani::any();
+        let after: u64 = kani::any();
+        let stopped: bool = kani::any();
+        let stop: bool = kani::any();
+        let old = member(state, before, stopped);
+        let update = member(state, after, stop);
+        let expected = match (stopped, stop) {
+            (true, false) => false,
+            (false, true) => after >= before,
+            _ => after > before,
+        };
+        assert!(update.supersedes(&old) == expected);
+    }
+}

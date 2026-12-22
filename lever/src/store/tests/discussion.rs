@@ -92,6 +92,8 @@ fn only_participants_and_the_parent_see_direct_messages_and_retries_are_idempote
             ));
             for reader in peers {
                 let visible = reader == "parent" || reader == sender || reader == to || to == "group";
+                assert_eq!(store.waiting_for_message(&member(reader), saved.id - 1), !visible);
+                assert!(store.waiting_for_message(&member(reader), saved.id));
                 assert_eq!(
                     page(&store, reader).messages.contains(&saved),
                     visible,
@@ -108,6 +110,27 @@ fn only_participants_and_the_parent_see_direct_messages_and_retries_are_idempote
             );
         }
     }
+}
+
+#[test]
+fn deleting_a_recipient_removes_dependent_relays_and_preserves_the_next_message_number() {
+    let store = group();
+    let direct = send(&store, "one", &post(1, "two"));
+    let mut relay = post(2, "group");
+    relay.reply_to = Some(direct.id);
+    let relayed = send(&store, "two", &relay);
+    let mut reply = post(3, "one");
+    reply.reply_to = Some(relayed.id);
+    send(&store, "three", &reply);
+    let kept = send(&store, "three", &post(4, "group"));
+    let before = store.group_tasks("parent", "group").unwrap().remove(0);
+    let changes = store.delete_thread("two", 20).unwrap();
+    let (_, first) = changes.into_iter().find(|(_, task)| task.position == 0).unwrap();
+    assert!(first.supersedes(&before));
+    assert!(!before.supersedes(&first));
+    assert_eq!(first.discussion.unwrap().messages, std::slice::from_ref(&kept));
+    assert_eq!(page(&store, "one").messages, [kept]);
+    assert_eq!(send(&store, "one", &post(5, "group")).id, 5);
 }
 
 #[test]
@@ -286,4 +309,34 @@ fn promotion_keeps_the_read_only_profile_after_parent_deletion_but_removes_membe
             (PostResult::Refused(_), None)
         ));
     }
+}
+
+#[test]
+fn schema_49_keeps_both_attached_and_promoted_children_out_of_discussions() {
+    let store = group();
+    let path = store.path().to_owned();
+    store.promote("one", "first").unwrap();
+    store.close().unwrap();
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "DROP TABLE task_messages;
+         DROP TABLE task_discussions;
+         ALTER TABLE promotions DROP COLUMN discussion_profile;
+         UPDATE meta SET value='49' WHERE key='schema_version';",
+    )
+    .unwrap();
+    drop(old);
+    for now in [21, 22] {
+        let store = Store::open(&path, now).unwrap();
+        let tasks = store.group_tasks("parent", "group").unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert!(tasks[0].independent && !tasks[1].independent);
+        assert!(tasks.iter().all(|t| t.discussion.is_none()));
+        for id in ["one", "two", "three"] {
+            assert!(!store.review_session(id, id).unwrap().unwrap().collaborate);
+            assert!(store.discussion(&member(id), &folder()).unwrap().is_none());
+        }
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
