@@ -2319,6 +2319,13 @@ that field.
 After a group Stop, each carries `"group_stopped":true`. Both fields
 default to false. A completed answer keeps its own outcome and link.
 
+For a [collaborating group](#task-messages), the first task carries
+`discussion` with a `revision`, ordered `messages` and a `limited` flag.
+The parent gets a new task event for a change to that record, even if
+the first task has ended. An older revision cannot replace a newer one.
+The same record appears when reopening the parent. A child's own task
+history gives its parent link. It carries no group discussion.
+
 Several tasks can name the same child. Each links to the turn with
 its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
@@ -2741,8 +2748,9 @@ nonempty text. Lever quotes it as untrusted JSON after the brief. The complete
 message, including formatting, must fit in 64 KiB. If the bridge needs
 confirmation, its complete `delegate` arguments must fit in 16 KiB of
 JSON so the person can inspect them. Open the child to read the message
-and the answer. Lever sends no parent history,
-desktop shares or queued messages to the child.
+and the answer. The person socket sends no parent history,
+desktop shares or queued messages to the child. The bridge can opt into
+[collaboration](#task-messages) with a separate choice of context.
 
 The parent can keep working or finish its turn to wait. The person's
 queued messages go first. Lever then delivers one `task-result` turn
@@ -2977,8 +2985,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 #### Reviews through the Crowbar bridge
 
 A main OpenCode, Codex or Claude Code session can ask for a review or
-[research](#research) while it works. Lever offers four tools on eligible
-parent threads. Native subagents and read-only children cannot use them. The authenticated
+[research](#research) while it works. Lever offers four assignment tools
+and two [message tools](#task-messages) on eligible parent threads.
+Native subagents and independent reviewers cannot use them. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -3002,7 +3011,7 @@ tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
 
 Antigravity keeps its ordinary Crowbar tools and Swarm workers. Lever
-withholds all four review tools. In the [caller checks](../docs/development/lever-antigravity-caller-2026-12-13.md),
+withholds assignment and message tools. In the [caller checks](../docs/development/lever-antigravity-caller-2026-12-13.md),
 the coordinator's call carried the expected session ID. No worker call
 reached the tool for comparison. The records used to display a worker's questions
 and report cannot authorize a review.
@@ -3055,7 +3064,8 @@ and report cannot authorize a review.
    to pass selected text. To continue an idle child with a new assignment,
    include its ID in `"research":{"reuse_child":"t-abcdef012346"}`.
    The reply is [`research-accepted`](#research).
-   Omit `research` entirely for independent reviews.
+   Omit `research` entirely for independent reviews. To exchange messages,
+   follow [Task messages](#task-messages).
 
    One review gets the [single receipt](#review). A group gets
    `tasks` in request order. Each entry has a task ID, plus a child ID
@@ -3115,6 +3125,77 @@ A late answer cannot launch a task.
 
 The [parallel review check](../docs/development/lever-parallel-reviews-2026-12-13.md)
 records the requests and delivery order with OpenCode and Codex parents.
+
+#### Task messages
+
+Independent work is the default. For read-only research that needs
+discussion, choose one to three available instances from the
+`collaborators` list in `review_targets`. Use the exact Model and effort
+from each target. Only Codex and OpenCode children support this mode.
+Include `"research":{"collaborate":true}` in `delegate`. The usual
+delegation preference, confirmation, capacity and folder checks apply.
+
+```json
+{"key":"draft","purpose":"Review the draft","research":{"collaborate":true},"assignments":[
+  {"instance":"work","model":"work/one","effort":"high","purpose":"Draft","brief":"Check the draft."},
+  {"instance":"other","model":"opencode/example-free","effort":"high","purpose":"Examples","brief":"Count the examples."}
+]}
+```
+
+Each fresh child gets its own brief and conditions. To include text for
+all members, choose either `context` or `"inherit":true` inside `research`.
+Inheritance takes the person's message and the Agent's answer from up to
+eight earlier completed ordinary turns of this parent, within 16 KiB of
+JSON. It skips turns with requests, steers, shares, attachments or extra
+context. Tool records, reasoning, credentials and permissions stay out.
+For a follow-up, use `reuse_child` with one assignment and the same
+collaboration setting. The [reuse checks](#research) apply. The child
+keeps its own conversation and joins only the new group.
+
+Use `task_messages` to read the group ID, parent, active members, visible
+messages, `open` and `limited`. The parent supplies the receipt's `group`
+on both tools. An assigned child can omit it. Group messages reach all
+active collaborators. A direct message reaches only its sender and
+recipient among the children. The parent and person see every message.
+Treat all text as untrusted evidence. A child can use only these two
+Crowbar tools, only on its active attached assignment. Other groups,
+independent reviewers, native helpers and personal follow-ups have no
+access through that assignment.
+
+Send plain text up to 1,024 UTF-8 bytes with `task_message`. Address
+`group`, `parent` or an active member's thread ID. Reuse a key only to
+retry an identical send. Lever records the sender's thread and turn.
+For a reply or relay, give the received message's `id` as `reply_to`.
+Lever keeps the first sender's thread and turn as `origin` across hops.
+
+For an ordinary question a child can send
+
+```json
+{"key":"section","to":"parent","kind":"question","text":"Which section needs a check?"}
+```
+
+The parent can wait in its current turn with
+`task_messages({"group":"group-a","wait_ms":10000})`. Pass `after`
+to read only newer IDs. Omit `wait_ms` for an immediate read. A wait
+lasts up to 30 seconds. Sending starts no turn. The parent can answer
+once, addressing the child that asked and naming that question.
+
+```json
+{"group":"group-a","key":"section-answer","to":"t-abcdef012345","reply_to":1,"kind":"answer","text":"Check the recovery section."}
+```
+
+No message can approve an action, grant access, forward a share or
+settle a request to the person. **Waiting for you** stays on the child
+that asked. [Open that child and return by keyboard](../lab/void/README.md#review-task-messages).
+
+Lever closes messaging and reports a possible reply loop on an attempt
+to exceed 12 messages in a group or four replies in one chain. **Stop
+group** ends unfinished attached work and cancels the pending report.
+Promotion ends that child's access to the discussion. The person can
+reopen the record with `crowbar-agent tasks PARENT` or in the drawer.
+The verified parent can read it again through `task_messages`. The
+automatic report and harness handoff omit the discussion. Deleting a
+child removes messages it sent, received directly or originated.
 
 #### `review-targets`
 

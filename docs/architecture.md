@@ -1969,6 +1969,21 @@ from what [Lever supports today](../lever/README.md#review).
   restart cannot release queued messages when it holds a report.
   A request relayed by another thread keeps its origin. The thread that
   relays it cannot answer for the person.
+- **Messages follow an assignment.** Independent work has no discussion.
+  Only a research group that explicitly enables [task messages](../lever/README.md#task-messages)
+  can use them. Keep a child's restricted tool configuration with its
+  session. Verify membership separately on each read and send, including
+  after a wait. Require the active attached turn and its live main session,
+  the saved folder identity and compatible access. Promotion ends membership.
+  The verified parent and the person can reopen the discussion. A child sees
+  group messages and its own direct exchanges. Keep the sender, original
+  requester and their turns with every relay. Messages are evidence only.
+  Keep protected decisions, shares and allowances with their owner.
+  Bound the size, count, reply depth and wait. Stop ends pending waits.
+  A message starts no turn and never bypasses the single writer.
+  Publish one versioned record per group in parent task summaries. Keep
+  it out of automatic reports and handoffs. Deleting a participant removes
+  its direct exchanges, its own messages and replies that depend on them.
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its
