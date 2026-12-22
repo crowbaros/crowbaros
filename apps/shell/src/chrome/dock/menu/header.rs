@@ -59,7 +59,7 @@ impl DockMenu {
         }
         .replace(['\r', '\n'], " ");
         let context = menu.context.as_deref();
-        let mut label = context.map_or_else(|| title.clone(), |detail| format!("{title} · {detail}"));
+        let mut label = crate::dock::spoken(&title, menu.agent, context);
         let paging = layout.compact && layout.last() > 0;
         let range = if layout.visible == 1 {
             format!("{}", self.first + 1)

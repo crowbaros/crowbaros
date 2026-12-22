@@ -148,6 +148,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   its client takes no input. Dragging a snapped window’s inner edge moves
   the split on its workspace and output. Fullscreen keeps only the line,
   inside the output’s edge.
+- **The Agent's frame.** A window a thread opened, and any dialog of one, has
+  a 1px ring in the [Agent's color](../DESIGN.md#the-agents-color) outside the
+  ring that shows keyboard focus, and the Agent's sign beside its icon. It
+  keeps both when the person brings it to their workspace. An app that draws
+  its own titlebar gets the ring alone. The display, the shell's
+  `wlr-screencopy` and a recording of the display show them. Another app's screencopy and a thread's
+  captures do not. Those also leave out the screenshot picker, which holds
+  the person's own picture, and show the desktop beneath it.
 - **Nine workspaces**, each spanning every output, one showing at a time. An idle window on a hidden workspace stays quiet: not drawn on
   any display, given no input from the person, on no output, and without the
   person's keyboard. When the Agent captures or uses a shared window on a
@@ -675,9 +683,9 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
 | `{"op":"window_icon","id":"0x2","rgba":"…"}` | Supplies a 16 × 16 icon as hexadecimal RGBA, or an empty string to restore the built-in icon |
-| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version and support for blur, shadows, icon treatment and cursors |
-| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements, optional icon treatment and cursor choices together |
-| [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border and no shadow |
+| `{"op":"frame_capabilities"}` | Reports the [frame protocol](tests/fixtures/shell-control/README.md#window-frames) version and support for blur, shadows, icon treatment, cursors and the Agent's color |
+| [`set_frame_style`](tests/fixtures/shell-control/set_frame_style.request.json) | Applies colors, validated frame measurements, and the optional Agent's color, icon treatment and cursor choices together |
+| [`set_theme`](tests/fixtures/shell-control/set_theme.request.json) | Applies the colors with Outline symbols, a square 2px border, no shadow and the built-in Agent's color |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |
@@ -1006,8 +1014,8 @@ is offered the first three, without the shares), Fulcrum offers:
   sources from a `wl_output` or an `ext_foreign_toplevel_handle_v1`.
 - **`ext_image_copy_capture_manager_v1`**: captures shared windows (visible or
   on a hidden workspace) and shared displays with frame damage, excluding the
-  Agent's surface, mark overlay, ask cards, capture outlines, and the Agent's
-  pointer. Where the GPU renderer runs, Fulcrum advertises `dmabuf_device` and
+  Agent's surface, mark overlay, screenshot picker, ask cards, capture
+  outlines, and the Agent's pointer. Where the GPU renderer runs, Fulcrum advertises `dmabuf_device` and
   renderable `dmabuf_format` modifiers (`AR24` / `XR24`, excluding
   `external_only` modifiers) alongside `wl_shm` (`ARGB8888` / `XRGB8888`), and
   draws directly into the client's imported dma-buf (respecting the union of

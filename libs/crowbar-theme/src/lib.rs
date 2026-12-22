@@ -5,6 +5,7 @@
 //! `crowbar-ui`, `apps/shell`, `apps/studio-settings`, `apps/files`, CLI tools, and tests.
 
 pub mod accessibility;
+mod agent;
 pub mod applications;
 pub mod artwork;
 pub mod builtin;
@@ -129,6 +130,15 @@ impl ThemeColors {
     /// Selection ink for terminal text on the palette's control boundary.
     pub fn terminal_selection_text(&self) -> u32 {
         ensure_contrast(self.text, self.line, 4.5)
+    }
+
+    /// The color kept for what belongs to the Agent, such as the frame of a
+    /// window a thread opened, or a gray where the accent and focus are gray.
+    /// It is readable on the canvas at 4.5:1. Where the palette leaves room it
+    /// is also readable on both surfaces at 3:1, and then apart from the
+    /// accent, the focus ink and the line.
+    pub fn agent(&self) -> u32 {
+        agent::color(self)
     }
 
     /// The desktop palette for high contrast, including the neutral Studio Mode treatment.

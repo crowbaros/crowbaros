@@ -517,6 +517,7 @@ fn fullscreen_mark_overlay_visibility_and_output_rules() {
         connected: true,
         locked: false,
         clients: vec![compositor::Client {
+            agent: false,
             address: "0x1".into(),
             class: "foot".into(),
             title: "foot".into(),
@@ -2581,6 +2582,7 @@ fn the_mark_overlay_shows_waiting_over_a_fullscreen_window() {
         connected: true,
         locked: false,
         clients: vec![compositor::Client {
+            agent: false,
             address: "0x1".into(),
             class: "foot".into(),
             title: "foot".into(),

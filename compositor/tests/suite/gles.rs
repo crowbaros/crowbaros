@@ -26,7 +26,7 @@ fn both(compositor: &Compositor) -> Option<(Image, Image)> {
 }
 
 /// Where the two frames differ by more than rounding.
-fn differences(cpu: &Image, gpu: &Image) -> Vec<(i32, i32, u32, u32)> {
+pub(super) fn differences(cpu: &Image, gpu: &Image) -> Vec<(i32, i32, u32, u32)> {
     assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
     let close =
         |a: u32, b: u32| (0..4).all(|channel| ((a >> (channel * 8)) & 0xff).abs_diff((b >> (channel * 8)) & 0xff) <= 2);
@@ -106,7 +106,7 @@ thread_local! {
 
 /// The GPU's frame of the first output, drawn by the renderer kept on the
 /// compositor's thread, and the CPU's beside it.
-fn both_kept(compositor: &Compositor) -> Option<(Image, Image)> {
+pub(super) fn both_kept(compositor: &Compositor) -> Option<(Image, Image)> {
     compositor.with(|state| {
         KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();

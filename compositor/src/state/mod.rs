@@ -25,9 +25,12 @@ use crate::{
 mod agent_input;
 mod ask;
 mod events;
+mod frames;
 mod placement;
 mod questions;
 mod seat;
+
+pub(crate) use frames::ShownFrame;
 
 /// What became of one request to draw an output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

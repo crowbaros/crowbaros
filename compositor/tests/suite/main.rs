@@ -14,6 +14,7 @@
 mod common;
 
 mod activation;
+mod agent_frames;
 mod agent_input;
 mod agent_ops;
 mod agent_socket;
@@ -71,6 +72,7 @@ mod vblank_timeline;
 mod viewporter;
 mod virtual_input;
 mod window_actions;
+mod window_frames;
 mod windows;
 mod workspaces;
 mod xdg_foreign;

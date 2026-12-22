@@ -102,6 +102,7 @@ impl State {
             }
             self.fit_moved_window(surface);
             self.queue_redraw_for(surface);
+            self.queue_redraw_for_frame(surface);
         }
     }
 }

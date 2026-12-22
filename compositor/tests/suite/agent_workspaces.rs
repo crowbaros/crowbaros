@@ -27,7 +27,7 @@ const AGENTS: u32 = 0xffd0_6010;
 const LEFT: u32 = crowbar_agent_ops_v1::button::LEFT;
 
 /// The control channel's answer to a request, past any event.
-fn reply(control: &mut Control, request: &str) -> String {
+pub(super) fn reply(control: &mut Control, request: &str) -> String {
     control.send(request);
     loop {
         let message = control.message();
@@ -37,7 +37,7 @@ fn reply(control: &mut Control, request: &str) -> String {
     }
 }
 
-fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
+pub(super) fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
     let at = snapshot
         .find(&format!(r#""title":"{title}""#))
         .unwrap_or_else(|| panic!("{title} in {snapshot}"));
@@ -46,7 +46,7 @@ fn entry<'a>(snapshot: &'a str, title: &str) -> &'a str {
     &snapshot[start..end]
 }
 
-fn id_of(snapshot: &str, title: &str) -> String {
+pub(super) fn id_of(snapshot: &str, title: &str) -> String {
     let entry = entry(snapshot, title);
     entry
         .split(r#""id":""#)
@@ -56,15 +56,15 @@ fn id_of(snapshot: &str, title: &str) -> String {
         .to_string()
 }
 
-fn snapshot(control: &mut Control) -> String {
+pub(super) fn snapshot(control: &mut Control) -> String {
     reply(control, r#"{"op":"snapshot"}"#)
 }
 
-fn open_threads_window(harness: &mut LeverOpsHarness, thread: &str, title: &str) -> crowbar_probe::Client {
+pub(super) fn open_threads_window(harness: &mut LeverOpsHarness, thread: &str, title: &str) -> crowbar_probe::Client {
     open_threads_window_and_toplevel(harness, thread, title).0
 }
 
-fn open_threads_window_and_toplevel(
+pub(super) fn open_threads_window_and_toplevel(
     harness: &mut LeverOpsHarness,
     thread: &str,
     title: &str,
@@ -81,7 +81,7 @@ fn open_threads_window_and_toplevel(
 }
 
 /// The shell shows the Agent's surface, as a share needs.
-fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
+pub(super) fn open_drawer(compositor: &Compositor, control: &mut Control) -> crowbar_probe::Client {
     use crowbar_compositor::agent::AGENT_NAMESPACE;
     use crowbar_probe::LayerRequest;
     use fulcrum_wire::protocol::wlr_layer_shell_unstable_v1::zwlr_layer_surface_v1::{

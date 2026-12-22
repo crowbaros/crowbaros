@@ -225,6 +225,15 @@ pub(crate) fn window_to_focus(pins: &[String], apps: &[AppEntry], id: &str, snap
     windows.first().map(|client| client.address.clone())
 }
 
+/// A window's name for assistive technology: its title, that it is the
+/// Agent's where Fulcrum frames it so and the title does not, and then
+/// `detail`.
+pub(crate) fn spoken(title: &str, agent: bool, detail: Option<&str>) -> String {
+    let agent = agent && title != unlisted_name(AGENT_CHROME);
+    let parts = [Some(title), agent.then_some("Agent"), detail];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 /// Which icon a minimized shelf entry draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ShelfIcon {
@@ -242,11 +251,18 @@ pub(crate) struct ShelfEntry {
     pub(crate) workspace: i32,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
+    /// Fulcrum frames the window as the Agent's.
+    pub(crate) agent: bool,
 }
 
 impl ShelfEntry {
     pub(crate) fn place(&self) -> String {
         format!("Workspace {}", self.workspace)
+    }
+
+    /// The window's whole name for assistive technology.
+    pub(crate) fn spoken(&self) -> String {
+        spoken(&self.title, self.agent, Some(&self.place()))
     }
 }
 
@@ -303,6 +319,7 @@ pub(crate) fn minimized_shelf_entries(
                 workspace: client.workspace.id,
                 icon,
                 attention: client.attention,
+                agent: client.agent,
             }
         })
         .collect()
@@ -488,6 +505,16 @@ mod tests {
         snapshot.clients = vec![signing_in];
         let shelf = minimized_shelf_entries(&pins, &apps, &[], &snapshot);
         assert_eq!(shelf[0].title, "Google Chrome for the Agent");
+        threads.minimized = true;
+        threads.agent = true;
+        for (title, name) in [
+            ("", "Google Chrome for the Agent · Workspace 1"),
+            ("Example", "Example · Agent · Workspace 1"),
+        ] {
+            threads.title = title.into();
+            snapshot.clients = vec![threads.clone()];
+            assert_eq!(minimized_shelf_entries(&pins, &apps, &[], &snapshot)[0].spoken(), name);
+        }
         assert_eq!(shelf[0].icon, ShelfIcon::AgentMark);
         assert_eq!(
             crate::catalog::icon_entry(&apps, AGENT_CHROME).unwrap().id,
@@ -763,6 +790,7 @@ mod tests {
             workspace: Workspace { id: ws },
             minimized,
             thread: thread.map(str::to_string),
+            agent: thread.is_some(),
             ..Default::default()
         };
 
@@ -805,6 +833,8 @@ mod tests {
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
         assert_eq!(entries[1].title, "make check");
         assert_eq!(entries[1].place(), "Workspace 2");
+        assert_eq!(entries[1].spoken(), "make check · Agent · Workspace 2");
+        assert_eq!(entries[2].spoken(), "Scratch · Workspace 1");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
         assert_eq!(entries[2].title, "Scratch");
         assert_eq!(entries[2].place(), "Workspace 1");

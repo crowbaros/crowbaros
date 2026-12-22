@@ -138,10 +138,32 @@ from the desktop canvas. On its control channel the shell asks for
 and remembers the reply for that connection. It sends the three colors
 and bounded frame measurements together in `set_frame_style`. If Fulcrum
 also advertises `icons`, the same message names the resolved symbol
-treatment. A peer without that field uses Outline. A missing frame
+treatment. A peer without that field uses Outline. If it advertises
+`agent`, the message carries the palette's
+[Agent color](../DESIGN.md#the-agents-color) too. A missing frame
 capability or rejected update leaves the color-only `set_theme` path
 available. The border, top corners and shadow affect drawing only.
 Fulcrum keeps the titlebar height, resize targets and tile bounds fixed.
+
+Fulcrum alone says whose a window is. It draws the Agent's ring and sign
+from the thread it recorded when the window opened, or the thread of the
+window a dialog belongs to. Neither the app nor the shell can set or clear
+them on a window a thread opened. An app's own window gains or loses them
+as the app makes it a dialog of a thread's window or stops. The ring wears
+the shell's color, or a built-in one until the shell sends it. The sign
+wears the ring's color, or the titlebar's own ink where that color would be
+lost on the bar. Both appear on the person's display, in the shell's own
+screencopy and in the person's recording of a display. Other apps' screencopy and every capture under a thread's shares
+show the plain frame, and leave out the screenshot picker with the person's
+own picture.
+
+A frame can reach a display its app's surface is not on. When a frame
+changes or moves, Fulcrum checks every display, and one that shows nothing
+new draws nothing. A commit that leaves the frame alone draws only the
+displays the app's surface is on.
+
+The snapshot gives the shell the same answer as `agent`, for a window's
+accessible name. What may be done with a window goes by its `thread`.
 
 The [window symbol list](../compositor/tests/fixtures/app-ids/window-icons.json)
 holds the shell and Fulcrum to the same names. The shell draws the

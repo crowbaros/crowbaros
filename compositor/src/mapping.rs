@@ -379,6 +379,7 @@ impl State {
         let was_regular_window =
             self.windows.iter().any(|window| window.surface == surface) && !self.is_agent_window(surface);
         let outputs = self.outputs_showing(surface);
+        let framed = self.shown_frame(surface);
         if let Some(xdg) = self.find_xdg_mut(surface) {
             xdg.mapped = false;
             xdg.clear_sent_configure();
@@ -402,6 +403,7 @@ impl State {
         for output in outputs {
             self.queue_redraw(output);
         }
+        self.queue_redraw_if_reframed(surface, framed);
     }
 
     /// A toplevel unmapped: its children are managed as though its own
@@ -440,6 +442,7 @@ impl State {
                 }
                 None => self.foreign.parent_changed(child),
             }
+            self.queue_redraw_for_frame(child);
         }
     }
 }

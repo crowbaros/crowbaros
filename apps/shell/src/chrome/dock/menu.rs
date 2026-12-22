@@ -44,6 +44,7 @@ enum Glyph {
 struct Row {
     label: String,
     detail: Option<String>,
+    agent: bool,
     glyph: Option<Glyph>,
     primary: Command,
     secondary: Option<Command>,
@@ -54,6 +55,7 @@ impl Row {
         Self {
             label: label.into(),
             detail: None,
+            agent: false,
             glyph: None,
             primary: command,
             secondary: None,
@@ -112,6 +114,7 @@ struct Menu {
     offset: f32,
     title: Option<String>,
     context: Option<String>,
+    agent: bool,
     rows: Vec<Row>,
     width: f32,
 }
@@ -135,6 +138,7 @@ impl Menu {
                     offset: label.offset,
                     title: Some(label.title),
                     context: label.place,
+                    agent: label.agent,
                     rows: vec![
                         Row::action("Restore", Command::Focus(address.clone())),
                         Row::action("Close", Command::Close(address.clone())),
@@ -151,11 +155,13 @@ impl Menu {
                 .first()
                 .filter(|first| overflow.len() > 1 && overflow.iter().all(|entry| entry.workspace == first.workspace))
                 .map(dock::ShelfEntry::place),
+            agent: false,
             rows: overflow
                 .iter()
                 .map(|entry| Row {
                     label: entry.title.clone(),
                     detail: Some(entry.place()),
+                    agent: entry.agent,
                     glyph: Some(Glyph::Icon(entry.icon.clone(), Some(entry.workspace))),
                     primary: Command::Focus(entry.address.clone()),
                     secondary: Some(Command::Close(entry.address.clone())),
@@ -189,6 +195,7 @@ impl Menu {
             rows.push(Row {
                 label: win.title,
                 detail,
+                agent: win.agent,
                 glyph: Some(Glyph::Window {
                     icon: (windows.len() == 1).then(|| ShelfIcon::App(app.id.clone())),
                     minimized: win.minimized,
@@ -208,6 +215,7 @@ impl Menu {
             offset,
             title,
             context: None,
+            agent: false,
             rows,
             width: match windows.len() {
                 0 => 204.,
@@ -472,10 +480,7 @@ impl DockMenu {
             .commands()
             .any(|key| self.controls.get(key).is_some_and(|handle| handle.is_focused(w)));
         let label = row.label.replace(['\r', '\n'], " ");
-        let mut name = row
-            .detail
-            .as_ref()
-            .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
+        let mut name = dock::spoken(&label, row.agent, row.detail.as_deref());
         let compact = height < ROW_HEIGHT;
         let (label, aside) = match (heading, &row.glyph) {
             (
