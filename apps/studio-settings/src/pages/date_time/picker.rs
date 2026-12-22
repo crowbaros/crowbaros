@@ -45,7 +45,8 @@ impl Picker {
             match event {
                 TextInputEvent::Changed => {
                     if let Ok(zones) = &page.zones {
-                        page.picker.filter(zones, cx);
+                        let current = page.state.value().and_then(|clock| clock.zone.zone.as_deref());
+                        page.picker.filter(zones, current, cx);
                     }
                     cx.notify();
                 }
@@ -85,21 +86,25 @@ impl Picker {
     ) {
         self.open = true;
         self.search.update(cx, TextInput::clear);
-        self.found = zones.iter().map(|zone| zone.zone.clone()).collect();
-        self.highlight = zones
-            .iter()
-            .position(|zone| Some(zone.zone.as_str()) == current)
-            .unwrap_or(0);
-        self.place = true;
+        self.filter(zones, current, cx);
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
 
-    fn filter(&mut self, zones: &[Zone], cx: &mut Context<Settings>) {
+    /// Finds what the search asks for. An empty search highlights the zone the
+    /// machine is in, and any other its first match.
+    fn filter(&mut self, zones: &[Zone], current: Option<&str>, cx: &mut Context<Settings>) {
         let text = self.search.read(cx).text().to_owned();
         self.found = search(zones, &text).into_iter().map(|zone| zone.zone.clone()).collect();
-        self.highlight = 0;
-        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.highlight = if text.trim().is_empty() {
+            self.found
+                .iter()
+                .position(|zone| Some(zone.as_str()) == current)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.place = true;
     }
 
     pub(super) fn follow(&mut self, zones: &[Zone]) {

@@ -287,6 +287,12 @@ fn the_smallest_window_still_finds_and_sets_a_zone(cx: &mut TestAppContext) {
     focused(cx, Role::Button, STOCKHOLM);
 }
 
+fn later(clock: &Clock, cx: &mut VisualTestContext) {
+    clock.later.store(3600, Ordering::SeqCst);
+    cx.executor().advance_clock(std::time::Duration::from_secs(16));
+    cx.run_until_parked();
+}
+
 fn active_option(cx: &mut VisualTestContext) -> Option<String> {
     let tree = crowbar_ui::capture_window_tree(cx).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
@@ -382,9 +388,7 @@ fn an_open_page_follows_a_zone_changed_elsewhere_and_summer_time_in_the_list(cx:
     let (_, cx) = open(&clock, &dir, cx);
     click_control(cx, Role::Tab, "Date & Time");
     *clock.zone.lock().unwrap() = Some("Asia/Kolkata".into());
-    clock.later.store(3600, Ordering::SeqCst);
-    cx.executor().advance_clock(std::time::Duration::from_secs(16));
-    cx.run_until_parked();
+    later(&clock, cx);
     let here = "Time zone: Kolkata · 18:30";
     visible(cx, Role::Button, here);
     click_control(cx, Role::Button, here);
@@ -422,8 +426,114 @@ fn the_list_closes_when_the_zones_can_no_longer_be_read(cx: &mut TestAppContext)
     click_control(cx, Role::Tab, "Date & Time");
     click_control(cx, Role::Button, UTC);
     clock.no_zones.store(true, Ordering::SeqCst);
-    keypress(cx, "f5");
-    assert!(assert_window_tree(cx).find(Role::ListBox, "Time zones").is_none());
+    later(&clock, cx);
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::ListBox, "Time zones").is_none());
+    assert!(tree.find(Role::TextInput, SEARCH).is_none());
     keypress(cx, "enter");
     assert!(clock.asked.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn a_read_that_a_refresh_overtook_never_brings_the_old_zone_back(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    let (begun, old) = view.update_in(cx, |this, _, _| this.pages.date_time.read_now());
+    *clock.zone.lock().unwrap() = Some("Europe/Stockholm".into());
+    keypress(cx, "f5");
+    visible(cx, Role::Button, STOCKHOLM);
+    view.update_in(cx, |this, _, cx| {
+        this.pages.date_time.observe(begun, old, None);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    visible(cx, Role::Button, STOCKHOLM);
+}
+
+#[gpui::test]
+fn opening_the_picker_again_over_a_search_highlights_the_zone_the_machine_is_in(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Button, UTC);
+    cx.simulate_input("india");
+    cx.run_until_parked();
+    view.update_in(cx, |this, window, cx| this.pages.date_time.pick_time_zone(window, cx));
+    cx.run_until_parked();
+    visible(cx, Role::ListBoxOption, "UTC");
+    keypress(cx, "enter");
+    focused(cx, Role::Button, UTC);
+    assert!(clock.asked.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn a_zone_changed_elsewhere_retires_what_the_footer_said_of_the_last_change(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (view, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Button, UTC);
+    cx.simulate_input("sweden");
+    keypress(cx, "enter");
+    let footer =
+        |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).pages.active(crate::PageId::DateTime).footer_status());
+    assert_eq!(footer(cx), "The time zone is Stockholm.");
+    later(&clock, cx);
+    assert_eq!(footer(cx), "The time zone is Stockholm.");
+    *clock.zone.lock().unwrap() = Some("Asia/Kolkata".into());
+    later(&clock, cx);
+    assert!(!footer(cx).contains("Stockholm"));
+}
+
+#[gpui::test]
+fn the_wheel_over_the_list_scrolls_the_list_and_not_the_page(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (view, cx) = open(&Arc::new(Clock::default()), &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    resize(cx, 800., 460.);
+    click_control(cx, Role::Button, UTC);
+    let scale = cx.update(|window, _| window.scale_factor());
+    let position = assert_window_tree(cx)
+        .find(Role::ListBoxOption, "UTC")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    let page = |cx: &mut VisualTestContext| cx.read(|cx| view.read(cx).navigation.content.offset());
+    let before = (page(cx), options(cx));
+    cx.simulate_event(gpui::ScrollEvent {
+        position,
+        delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
+    });
+    cx.run_until_parked();
+    assert_eq!(page(cx), before.0);
+    assert_ne!(options(cx), before.1);
+}
+
+#[gpui::test]
+fn a_page_opened_by_its_link_shows_its_tab_after_a_click_elsewhere(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&dir);
+    super::icons::large_text(&paths, 20, None);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    resize(cx, 800., 460.);
+    click_control(cx, Role::Tab, "Displays");
+    view.update_in(cx, |this, window, cx| {
+        this.handle_external_navigation(
+            ControlRequest::Navigate {
+                target: Some("crowbar-studio-settings://storage".into()),
+                trial_invitation: None,
+            },
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    visible(cx, Role::Tab, "Storage");
 }

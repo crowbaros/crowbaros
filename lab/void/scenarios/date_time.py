@@ -32,8 +32,11 @@ def clock_drawn(session, name):
 
 
 def early_in_a_minute(session):
-    """Wait until the bar's clock has 20 seconds before it next changes on its own."""
-    session.wait('the minute has room', lambda: int(session.run('date +%S').strip()) < 40, timeout=30)
+    """Wait until the bar shows this minute and has 15 seconds before the next, and say which it is."""
+    def minute():
+        now, seconds = session.run("date '+%H:%M %S'").split()
+        return now if 3 <= int(seconds) < 45 else None
+    return session.wait('the minute has room', minute, timeout=40)
 
 
 def choose(session, name, search, wanted):
@@ -52,7 +55,7 @@ def choose(session, name, search, wanted):
     session.type(search)
     time.sleep(0.8)
     session.capture(f'date-time-{name}-3-search')
-    early_in_a_minute(session)
+    minute = early_in_a_minute(session)
     before = clock_drawn(session, f'date-time-{name}-4-before')
     session.key('ret')
     chosen = time.monotonic()
@@ -60,6 +63,7 @@ def choose(session, name, search, wanted):
     session.wait('the bar shows the new zone with no restart',
                  lambda: before != clock_drawn(session, f'date-time-{name}-5-after'), timeout=10)
     session.log(f'the bar followed {wanted} in {time.monotonic() - chosen:.1f} s')
+    session.check('no minute passed while the bar changed', session.run("date '+%H:%M'").split(':')[1].strip() == minute.split(':')[1])
     session.capture(f'date-time-{name}-6-page')
 
 
@@ -71,12 +75,14 @@ def thread_waits(session):
     session.run(f'setsid -f sh -c {shlex.quote(command)} >/tmp/thread-zone.log 2>&1 </dev/null')
     time.sleep(4)
     waiting = session.run(f'cat {THREAD_CGROUP}/cgroup.procs').split()
-    session.check("a thread's change of zone waits for the ask", bool(waiting) and zone(session) == was,
-                  session.run('cat /tmp/thread-zone.log'))
-    if waiting:
-        session.run(f'kill {" ".join(waiting)}')
-        time.sleep(1)
-    session.run(f'rmdir {THREAD_CGROUP}')
+    try:
+        session.check("a thread's change of zone waits for the ask", bool(waiting) and zone(session) == was,
+                      session.run('cat /tmp/thread-zone.log'))
+    finally:
+        if waiting:
+            session.run(f'kill {" ".join(waiting)}')
+            time.sleep(1)
+        session.run(f'rmdir {THREAD_CGROUP}')
     session.check('a stopped caller changed nothing', zone(session) == was)
 
 

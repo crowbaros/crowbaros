@@ -199,6 +199,13 @@ impl DateTimePage {
         if begun != self.begun || self.state.value().is_none() {
             return;
         }
+        if self
+            .state
+            .value()
+            .is_some_and(|shown| shown.zone.zone != clock.zone.zone)
+        {
+            self.state.status.clear();
+        }
         self.state.sync_value(clock);
         if let Some((at, zones)) = zones {
             self.take_zones(at, zones);

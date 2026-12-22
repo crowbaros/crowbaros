@@ -235,6 +235,7 @@ impl Settings {
         window.activate_window();
         cx.activate(true);
 
+        self.navigation.browsing = false;
         self.navigation.blocked_by_draft = false;
         if self.pages.any_save_busy() || self.close_guard.confirming_close {
             cx.notify();
