@@ -732,6 +732,24 @@ fn a_design_without_artwork_and_the_preset_can_share_one_wallpaper() {
 }
 
 #[test]
+fn a_profile_that_keeps_the_current_picture_has_no_difference_when_current() {
+    let fx = fixture("profile-kept-picture");
+    apply_theme(&fx.paths, "nullkeel-light", Some("nightwatch.png")).unwrap();
+    apply_theme(&fx.paths, "plain", None).unwrap();
+    save(&fx, "Kept");
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Kept".into(),
+        },
+    )
+    .unwrap();
+    assert!(comparison.to.is_current);
+    assert!(comparison.differences.is_empty(), "{:?}", comparison.differences);
+}
+
+#[test]
 fn the_same_picture_from_two_sources_names_the_origin_of_each() {
     let fx = fixture("same-artwork");
     save(&fx, "Initial");

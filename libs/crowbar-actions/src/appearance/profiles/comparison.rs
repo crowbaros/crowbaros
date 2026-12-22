@@ -153,6 +153,9 @@ impl Side {
     fn picture_labels(&self, other: &Self) -> (String, String) {
         let a = &self.preview;
         let b = &other.preview;
+        if a.review.is_none() && b.is_current && b.wallpaper == "Current picture" {
+            return (a.wallpaper.clone(), a.wallpaper.clone());
+        }
         if a.wallpaper == b.wallpaper {
             if (self.theme_picture || other.theme_picture)
                 && (self.theme_picture != other.theme_picture
