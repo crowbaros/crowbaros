@@ -821,6 +821,15 @@ pub(crate) struct GeneratedImageFile {
     pub(crate) bytes: u64,
 }
 
+/// An act of Lever's own that was under way when Lever ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftAct {
+    pub thread: String,
+    pub turn: u64,
+    pub call_id: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ActRecord {
     pub generated_image: Option<Box<crowbar_protocol::lever::GeneratedImageWire>>,

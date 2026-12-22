@@ -35,9 +35,10 @@ pub use crowbar_protocol::lever::{
     TOOL_LAUNCH_THREAD, TOOL_LIST_HARNESSES, TOOL_LIST_PROJECTS, TOOL_LIST_THREADS, TOOL_LIST_WAITS, TOOL_MAKE_PROJECT,
     TOOL_READ_CLIPBOARD, TOOL_READ_SELECTION, TOOL_READ_TERMINAL, TOOL_READ_THREAD, TOOL_READ_TREE,
     TOOL_REQUEST_SECRET, TOOL_REVIEW_TARGETS, TOOL_RUN_AS_ROOT, TOOL_RUN_AS_ROOT_IN_ORDER, TOOL_RUN_PROJECT_SCRIPT,
-    TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_STOP_THREAD, TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT,
-    TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
+    TOOL_SCROLL, TOOL_SEND_THREAD, TOOL_SET_WAIT, TOOL_START_RECORDING, TOOL_STOP_RECORDING, TOOL_STOP_THREAD,
+    TOOL_TASK_RESULT, TOOL_TYPE, TOOL_UPDATE_PROJECT, TOOL_WAIT, TOOL_WAIT_THREAD, TOOL_ZOOM,
 };
+use crowbar_protocol::recorder::{THREAD_LIMIT, THREAD_USUAL};
 
 /// Built-in `crowbar` MCP tools that are read-only or guarded by Fulcrum /
 /// root elevation, so Ask first auto-allows them on every harness unless
@@ -50,6 +51,8 @@ pub(crate) const AUTO_ALLOWED_BUILTIN_TOOLS: &[&str] = &[
     TOOL_CAPTURE_WINDOW,
     TOOL_CAPTURE_DISPLAY,
     TOOL_CAPTURE,
+    TOOL_START_RECORDING,
+    TOOL_STOP_RECORDING,
     TOOL_CLICK,
     TOOL_DOUBLE_CLICK,
     TOOL_DRAG,
@@ -167,6 +170,8 @@ fn call_timeout(tool: &str) -> Duration {
             | TOOL_CAPTURE_WINDOW
             | TOOL_CAPTURE_DISPLAY
             | TOOL_CAPTURE
+            | TOOL_START_RECORDING
+            | TOOL_STOP_RECORDING
             | TOOL_ZOOM
             | TOOL_READ_TERMINAL
             | TOOL_READ_TREE
@@ -875,6 +880,43 @@ pub fn tool_definitions() -> Value {
                 "readOnlyHint": true,
                 "destructiveHint": false,
                 "idempotentHint": true,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_START_RECORDING,
+            "description": "Record one window or one display to a video kept with this thread. Answers once it records, so what you do next is in it. It needs the person's share of a window or display of theirs, and of what the desktop plays. They are asked in the Agent's surface where it is missing. This thread's own windows need none for the picture. The person is asked about the microphone every time. Ends with stop_recording, at its longest time, with the turn, or when a share ends or the desktop locks.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": "string", "description": "Window ID from desktop_context (for example '0x5'). Give this or display." },
+                    "display": { "type": "string", "description": "Display name from desktop_context (for example 'DP-1'). The Agent's surface, notifications and asks are left out." },
+                    "desktop_sound": { "type": "boolean", "description": "Optional (default false). Record everything the desktop plays, calls included." },
+                    "microphone": { "type": "boolean", "description": "Optional (default false). Record the person's default microphone, if they say yes to it." },
+                    "seconds": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": THREAD_LIMIT.as_secs(),
+                        "description": format!("Optional (default {}). The longest it may be.", THREAD_USUAL.as_secs())
+                    }
+                },
+                "additionalProperties": false
+            },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            }
+        },
+        {
+            "name": TOOL_STOP_RECORDING,
+            "description": "End this thread's recording and get its file, its length, why it ended and how much of each sound was heard. Also answers for one that ended by itself earlier in this turn.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
                 "openWorldHint": false
             }
         },
