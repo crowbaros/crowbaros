@@ -1391,7 +1391,10 @@ fn hold_until_interrupted(full: &Path, other: &Path, wal: &Path, n: usize) -> Fi
 }
 
 fn wait_for_interruption(fifo: &Path, attempt: usize) {
-    let mut short = wait_for_attempt(fifo, attempt);
+    wait_for_export_end(wait_for_attempt(fifo, attempt));
+}
+
+fn wait_for_export_end(mut short: File) {
     wait_until("the interrupted export to stop", || {
         short
             .write_all(b" ")
@@ -1755,28 +1758,33 @@ fn a_first_message_during_repeated_budget_rollovers_is_seen_without_another_writ
     wait_for_attempt(&growing, 2).write_all(EMPTY).unwrap();
     let mut initial = wait_for_attempt(&other, 3);
     sessions.as_array_mut().unwrap().push(unstamped("tail"));
-    fs::write(dir.0.join("export-ses_tail.json"), EMPTY).unwrap();
+    let tail = hold_export(&dir.0, "tail");
     write_sessions_file(&db, &sessions);
     initial.write_all(EMPTY).unwrap();
     drop(initial);
     wait_for_attempt(&growing, 4).write_all(EMPTY).unwrap();
     let mut recheck = wait_for_attempt(&other, 5);
-    fs::remove_file(&other).unwrap();
-    fs::write(&other, EMPTY).unwrap();
     write_sessions_file(&db, &sessions);
-    std::thread::sleep(Duration::from_millis(1650));
     recheck.write_all(EMPTY).unwrap();
     drop(recheck);
+    exhaust_pass(&tail, 6);
     let mut stale = wait_for_attempt(&growing, 7);
     fs::remove_file(&growing).unwrap();
     fs::write(&growing, NONEMPTY).unwrap();
     write_sessions_file(&db, &sessions);
     older.write_all(EMPTY).unwrap();
     drop(older);
-    std::thread::sleep(Duration::from_millis(1650));
     stale.write_all(EMPTY).unwrap();
     drop(stale);
+    exhaust_pass(&other, 8);
     expect_arrival(&mut watcher, "growing", None);
+}
+
+fn exhaust_pass(fifo: &Path, attempt: usize) {
+    let held = wait_for_attempt(fifo, attempt);
+    fs::remove_file(fifo).unwrap();
+    fs::write(fifo, EMPTY).unwrap();
+    wait_for_export_end(held);
 }
 
 fn first_message_during_export(write: StoreWrite) {
