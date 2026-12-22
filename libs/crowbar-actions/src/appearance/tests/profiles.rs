@@ -938,16 +938,11 @@ fn applying_the_current_design_with_the_same_picture_does_not_add_an_undo_step()
 #[test]
 fn applying_a_profile_under_a_pin_does_not_record_an_unchanged_catalog_wallpaper() {
     let fx = fixture("profile-pin-history");
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[1, 2, 3, 255]).unwrap();
     apply_theme(&fx.paths, "fixture", None).unwrap();
     set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[11, 22, 33, 255]).unwrap();
     save(&fx, "Work");
-    run_json(
-        "appearance",
-        "set",
-        json!({"visuals":{"density":"compact"}}),
-        &fx.paths,
-    )
-    .unwrap();
+    run_json("appearance", "set", json!({"visuals":{"density":"compact"}}), &fx.paths).unwrap();
     set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44, 55, 66, 255]).unwrap();
     let pinned = revision(&fx);
 
@@ -959,7 +954,14 @@ fn applying_a_profile_under_a_pin_does_not_record_an_unchanged_catalog_wallpaper
         },
     )
     .unwrap();
-    assert_eq!(comparison.differences.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Density"]);
+    assert_eq!(
+        comparison
+            .differences
+            .iter()
+            .map(|d| d.label.as_str())
+            .collect::<Vec<_>>(),
+        ["Density"]
+    );
     let applied = profiles::apply(
         &fx.paths,
         &ProfileApplyArgs {
