@@ -95,7 +95,14 @@ fn shows(compositor: &Compositor, colour: u32) -> bool {
     compositor.screen(0).pixels.contains(&colour)
 }
 
-fn layer(shell: &mut Client, namespace: &str, kind: u32, anchor: u32, size: (u32, u32), colour: u32) -> LayerWindow {
+pub(super) fn layer(
+    shell: &mut Client,
+    namespace: &str,
+    kind: u32,
+    anchor: u32,
+    size: (u32, u32),
+    colour: u32,
+) -> LayerWindow {
     let window = shell
         .open_layer(
             LayerRequest {
@@ -113,7 +120,7 @@ fn layer(shell: &mut Client, namespace: &str, kind: u32, anchor: u32, size: (u32
     window
 }
 
-fn hide(shell: &mut Client, window: LayerWindow) {
+pub(super) fn hide(shell: &mut Client, window: LayerWindow) {
     shell
         .request(window.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
         .unwrap();
@@ -122,7 +129,7 @@ fn hide(shell: &mut Client, window: LayerWindow) {
 }
 
 /// A popup of a layer, at the layer's corner.
-fn layer_popup(shell: &mut Client, parent: LayerWindow, size: (i32, i32), colour: u32) -> [u32; 3] {
+pub(super) fn layer_popup(shell: &mut Client, parent: LayerWindow, size: (i32, i32), colour: u32) -> [u32; 3] {
     let wm_base = shell.bind(xdg_wm_base::NAME, 6).unwrap();
     let positioner = shell.new_id(xdg_positioner::NAME);
     let (width, height) = size;

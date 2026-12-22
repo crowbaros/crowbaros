@@ -23,7 +23,8 @@
 //! when the surface had it; the confirm chord answers it from anywhere. A
 //! person's ask that comes while a thread's shows goes first, and the
 //! thread's waits again behind it, its half second afresh. A Stop refuses
-//! every thread's waiting ask.
+//! every thread's waiting ask. The ask for a microphone in a thread's
+//! recording is Fulcrum's own and waits as a thread's.
 
 use std::time::Duration;
 
@@ -175,6 +176,7 @@ const OWN_ASK_CONN: u64 = u64::MAX;
 /// The ID an ask of Fulcrum's own carries in the tests' snapshot.
 const OWN_YOLO_ID: &str = "yolo-mode";
 const OWN_ALLOWANCE_ID: &str = "root-allowance";
+const OWN_MICROPHONE_ID: &str = "microphone";
 
 /// The line beneath the title: who asked, naming a thread by `title` and
 /// its ID where the shell has told Fulcrum its title.
@@ -182,11 +184,11 @@ fn asked_for(own: Option<&OwnAsk>, caller: &AskCaller, title: Option<&str>) -> S
     match (own, caller, title) {
         (Some(OwnAsk::YoloMode(_)), ..) => "Asked for from the bar".to_string(),
         (Some(OwnAsk::RootAllowance { .. }), ..) => "Asked for from the Agent's surface".to_string(),
-        (None, AskCaller::Person, _) => "Asked for by your desktop".to_string(),
-        (None, AskCaller::Thread(thread), Some(title)) => {
+        (_, AskCaller::Person, _) => "Asked for by your desktop".to_string(),
+        (_, AskCaller::Thread(thread), Some(title)) => {
             format!("Asked for by the Agent, in thread \u{201c}{title}\u{201d} \u{b7} {thread}")
         }
-        (None, AskCaller::Thread(thread), None) => format!("Asked for by the Agent, in thread {thread}"),
+        (_, AskCaller::Thread(thread), None) => format!("Asked for by the Agent, in thread {thread}"),
     }
 }
 

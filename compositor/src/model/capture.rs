@@ -76,6 +76,8 @@ impl CaptureSourceKind {
 pub(crate) struct CaptureSource {
     pub client: ClientId,
     pub kind: CaptureSourceKind,
+    /// The thread's recording it is for.
+    pub recording: Option<u64>,
 }
 
 pub(crate) struct CaptureSession {
@@ -151,7 +153,7 @@ impl CaptureSession {
     }
 
     fn records(&self) -> bool {
-        self.owner == CaptureOwner::Recorder && self.session_alive && !self.stopped
+        self.owner.is_recorders() && self.session_alive && !self.stopped
     }
 
     /// Returns whether the session currently counts as an active capture stream
@@ -161,9 +163,11 @@ impl CaptureSession {
     /// parked waiting for a change past `STREAM_PARK_GRACE` (100 ms) or a
     /// subsequent frame completes within `STREAM_IDLE_TIMEOUT` (2 s) of the
     /// previous frame, and clears immediately on session close/stop or after
-    /// `STREAM_IDLE_TIMEOUT` idle with no waiting frame.
+    /// `STREAM_IDLE_TIMEOUT` idle with no waiting frame. What the recorder
+    /// records for a thread counts as one from its first moment to its last.
     pub(crate) fn holds_stream_outline(&self) -> bool {
-        self.session_alive && !self.stopped && !matches!(self.source, CaptureSourceKind::Closed) && self.is_stream
+        let streams = self.is_stream || matches!(self.owner, CaptureOwner::ThreadRecording(_));
+        self.session_alive && !self.stopped && !matches!(self.source, CaptureSourceKind::Closed) && streams
     }
 }
 
@@ -186,15 +190,38 @@ impl Captures {
         targets
     }
 
-    /// Active capture streams as `(thread_socket, source)` pairs.
-    pub(crate) fn active_stream_sessions(&self) -> impl Iterator<Item = (u64, CaptureSourceKind)> + '_ {
+    /// Active capture streams, each with whose it is.
+    pub(crate) fn active_stream_sessions(&self) -> impl Iterator<Item = (CaptureOwner, CaptureSourceKind)> + '_ {
         self.sessions
             .values()
-            .filter(|s| s.holds_stream_outline())
+            .filter(|s| s.holds_stream_outline() && s.owner != CaptureOwner::Recorder)
+            .map(|s| (s.owner, s.source))
+    }
+
+    /// The recording a source is for, where it is for a thread's.
+    pub(crate) fn source_recording(&self, id: CaptureSourceId) -> Option<u64> {
+        self.sources.get(&id)?.recording
+    }
+
+    /// The sessions of a thread's recording that are not stopped.
+    pub(crate) fn sessions_of_recording(&self, recording: u64) -> Vec<CaptureSessionId> {
+        self.sessions
+            .iter()
+            .filter(|(_, s)| s.owner == CaptureOwner::ThreadRecording(recording) && !s.stopped)
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// The threads' recordings that have a session.
+    pub(crate) fn recordings_with_sessions(&self) -> Vec<u64> {
+        self.sessions
+            .values()
+            .filter(|s| s.session_alive && !s.stopped)
             .filter_map(|s| match s.owner {
-                CaptureOwner::Thread(socket) => Some((socket, s.source)),
-                CaptureOwner::Recorder => None,
+                CaptureOwner::ThreadRecording(recording) => Some(recording),
+                _ => None,
             })
+            .collect()
     }
 
     /// Whether the person's recorder holds an open session.
@@ -213,7 +240,7 @@ impl Captures {
     pub(crate) fn open_recorder_sessions(&self) -> Vec<CaptureSessionId> {
         self.sessions
             .iter()
-            .filter(|(_, s)| s.owner == CaptureOwner::Recorder && !s.stopped)
+            .filter(|(_, s)| s.owner.is_recorders() && !s.stopped)
             .map(|(id, _)| *id)
             .collect()
     }
@@ -222,7 +249,7 @@ impl Captures {
     pub(crate) fn recorder_holds_session(&self) -> bool {
         self.sessions
             .values()
-            .any(|s| s.owner == CaptureOwner::Recorder && s.session_alive)
+            .any(|s| s.owner.is_recorders() && s.session_alive)
     }
 
     pub(crate) fn has_active_window_session(&self, surface: SurfaceId) -> bool {

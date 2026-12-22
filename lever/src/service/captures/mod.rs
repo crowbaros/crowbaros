@@ -5,15 +5,17 @@
 //! input tools) run on [`CaptureWorker`]'s background thread over the thread's
 //! own Fulcrum Wayland socket (`ext-image-copy-capture-v1`), scaling and PNG-
 //! encoding off Lever's `poll(2)` loop and waking Lever through a non-blocking
-//! pipe.
+//! pipe. Recordings run on workers of their own (`recordings.rs`).
 
 mod complete;
 mod coordinator;
 mod files;
+mod recordings;
 mod start;
 
 pub(super) use coordinator::CaptureCoordinator;
 pub use files::sweep_stale_captures_dir;
+pub(super) use recordings::{Entry, Finished, Recordings, Stage, Waiter};
 
 use super::Service;
 #[cfg(any(test, feature = "test-support"))]
@@ -27,6 +29,11 @@ pub(super) struct ShareCaptureTarget<'a> {
 }
 
 impl Service {
+    /// The recordings threads have made for them.
+    pub(super) fn recordings(&mut self) -> &mut Recordings {
+        self.captures.recordings_mut()
+    }
+
     /// Time until the next volatile capture file expires under TTL, if any.
     pub(super) fn next_capture_expiry(&self) -> Option<Duration> {
         self.captures.next_file_expiry()

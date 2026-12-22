@@ -348,12 +348,12 @@ struct Card {
 /// and the programs Fulcrum's own asks name.
 fn machine_words(active: &ActiveAsk) -> Vec<String> {
     let mut words: Vec<String> = match (&active.own, &active.caller) {
-        (Some(OwnAsk::RootAllowance { thread, .. }), _) | (None, AskCaller::Thread(thread)) => {
+        (Some(OwnAsk::RootAllowance { thread, .. }), _) | (_, AskCaller::Thread(thread)) => {
             vec![sanitize_for_ask(thread)]
         }
         _ => Vec::new(),
     };
-    if active.own.is_some() {
+    if matches!(active.act, AskAct::Own(_)) {
         words.extend(look::MACHINE_WORDS.iter().map(|word| (*word).to_string()));
     }
     words
@@ -385,7 +385,7 @@ fn lay_out_card(
     let narrow = width < look::NARROW_CARD;
     let pad = if narrow { look::NARROW_PAD } else { look::PAD };
     let inner = (width - pad * 2).max(1);
-    let heavy = active.own.is_some();
+    let heavy = matches!(active.act, AskAct::Own(_));
     let mark = if heavy { look::MARK_BAND } else { look::MARK_LINE };
 
     let mut head = Vec::new();
@@ -562,7 +562,7 @@ fn label_column(shaper: &mut Shaper, act: &AskAct, width: i32, rows_pad: i32) ->
         return None;
     }
     let acts: Vec<&Act> = match act {
-        AskAct::Sent(Sent::One(one)) => vec![one],
+        AskAct::Sent(Sent::One(one)) | AskAct::Rows(one) => vec![one],
         AskAct::Sent(Sent::Batch { acts, .. }) => acts.iter().collect(),
         AskAct::Own(_) => Vec::new(),
     };
@@ -599,7 +599,7 @@ impl Body<'_, '_> {
 
     fn act(&mut self, act: &AskAct, x: i32, width: i32) {
         match act {
-            AskAct::Sent(Sent::One(one)) => self.one(one, x, width),
+            AskAct::Sent(Sent::One(one)) | AskAct::Rows(one) => self.one(one, x, width),
             AskAct::Sent(Sent::Batch { acts, .. }) => {
                 for (number, one) in acts.iter().enumerate() {
                     if number > 0 {

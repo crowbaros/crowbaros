@@ -432,20 +432,31 @@ impl State {
     /// canvas colour and excluding the Agent's surface (drawer or popped-out
     /// window), the floating mark overlay, any ask cards, active capture
     /// outlines, and the Agent's pointer.
-    pub(crate) fn display_capture_scene_native(&self, number: u64, paint_cursors: bool) -> Option<Scene> {
+    ///
+    /// `recorded` is of a thread's recording, which leaves out what no
+    /// recording holds too, so it never shows more than the thread's capture.
+    pub(crate) fn display_capture_scene_native(
+        &self,
+        number: u64,
+        paint_cursors: bool,
+        recorded: bool,
+    ) -> Option<Scene> {
         if self.locked() {
             return None;
         }
         let output = self.outputs().iter().find(|output| output.number == number)?;
         let origin = output.position;
         let to_output = |(x, y): (i32, i32)| (x - origin.0, y - origin.1);
+        let left_out = |layer: &LayerSurface| {
+            self.is_capture_excluded_layer(layer) || recorded && kept_from(Viewer::Recording, &layer.namespace)
+        };
         let mut elements = Vec::new();
         let layers = |kinds: &[u32], elements: &mut Vec<Element>| {
             for kind in kinds {
                 let stacked = self.stacked_layers(*kind);
                 for layer in stacked
                     .into_iter()
-                    .filter(|layer| layer.output == number && !self.is_capture_excluded_layer(layer))
+                    .filter(|layer| layer.output == number && !left_out(layer))
                 {
                     self.push_placed_tree(
                         layer.surface,
@@ -485,9 +496,7 @@ impl State {
         layers(&[zwlr_layer_shell_v1::layer::OVERLAY], &mut elements);
         for popup in self.layer_popups(number) {
             if let Some(layer_surface) = self.layer_of_popup(popup)
-                && self
-                    .layer_of(layer_surface)
-                    .is_some_and(|layer| self.is_capture_excluded_layer(layer))
+                && self.layer_of(layer_surface).is_some_and(left_out)
             {
                 continue;
             }
@@ -554,6 +563,7 @@ impl State {
                 (self.locked() && self.window_thread(surface).is_none()) || self.is_agent_window(surface)
             }
             CaptureOwner::Recorder => self.locked(),
+            CaptureOwner::ThreadRecording(_) => self.locked() || self.is_agent_window(surface),
         }
     }
 
@@ -627,7 +637,7 @@ impl State {
         if paint_cursors
             && !self.locked()
             && self.window_is_shown(surface)
-            && (owner != CaptureOwner::Recorder || self.pointer_is_in(surface))
+            && (!owner.is_recorders() || self.pointer_is_in(surface))
         {
             elements.extend(self.window_cursor_elements(rect));
         }

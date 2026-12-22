@@ -158,6 +158,16 @@ impl State {
         self.captures.has_active_window_session(surface)
     }
 
+    /// Whether the recorder holds an open session, for the person or a thread.
+    pub(crate) fn recorder_records(&self) -> bool {
+        self.captures.is_recording()
+    }
+
+    /// The threads' recordings that the recorder holds a session of.
+    pub(crate) fn recordings_with_sessions(&self) -> Vec<u64> {
+        self.captures.recordings_with_sessions()
+    }
+
     /// Whether the person's recorder is recording this window.
     pub(crate) fn is_window_recorded(&self, surface: SurfaceId) -> bool {
         self.captures.records_window(surface)

@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::bar::{bar_snapshot, bar_theme_catalog};
+use super::bar::{bar_snapshot, bar_theme_catalog, bar_threads};
 use crate::{
     agent::{AgentController, AgentViewSnapshot},
     capture::FrozenOutput,
@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The recording gallery's scenes, by name.
-pub(crate) const RECORD_SCENES: [&str; 16] = [
+pub(crate) const RECORD_SCENES: [&str; 18] = [
     "picker",
     "picker-window",
     "picker-modes",
@@ -37,6 +37,8 @@ pub(crate) const RECORD_SCENES: [&str; 16] = [
     "menu",
     "saving",
     "floating",
+    "agent",
+    "agent-menu",
     "picker-cameras",
     "camera",
     "camera-menu",
@@ -134,6 +136,9 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
         m.snapshot.clients[0].fullscreen = scene == "floating";
         m.clock = "Mon, Dec 21 · 9:15 AM".into();
         m.lock_time = "9:15 AM".into();
+        if scene.starts_with("agent") {
+            m.agent.handle_event(bar_threads());
+        }
         if scene.contains("camera") {
             m.recording.client = Client::capture_with(&CAMERAS).0;
             m.recording.camera.there = m.recording.client.cameras();
@@ -151,27 +156,29 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
     let recorded = Target::Display {
         output: target.output.clone(),
     };
+    let threads = |scene: &str| scene.starts_with("agent").then(|| "t-bank".to_owned());
     let state = match scene {
         "starting" => State::Starting {
             id: 1,
             target: recorded,
+            thread: None,
         },
         "saving" => State::Saving,
-        "recording" | "microphone" | "paused" | "menu" | "floating" | "camera" | "camera-menu" | "camera-keys" => {
-            State::Recording {
-                id: 1,
-                target: recorded,
-                elapsed_ms: 754_000,
-                paused: scene == "paused",
-                desktop_sound: Source::On,
-                microphone: if matches!(scene, "microphone" | "menu" | "camera") {
-                    Source::On
-                } else {
-                    Source::Off
-                },
-                camera: Source::Off,
-            }
-        }
+        "recording" | "microphone" | "paused" | "menu" | "floating" | "agent" | "agent-menu" | "camera"
+        | "camera-menu" | "camera-keys" => State::Recording {
+            id: 1,
+            target: recorded,
+            elapsed_ms: 754_000,
+            paused: scene == "paused",
+            desktop_sound: Source::On,
+            microphone: if matches!(scene, "microphone" | "menu" | "agent-menu" | "camera") {
+                Source::On
+            } else {
+                Source::Off
+            },
+            camera: Source::Off,
+            thread: threads(scene),
+        },
         _ => {
             model.update(cx, |m, cx| {
                 m.recording.flow.step(Input::Toggle, cx.background_executor().now());
@@ -213,7 +220,7 @@ pub(super) fn stage(model: &Entity<Model>, scene: &str, cx: &mut App) -> anyhow:
     if scene.starts_with("camera") {
         show_a_camera(model, cx);
     }
-    if matches!(scene, "menu" | "camera-menu" | "camera-keys") {
+    if matches!(scene, "menu" | "agent-menu" | "camera-menu" | "camera-keys") {
         record::toggle_menu(model, cx);
     }
     if scene == "camera-keys" {

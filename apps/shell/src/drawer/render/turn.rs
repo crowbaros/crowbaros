@@ -2019,6 +2019,7 @@ impl AgentSurface {
                         | agent::TimelineItem::LegacyCompaction(_)
                         | agent::TimelineItem::Thought(_)
                         | agent::TimelineItem::InspectViewer(..)
+                        | agent::TimelineItem::Recording(..)
                         | agent::TimelineItem::GeneratedImage(_)
                         | agent::TimelineItem::WorkBurst { .. }
                         | agent::TimelineItem::Subagent(_)
@@ -2111,6 +2112,9 @@ impl AgentSurface {
                 }
                 agent::TimelineItem::InspectViewer(id, presentation) => self
                     .viewer_offer(id, presentation.clone(), &reading.handle, p, window, cx)
+                    .into_any_element(),
+                agent::TimelineItem::Recording(id, recording) => self
+                    .recording_offer(id, recording, &reading.handle, p, window, cx)
                     .into_any_element(),
                 agent::TimelineItem::GeneratedImage(card) => self
                     .generated_image(

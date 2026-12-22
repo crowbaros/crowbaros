@@ -286,6 +286,8 @@ impl Service {
             kind: SHARE_KIND_USE_WINDOW.to_string(),
             target: target.clone(),
             label,
+            hears: None,
+            desktop_sound: false,
             state: ShareRequestState::Waiting,
             answer: None,
         };

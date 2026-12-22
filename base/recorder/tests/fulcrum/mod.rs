@@ -2,7 +2,9 @@
 //! A stand-in for Fulcrum's recorder socket: one display, one window, and
 //! pictures that change as told.
 
-use fulcrum_wire::protocol::crowbar_recorder_v1::crowbar_recorder_source_manager_v1 as recorder;
+use fulcrum_wire::protocol::crowbar_recorder_v1::{
+    crowbar_recorder_grant_v1 as grant, crowbar_recorder_source_manager_v1 as recorder,
+};
 use fulcrum_wire::protocol::ext_foreign_toplevel_list_v1::{
     ext_foreign_toplevel_handle_v1 as handle, ext_foreign_toplevel_list_v1 as list,
 };
@@ -40,7 +42,7 @@ const GLOBALS: [(&str, u32); 9] = [
     (window_sources::NAME, 1),
     (output_sources::NAME, 1),
     (manager::NAME, 1),
-    (recorder::NAME, 1),
+    (recorder::NAME, 2),
     (dmabuf::NAME, 4),
     ("zxdg_output_manager_v1", 3),
 ];
@@ -54,7 +56,23 @@ pub(crate) enum Do {
     RemoveDisplay,
     Resize(u32, u32),
     HangUp,
+    /// What allowed a thread's recording ends, as this.
+    EndGrant(u32),
 }
+
+/// What a ticket stands for.
+#[derive(Clone, Debug)]
+pub(crate) struct Allowed {
+    pub(crate) thread: String,
+    pub(crate) window: bool,
+    pub(crate) desktop_sound: bool,
+    pub(crate) seconds: u32,
+    /// Its serial, name and description.
+    pub(crate) microphone: Option<[&'static str; 3]>,
+}
+
+/// The tickets there are, and the keys of those that were used.
+type Tickets = Arc<Mutex<HashMap<String, Allowed>>>;
 
 /// What it does with buffers in the GPU's memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +118,7 @@ pub(crate) struct Fulcrum {
     pub(crate) socket: PathBuf,
     orders: Sender<Do>,
     seen: Arc<Mutex<Seen>>,
+    tickets: Tickets,
 }
 
 impl Fulcrum {
@@ -109,6 +128,8 @@ impl Fulcrum {
         let (orders, told) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let shared = Arc::clone(&seen);
+        let tickets = Tickets::default();
+        let given = Arc::clone(&tickets);
         let folder = folder.to_owned();
         std::thread::spawn(move || {
             for _ in 0..scene.turned_away {
@@ -120,13 +141,23 @@ impl Fulcrum {
                     scene,
                     Arc::clone(&shared),
                     folder.clone(),
+                    Arc::clone(&given),
                 );
                 if client.serve(&told).is_none() {
                     return;
                 }
             }
         });
-        Self { socket, orders, seen }
+        Self {
+            socket,
+            orders,
+            seen,
+            tickets,
+        }
+    }
+
+    pub(crate) fn allows(&self, ticket: &str, what: Allowed) {
+        self.tickets.lock().unwrap().insert(ticket.to_owned(), what);
     }
 
     pub(crate) fn tell(&self, order: Do) {
@@ -161,10 +192,13 @@ struct Client {
     changed: Instant,
     painted: Option<Instant>,
     over: bool,
+    tickets: Tickets,
+    grant: u32,
+    key: String,
 }
 
 impl Client {
-    fn new(wire: Connection, scene: Scene, seen: Arc<Mutex<Seen>>, folder: PathBuf) -> Self {
+    fn new(wire: Connection, scene: Scene, seen: Arc<Mutex<Seen>>, folder: PathBuf, tickets: Tickets) -> Self {
         Self {
             wire,
             scene,
@@ -182,6 +216,9 @@ impl Client {
             changed: Instant::now(),
             painted: None,
             over: false,
+            tickets,
+            grant: 0,
+            key: String::new(),
         }
     }
 
@@ -263,6 +300,11 @@ impl Client {
                 self.constraints();
             }
             Do::HangUp => {}
+            Do::EndGrant(ending) => {
+                self.tickets.lock().unwrap().remove(&self.key);
+                self.send(self.grant, grant::Event::Ended { ending });
+                self.stop();
+            }
         }
     }
 
@@ -320,6 +362,36 @@ impl Client {
         self.painted = Some(Instant::now());
         self.waiting = None;
         self.send(frame, frame::Event::Ready);
+    }
+
+    /// Answers a ticket, which is used up, or the key it was changed for.
+    fn redeem(&mut self, id: u32, ticket: &str) {
+        self.grant = id;
+        let mut tickets = self.tickets.lock().unwrap();
+        let Some(allowed) = tickets.remove(ticket) else {
+            drop(tickets);
+            return self.send(id, grant::Event::Refused);
+        };
+        self.key = format!("key of {}", ticket.trim_start_matches("key of "));
+        tickets.insert(self.key.clone(), allowed.clone());
+        drop(tickets);
+        let [microphone, microphone_name, microphone_description] = allowed
+            .microphone
+            .map_or([None, None, None], |words| words.map(|word| Some(word.to_owned())));
+        self.send(
+            id,
+            grant::Event::Granted {
+                key: self.key.clone(),
+                thread: allowed.thread,
+                window_id: allowed.window.then(|| WINDOW.to_owned()),
+                display: (!allowed.window).then(|| DISPLAY.to_owned()),
+                desktop_sound: u32::from(allowed.desktop_sound),
+                seconds: allowed.seconds,
+                microphone,
+                microphone_name,
+                microphone_description,
+            },
+        );
     }
 
     fn bind(&mut self, name: u32, id: u32) {
@@ -456,18 +528,27 @@ impl Client {
             wl_buffer::NAME => {
                 self.buffers.remove(&object);
             }
-            recorder::NAME => {
-                if let recorder::Request::CreateRegionSource {
+            recorder::NAME => match recorder::Request::decode(opcode, args).unwrap() {
+                recorder::Request::CreateRegionSource {
                     source,
                     x,
                     y,
                     width,
                     height,
                     ..
-                } = recorder::Request::decode(opcode, args).unwrap()
-                {
+                } => {
                     self.objects.insert(source.0, "source");
                     self.seen.lock().unwrap().region = Some([x, y, width, height]);
+                }
+                recorder::Request::Redeem { id, ticket } => {
+                    self.objects.insert(id.0, grant::NAME);
+                    self.redeem(id.0, &ticket);
+                }
+                recorder::Request::Destroy => {}
+            },
+            grant::NAME => {
+                if let grant::Request::CreateSource { source } = grant::Request::decode(opcode, args).unwrap() {
+                    self.objects.insert(source.0, "source");
                 }
             }
             output_sources::NAME => {

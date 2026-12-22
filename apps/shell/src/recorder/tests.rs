@@ -75,6 +75,7 @@ fn state(id: u64) -> State {
         desktop_sound: Source::Off,
         microphone: Source::Off,
         camera: Source::Off,
+        thread: None,
     }
 }
 

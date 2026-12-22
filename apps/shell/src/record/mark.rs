@@ -4,7 +4,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use super::{camera, menu_is_open, tell, toggle_menu};
 use crate::{
-    chrome::{Bar, recording_width},
+    chrome::{Bar, MarkRoom, recording_width},
     compositor::{AGENT_WORKSPACE, Snapshot},
     model::Model,
     recorder::{Form, Input, Mark, Run, Shown},
@@ -80,7 +80,7 @@ fn forms(snapshot: &Snapshot, output: Option<&str>) -> &'static [Form] {
 }
 
 /// What the mark says of a recording that runs, to who cannot see it.
-fn told(time: &str, run: Option<Run>, watches: bool) -> String {
+fn told(time: &str, run: Option<Run>, thread: Option<&str>, watches: bool) -> String {
     let state = if run.is_some_and(|run| run.paused) {
         "Recording paused"
     } else {
@@ -91,8 +91,27 @@ fn told(time: &str, run: Option<Run>, watches: bool) -> String {
     } else {
         ""
     };
+    let thread = thread.map_or_else(String::new, |title| format!(" by the Agent for {title}"));
     let camera = if watches { CAMERA_ON } else { "" };
-    format!("{state}, {time}{microphone}{camera}")
+    format!("{state}{thread}, {time}{microphone}{camera}")
+}
+
+/// The most the mark says where the bar does not hold it.
+fn widest(m: &Model) -> MarkRoom {
+    if m.recording.flow.thread().is_some() {
+        MarkRoom::Named
+    } else {
+        MarkRoom::Whole
+    }
+}
+
+/// How wide the pill is on a display this wide, outside the bar.
+fn card_width(m: &Model, mark: Mark, across: Pixels, p: Palette) -> f32 {
+    let around = 2. * (CARD.0 + 1. + EDGE);
+    let both = m.recording.flow.has_both_signs();
+    recording_width(mark, both, widest(m), p.text_size())
+        .min(f32::from(across) - around)
+        .max(whole_width(m, mark, p))
 }
 
 fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
@@ -100,13 +119,13 @@ fn card_size(width: Pixels, p: Palette) -> Size<Pixels> {
 }
 
 fn whole_width(m: &Model, mark: Mark, p: Palette) -> f32 {
-    recording_width(mark, m.recording.flow.has_both_signs(), false, p.text_size())
+    recording_width(mark, m.recording.flow.has_both_signs(), MarkRoom::Whole, p.text_size())
 }
 
 /// Where the mark is drawn, on a display this wide.
 pub(super) fn bounds(m: &Model, form: Form, across: Pixels, p: Palette) -> Bounds<Pixels> {
     let mark = m.recording.flow.mark().unwrap_or(Mark::Recording(0));
-    let card = card_size(px(whole_width(m, mark, p)), p);
+    let card = card_size(px(card_width(m, mark, across, p)), p);
     let slot = Bar::recording_slot(m, across).filter(|_| form == Form::Desktop);
     if let Some(slot) = slot {
         return Bounds::new(point(px(slot.left), px(0.)), size(px(slot.width), slot.height));
@@ -297,13 +316,15 @@ impl MarkView {
         &self,
         mark: Mark,
         width: f32,
-        small: bool,
+        room: MarkRoom,
         reach: Reach,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let m = self.model.read(cx);
+        let small = room == MarkRoom::Small;
         let run = m.recording.flow.run();
+        let thread = m.recorded_thread();
         let open = menu_is_open(m);
         let paused = run.is_some_and(|run| run.paused);
         let watches = m.recording.flow.watches();
@@ -315,11 +336,23 @@ impl MarkView {
         let (words, name): (SharedString, SharedString) = match mark {
             Mark::Recording(seconds) => {
                 let time = clock(seconds);
-                (time.clone().into(), told(&time, run, watches).into())
+                (time.clone().into(), told(&time, run, thread.as_deref(), watches).into())
             }
             Mark::Ready => ("Camera on".into(), "The camera is on for the recording".into()),
-            Mark::Starting => ("Starting…".into(), named("Recording is starting")),
-            Mark::Saving => ("Saving…".into(), named("Saving the recording")),
+            Mark::Starting => (
+                "Starting…".into(),
+                thread.as_ref().map_or_else(
+                    || named("Recording is starting"),
+                    |title| format!("The Agent's recording for {title} is starting").into(),
+                ),
+            ),
+            Mark::Saving => (
+                "Saving…".into(),
+                thread.as_ref().map_or_else(
+                    || named("Saving the recording"),
+                    |title| format!("Saving the Agent's recording for {title}").into(),
+                ),
+            ),
         };
         let listens = m.recording.flow.listens();
         let sign = if paused || watches || listens {
@@ -393,9 +426,18 @@ impl MarkView {
             .font_weight(FontWeight::SEMIBOLD)
             .child(sign)
             .pl(lent)
+            .children(thread.filter(|_| room == MarkRoom::Named).map(|title| {
+                div()
+                    .debug_selector(|| "Recording thread".into())
+                    .min_w_0()
+                    .truncate()
+                    .font(p.interface.font())
+                    .child(title)
+            }))
             .child(
                 div()
                     .debug_selector(|| "Recorded time".into())
+                    .flex_none()
                     .whitespace_nowrap()
                     .child(words),
             );
@@ -434,7 +476,7 @@ impl MarkView {
             .bg(rgb(p.canvas))
             .border_1()
             .border_color(rgb(p.line))
-            .child(self.chip(mark, width, false, reach, p, cx))
+            .child(self.chip(mark, width, widest(self.model.read(cx)), reach, p, cx))
     }
 }
 
@@ -473,7 +515,7 @@ impl Render for MarkView {
         }
         let m = self.model.read(cx);
         let p = display_palette(m.palette(), across.into());
-        let width = whole_width(m, mark, p);
+        let width = card_width(m, mark, across, p);
         let card = card_size(px(width), p);
         if self.form == Form::Floating {
             fit(w, card, cx);
@@ -498,7 +540,7 @@ impl Render for MarkView {
                     .h(slot.height)
                     .flex()
                     .items_center()
-                    .child(self.chip(mark, slot.width, slot.small, reach, p, cx)),
+                    .child(self.chip(mark, slot.width, slot.room, reach, p, cx)),
             );
         }
         let top = if by_bar { strip } else { px(0.) } + px(EDGE);

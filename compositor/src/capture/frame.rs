@@ -32,7 +32,7 @@ impl State {
     fn capture_due(&self, owner: CaptureOwner, source: CaptureSourceKind, last: Instant) -> Instant {
         last + match owner {
             CaptureOwner::Thread(_) => self.capture_pacing_interval(source),
-            CaptureOwner::Recorder => RECORDER_CAPTURE_FLOOR,
+            CaptureOwner::Recorder | CaptureOwner::ThreadRecording(_) => RECORDER_CAPTURE_FLOOR,
         }
     }
 
@@ -119,6 +119,7 @@ impl State {
         buffer_id: BufferId,
         from_pending: bool,
     ) {
+        self.settle_recording_of(session_id);
         let fail_frame = |state: &mut State, reason: u32| {
             let (cancel_pace, cancel_park, arm_idle) = state.captures.fail_pending_frame(session_id);
             if let Some(timer) = cancel_pace {
@@ -355,7 +356,7 @@ impl State {
 
         match owner {
             CaptureOwner::Thread(socket) => self.thread_took_frame(socket, source, now_stream),
-            CaptureOwner::Recorder => {
+            CaptureOwner::Recorder | CaptureOwner::ThreadRecording(_) => {
                 if let Some(surface) = source.window() {
                     self.nudge_offscreen_window_once(surface);
                 }
@@ -483,8 +484,13 @@ impl State {
             return "[]".to_string();
         }
         let mut entries: Vec<(String, &'static str, String)> = Vec::new();
-        for (thread_socket, source) in self.captures.active_stream_sessions() {
-            let Some(thread_id) = self.thread_id_for_socket(thread_socket) else {
+        for (owner, source) in self.captures.active_stream_sessions() {
+            let thread = match owner {
+                CaptureOwner::Thread(socket) => self.thread_id_for_socket(socket),
+                CaptureOwner::ThreadRecording(recording) => self.recording_thread(recording),
+                CaptureOwner::Recorder => None,
+            };
+            let Some(thread_id) = thread else {
                 continue;
             };
             let entry = match source {

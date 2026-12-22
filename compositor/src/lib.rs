@@ -97,6 +97,9 @@ pub use ask::ASK_DWELL;
 #[cfg(any(test, feature = "test-support"))]
 pub use ask::AskTestState;
 pub use model::human_holds::HUMAN_HOLD_DURATION;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub use model::layer::layers_for_tests;
 pub use model::output::Output;
 pub use model::shares::InputSource;
 pub use model::xdg::ToplevelRequests;

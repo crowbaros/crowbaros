@@ -7,6 +7,7 @@ pub(crate) mod tools;
 
 use crate::bubble::Worn;
 use crate::camera::Places;
+use crate::capture::Errand;
 use crate::encode::{Attempt, BUFFERS, Memory, Offer, Plan, Route};
 use crate::ffmpeg::Encoder;
 use crate::footage::Disk;
@@ -71,6 +72,7 @@ fn recorded_by(
     let options = Options {
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
+        thread_files: None,
         disk,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
@@ -80,7 +82,7 @@ fn recorded_by(
     let outcome = std::thread::scope(|scope| {
         record(
             &options,
-            target,
+            &Errand::Persons(target.clone()),
             true,
             (&Arc::default(), &|| None),
             &Controls::default(),
@@ -291,7 +293,7 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
             a_while_later(fulcrum);
         });
         assert!(
-            matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+            matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::Locked),
             "{outcome:?}"
         );
         assert_eq!((files, seen.sessions), (1, sessions));
@@ -307,7 +309,7 @@ fn what_ends_a_recording_while_a_failed_encoder_goes_is_not_missed() {
             std::thread::sleep(Duration::from_millis(300));
             fulcrum.tell(order);
         });
-        assert!(matches!(outcome, Outcome::Lost(_)), "{order:?}: {outcome:?}");
+        assert!(matches!(outcome, Outcome::Lost(..)), "{order:?}: {outcome:?}");
         assert_eq!((files, seen.sessions), (0, 1), "{order:?}");
     }
 }
@@ -332,7 +334,7 @@ fn a_file_that_cannot_be_read_is_kept_and_no_other_encoder_gets_it() {
     let routes = |plan, output, feed| wrong(plan, output, feed, How::Unreadable);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
-        matches!(&outcome, Outcome::Lost(message) if message.contains("It is kept")),
+        matches!(&outcome, Outcome::Lost(_, message) if message.contains("It is kept")),
         "{outcome:?}"
     );
     assert_eq!((files, seen.sessions), (1, 1));
@@ -346,7 +348,7 @@ fn a_panic_after_the_start_keeps_what_plays() {
     let routes = |plan, output, feed| wrong(plan, output, feed, How::PanicLater);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
-        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Failed),
+        matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::Failed),
         "{outcome:?}"
     );
     assert_eq!((files, seen.sessions), (1, 1));
@@ -365,6 +367,7 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
         let options = Options {
             fulcrum: Arc::new(crate::capture::Fulcrum::new(socket)),
             home: folder.path().to_owned(),
+            thread_files: None,
             disk: Disk::PERSONS,
             devices: devices.clone(),
             cameras: Places::nowhere(),
@@ -374,7 +377,7 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
         let asked = Instant::now();
         let outcome = record(
             &options,
-            &display(),
+            &Errand::Persons(display()),
             true,
             (&Arc::default(), &|| None),
             &Controls::default(),
@@ -411,12 +414,78 @@ fn a_route_that_fails_before_the_recording_starts_gives_way_to_the_next() {
                 fulcrum.tell(Do::Lock);
             });
             assert!(
-                matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+                matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::Locked),
                 "{refuses:?}: {outcome:?}"
             );
             assert_eq!((files, seen.sessions), (1, 3), "{refuses:?}");
         }
     }
+}
+
+#[test]
+fn a_threads_recording_goes_on_with_its_grant_from_one_route_to_the_next_until_that_ends() {
+    use std::os::unix::fs::DirBuilderExt;
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let scene = Scene {
+        gpu: Some(OFFERED),
+        ..SCENE
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), scene);
+    let recordings = folder.path().join("threads/t-1/recordings");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&recordings)
+        .unwrap();
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        thread_files: Some(folder.path().join("threads")),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        cameras: Places::nowhere(),
+        routes: broken_gpu,
+        start_limit: START_LIMIT,
+    };
+    fulcrum.allows(
+        "ticket",
+        fulcrum::Allowed {
+            thread: "t-1".into(),
+            window: true,
+            desktop_sound: false,
+            seconds: 60,
+            microphone: None,
+        },
+    );
+    let grant = options
+        .fulcrum
+        .redeem("ticket", Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(grant.target, window());
+    let outcome = std::thread::scope(|scope| {
+        record(
+            &options,
+            &Errand::Threads(grant, "20261222-120000".into()),
+            true,
+            (&Arc::default(), &|| None),
+            &Controls::default(),
+            &|progress| {
+                if matches!(progress, Progress::Started(_)) {
+                    scope.spawn(|| fulcrum.tell(Do::EndGrant(0)));
+                }
+            },
+        )
+    });
+    assert!(
+        matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::ShareEnded),
+        "{outcome:?}"
+    );
+    assert_eq!(fulcrum.seen().sessions, 3);
+    assert_eq!(std::fs::read_dir(&recordings).unwrap().count(), 1);
+    assert!(!folder.path().join("Videos").exists());
 }
 
 #[test]
@@ -466,7 +535,7 @@ fn a_recording_ends_with_its_reason_and_keeps_its_file() {
             scope.spawn(move || {
                 let (outcome, files) = recorded(&target, Disk::PERSONS, |fulcrum| fulcrum.tell(order));
                 assert!(
-                    matches!(&outcome, Outcome::Saved(saved) if saved.ending == ending),
+                    matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == ending),
                     "{outcome:?}"
                 );
                 assert_eq!(files, 1);
@@ -478,7 +547,7 @@ fn a_recording_ends_with_its_reason_and_keeps_its_file() {
         FREE.store(Disk::PERSONS.stop - 1, Ordering::Relaxed);
     });
     assert!(
-        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::LowDisk),
+        matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::LowDisk),
         "{outcome:?}"
     );
     assert_eq!(files, 1);
@@ -512,7 +581,7 @@ fn a_recording_is_made_in_the_memory_of_the_gpu_that_fulcrum_offers() {
             }
         });
         assert!(
-            matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::WindowClosed),
+            matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::WindowClosed),
             "{outcome:?}"
         );
         assert_eq!(files, 1);
@@ -576,6 +645,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
     let options = Options {
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
+        thread_files: None,
         disk: Disk::PERSONS,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
@@ -587,7 +657,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
     let outcome = std::thread::scope(|scope| {
         record(
             &options,
-            &display(),
+            &Errand::Persons(display()),
             true,
             (&Arc::default(), &|| None),
             &controls,
@@ -596,7 +666,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
                     scope.spawn(|| a_while_later(&fulcrum));
                 }
                 Progress::Saving => {
-                    controls.discard();
+                    controls.discard(Ending::Stopped);
                     late.fetch_add(1, Ordering::Relaxed);
                 }
                 _ => {}
@@ -604,7 +674,7 @@ fn a_discard_that_comes_after_something_else_ended_the_recording_leaves_it_saved
         )
     });
     assert!(
-        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::Locked),
         "{outcome:?}"
     );
     assert_eq!(late.into_inner(), 1);
@@ -620,6 +690,7 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
     let options = Options {
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
+        thread_files: None,
         disk: Disk::PERSONS,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
@@ -631,7 +702,7 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
     let outcome = std::thread::scope(|scope| {
         record(
             &options,
-            &display(),
+            &Errand::Persons(display()),
             true,
             (&Arc::default(), &|| None),
             &controls,
@@ -658,7 +729,7 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
         )
     });
     assert!(
-        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+        matches!(&outcome, Outcome::Saved(kept) if kept.saved.ending == Ending::Locked),
         "{outcome:?}"
     );
 }
@@ -673,6 +744,7 @@ fn what_is_asked_is_done_once_that_is_told() {
     let options = Options {
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
+        thread_files: None,
         disk: Disk::PERSONS,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
@@ -684,7 +756,7 @@ fn what_is_asked_is_done_once_that_is_told() {
     std::thread::scope(|scope| {
         record(
             &options,
-            &display(),
+            &Errand::Persons(display()),
             true,
             (&Arc::default(), &|| None),
             &controls,
@@ -722,6 +794,7 @@ fn a_pause_that_comes_as_another_encoder_begins_is_done_only_once_nothing_more_i
     let options = Options {
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
+        thread_files: None,
         disk: Disk::PERSONS,
         devices: folder.path().join("dev"),
         cameras: Places::nowhere(),
@@ -746,7 +819,7 @@ fn a_pause_that_comes_as_another_encoder_begins_is_done_only_once_nothing_more_i
     std::thread::scope(|scope| {
         record(
             &options,
-            &display(),
+            &Errand::Persons(display()),
             true,
             (&Arc::default(), &|| None),
             &controls,

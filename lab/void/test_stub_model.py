@@ -131,6 +131,27 @@ class StubModelTests(unittest.TestCase):
         body2 = json.loads(raw2)
         self.assertEqual(body2["choices"][0]["message"]["content"], "Ran as (stub-1): crowbar\n1003")
 
+    def test_calls_after_the_first_go_out_one_by_one_as_each_is_answered(self):
+        self.script["rules"].insert(0, {
+            "match": "record-it",
+            "tool_call": {"name": "start", "arguments": {}},
+            "then": [{"name": "stop", "arguments": {"now": True}}],
+            "after_tool": "Then: {tool_output}",
+        })
+        messages = [{"role": "user", "content": "record-it"}, {"role": "tool", "content": "an earlier turn's"},
+                    {"role": "user", "content": "record-it"}]
+        said = []
+        for output in ("started", "stopped", None):
+            _, _, raw = self._post("/v1/chat/completions", {
+                "model": "stub-1", "stream": False, "messages": messages,
+                "tools": [{"type": "function", "function": {"name": "start"}}],
+            })
+            message = json.loads(raw)["choices"][0]["message"]
+            said.append([(c["id"], c["function"]["name"]) for c in message.get("tool_calls") or []]
+                        or message["content"])
+            messages += [{"role": "assistant"}, {"role": "tool", "content": output}]
+        self.assertEqual(said, [[("call_stub_1", "start")], [("call_stub_1_1", "stop")], "Then: stopped"])
+
     def test_a_tool_call_held_until_a_file_goes_out_once_the_file_is_there(self):
         gate = Path(self.tmp.name) / "gate"
         self.script["rules"].insert(0, {

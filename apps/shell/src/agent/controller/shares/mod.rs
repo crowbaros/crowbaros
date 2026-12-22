@@ -7,8 +7,9 @@ use super::types::{
     VisualShareTarget,
 };
 use crate::agent::state::AgentState;
-use crate::agent::types::SendShare;
+use crate::agent::types::{SendShare, ShareRequest};
 use crate::compositor::ShareAllowance;
+use crowbar_protocol::lever::{SHARE_KIND_RECORD_DISPLAY, SHARE_KIND_RECORD_SOUND, SHARE_KIND_RECORD_WINDOW};
 
 mod ended;
 mod holders;
@@ -68,8 +69,8 @@ pub(super) struct Shares {
     /// fails and leaves zero holders, the orphaned Allowance is revoked.
     orphaned_allowances: HashSet<AllowanceKey>,
     /// In-flight Share card answers keyed by exact `request_id`:
-    /// `(key, is_allowance)`.
-    pending_share_answers: HashMap<String, (AllowanceKey, bool)>,
+    /// what each gives, and whether as an Allowance.
+    pending_share_answers: HashMap<String, (Vec<AllowanceKey>, bool)>,
 }
 
 impl Shares {

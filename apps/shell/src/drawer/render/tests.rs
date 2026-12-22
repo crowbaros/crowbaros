@@ -849,6 +849,8 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
             kind: "display".into(),
             target: Some("Virtual-1".into()),
             label: Some("Virtual-1".into()),
+            hears: None,
+            desktop_sound: false,
             state: RequestState::Waiting,
             answer: None,
             sending: None,

@@ -42,12 +42,16 @@ pub(super) fn saved(output: &Value) -> String {
     let path = printable(&saved.path);
     let reason = match saved.ending {
         Ending::Stopped => return format!("Saved {path}"),
+        Ending::PersonStopped => return format!("Saved the Agent's recording: {path}"),
         Ending::Locked => "the desktop locked",
         Ending::WindowClosed => "its window closed",
         Ending::DisplayRemoved => "its display went away",
         Ending::LowDisk => "the disk is almost full",
         Ending::Failed => "something failed",
         Ending::Interrupted => "the recorder was interrupted",
+        Ending::TimeLimit => "it was as long as it was to be",
+        Ending::ShareEnded => "its share ended",
+        Ending::TurnEnded => "the Agent's turn ended",
     };
     format!("Saved {path}\nIt had already stopped because {reason}.")
 }
@@ -80,6 +84,7 @@ pub(super) fn status(output: &Value) -> String {
             desktop_sound,
             microphone,
             camera,
+            thread,
             ..
         }) => {
             let (minutes, seconds) = (elapsed_ms / 60_000, elapsed_ms / 1000 % 60);
@@ -93,7 +98,10 @@ pub(super) fn status(output: &Value) -> String {
                 Source::On => "\nCamera: on.",
                 Source::Lost => "\nCamera: lost.",
             };
-            format!("{state}\n{}{seen}", heard(desktop_sound, microphone))
+            let whose = thread.map_or(String::new(), |thread| {
+                format!("\nThe Agent records it, for thread {}.", printable(&thread))
+            });
+            format!("{state}{whose}\n{}{seen}", heard(desktop_sound, microphone))
         }
         Ok(State::Saving) => "Saving a recording.".into(),
         Err(_) => raw(output),

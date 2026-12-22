@@ -42,9 +42,8 @@ pub(crate) enum AskButton {
     Allow,
 }
 
-/// An ask of Fulcrum's own, raised from the Agent's surface: what a yes to
-/// it turns on. It draws as the person's own ask does, and its answer goes
-/// to no connection.
+/// An ask of Fulcrum's own: what a yes to it allows. Its answer goes to no
+/// connection. One raised from the shell draws as the person's own ask does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OwnAsk {
     /// YOLO mode, for as long as the person picked.
@@ -53,6 +52,9 @@ pub(crate) enum OwnAsk {
     /// `session` was the one Fulcrum had. A yes after Lever restarted gives
     /// nothing.
     RootAllowance { thread: String, session: u64 },
+    /// The microphone of one recording a thread asked for, by the
+    /// recording's number. It is a thread's ask, and waits as one.
+    Microphone { recording: u64 },
 }
 
 /// The thread's root allowances and YOLO mode, as the shell is told of them.
@@ -372,6 +374,7 @@ impl Asks {
     /// more.
     pub(crate) fn withdraw_waiting_own(&mut self, matches: impl Fn(&OwnAsk) -> bool) {
         self.queue.retain(|q| !q.own.as_ref().is_some_and(&matches));
+        self.thread_queue.retain(|q| !q.own.as_ref().is_some_and(&matches));
     }
 
     /// Whether the ask of Fulcrum's own that shows is one `matches` names.
@@ -382,7 +385,12 @@ impl Asks {
     /// Whether an ask of Fulcrum's own that `matches` names waits or shows.
     pub(crate) fn own_ask_open(&self, matches: impl Fn(&OwnAsk) -> bool) -> bool {
         self.active.as_ref().and_then(|a| a.own.as_ref()).is_some_and(&matches)
-            || self.queue.iter().filter_map(|q| q.own.as_ref()).any(&matches)
+            || self
+                .queue
+                .iter()
+                .chain(&self.thread_queue)
+                .filter_map(|q| q.own.as_ref())
+                .any(&matches)
     }
 
     /// Whether the ask `conn_id` named `id` waits or shows.

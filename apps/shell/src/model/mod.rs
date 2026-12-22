@@ -273,6 +273,12 @@ pub(crate) struct ModelInit {
 }
 
 impl Model {
+    /// The title of the thread the recording is for, unless it is the person's own.
+    pub(crate) fn recorded_thread(&self) -> Option<String> {
+        let thread = self.recording.flow.thread()?;
+        Some(self.agent.target_label(thread))
+    }
+
     /// The shell's state as it starts: nothing open, and the clock read once.
     pub(crate) fn new(init: ModelInit) -> Self {
         let time_format = TimeFormat::default();

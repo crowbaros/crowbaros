@@ -1227,7 +1227,8 @@ ACP today:
   Fulcrum so turn-scoped (`once`) use shares and window ownership end immediately.
   When Fulcrum reports `not_shared` and the Agent's surface is attached, Lever pauses
   the tool call and broadcasts an inline `share-request` card (`Share once` /
-  `Allow in thread` / `Not now` for reads, or `Use this turn` / `Allow in thread` /
+  `Allow in thread` / `Not now` for reads, `Record once` / `Allow in thread` /
+  `Not now` for [a recording](#recording), or `Use this turn` / `Allow in thread` /
   `Not now` for `use_window` input tools). The person can choose `Show window` to
   check the target before deciding. Lever continues the same turn when the
   shell sends `answer-share`. For a yes, the shell first shares the target
@@ -1249,7 +1250,8 @@ ACP today:
   rules), while allowing `crowbar_desktop_context`, `crowbar_list_waits`,
   `crowbar_end_wait`,
   `crowbar_read_clipboard`, `crowbar_read_selection`, `crowbar_capture_window`,
-  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_read_terminal`, `crowbar_read_tree`,
+  `crowbar_capture_display`, `crowbar_capture`, `crowbar_zoom`, `crowbar_start_recording`,
+  `crowbar_stop_recording`, `crowbar_read_terminal`, `crowbar_read_tree`,
   `crowbar_click`, `crowbar_double_click`, `crowbar_drag`, `crowbar_scroll`, `crowbar_type`,
   `crowbar_key`, `crowbar_wait`, `crowbar_run_as_root`, and
   `crowbar_run_as_root_in_order`
@@ -2035,6 +2037,83 @@ lock rules apply whichever way the window gives its tree.
   at a time, so it runs only where Lever's service does not. Lever's own tests
   read no accessibility bus: the bridge is tested against a fake bus, and the
   bus itself in the guest.
+
+### Recording
+
+`start_recording(window | display, desktop_sound?, microphone?, seconds?)`
+records one window or one display to a video. It answers once the recording
+runs, so that what the Agent does next is in it. `stop_recording()` ends it and
+gives the file, its length, why it ended and how much of each source was
+heard. It gives the same for one that ended by itself earlier in the turn.
+`viewer_frame` then shows any moment of it.
+
+- **Time.** A recording lasts 2 minutes unless `seconds` says otherwise, and 10
+  minutes at most (`THREAD_USUAL` and `THREAD_LIMIT` in
+  `crowbar_protocol::recorder`, and Fulcrum holds the limit). It ends with the
+  turn too. There is no pause.
+- **What it needs.** A share of the person's window or display, or none for a
+  window of the thread's own, and a share of `desktop_sound` when it is to have
+  what the desktop plays. Where one is missing the person gets one card for
+  both, and Fulcrum decides again after their yes. The card says every sound
+  that is asked for (`hears`), and apart from that whether a yes shares the
+  desktop's (`desktop_sound`). The card is settled once the
+  recording has begun or has failed, since the shell then takes back a share
+  for once. The microphone gets Fulcrum's own ask after that, every time, and
+  Lever has no way to answer it.
+- **How long it waits.** The tool waits up to 195 seconds for the person and
+  the first picture. Lever then withdraws the ask and says that nobody
+  answered. It asks nobody while another recording runs.
+- **When the person ends it.** After the person stops or discards a thread's
+  recording, or begins one of their own over it, `start_recording` refuses
+  until the thread's next turn and tells the Agent to ask them first.
+- **What it leaves.** An act of the kind `screen-recording` in the turn, whose
+  detail is `crowbar_protocol::lever::ThreadRecording`. Lever takes no such act
+  from a harness. The file is in the thread's private files and is deleted with
+  the thread.
+- **When something goes.** Lever holds the request open on the thread's socket,
+  so the recording ends when Lever does. The recorder saves it. The act that was
+  left working holds the path the recorder gave as it began, and Lever's next
+  run looks for that very file, again for as long as the recorder may work on
+  what it wrote (`SAVE_LIMIT` in `crowbar_protocol::recorder`). When the recorder
+  is killed, its next run saves the file. A tool that asks waits up to 70 seconds
+  for that, unless the thread is stopped or its turn ends, and the act stays at
+  work until the file is there or the limit is over. The length and the sound are
+  then not known. When the recorder says that it could not save a recording, or
+  not move it to the Trash, it also says why the recording ended, so one that the
+  person ended still counts as that. `stop_recording` fails for a
+  recording that was discarded or lost.
+
+`src/recorder.rs` speaks to Fulcrum and the recorder for one recording, in a
+thread of its own. `src/service/thread_recordings.rs` has the steps, and
+`src/service/captures/recordings.rs` what is under way.
+
+#### What a recording holds and does not
+
+The shares and the ask bound what CrowbarOS records for a thread. They do not
+bound the programs a harness runs, which are the person's and find PipeWire
+where any program does. Lever adds no sandbox to a harness. This was found on
+CrowbarOS in December 2026, by having each run `pw-record` with a tone on the
+default microphone:
+
+| Harness and access | Reached the microphone |
+| --- | --- |
+| OpenCode, Full access | Yes |
+| Codex 0.179, its sandbox with the network off | No. It could not connect to PipeWire |
+| Codex 0.179, its sandbox with the network on | Yes |
+| Codex 0.179, full access | Yes |
+| Claude Code, Antigravity | Not tried |
+
+What holds in every case:
+
+- `start_recording` never has the microphone without the person's yes to that
+  recording.
+- A recording that CrowbarOS makes shows its mark, with the thread's title and
+  Stop.
+
+What does not:
+
+- A harness that can reach PipeWire can listen with a program of its own. No
+  ask comes up, and no mark shows.
 
 ### Who can read a thread
 
