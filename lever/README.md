@@ -1597,7 +1597,8 @@ ACP today:
     and brings no more unless what it lists has changed. Lever's own running harness is asked
     again when a write came while it listed, which may be its own turn's or
     the person's, within the same three while what it lists does not
-    change. A failed pass brings at most one follow-up. A listing that fails
+    change. Only a write during a pass counts against that limit.
+    A failed pass brings at most one follow-up. A listing that fails
     while a session waits to be tried again or to be written, or a session a
     pass found and could not write, brings another pass after a wait that
     doubles from 1 s to 60 s and starts again once a pass's writes all
@@ -1632,9 +1633,25 @@ ACP today:
     be tried again once the others have had a turn. This lets a new
     session appear even while a slower one keeps changing.
 
-    Lever checks a background result against a listing it starts after the
-    export finishes. If a listing drops the session, Lever discards that
-    result even if the session returns. If the session's `updated` stamp
+    Before recording new threads or subagents, Lever checks for writes
+    since it asked for the listing. A write during an export can affect
+    any earlier result in that batch. Lever holds those results for a
+    fresh listing, including when another export is still running in the
+    background. A matching session ID and update stamp let it use the
+    result with the fresh listing's title and folder. A changed or missing
+    stamp calls for a new export. Lever keeps each session's place while
+    it checks the others.
+
+    A listing can itself write to the store. When two successive listings
+    show the same sessions, write on the same number of requests and
+    leave the database file unchanged, Lever allows one such write per
+    request that wrote. An extra observed write or a write during an
+    export still calls for a fresh listing. The watcher can report
+    simultaneous writes together.
+
+    Lever always checks a background result against a listing it starts
+    after the export finishes. If a listing drops the session, Lever
+    discards that result even if the session returns. If its `updated` stamp
     changes or it has no stamp, Lever asks for a fresh export before
     recording a thread or a subagent. While the stamp keeps changing,
     two exports that agree about the parent, messages and archive state
@@ -1644,8 +1661,10 @@ ACP today:
     Without a stamp, Lever also checks for writes throughout the confirming
     export. A single early write on each export can be OpenCode starting up
     if the database file itself stays unchanged. Other writes cast doubt
-    on the result. Lever retries immediately the first time, then waits as
-    it would after a failed export.
+    on the result. An unstamped foreground result affected by a write
+    gets up to two further checks. Lever waits before trying again if
+    the checks remain inconclusive. Other sessions can still appear
+    during that wait.
 
     Lever records empty and archived sessions in its database until their
     stamps change. Without a stamp, Lever remembers an empty or archived

@@ -65,6 +65,10 @@ pub trait SessionDiscoverer: Send + Sync {
 pub struct Listing {
     pub sessions: Vec<ExternalSession>,
     pub unreadable: usize,
+    /// When the first request for sessions was made, after initialization.
+    pub started: Option<Instant>,
+    /// Whether the first of two requests for the same list saw a store write.
+    pub first_list_write: bool,
     /// The store, watched since the listing was taken, when it is.
     pub watcher: Option<StoreWatcher>,
 }
@@ -83,6 +87,8 @@ impl Listing {
 pub struct StoreWrites {
     /// The most recent write, including one a command may have made itself.
     pub latest: Option<Instant>,
+    /// The two preceding writes, most recent first.
+    pub previous: [Option<Instant>; 2],
     /// The most recent write that can invalidate a foreground recheck.
     pub foreground: Option<Instant>,
     /// The most recent write that can invalidate a background recheck.
@@ -105,7 +111,13 @@ impl StoreWrites {
 pub struct KnownSessions {
     /// When Lever asked the harness for this listing, before any of its pages arrived.
     pub listing_started: Option<Instant>,
+    /// The fingerprint of the listing being classified.
+    pub listing_fingerprint: u64,
+    /// How many requests for the list saw a store write.
+    pub listing_writes: u8,
     pub writes: StoreWrites,
+    /// Classifications awaiting a listing taken after a concurrent store write.
+    pub unverified: HashMap<String, ExternalSession>,
     /// Sessions of Lever's threads, and those its harness holds now.
     pub owned: HashSet<String>,
     /// Sessions that are never threads: subagents, deleted, probes, replaced.
@@ -128,11 +140,42 @@ impl KnownSessions {
     }
 }
 
+/// New classifications that need a fresh listing if the store changed.
+#[derive(Debug)]
+pub struct Verification {
+    /// The first new classification in the result, after already known sessions.
+    pub first: usize,
+    /// The earliest snapshot on which these results rely.
+    pub since: Instant,
+    /// When an unchanged listing finished and how many of its requests wrote.
+    pub listing_writes: Option<(Instant, u8)>,
+    /// Whether this pass was itself checking earlier results.
+    pub relisted: bool,
+}
+
+impl Verification {
+    pub(crate) fn needs_listing(&self, writes: StoreWrites) -> bool {
+        let Some(latest) = writes.latest.filter(|at| *at >= self.since) else {
+            return false;
+        };
+        let Some((end, count)) = self.listing_writes else {
+            return true;
+        };
+        latest >= end
+            || match count {
+                1 => writes.previous[0] >= Some(self.since),
+                2 => writes.previous[1] >= Some(self.since),
+                _ => true,
+            }
+    }
+}
+
 /// What classifying a listing found.
 #[derive(Debug, Default)]
 pub struct Classified {
     /// The sessions to apply: threads, subagents, and those already known.
     pub sessions: Vec<ExternalSession>,
+    pub verification: Option<Verification>,
     pub unreadable: usize,
     /// Whether the store may have changed after the listing was taken: it
     /// ran commands of the harness's own then, which write to its store, or
@@ -209,25 +252,27 @@ impl DiscoveryRunner {
         self.start_job("lever-discover", move || {
             known.listing_started = Some(Instant::now());
             let mut listing = discoverer.list_sessions()?;
-            let fingerprint = listing_fingerprint(&listing.sessions);
+            known.listing_started = listing.started.or(known.listing_started);
+            known.listing_fingerprint = listing_fingerprint(&listing.sessions);
+            known.listing_writes = u8::from(listing.first_list_write) + u8::from(listing.changed_since());
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
             found.unreadable += listing.unreadable;
             // Fold changes observed during the job so only post-handoff changes re-trigger.
-            found.changed_after |= listing.changed_since();
-            Ok((found, fingerprint))
+            found.changed_after |= known.listing_writes > 0 || listing.changed_since();
+            Ok((found, known.listing_fingerprint))
         });
     }
 
     /// Classifies raw `session/list` results from an already-running harness on
     /// the background thread so `poll(2)` never blocks.
-    pub fn request_classify(&mut self, sessions: Vec<ExternalSession>, known: KnownSessions) {
+    pub fn request_classify(&mut self, sessions: Vec<ExternalSession>, mut known: KnownSessions) {
         let discoverer = Arc::clone(&self.discoverer);
         self.start_job("lever-classify", move || {
-            let fingerprint = listing_fingerprint(&sessions);
+            known.listing_fingerprint = listing_fingerprint(&sessions);
             let mut found = discoverer.classify_sessions(sessions, &known);
             // Mark changed_after since a live harness cannot be store-watched apart from its own turn.
             found.changed_after = true;
-            Ok((found, fingerprint))
+            Ok((found, known.listing_fingerprint))
         });
     }
 
@@ -382,7 +427,7 @@ impl DiscoverySchedule {
 
     /// The harness's store changed. `busy` is whether a pass is running.
     pub fn store_changed(&mut self, now: Instant, busy: bool) {
-        self.writes.latest = Some(now);
+        self.writes.previous = [self.writes.latest.replace(now), self.writes.previous[0]];
         if busy {
             self.missed = Some(now);
             return;
@@ -690,6 +735,39 @@ mod tests {
     fn schedule() -> (DiscoverySchedule, Instant) {
         let ms = Duration::from_millis;
         (DiscoverySchedule::new(ms(400), ms(2000)), Instant::now())
+    }
+
+    #[test]
+    fn only_the_expected_listing_writes_can_overlap_a_new_classification() {
+        for pattern in 0u8..64 {
+            let (mut schedule, start) = schedule();
+            let at = |tick| start + Duration::from_millis(tick);
+            let since = at(1);
+            let classified = at(4);
+            let mut during = 0;
+            let mut after = false;
+            for tick in 0..6 {
+                if pattern & (1 << tick) != 0 {
+                    let write = at(tick);
+                    schedule.store_changed(write, true);
+                    during += u8::from((since..classified).contains(&write));
+                    after |= write >= classified;
+                }
+            }
+            for expected in 0..=2 {
+                let check = Verification {
+                    first: 0,
+                    since,
+                    listing_writes: (expected > 0).then_some((classified, expected)),
+                    relisted: true,
+                };
+                assert_eq!(
+                    check.needs_listing(schedule.writes),
+                    after || during > expected,
+                    "writes {pattern:06b}, expected {expected}"
+                );
+            }
+        }
     }
 
     #[test]

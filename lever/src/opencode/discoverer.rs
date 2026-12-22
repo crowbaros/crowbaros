@@ -3,7 +3,8 @@
 use super::environment::{configured_var, env_var};
 use super::jsonc::parse_jsonc;
 use crate::discovery::{
-    Classified, KnownSessions, Listing, SessionDiscoverer, StoreWrites, spec_has_data, watch_specs_from_paths,
+    Classified, KnownSessions, Listing, SessionDiscoverer, StoreWrites, Verification, spec_has_data,
+    watch_specs_from_paths,
 };
 use crate::harness::{ExternalSession, HarnessConfig};
 use crate::sys;
@@ -353,6 +354,10 @@ impl OpenCodeSessionDiscoverer {
                 _ => {
                     self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
+                    if held.startup_write {
+                        work.verifications
+                            .insert(held.id.clone(), ForegroundCheck::StartupWriter);
+                    }
                     work.record_quiet(held.id, held.started, QuietExport::BackgroundRecheck);
                     return None;
                 }
@@ -380,6 +385,10 @@ impl OpenCodeSessionDiscoverer {
         };
         self.failures().remove(&sid);
         work.inconclusive.remove(&sid);
+        work.verifications.remove(&sid);
+        if summary.positive() {
+            work.unstamped_quiet.remove(&sid);
+        }
         if summary.has_parent {
             session.is_subagent = true;
             found.sessions.push(session);
@@ -396,6 +405,75 @@ impl OpenCodeSessionDiscoverer {
             }
             found.sessions.push(session);
         }
+    }
+
+    fn plan_exports(
+        &self,
+        unseen: &mut Vec<ExternalSession>,
+        known: &KnownSessions,
+        work: &mut ExportWork,
+        found: &mut Classified,
+    ) -> Vec<ExternalSession> {
+        let mut foreground_checks = Vec::new();
+        unseen.retain(|session| {
+            if self.resolve_held_result(session, known, work, found) {
+                return false;
+            }
+            if let Some(retry) = self.backing_off(session) {
+                found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
+                return false;
+            }
+            match work.next_export(&session.harness_session_id, known.writes) {
+                ExportPlan::Regular => return true,
+                ExportPlan::ForegroundOnly => foreground_checks.push(session.clone()),
+                ExportPlan::Reconcile(at) => found.reconcile = Some(at),
+                ExportPlan::Quiet => {}
+            }
+            false
+        });
+        foreground_checks
+    }
+
+    fn resolve_held_result(
+        &self,
+        session: &ExternalSession,
+        known: &KnownSessions,
+        work: &mut ExportWork,
+        found: &mut Classified,
+    ) -> bool {
+        let Some(held) = known
+            .unverified
+            .get(&session.harness_session_id)
+            .filter(|s| s.stamp == session.stamp)
+        else {
+            return false;
+        };
+        if session.stamp.is_none() {
+            let id = &session.harness_session_id;
+            let check = work
+                .verifications
+                .entry(id.clone())
+                .or_insert(ForegroundCheck::Required);
+            let ForegroundCheck::Exported(last) = check else {
+                return false;
+            };
+            if !last.startup_expected || !last.only_startup_write(known, &self.config) {
+                if !last.last_attempt {
+                    return false;
+                }
+                work.verifications.remove(id);
+                let retry = self.failed(session);
+                found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
+                return true;
+            }
+            work.verifications.remove(id);
+        }
+        let mut verified = session.clone();
+        verified.created = held.created.or(verified.created);
+        verified.title = verified.title.or_else(|| held.title.clone());
+        verified.is_subagent = held.is_subagent;
+        found.sessions.push(verified);
+        true
     }
 
     pub(super) fn failures(&self) -> std::sync::MutexGuard<'_, HashMap<String, Failures>> {
@@ -450,10 +528,9 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             return self.lister.list_sessions();
         };
         check.observe_writes();
-        let mut listing = self.lister.list_sessions()?;
+        let listing = self.lister.list_sessions()?;
         if let Some(watcher) = &mut check.watcher {
             watcher.drain_changed();
-            check.changed |= listing.changed_since();
         }
         Ok(listing)
     }
@@ -467,25 +544,30 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let mut found = Classified::default();
         let (mut unseen, seen): (Vec<_>, Vec<_>) = sessions.into_iter().partition(|s| known.unseen(s));
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
+        let known_count = found.sessions.len();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.retain_listed(&unseen);
+        let repeated_write = known.listing_writes > 0
+            && work.listing_write.is_some_and(|(fingerprint, database, count)| {
+                count == known.listing_writes
+                    && fingerprint == known.listing_fingerprint
+                    && database_version(&self.config) == Some(database)
+            });
+        if let Some(check) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut()) {
+            check.changed |= known.listing_writes > 0 && !repeated_write;
+        }
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
-        let mut foreground_checks = Vec::new();
-        unseen.retain(|session| {
-            if let Some(retry) = self.backing_off(session) {
-                found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
-                return false;
-            }
-            match work.next_export(&session.harness_session_id, known.writes) {
-                ExportPlan::Regular => return true,
-                ExportPlan::ForegroundOnly => foreground_checks.push(session.clone()),
-                ExportPlan::Reconcile(at) => found.reconcile = Some(at),
-                ExportPlan::Quiet => {}
-            }
-            false
-        });
-        found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
+        let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found);
+        let relisted = found.sessions.len() > known_count;
+        if relisted && confirm.is_none() {
+            found.more = !unseen.is_empty() || !foreground_checks.is_empty();
+            unseen.clear();
+            foreground_checks.clear();
+        } else {
+            found.more = work.order(&mut unseen, confirm.as_ref().map(|(id, _)| id.as_str()));
+        }
         let regular = unseen.len();
+        let total = regular + foreground_checks.len();
         for (index, session) in unseen.into_iter().chain(foreground_checks).enumerate() {
             let foreground_only = index >= regular;
             let full_timeout = index == 0 && !foreground_only && work.pending.is_none();
@@ -496,6 +578,10 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             }
             found.changed_after = true;
             let export_started = Instant::now();
+            let check = work
+                .verifications
+                .get(&session.harness_session_id)
+                .map(|plan| plan.start(export_started, known, &self.config));
             let export = if full_timeout && self.cli_timeout > EXPORT_FLOOR {
                 let check = confirm
                     .take()
@@ -521,7 +607,15 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                 found.more = true;
                 break;
             }
+            let check = check
+                .filter(|_| export.as_ref().is_ok_and(ExportSummary::positive))
+                .map(|check| (session.harness_session_id.clone(), check));
             self.finish_export(session, export, export_started, &mut found, &mut work);
+            if let Some((id, check)) = check {
+                work.verifications.insert(id, ForegroundCheck::Exported(check));
+                found.more |= index + 1 < total;
+                break;
+            }
         }
         found.pending = work.pending.is_some();
         found.more |= !found.pending && !work.interrupted.is_empty();
@@ -529,6 +623,19 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             .pending
             .as_ref()
             .is_some_and(|p| work.unstamped_quiet.contains_key(&p.id));
+        work.listing_write = if known.listing_writes > 0 {
+            database_version(&self.config).map(|database| (known.listing_fingerprint, database, known.listing_writes))
+        } else {
+            None
+        };
+        if found.sessions.len() > known_count {
+            found.verification = Some(Verification {
+                since: known.listing_started.unwrap_or(started),
+                listing_writes: repeated_write.then_some((started, known.listing_writes)),
+                first: known_count,
+                relisted,
+            });
+        }
         found
     }
 }
@@ -539,6 +646,8 @@ struct ExportWork {
     interrupted: HashMap<String, (Option<String>, Instant)>,
     unstamped_quiet: HashMap<String, QuietExport>,
     inconclusive: HashSet<String>,
+    verifications: HashMap<String, ForegroundCheck>,
+    listing_write: Option<(u64, DatabaseVersion, u8)>,
 }
 
 enum QuietExport {
@@ -556,11 +665,13 @@ enum ExportPlan {
 
 impl ExportWork {
     fn retain_listed(&mut self, unseen: &[ExternalSession]) {
-        if self.inconclusive.is_empty() && self.unstamped_quiet.is_empty() {
+        if self.inconclusive.is_empty() && self.unstamped_quiet.is_empty() && self.verifications.is_empty() {
             return;
         }
         let listed: HashMap<_, _> = unseen.iter().map(|s| (&s.harness_session_id, s)).collect();
         self.inconclusive.retain(|id| listed.contains_key(id));
+        self.verifications
+            .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
         self.unstamped_quiet
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
     }
@@ -658,6 +769,50 @@ impl PendingExport {
 }
 
 type DatabaseVersion = (u64, u64, i64, i64);
+
+enum ForegroundCheck {
+    Required,
+    StartupWriter,
+    Exported(ForegroundExport),
+}
+
+impl ForegroundCheck {
+    fn start(&self, started: Instant, known: &KnownSessions, config: &HarnessConfig) -> ForegroundExport {
+        let (startup_expected, last_attempt) = match self {
+            Self::Required => (false, false),
+            Self::StartupWriter => (true, false),
+            Self::Exported(last) => (last.only_startup_write(known, config), true),
+        };
+        ForegroundExport {
+            started,
+            database: database_version(config),
+            listing: known.listing_fingerprint,
+            startup_expected,
+            last_attempt,
+        }
+    }
+}
+
+struct ForegroundExport {
+    started: Instant,
+    database: Option<DatabaseVersion>,
+    listing: u64,
+    startup_expected: bool,
+    last_attempt: bool,
+}
+
+impl ForegroundExport {
+    fn only_startup_write(&self, known: &KnownSessions, config: &HarnessConfig) -> bool {
+        self.listing == known.listing_fingerprint
+            && known.writes.previous[0] < Some(self.started)
+            && known
+                .writes
+                .latest
+                .is_some_and(|at| at >= self.started && at < self.started + EXPORT_FLOOR)
+            && self.database.is_some()
+            && database_version(config) == self.database
+    }
+}
 
 fn database_version(config: &HarnessConfig) -> Option<DatabaseVersion> {
     let file = std::fs::metadata(database_path(&config.env)?).ok()?;

@@ -31,6 +31,17 @@ fn scripted_opencode(dir: &Path, db: &Path, touch_on_start: Option<&Path>) -> St
         .lever_args(&["--discovery-debounce-ms", "40"])
 }
 
+fn opencode_writing_on_list(dir: &Path, data: &Path, db: &Path, touch: &Path) -> Stub {
+    let script = write_script(
+        dir,
+        &json!({"list_sessions": true, "sessions_file": data, "touch_on_list": touch}),
+    );
+    Stub::opencode(&script)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .env("STUB_EXPORT_DIR", dir.to_str().unwrap())
+        .lever_args(&["--discovery-debounce-ms", "40"])
+}
+
 fn unstamped(name: &str) -> Value {
     json!({"session_id": format!("ses_{name}"), "cwd": "/tmp", "title": name})
 }
@@ -72,10 +83,14 @@ fn watch_empty(lever: &RunningLever) -> UnixStream {
 }
 
 fn watch_stalled_session(dir: &Path, db: &Path) -> (RunningLever, UnixStream, File) {
+    watch_stalled_with(dir, db, opencode(dir, db))
+}
+
+fn watch_stalled_with(dir: &Path, data: &Path, stub: Stub) -> (RunningLever, UnixStream, File) {
     let held = hold_export(dir, "old");
     fs::write(dir.join("export-ses_new.json"), NONEMPTY).unwrap();
-    write_sessions_file(db, &json!([session("old", 1)]));
-    let lever = opencode(dir, db).start(dir, my_uid());
+    write_sessions_file(data, &json!([session("old", 1)]));
+    let lever = stub.start(dir, my_uid());
     let watcher = watch_empty(&lever);
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     (lever, watcher, wait_for_reader(&held))
@@ -120,6 +135,256 @@ fn the_list_watch_shows_a_new_opencode_session_while_an_older_export_is_stalled(
         fs::read_to_string(dir.0.join("exports.log")).unwrap(),
         "ses_old\nses_new\n"
     );
+}
+
+#[test]
+fn a_foreground_export_cannot_publish_a_session_archived_while_it_ran() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "edited");
+    let (lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    write_sessions_file(&db, &json!([session("old", 1), session("edited", 2)]));
+    let mut stale = wait_for_reader(&held);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(
+        &db,
+        &json!([session("old", 1), session("edited", 3), session("new", 4)]),
+    );
+    stale.write_all(NONEMPTY).unwrap();
+    drop(stale);
+    expect_arrival(&mut watcher, "new", None);
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
+fn a_write_during_a_later_export_invalidates_earlier_results_in_the_batch() {
+    for stamped in [true, false] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let first = dir.0.join("export-ses_first.json");
+        fs::write(&first, NONEMPTY).unwrap();
+        let last = hold_export(&dir.0, "last");
+        let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+        let first_row = |n| {
+            if stamped {
+                session("first", n)
+            } else {
+                unstamped("first")
+            }
+        };
+        write_sessions_file(&db, &json!([session("old", 1), first_row(3), unstamped("last")]));
+        let mut output = wait_for_reader(&last);
+        fs::write(&first, ARCHIVED).unwrap();
+        fs::remove_file(&last).unwrap();
+        fs::write(&last, EMPTY).unwrap();
+        write_sessions_file(
+            &db,
+            &json!([session("old", 1), first_row(4), unstamped("last"), session("new", 5)]),
+        );
+        output.write_all(EMPTY).unwrap();
+        drop(output);
+        expect_arrival(&mut watcher, "new", None);
+        assert_eq!(
+            ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_wal_write_can_invalidate_an_unstamped_foreground_export_even_after_its_startup_write() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let held = hold_export(&dir.0, "edited");
+    fs::write(&db, b"data").unwrap();
+    let stub = scripted_opencode(&dir.0, &data, Some(&wal))
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .env("STUB_TOUCH", wal.to_str().unwrap());
+    let (_lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+    write_sessions_file(&data, &json!([session("old", 1), unstamped("edited")]));
+    fs::write(&wal, b"first message").unwrap();
+    let mut stale = wait_for_reader(&held);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(
+        &data,
+        &json!([session("old", 1), unstamped("edited"), session("new", 2)]),
+    );
+    fs::write(&wal, b"archive").unwrap();
+    stale.write_all(NONEMPTY).unwrap();
+    drop(stale);
+    expect_arrival(&mut watcher, "new", None);
+    assert_eq!(
+        ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_wal_archive_during_a_second_foreground_export_cannot_be_mistaken_for_startup() {
+    for first_write_is_wal in [false, true] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let wal = dir.0.join("opencode.db-wal");
+        let data = dir.0.join("sessions");
+        let held = hold_export(&dir.0, "edited");
+        fs::write(&db, b"data").unwrap();
+        let stub = opencode(&dir.0, &data).env("OPENCODE_DB", db.to_str().unwrap());
+        let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+        write_sessions_file(&data, &json!([session("old", 1), unstamped("edited")]));
+        let mut writer = File::create(&wal).unwrap();
+        writer.write_all(b"first message").unwrap();
+        let mut first = wait_for_reader(&held);
+        if first_write_is_wal {
+            writer.write_all(b"edit").unwrap();
+        } else {
+            fs::write(&db, b"edit").unwrap();
+        }
+        first.write_all(NONEMPTY).unwrap();
+        drop(first);
+        let mut second = wait_for_attempt(&held, 3);
+        fs::remove_file(&held).unwrap();
+        fs::write(&held, ARCHIVED).unwrap();
+        write_sessions_file(
+            &data,
+            &json!([session("old", 1), unstamped("edited"), session("new", 2)]),
+        );
+        writer.write_all(b"archive").unwrap();
+        second.write_all(NONEMPTY).unwrap();
+        drop(second);
+        expect_arrival(&mut watcher, "new", None);
+        let mut client = handshake(&lever.person);
+        let listed = ask_lever(&mut client, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    }
+}
+
+#[test]
+fn a_new_thread_arrives_while_the_listing_and_both_exports_write_to_the_wal() {
+    for new in [session("new", 2), unstamped("new")] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let wal = dir.0.join("opencode.db-wal");
+        let stub = opencode_writing_on_list(&dir.0, &db, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+        let (_lever, mut watcher, mut older) = watch_stalled_with(&dir.0, &db, stub);
+        write_sessions_file(&db, &json!([session("old", 1), new]));
+        expect_arrival(&mut watcher, "new", None);
+        older.write_all(NONEMPTY).unwrap();
+        drop(older);
+        expect_arrival(&mut watcher, "old", None);
+        let listed = ask_lever(&mut watcher, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    }
+}
+
+#[test]
+fn verifying_a_batch_of_unstamped_sessions_does_not_restart_the_rest_of_the_batch() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let stub = opencode_writing_on_list(&dir.0, &db, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &db, stub);
+    let names = ["a", "b", "c", "d", "e"];
+    let mut rows = vec![session("old", 1)];
+    for name in names {
+        fs::write(dir.0.join(format!("export-ses_{name}.json")), NONEMPTY).unwrap();
+        rows.push(unstamped(name));
+    }
+    write_sessions_file(&db, &json!(rows));
+    let mut titles = Vec::new();
+    while titles.len() < names.len() {
+        let update = read_frame(&mut watcher).unwrap();
+        assert_eq!(update["event"], "thread-changes", "{update}");
+        for row in update["threads"].as_array().unwrap() {
+            titles.push(row["title"].as_str().unwrap().to_string());
+        }
+    }
+    titles.sort();
+    assert_eq!(titles, names);
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), names.len(), "{listed}");
+    let calls = fs::read_to_string(dir.0.join("exports.log")).unwrap();
+    for name in names {
+        let id = format!("ses_{name}");
+        assert!(calls.lines().filter(|line| *line == id).count() <= 3, "{calls}");
+    }
+}
+
+#[test]
+fn a_listing_that_writes_while_verifying_an_export_cannot_keep_restarting_itself() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let touch = dir.0.join("on-list");
+    let held = hold_export(&dir.0, "edited");
+    fs::write(&wal, b"").unwrap();
+    std::os::unix::fs::symlink(&wal, &touch).unwrap();
+    write_sessions_file(&db, &json!([session("edited", 1)]));
+    let lever = opencode_writing_on_list(&dir.0, &db, &db, &touch).start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let mut result = wait_for_reader(&held);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    write_sessions_file(&db, &json!([session("edited", 1)]));
+    result.write_all(NONEMPTY).unwrap();
+    drop(result);
+    wait_until("a fresh listing", || count_lines(&wal) >= 4);
+    std::thread::sleep(Duration::from_millis(600));
+    let before = count_lines(&wal);
+    assert!(before <= 12, "{before} listing calls");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count_lines(&wal), before);
+    fs::remove_file(&touch).unwrap();
+    write_sessions_file(&db, &json!([session("edited", 1)]));
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "edited", None);
+}
+
+#[test]
+fn repeated_database_writes_cannot_keep_an_unstamped_foreground_result_spinning() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let data = dir.0.join("sessions");
+    let touch = dir.0.join("startup");
+    let exports = dir.0.join("exports.log");
+    let held = hold_export(&dir.0, "old");
+    fs::write(&db, b"data").unwrap();
+    std::os::unix::fs::symlink(&db, &touch).unwrap();
+    fs::write(dir.0.join("export-ses_busy.json"), NONEMPTY).unwrap();
+    fs::write(dir.0.join("export-ses_new.json"), NONEMPTY).unwrap();
+    write_sessions_file(&data, &json!([session("old", 1), unstamped("busy")]));
+    let lever = opencode(&dir.0, &data)
+        .env("OPENCODE_DB", db.to_str().unwrap())
+        .env("STUB_TOUCH", touch.to_str().unwrap())
+        .start(&dir.0, my_uid());
+    let mut watcher = watch_empty(&lever);
+    let _older = wait_for_reader(&held);
+    wait_until("the first foreground recheck", || count_lines(&exports) >= 3);
+    std::thread::sleep(Duration::from_millis(600));
+    let before = count_lines(&exports);
+    assert!(before <= 6, "{before} exports");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count_lines(&exports), before);
+    assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+    write_sessions_file(&data, &json!([session("old", 1), unstamped("busy"), session("new", 3)]));
+    fs::write(&db, b"new session").unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "new", None);
+    fs::remove_file(&touch).unwrap();
+    watcher.set_read_timeout(Some(Duration::from_secs(7))).unwrap();
+    expect_arrival(&mut watcher, "busy", None);
 }
 
 #[test]
@@ -362,6 +627,113 @@ fn replace_with_fifo(db: &Path) {
     let fifo = db.with_extension("fifo");
     mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
     fs::rename(&fifo, db).unwrap();
+}
+
+fn hold_listing_reply(data: &Path, snapshot: &Value) -> File {
+    let mut first = wait_for_reader(data);
+    replace_with_fifo(data);
+    serde_json::to_writer(&mut first, snapshot).unwrap();
+    drop(first);
+    let mut second = wait_for_reader(data);
+    serde_json::to_writer(&mut second, snapshot).unwrap();
+    second
+}
+
+#[test]
+fn a_first_arrival_uses_the_stamp_and_title_from_after_a_concurrent_listing_write() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    let mut stale = session("new", 2);
+    stale["title"] = json!("old title");
+    let snapshot = json!([session("old", 1), stale]);
+    replace_with_fifo(&db);
+    let second = hold_listing_reply(&db, &snapshot);
+    write_sessions_file(&db, &json!([session("old", 1), session("new", 3)]));
+    drop(second);
+    expect_arrival(&mut watcher, "new", None);
+    assert_eq!(
+        ask_lever(&mut watcher, json!({"op":"list"}))["threads"][0]["updated"],
+        1_775_815_380
+    );
+}
+
+#[test]
+fn a_slow_listing_that_writes_on_every_reply_can_confirm_a_new_session() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    fs::write(&db, b"data").unwrap();
+    let stub = opencode_writing_on_list(&dir.0, &data, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (_lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+    let snapshot = json!([session("old", 1), session("new", 2)]);
+    replace_with_fifo(&data);
+    fs::write(&wal, b"first message").unwrap();
+    for _ in 0..2 {
+        let reply = hold_listing_reply(&data, &snapshot);
+        replace_with_fifo(&data);
+        std::thread::sleep(Duration::from_millis(600));
+        drop(reply);
+    }
+    expect_arrival(&mut watcher, "new", None);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 2);
+}
+
+#[test]
+fn a_wal_archive_during_a_verification_listing_survives_the_listings_own_write() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let held = hold_export(&dir.0, "edited");
+    fs::write(&db, b"data").unwrap();
+    let stub = opencode_writing_on_list(&dir.0, &data, &db, &wal).env("STUB_TOUCH", wal.to_str().unwrap());
+    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &data, stub);
+    let snapshot = json!([session("old", 1), session("edited", 2)]);
+    write_sessions_file(&data, &snapshot);
+    fs::write(&wal, b"first message").unwrap();
+    let mut result = wait_for_reader(&held);
+    replace_with_fifo(&data);
+    result.write_all(NONEMPTY).unwrap();
+    drop(result);
+    let second = hold_listing_reply(&data, &snapshot);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(
+        &data,
+        &json!([session("old", 1), session("edited", 3), session("new", 4)]),
+    );
+    fs::write(&wal, b"archive").unwrap();
+    let mut client = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    drop(second);
+    expect_arrival(&mut watcher, "new", None);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[test]
+fn a_write_during_the_listing_that_checks_a_foreground_export_invalidates_its_snapshot() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "edited");
+    let (_lever, mut watcher, _older) = watch_stalled_session(&dir.0, &db);
+    let snapshot = json!([session("old", 1), session("edited", 2)]);
+    write_sessions_file(&db, &snapshot);
+    let mut result = wait_for_reader(&held);
+    replace_with_fifo(&db);
+    result.write_all(NONEMPTY).unwrap();
+    drop(result);
+    let second = hold_listing_reply(&db, &snapshot);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, ARCHIVED).unwrap();
+    write_sessions_file(
+        &db,
+        &json!([session("old", 1), session("edited", 3), session("new", 4)]),
+    );
+    drop(second);
+    expect_arrival(&mut watcher, "new", None);
 }
 
 fn archive_during_listing(live: bool) {

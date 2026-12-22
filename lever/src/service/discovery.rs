@@ -6,7 +6,9 @@ use super::decode::SendRequest;
 use super::instances::InstanceCoordinator;
 use super::wire::{Effects, PeerReply, ReplyFrame, ThreadChange, error_reply, store_failed, thread_updated, unix_now};
 use super::{HarnessKey, Service};
-use crate::discovery::{self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer};
+use crate::discovery::{
+    self, DiscoveryRunner, DiscoverySchedule, KnownSessions, PassEnd, SessionDiscoverer, StoreWrites,
+};
 use crate::factory;
 use crate::harness::ExternalSession;
 use crate::log::{Event, Log};
@@ -69,11 +71,12 @@ struct InstanceDiscovery {
     debounce: Duration,
     store_seen: StoreSeen,
     live_list_owner: Option<HarnessKey>,
-    live_list_asked: Option<Instant>,
+    live_list_asked: Option<(Instant, StoreWrites)>,
     live_list_rescan_wanted: bool,
     read_retry: Duration,
     listing_retry: Duration,
     export_retry_pending: bool,
+    unverified: HashMap<String, ExternalSession>,
     write_retry_pending: bool,
     read_retry_pending: bool,
     deferred_until_unlock: bool,
@@ -109,6 +112,7 @@ impl InstanceDiscovery {
             read_retry: DISCOVERY_READ_RETRY,
             listing_retry: DISCOVERY_READ_RETRY,
             export_retry_pending: false,
+            unverified: HashMap::new(),
             write_retry_pending: false,
             read_retry_pending: false,
             deferred_until_unlock: false,
@@ -125,7 +129,7 @@ impl InstanceDiscovery {
             .into_iter()
             .chain(
                 self.live_list_asked
-                    .map(|asked| live_list_timeout.saturating_sub(asked.elapsed())),
+                    .map(|(asked, _)| live_list_timeout.saturating_sub(asked.elapsed())),
             )
             .min()
     }
@@ -546,7 +550,7 @@ impl Service {
             .discovery
             .by_instance
             .iter()
-            .filter(|(_, d)| d.live_list_asked.is_some_and(|asked| asked.elapsed() >= timeout))
+            .filter(|(_, d)| d.live_list_asked.is_some_and(|(asked, _)| asked.elapsed() >= timeout))
             .map(|(id, _)| id.clone())
             .collect();
         for id in overdue {
@@ -585,7 +589,7 @@ impl Service {
         let Some((outcome, rescan)) = result else {
             return Effects::default();
         };
-        let Ok((found, fingerprint)) = outcome else {
+        let Ok((mut found, fingerprint)) = outcome else {
             self.listing_failed(instance_id, rescan, log);
             return Effects::default();
         };
@@ -595,9 +599,23 @@ impl Service {
                 &format!("skipped unreadable external session files: {}", found.unreadable),
             );
         }
+        if let Some(check) = &found.verification
+            && check.needs_listing(d.schedule.writes)
+        {
+            for session in found.sessions.drain(check.first..) {
+                d.unverified.insert(session.harness_session_id.clone(), session);
+            }
+            if check.relisted {
+                found.more = false;
+                found.changed_after = true;
+            } else {
+                d.schedule.request_followup(Instant::now());
+            }
+        }
         d.schedule.classification_pending = found.pending;
         d.schedule.rechecking = found.rechecking;
-        d.export_retry_pending = deferred_ready || found.pending || found.more || found.retry_at.is_some();
+        d.export_retry_pending =
+            deferred_ready || found.pending || found.more || found.retry_at.is_some() || !d.unverified.is_empty();
         if let Some(retry) = found.retry_at {
             d.schedule.request_followup(retry);
         }
@@ -619,8 +637,12 @@ impl Service {
             && !applied.read_failed
             && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
         {
-            d.schedule
-                .continue_classification(Instant::now() + d.debounce, fingerprint, settled);
+            let next = if settled && found.verification.is_some_and(|check| check.relisted) {
+                Instant::now()
+            } else {
+                Instant::now() + d.debounce
+            };
+            d.schedule.continue_classification(next, fingerprint, settled);
             return applied.effects;
         }
         self.discovery.pass_finished(
@@ -720,7 +742,7 @@ impl Service {
                     && let Some(d) = self.discovery.by_instance.get_mut(instance_id)
                 {
                     d.live_list_owner = Some(key);
-                    d.live_list_asked = Some(asked);
+                    d.live_list_asked = Some((asked, d.schedule.writes));
                 }
             }
             return;
@@ -774,7 +796,11 @@ impl Service {
                 self.discovery.pass_finished(&instance_id, rescan, PassEnd::Failed);
                 return Effects::default();
             };
-            known.listing_started = asked;
+            if let Some((started, writes)) = asked {
+                known.listing_started = Some(started);
+                known.listing_writes = u8::from(known.writes.latest >= Some(started));
+                known.writes = writes;
+            }
             if (pending || sessions.iter().any(|s| known.unseen(s)))
                 && let Some(runner) = self
                     .discovery
@@ -841,6 +867,7 @@ impl Service {
         let d = self.discovery.by_instance.get_mut(instance_id)?;
         d.read_retry = DISCOVERY_READ_RETRY;
         let writes = d.schedule.writes;
+        let unverified = std::mem::take(&mut d.unverified);
         for sid in self.harnesses.own_session_ids_of_peers(&peers) {
             owned.insert(sid);
         }
@@ -851,8 +878,9 @@ impl Service {
             owned,
             ignored,
             quiet,
-            listing_started: None,
+            unverified,
             writes,
+            ..KnownSessions::default()
         })
     }
 
