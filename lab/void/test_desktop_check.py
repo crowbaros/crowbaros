@@ -341,7 +341,7 @@ class StudioSettingsNavigation(unittest.TestCase):
             for down in (True, False)])
         self.session.key.assert_not_called()
 
-    def test_appearance_alone_visits_eight_states_by_keyboard(self):
+    def test_appearance_alone_visits_eleven_states_by_keyboard(self):
         programs = ['crowbaros-studio-settings', 'crowbaros-shell', 'crowbar-compositor', 'crowbar-launcher', 'crowbar']
         built = {name: f'digest-{name}' for name in programs}
         self.session.run.return_value = '\n'.join(f'{built[name]}  /usr/local/bin/{name}' for name in programs)
@@ -351,7 +351,17 @@ class StudioSettingsNavigation(unittest.TestCase):
         changed = dict(saved, theme_id='nullkeel-light', apps={
             'editor': {'choice': 'always-dark', 'theme_id': 'nullkeel-dark', 'available': True},
         })
-        self.session.preferences.side_effect = [None, saved, saved, saved, saved, saved, changed]
+        changed['revision'] = 2
+        paper = dict(changed, theme='warm-paper', theme_id='warm-paper', revision=3,
+                     selected_background='paper.png', wallpaper_revision='paper')
+        applied = dict(changed, revision=4, wallpaper_revision='light')
+        undone = dict(paper, revision=5)
+        self.session.preferences.side_effect = [
+            None, saved, saved, saved, saved, saved, changed, changed, paper, paper, applied, undone,
+        ]
+        preview = {'from': {'appearance': paper}, 'to': {'appearance': changed}, 'differences': [{'label': 'Theme'}]}
+        self.session.run.side_effect = [self.session.run.return_value, json.dumps(preview)]
+        self.session.type.side_effect = lambda name: self.actions.append('type ' + name)
         self.session.check.side_effect = lambda name, result, *_: self.assertTrue(result, name)
         windows = iter([opened, reopened])
 
@@ -372,6 +382,7 @@ class StudioSettingsNavigation(unittest.TestCase):
         with patch.object(desktop_check, 'unlock_desktop') as unlock, patch.object(apps, 'appearance_frame', frame):
             desktop_check.ONLY['appearance'](self.session, built)
         unlock.assert_called_once_with(self.session)
+        self.session.crowbar_command.assert_called_once_with('profile', 'compare', 'Paper', 'Day', '--json')
         self.assertEqual(self.actions, [
             'meta_l+shift+a', ('01-dark', 'dark', 'dark'),
             'ctrl+f', 'ret', 'tap right', ('02-preview-light', 'light', 'light'),
@@ -381,6 +392,11 @@ class StudioSettingsNavigation(unittest.TestCase):
             'ctrl+q', 'meta_l+shift+a', ('06-reopened', 'light', 'light'),
             'ctrl+shift+a', 'ret', 'down', 'ret', ('07-editor-dark-draft', 'light', 'light'),
             'ctrl+s', ('08-editor-dark-saved', 'light', 'light'),
+            'ctrl+p', 'type Day', 'ret', 'esc', 'ctrl+f', 'ret', 'tap right', 'ctrl+s',
+            'ctrl+p', 'type Paper', 'ret', 'esc',
+            'ctrl+p', 'ret', 'ret', 'down', 'ret', ('09-profile-comparison', 'warm-paper', 'warm-paper'), 'esc',
+            'ctrl+p', 'ret', 'ret', 'down', 'ret', 'ctrl+ret', ('10-profile-applied', 'light', 'light'),
+            'ctrl+z', ('11-profile-undone', 'warm-paper', 'warm-paper'), 'esc',
         ])
 
     def test_program_checks_reject_a_partial_digest_match(self):

@@ -2,6 +2,7 @@
 
 mod applications;
 mod live;
+mod profiles;
 
 use super::*;
 use crate::dispatch::run_json;
