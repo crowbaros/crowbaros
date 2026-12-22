@@ -417,8 +417,8 @@ fn a_lock_in_the_countdown_lets_go_of_the_camera_before_the_lock_screen_shows() 
 #[test]
 fn a_lock_in_a_recording_lets_go_of_the_camera_before_the_lock_screen_shows() {
     let Some(recorder) = with_a_camera(None) else { return };
-    let mut mirror = recording(&recorder);
     let mut follower = recorder.follow();
+    let mut mirror = recording(&recorder);
     recorder.fulcrum.tell(Do::Lock);
     wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
     assert!(!recorder.fulcrum.seen().heard_to_the_end && !is_open(&recorder));
