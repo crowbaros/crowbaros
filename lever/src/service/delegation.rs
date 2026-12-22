@@ -747,10 +747,7 @@ impl Service {
                 ReviewChoice::Available(name) => {
                     let continuation_key = if self.assignment_account_required(&choice.instance) {
                         accounts.insert(choice.instance.clone());
-                        result
-                            .account_for(self, &choice.instance)
-                            .or_else(|| self.instances.probe_of(&choice.instance)?.account.as_ref())
-                            .map(|identity| identity.continuation_key.clone())
+                        result.first_assignment_key(self, &choice.instance)
                     } else {
                         self.continuation_key_for_instance(&choice.instance)
                             .filter(|key| factory::private_review_store(key))

@@ -655,6 +655,12 @@ impl ProjectResult {
         self.checked_account(service, instance)?.identity.as_ref()
     }
 
+    pub(in super::super) fn first_assignment_key(&self, service: &Service, instance: &str) -> Option<String> {
+        self.account_for(service, instance)
+            .or_else(|| service.instances.probe_of(instance)?.account.as_ref())
+            .map(|identity| identity.continuation_key.clone())
+    }
+
     pub(in super::super) fn launch_folders(&self) -> Option<&[Folder]> {
         self.destination.as_ref()?.as_deref().ok()
     }
