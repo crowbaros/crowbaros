@@ -8,44 +8,64 @@ use crowbar_protocol::notifications::{BUS_NAME, CloseReason, MAX_TIMEOUT, OBJECT
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
-use zbus::MatchRule;
+use zbus::blocking::connection::Builder;
+use zbus::blocking::fdo::DBusProxy;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::Value;
+use zbus::{MatchRule, Message};
 
 const CALL_TIME: Duration = Duration::from_secs(10);
+const BUS: &str = "org.freedesktop.DBus";
 const APP: &str = "Date & Time";
 const SWITCH: &str = "switch";
 const KEEP: &str = "keep";
 
-/// What the notification service said of one card.
+/// What came over one connection to the session bus.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Heard {
-    Pressed(u32, String),
-    Closed(u32, u32),
-    /// The session bus went, and every card's fate with it.
-    Lost,
+pub(crate) struct Heard {
+    connection: u64,
+    said: Said,
 }
 
-#[derive(Debug, Default)]
-struct Card(Option<u32>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Said {
+    Pressed { owner: String, id: u32, key: String },
+    Closed { owner: String, id: u32, reason: u32 },
+    OwnerGone(String),
+    BusGone,
+}
+
+/// A card by the connection it was shown over, the program that owned the
+/// notification service's name, and the ID that program gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Card {
+    connection: u64,
+    owner: String,
+    id: u32,
+}
 
 impl Card {
-    fn hear(&mut self, heard: &Heard) -> Option<Event> {
-        let shown = self.0?;
-        let event = match heard {
-            Heard::Pressed(id, key) if *id == shown => match key.as_str() {
-                SWITCH => Event::Pressed(Choice::Switch),
-                KEEP => Event::Pressed(Choice::Keep),
-                _ => return None,
+    fn hear(&self, heard: &Heard) -> Option<Event> {
+        if heard.connection != self.connection {
+            return None;
+        }
+        match &heard.said {
+            Said::Pressed { owner, id, key } if self.is(owner, *id) => match key.as_str() {
+                SWITCH => Some(Event::Pressed(Choice::Switch)),
+                KEEP => Some(Event::Pressed(Choice::Keep)),
+                _ => None,
             },
-            Heard::Closed(id, reason) if *id == shown => Event::Gone {
+            Said::Closed { owner, id, reason } if self.is(owner, *id) => Some(Event::Gone {
                 seen: *reason != CloseReason::Undefined.code(),
-            },
-            Heard::Lost => Event::Gone { seen: false },
-            Heard::Pressed(..) | Heard::Closed(..) => return None,
-        };
-        self.0 = None;
-        Some(event)
+            }),
+            Said::OwnerGone(owner) if *owner == self.owner => Some(Event::Gone { seen: false }),
+            Said::BusGone => Some(Event::Gone { seen: false }),
+            Said::Pressed { .. } | Said::Closed { .. } | Said::OwnerGone(_) => None,
+        }
+    }
+
+    fn is(&self, owner: &str, id: u32) -> bool {
+        self.owner == owner && self.id == id
     }
 }
 
@@ -53,7 +73,8 @@ impl Card {
 /// What it hears goes to `heard` as it comes.
 pub(crate) struct Notices<T> {
     bus: Option<Connection>,
-    card: Card,
+    connections: u64,
+    card: Option<Card>,
     heard: Sender<T>,
 }
 
@@ -61,19 +82,24 @@ impl<T: From<Heard> + Send + 'static> Notices<T> {
     pub(crate) fn new(heard: Sender<T>) -> Self {
         Self {
             bus: None,
-            card: Card::default(),
+            connections: 0,
+            card: None,
             heard,
         }
     }
 
+    /// What was heard means for the offer. A button's word comes before the
+    /// close of its card, which then says nothing more.
     pub(crate) fn hear(&mut self, heard: &Heard) -> Option<Event> {
-        self.card.hear(heard)
+        let event = self.card.as_ref()?.hear(heard)?;
+        self.card = None;
+        Some(event)
     }
 
     /// Shows the offer, which stays as long as a card may and has the two
     /// buttons.
     pub(crate) fn offer(&mut self, words: &Words) -> Result<(), String> {
-        self.card.0 = Some(self.show(words, &[SWITCH, "Switch", KEEP, "Keep"])?);
+        self.card = Some(self.show(words, &[SWITCH, "Switch", KEEP, "Keep"])?);
         Ok(())
     }
 
@@ -82,20 +108,30 @@ impl<T: From<Heard> + Send + 'static> Notices<T> {
     }
 
     pub(crate) fn withdraw(&mut self) {
-        if let (Some(id), Some(bus)) = (self.card.0.take(), &self.bus) {
-            let _ = bus.call_method(Some(BUS_NAME), OBJECT_PATH, Some(BUS_NAME), "CloseNotification", &(id,));
+        if let (Some(card), Some(bus)) = (self.card.take(), &self.bus)
+            && card.connection == self.connections
+        {
+            let _ = bus.call_method(
+                Some(card.owner.as_str()),
+                OBJECT_PATH,
+                Some(BUS_NAME),
+                "CloseNotification",
+                &(card.id,),
+            );
         }
     }
 
-    fn show(&mut self, words: &Words, actions: &[&str]) -> Result<u32, String> {
+    fn show(&mut self, words: &Words, actions: &[&str]) -> Result<Card, String> {
         if self.bus.as_ref().is_some_and(|bus| bus.inner().is_closed()) {
             self.bus = None;
         }
-        let bus = match self.bus.take() {
-            Some(bus) => bus,
-            None => self.connect()?,
-        };
-        let shown = bus
+        if self.bus.is_none() {
+            Builder::session()
+                .and_then(|session| self.connect(session))
+                .map_err(|error| format!("no session bus: {error}"))?;
+        }
+        let bus = self.bus.as_ref().ok_or("no session bus")?;
+        let reply = bus
             .call_method(
                 Some(BUS_NAME),
                 OBJECT_PATH,
@@ -112,80 +148,93 @@ impl<T: From<Heard> + Send + 'static> Notices<T> {
                     MAX_TIMEOUT.as_millis() as i32,
                 ),
             )
-            .and_then(|reply| reply.body().deserialize())
-            .map_err(|error| error.to_string());
-        self.bus = Some(bus);
-        shown
+            .map_err(|error| error.to_string())?;
+        let id = reply.body().deserialize().map_err(|error| error.to_string())?;
+        let owner = sender(&reply).ok_or("the notification service gave no name")?;
+        Ok(Card {
+            connection: self.connections,
+            owner,
+            id,
+        })
     }
 
-    fn connect(&self) -> Result<Connection, String> {
-        let bus = zbus::blocking::connection::Builder::session()
-            .map(|builder| builder.method_timeout(CALL_TIME))
-            .and_then(zbus::blocking::connection::Builder::build)
-            .map_err(|error| format!("no session bus: {error}"))?;
-        let rule = MatchRule::builder()
+    fn connect(&mut self, bus: Builder<'_>) -> zbus::Result<()> {
+        let bus = bus.method_timeout(CALL_TIME).build()?;
+        let messages = MessageIterator::from(&bus);
+        let cards = MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
-            .sender(BUS_NAME)
-            .and_then(|rule| rule.path(OBJECT_PATH))
-            .and_then(|rule| rule.interface(BUS_NAME))
-            .map_err(|error| error.to_string())?
+            .sender(BUS_NAME)?
+            .path(OBJECT_PATH)?
+            .interface(BUS_NAME)?
             .build();
-        let signals = MessageIterator::for_match_rule(rule, &bus, Some(16)).map_err(|error| error.to_string())?;
-        let heard = self.heard.clone();
-        std::thread::Builder::new()
-            .name("notices".into())
-            .spawn(move || {
-                for message in signals.flatten() {
-                    let (header, body) = (message.header(), message.body());
-                    let said = match header.member().map(zbus::names::MemberName::as_str) {
-                        Some("ActionInvoked") => body.deserialize().map(|(id, key)| Heard::Pressed(id, key)),
-                        Some("NotificationClosed") => body.deserialize().map(|(id, reason)| Heard::Closed(id, reason)),
-                        _ => continue,
-                    };
-                    if let Ok(said) = said
-                        && heard.send(said.into()).is_err()
-                    {
-                        return;
-                    }
+        let owners = MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(BUS)?
+            .interface(BUS)?
+            .member("NameOwnerChanged")?
+            .arg(0, BUS_NAME)?
+            .build();
+        let daemon = DBusProxy::new(&bus)?;
+        daemon.add_match_rule(cards)?;
+        daemon.add_match_rule(owners)?;
+        self.connections += 1;
+        let (connection, heard) = (self.connections, self.heard.clone());
+        std::thread::Builder::new().name("notices".into()).spawn(move || {
+            let said = messages
+                .map_while(Result::ok)
+                .filter_map(|message| read(&message))
+                .chain([Said::BusGone]);
+            for said in said {
+                if heard.send(Heard { connection, said }.into()).is_err() {
+                    return;
                 }
-                let _ = heard.send(Heard::Lost.into());
-            })
-            .map_err(|error| error.to_string())?;
-        Ok(bus)
+            }
+        })?;
+        self.bus = Some(bus);
+        Ok(())
+    }
+}
+
+fn sender(message: &Message) -> Option<String> {
+    message.header().sender().map(ToString::to_string)
+}
+
+fn read(message: &Message) -> Option<Said> {
+    let (header, body) = (message.header(), message.body());
+    if header.message_type() != zbus::message::Type::Signal {
+        return None;
+    }
+    let owner = sender(message)?;
+    match (header.interface()?.as_str(), header.member()?.as_str()) {
+        (BUS_NAME, "ActionInvoked") => {
+            let (id, key) = body.deserialize().ok()?;
+            Some(Said::Pressed { owner, id, key })
+        }
+        (BUS_NAME, "NotificationClosed") => {
+            let (id, reason) = body.deserialize().ok()?;
+            Some(Said::Closed { owner, id, reason })
+        }
+        (BUS, "NameOwnerChanged") if owner == BUS => {
+            let (name, before, _): (String, String, String) = body.deserialize().ok()?;
+            (name == BUS_NAME && !before.is_empty()).then_some(Said::OwnerGone(before))
+        }
+        _ => None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_offers_own_card_and_its_two_buttons_count_and_once() {
-        let mut card = Card(None);
-        assert_eq!(card.hear(&Heard::Pressed(7, SWITCH.into())), None, "no card is up");
-        for (heard, event) in [
-            (Heard::Pressed(7, SWITCH.into()), Event::Pressed(Choice::Switch)),
-            (Heard::Pressed(7, KEEP.into()), Event::Pressed(Choice::Keep)),
-            (
-                Heard::Closed(7, CloseReason::Dismissed.code()),
-                Event::Gone { seen: true },
-            ),
-            (
-                Heard::Closed(7, CloseReason::Expired.code()),
-                Event::Gone { seen: true },
-            ),
-            (
-                Heard::Closed(7, CloseReason::Undefined.code()),
-                Event::Gone { seen: false },
-            ),
-            (Heard::Lost, Event::Gone { seen: false }),
-        ] {
-            let mut card = Card(Some(7));
-            assert_eq!(card.hear(&Heard::Pressed(8, SWITCH.into())), None);
-            assert_eq!(card.hear(&Heard::Closed(8, 2)), None);
-            assert_eq!(card.hear(&Heard::Pressed(7, "default".into())), None);
-            assert_eq!(card.hear(&heard), Some(event));
-            assert_eq!(card.hear(&Heard::Closed(7, 2)), None, "the close after {heard:?}");
+impl Heard {
+    pub(crate) fn of_another_app() -> Self {
+        Self {
+            connection: 1,
+            said: Said::Closed {
+                owner: ":1.2".into(),
+                id: 3,
+                reason: 1,
+            },
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

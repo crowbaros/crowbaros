@@ -731,16 +731,23 @@ outside service where the machine is, with nobody asking it to.
 - **It is made once for each new network.** A failed lookup is tried again
   after 5 minutes, then twice as long each time, up to a day. With the
   setting off, or in a file that cannot be read, no call is made and one
-  under way is stopped.
+  under way is stopped. The lookup reads the setting itself, before it starts
+  and while it runs.
 - **A VPN or another tunnel is no new place.** The kernel says which link
-  would carry the traffic. Only a gateway on Ethernet or Wi-Fi counts.
+  would carry the traffic. Only a gateway on Ethernet or Wi-Fi counts. An
+  IPsec VPN with no link of its own is not recognised: its traffic leaves by
+  the network's own link, so the network is looked up, from the VPN's public
+  address.
 - **The answer is not trusted.** It is at most 66 bytes, follows no redirect
   and is used only when it names a zone the system ships. It changes nothing.
   It becomes an offer, and only the person's press of Switch, on the same
   network and with the time zone unchanged, calls `time-zone set`.
 - **What is kept says little.** A network is a salted hash of its gateway's
   address and link address, with its time zone and what the person kept. No
-  address, network name or time of a visit is written.
+  address or network name is written. Two times are. While a network has no
+  time zone yet, the file has when it may next be tried, from which the last
+  try follows. The service's log dates each lookup, without naming the
+  network.
 
 ### The lock
 

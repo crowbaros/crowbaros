@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 enum Message {
     Event(Event),
@@ -48,6 +48,7 @@ struct Service {
     messages: Sender<Message>,
     started: Instant,
     lookup: Option<Arc<AtomicBool>>,
+    due: Option<Instant>,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -63,12 +64,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         messages: messages.clone(),
         started: Instant::now(),
         lookup: None,
+        due: None,
     };
     follow_routes(messages.clone())?;
     let _setting =
         ZoneSuggestionsWatcher::spawn_with(settings, move |_| messages.send(Message::Event(Event::Woke)).is_ok())
             .map_err(|error| error.message)?;
     service.run(&waiting)
+}
+
+fn next_event(
+    waiting: &Receiver<Message>,
+    due: Option<Instant>,
+    mut hear: impl FnMut(&Heard) -> Option<Event>,
+) -> Result<Event, Box<dyn std::error::Error>> {
+    loop {
+        let message = match due.map(|due| due.saturating_duration_since(Instant::now())) {
+            Some(Duration::ZERO) => return Ok(Event::Woke),
+            Some(wait) => match waiting.recv_timeout(wait) {
+                Err(RecvTimeoutError::Timeout) => return Ok(Event::Woke),
+                received => received?,
+            },
+            None => waiting.recv()?,
+        };
+        match message {
+            Message::Event(event) => return Ok(event),
+            Message::Heard(heard) => {
+                if let Some(event) = hear(&heard) {
+                    return Ok(event);
+                }
+            }
+            Message::Broken(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn follow_routes(messages: Sender<Message>) -> io::Result<()> {
@@ -92,22 +120,8 @@ impl Service {
     fn run(mut self, waiting: &Receiver<Message>) -> Result<(), Box<dyn std::error::Error>> {
         self.step(Event::RoutesChanged);
         loop {
-            let message = match self.plan.wake() {
-                Some(wait) => match waiting.recv_timeout(wait) {
-                    Err(RecvTimeoutError::Timeout) => Message::Event(Event::Woke),
-                    received => received?,
-                },
-                None => waiting.recv()?,
-            };
-            match message {
-                Message::Event(event) => self.step(event),
-                Message::Heard(heard) => {
-                    if let Some(event) = self.notices.hear(&heard) {
-                        self.step(event);
-                    }
-                }
-                Message::Broken(error) => return Err(error.into()),
-            }
+            let event = next_event(waiting, self.due, |heard| self.notices.hear(heard))?;
+            self.step(event);
         }
     }
 
@@ -122,11 +136,19 @@ impl Service {
                 at,
                 up: self.started.elapsed(),
                 on,
-                network: if on { network_now(&before) } else { Network::Absent },
+                network: if on {
+                    network_of(network::read(), &before)
+                } else {
+                    Network::Absent
+                },
                 zone: zones.current().zone,
                 offset: &|zone| offset(zones, zone, at),
             };
             let acts = self.plan.step(event, &machine);
+            self.due = self
+                .plan
+                .wake()
+                .and_then(|wait| self.started.checked_add(machine.up + wait));
             if *self.plan.memory() != before
                 && let Err(error) = write_memory(&self.state, self.plan.memory())
             {
@@ -182,9 +204,10 @@ impl Service {
         self.stop_lookup();
         let stopped = Arc::new(AtomicBool::new(false));
         self.lookup = Some(stopped.clone());
-        let (zones, messages, network) = (self.zones.clone(), self.messages.clone(), id.clone());
+        let (settings, zones) = (self.settings.clone(), self.zones.clone());
+        let (messages, network) = (self.messages.clone(), id.clone());
         let started = std::thread::Builder::new().name("lookup".into()).spawn(move || {
-            let zone = match zone_suggestions::look_up(&zones, || stopped.load(Ordering::Acquire)) {
+            let zone = match zone_suggestions::look_up(&settings, &zones, || stopped.load(Ordering::Acquire)) {
                 Ok(zone) => {
                     eprintln!("looked up a new network's time zone");
                     Some(zone)
@@ -213,15 +236,15 @@ fn is_on(settings: &ZoneSuggestionsPaths) -> bool {
     zone_suggestions::get(settings).is_ok_and(|setting| setting.enabled)
 }
 
-fn network_now(memory: &Memory) -> Network {
-    match network::read() {
+fn network_of(reading: io::Result<Reading>, memory: &Memory) -> Network {
+    match reading {
         Ok(Reading::Gateway { address, link }) => Network::Joined(memory.name(address, &link)),
-        Ok(Reading::Unnamed) => Network::Unnamed,
+        Ok(Reading::Unnamed) => Network::Unknown,
         Ok(Reading::Tunnel) => Network::Tunnel,
         Ok(Reading::Absent) => Network::Absent,
         Err(error) => {
             eprintln!("could not read the machine's network: {error}");
-            Network::Absent
+            Network::Unknown
         }
     }
 }
@@ -273,6 +296,67 @@ mod tests {
     use super::*;
     use crowbar_actions::zone_suggestions::{ZONE_SUGGESTIONS_FILE_NAME, ZoneSuggestionsSetArgs};
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_message_that_means_nothing_here_does_not_put_off_what_is_due() {
+        let (messages, waiting) = channel();
+        let started = Instant::now();
+        let others = std::thread::spawn(move || {
+            while started.elapsed() < Duration::from_secs(3) {
+                if messages.send(Message::Heard(Heard::of_another_app())).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let mut ignored = 0;
+        let due = started + Duration::from_millis(300);
+        let event = next_event(&waiting, Some(due), |_| {
+            ignored += 1;
+            None
+        });
+        assert_eq!(event.unwrap(), Event::Woke);
+        let took = started.elapsed();
+        assert!(ignored > 0, "no message arrived in the wait");
+        assert!(
+            took >= Duration::from_millis(300) && took < Duration::from_secs(2),
+            "{took:?}"
+        );
+        drop(waiting);
+        others.join().unwrap();
+    }
+
+    #[test]
+    fn an_event_comes_before_what_is_due_and_a_broken_link_ends_the_service() {
+        let (messages, waiting) = channel();
+        let due = Instant::now().checked_add(Duration::from_secs(60));
+        messages.send(Message::Event(Event::RoutesChanged)).unwrap();
+        assert_eq!(next_event(&waiting, due, |_| None).unwrap(), Event::RoutesChanged);
+        messages.send(Message::Broken(io::Error::other("gone"))).unwrap();
+        assert!(next_event(&waiting, due, |_| None).is_err());
+    }
+
+    #[test]
+    fn a_failed_read_of_the_network_is_read_again_and_an_absent_one_is_not() {
+        let memory = Memory::new(&[1; 16]);
+        let up = Duration::from_secs(100);
+        let wake = |network| {
+            let mut plan = Plan::new(memory.clone());
+            let now = Now {
+                at: 1_800_000_000,
+                up,
+                on: true,
+                network,
+                zone: None,
+                offset: &|_| None,
+            };
+            assert_eq!(plan.step(Event::Woke, &now), []);
+            plan.wake()
+        };
+        let failed = network_of(Err(io::Error::from(io::ErrorKind::WouldBlock)), &memory);
+        assert_eq!(wake(failed), Some(Duration::from_secs(5)));
+        assert_eq!(wake(network_of(Ok(Reading::Absent), &memory)), None);
+    }
 
     #[test]
     fn suggestions_are_on_until_turned_off_and_off_when_the_setting_cannot_be_read() {

@@ -6,7 +6,9 @@
 //! Wi-Fi hardware, or a bridge, VLAN or bond over it, is a place. Its address
 //! and link address are what name the network. A tunnel that takes either
 //! family's traffic counts for both. Of the changes the kernel tells of, those
-//! to its rules and to routes wide enough to carry the internet's traffic count.
+//! to its rules, to routes wide enough to carry the internet's traffic, and of
+//! a link that goes, comes up or goes down count. The kernel drops the IPv4
+//! routes through a link that goes without a word of them.
 
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
@@ -25,6 +27,7 @@ const AF_INET6: u8 = 10;
 const REQUEST: u16 = 1;
 const ERROR: u16 = 2;
 const NEW_LINK: u16 = 16;
+const DELETE_LINK: u16 = 17;
 const GET_LINK: u16 = 18;
 const NEW_ROUTE: u16 = 24;
 const DELETE_ROUTE: u16 = 25;
@@ -47,9 +50,11 @@ const ROUTE_UNICAST: u8 = 1;
 const LINK_INFO: u16 = 18;
 const LINK_INFO_KIND: u16 = 1;
 const LINK_ETHERNET: u16 = 1;
+const LINK_UP: u32 = 1;
 const NEIGHBOUR_ADDRESS: u16 = 1;
 const NEIGHBOUR_LINK_ADDRESS: u16 = 2;
 
+const LINKS: u32 = 0x1;
 const V4_ROUTES: u32 = 0x40;
 const V4_RULES: u32 = 0x80;
 const V6_ROUTES: u32 = 0x400;
@@ -147,7 +152,8 @@ fn read_link_address(body: &[u8]) -> Option<Vec<u8>> {
 
 fn may_move_traffic(datagram: &[u8]) -> bool {
     messages(datagram).any(|(kind, _, body)| match kind {
-        NEW_RULE | DELETE_RULE => true,
+        NEW_RULE | DELETE_RULE | DELETE_LINK => true,
+        NEW_LINK => long(body, 12).is_some_and(|changed| changed & LINK_UP != 0),
         NEW_ROUTE | DELETE_ROUTE => body.get(1).is_some_and(|prefix| *prefix <= LONGEST_WIDE_PREFIX),
         _ => false,
     })
@@ -269,7 +275,7 @@ pub(crate) fn read() -> io::Result<Reading> {
     read_from(&mut Netlink::open()?)
 }
 
-/// The kernel's word of each change to its routes.
+/// The kernel's word of each change to its routes and links.
 pub(crate) struct Changes {
     socket: OwnedFd,
     buffer: Vec<u8>,
@@ -278,7 +284,7 @@ pub(crate) struct Changes {
 impl Changes {
     pub(crate) fn open() -> io::Result<Self> {
         Ok(Self {
-            socket: socket(V4_ROUTES | V4_RULES | V6_ROUTES | V6_RULES)?,
+            socket: socket(LINKS | V4_ROUTES | V4_RULES | V6_ROUTES | V6_RULES)?,
             buffer: vec![0; BUFFER],
         })
     }

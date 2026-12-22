@@ -263,6 +263,64 @@ fn a_card_that_went_unseen_is_shown_again_after_a_wait_that_grows() {
 }
 
 #[test]
+fn a_card_that_went_unseen_on_one_network_holds_back_no_other() {
+    let mut machine = on_network(1);
+    machine.offered();
+    for _ in 0..5 {
+        machine.tell(Event::Gone { seen: false });
+        let wait = machine.plan.wake().unwrap();
+        machine.pass(wait);
+    }
+    machine.tell(Event::Gone { seen: false });
+    machine.join(Network::Joined(id(2)));
+    assert!(matches!(machine.answer(Some(PARIS)).as_slice(), [Act::Offer(_)]));
+    machine.tell(Event::Gone { seen: false });
+    assert_eq!(
+        machine.plan.wake(),
+        Some(FIRST_RESEND),
+        "the other network's own first wait"
+    );
+}
+
+#[test]
+fn a_flap_of_the_same_network_does_not_shorten_the_wait_for_a_card_that_went_unseen() {
+    let mut machine = on_network(1);
+    machine.offered();
+    for wait in [60, 120, 240] {
+        machine.tell(Event::Gone { seen: false });
+        let shown_at = machine.up + Duration::from_secs(wait);
+        for flap in [Network::Absent, Network::Tunnel, Network::Unknown] {
+            assert_eq!(machine.join(flap), []);
+            assert_eq!(machine.join(Network::Joined(id(1))), []);
+        }
+        assert_eq!(machine.plan.wake(), shown_at.checked_sub(machine.up), "after {wait} s");
+        let wait = machine.plan.wake().unwrap();
+        assert!(matches!(machine.pass(wait).as_slice(), [Act::Offer(_)]));
+    }
+}
+
+#[test]
+fn a_network_joined_every_day_is_kept_with_its_choice_however_many_others_are_seen() {
+    let mut machine = on_network(1);
+    machine.offered();
+    machine.tell(Event::Pressed(Choice::Keep));
+    for n in 2..=200 {
+        machine.join(Network::Joined(id(n)));
+        machine.answer(Some(NEW_YORK));
+        assert_eq!(machine.join(Network::Joined(id(1))), [], "forgotten after {n} networks");
+    }
+    let joined = machine.plan.memory().clone();
+    machine.tell(Event::Woke);
+    machine.join(Network::Absent);
+    machine.join(Network::Joined(id(1)));
+    assert_eq!(
+        *machine.plan.memory(),
+        joined,
+        "joined again, with nothing new to write"
+    );
+}
+
+#[test]
 fn a_burst_of_route_changes_settles_first_but_not_for_ever() {
     let mut machine = on_network(1);
     machine.tell(Event::RoutesChanged);
@@ -306,7 +364,7 @@ fn a_failed_lookup_is_tried_again_after_a_wait_and_a_restart_does_not_shorten_it
 #[test]
 fn a_gateway_with_no_link_address_yet_is_read_again_less_and_less_often() {
     let mut machine = on_network(1);
-    assert_eq!(machine.join(Network::Unnamed), []);
+    assert_eq!(machine.join(Network::Unknown), []);
     let mut waits = Vec::new();
     for _ in 0..8 {
         let wait = machine.plan.wake().unwrap();
@@ -335,7 +393,7 @@ fn networks() -> impl Strategy<Value = Network> {
     prop_oneof![
         1 => Just(Network::Absent),
         1 => Just(Network::Tunnel),
-        1 => Just(Network::Unnamed),
+        1 => Just(Network::Unknown),
         5 => (1u8..4).prop_map(|n| Network::Joined(id(n))),
     ]
 }
@@ -378,9 +436,9 @@ proptest! {
                 Happens::Joins(network) => {
                     machine.network = network;
                     if machine.up >= last_change + SETTLE {
- burst = machine.up;
- }
- last_change = machine.up;
+                        burst = machine.up;
+                    }
+                    last_change = machine.up;
                     machine.tell(Event::RoutesChanged)
                 }
                 Happens::Slips(network) => {

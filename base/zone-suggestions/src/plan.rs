@@ -29,8 +29,9 @@ pub(crate) enum Network {
     /// Through a VPN or another tunnel, whose far end is no place of the
     /// machine's.
     Tunnel,
-    /// Through a gateway whose link address is not known yet.
-    Unnamed,
+    /// Through a gateway whose link address is not known yet, or the kernel
+    /// did not say.
+    Unknown,
     Joined(NetworkId),
 }
 
@@ -127,6 +128,13 @@ impl Settling {
     }
 }
 
+#[derive(Debug)]
+struct Unseen {
+    network: NetworkId,
+    count: u32,
+    again: Duration,
+}
+
 /// What the service remembers, on disk ([`Memory`]) and while it runs.
 #[derive(Debug)]
 pub(crate) struct Plan {
@@ -135,8 +143,7 @@ pub(crate) struct Plan {
     looking: Option<NetworkId>,
     card: Option<Offer>,
     offered: Option<NetworkId>,
-    unseen: u32,
-    again: Option<Duration>,
+    unseen: Option<Unseen>,
     rereads: u32,
     wake: Option<Duration>,
 }
@@ -149,8 +156,7 @@ impl Plan {
             looking: None,
             card: None,
             offered: None,
-            unseen: 0,
-            again: None,
+            unseen: None,
             rereads: 0,
             wake: None,
         }
@@ -185,17 +191,20 @@ impl Plan {
             }
             Event::Pressed(choice) => {
                 if let Some(offer) = self.card.take() {
-                    self.unseen = 0;
+                    self.unseen = None;
                     self.pressed(choice, offer, now, &mut acts);
                 }
             }
             Event::Gone { seen } => {
-                if self.card.take().is_some() {
-                    if seen {
-                        self.unseen = 0;
-                    } else {
-                        self.unseen = self.unseen.saturating_add(1);
-                        self.again = Some(now.up + doubled(FIRST_RESEND, LAST_RESEND, self.unseen));
+                if let Some(offer) = self.card.take() {
+                    let before = self.unseen.take();
+                    if !seen {
+                        let count = before.map_or(1, |unseen| unseen.count.saturating_add(1));
+                        self.unseen = Some(Unseen {
+                            network: offer.network,
+                            count,
+                            again: now.up + doubled(FIRST_RESEND, LAST_RESEND, count),
+                        });
                         self.offered = None;
                     }
                 }
@@ -237,8 +246,7 @@ impl Plan {
         }
         if !now.on {
             self.offered = None;
-            self.again = None;
-            self.unseen = 0;
+            self.unseen = None;
         }
     }
 
@@ -249,15 +257,20 @@ impl Plan {
         }
         let id = match &now.network {
             Network::Absent | Network::Tunnel => return,
-            Network::Unnamed => {
+            Network::Unknown => {
                 self.rereads = self.rereads.saturating_add(1);
                 self.wake = Some(doubled(FIRST_REREAD, LAST_REREAD, self.rereads));
                 return;
             }
             Network::Joined(id) => id.clone(),
         };
+        self.rereads = 0;
+        self.memory.joined(&id);
         if self.offered.as_ref().is_some_and(|offered| *offered != id) {
             self.offered = None;
+        }
+        if self.unseen.as_ref().is_some_and(|unseen| unseen.network != id) {
+            self.unseen = None;
         }
         if self.looking.is_some() || self.card.is_some() {
             return;
@@ -283,13 +296,12 @@ impl Plan {
         if here == there || self.offered.is_some() || self.memory.is_kept(&network, &from) {
             return;
         }
-        if let Some(wait) = self.again.and_then(|again| again.checked_sub(now.up))
+        if let Some(wait) = self.unseen.as_ref().and_then(|unseen| unseen.again.checked_sub(now.up))
             && !wait.is_zero()
         {
             self.wake = Some(wait);
             return;
         }
-        self.again = None;
         self.offered = Some(network.clone());
         let offer = Offer { network, from, to };
         self.card = Some(offer.clone());

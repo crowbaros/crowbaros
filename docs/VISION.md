@@ -134,7 +134,8 @@ When the machine joins a network in another time zone, CrowbarOS offers to
 switch the clock. A notification shows the time there and the time the
 machine shows, with **Switch** and **Keep**. Nothing changes unless the
 person presses Switch, and Keep is remembered for that network. A VPN is
-not a new place.
+not a new place, except that an IPsec VPN with no link of its own cannot be
+told from the network under it.
 
 To know the zone, CrowbarOS asks `ipapi.co` over HTTPS, once for each new
 network. The request says nothing about the person, the machine or

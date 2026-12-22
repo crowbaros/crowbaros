@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! What the service keeps of the networks it has seen: for each, a hash that
 //! names it, its time zone, when a failed lookup may be tried again, and the
-//! time zones the person chose to keep there. No address, network name or
-//! time of a visit is kept. Times are seconds since the Unix epoch.
+//! time zones the person chose to keep there. No address or network name is
+//! kept, and no time but that of the next try: while a network has no time
+//! zone yet, the last try follows from it. Times are seconds since the Unix
+//! epoch.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -106,6 +108,14 @@ impl Memory {
         let last = self.networks.len();
         self.networks.push(seen);
         &mut self.networks[last]
+    }
+
+    /// The machine joined this network. One that is known becomes the one used
+    /// last.
+    pub(crate) fn joined(&mut self, id: &NetworkId) {
+        if let Some(at) = self.networks.iter().position(|seen| seen.id == *id) {
+            self.networks[at..].rotate_left(1);
+        }
     }
 
     /// What is known at `at`. A wait longer than any this keeps means the

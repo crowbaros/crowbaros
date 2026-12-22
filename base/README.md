@@ -975,8 +975,10 @@ with both times, **Switch** and **Keep**.
 - **Keep** is remembered for that network and that pair of time zones.
 - A card that times out or is clicked away changes nothing. It comes back
   once the machine has been on another network, or the service starts again.
-  A card dropped unseen, as while the screen is locked, is sent again after 1
-  minute, then twice as long each time, up to 15 minutes.
+  A card dropped unseen, as while the screen is locked or when the shell or
+  the notification service starts again, is sent again after 1 minute, then
+  twice as long each time, up to 15 minutes. Each network has a wait of its
+  own.
 
 **What leaves the machine.** One HTTPS request to `https://ipapi.co/timezone/`
 for each new network, with no key and a plain `curl` user agent. The service
@@ -991,18 +993,22 @@ counts as off. An image with the lab account ships with suggestions off, so
 no check calls the service.
 
 **What counts as a new network.** The service follows the kernel's route
-changes and waits until they have been still for 5 seconds, or for a minute
+and link changes and waits until they have been still for 5 seconds, or for a minute
 at most. It asks the kernel which link and gateway would carry traffic to the
 internet. A gateway on Ethernet or Wi-Fi, or a bridge, VLAN or bond over them,
 is a network. A VPN, a tunnel or a mobile modem is not, for IPv4 or IPv6
-traffic, and gets no lookup. An IPsec VPN with no link of its own is not seen
-as one. A network with no IPv4 gateway gets no suggestion.
+traffic, and gets no lookup. An IPsec VPN with no link of its own is not
+recognised, so the network under it is looked up from the VPN's public
+address. A network with no IPv4 gateway gets no suggestion.
 
 **What is kept.** `$XDG_STATE_HOME/crowbaros/zone-networks.json` (mode `0600`,
 default root `~/.local/state`) holds up to 64 networks. Each is a hash of the
 gateway's address and link address, salted for this machine, with its time
-zone and the choices to keep. The file has no address, network name or time of
-a visit. A phone's hotspot that keeps its gateway while it travels counts as
+zone and the choices to keep. The file has no address or network name. While
+a network has no time zone yet, it has when the lookup may next be tried, from
+which the last try follows. The service's log, `/var/log/crowbar-zone-suggestions`,
+dates each lookup without naming the network. The network joined longest ago
+goes first when there are more than 64. A phone's hotspot that keeps its gateway while it travels counts as
 the network it was first, so it keeps the zone found there. Deleting the file
 and restarting the service forgets every network.
 

@@ -193,7 +193,6 @@ fn a_change_counts_only_when_it_can_move_the_internets_traffic() {
         (DELETE_ROUTE, 128, false),
         (NEW_RULE, 32, true),
         (DELETE_RULE, 0, true),
-        (NEW_LINK, 0, false),
     ] {
         assert_eq!(
             may_move_traffic(&datagram(kind, &prefix(bits))),
@@ -204,6 +203,30 @@ fn a_change_counts_only_when_it_can_move_the_internets_traffic() {
     let mut both = datagram(NEW_ROUTE, &prefix(24));
     both.extend(datagram(NEW_ROUTE, &prefix(0)));
     assert!(may_move_traffic(&both));
+}
+
+#[test]
+fn a_link_counts_when_it_goes_or_comes_up_or_down_and_not_when_it_only_tells_of_itself() {
+    let changed = |flags: u32| {
+        let mut body = link(NO_ADDRESS, Some(b"wireguard\0"));
+        body[12..16].copy_from_slice(&flags.to_ne_bytes());
+        body
+    };
+    let running = 0x40;
+    for (kind, flags, counts) in [
+        (DELETE_LINK, u32::MAX, true),
+        (DELETE_LINK, 0, true),
+        (NEW_LINK, LINK_UP, true),
+        (NEW_LINK, LINK_UP | running, true),
+        (NEW_LINK, running, false),
+        (NEW_LINK, 0, false),
+    ] {
+        assert_eq!(
+            may_move_traffic(&datagram(kind, &changed(flags))),
+            counts,
+            "{kind} {flags:#x}"
+        );
+    }
 }
 
 #[test]
