@@ -7,6 +7,7 @@ import secrets
 import subprocess
 import tarfile
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from . import cases
@@ -106,28 +107,37 @@ def observation(result):
     return {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
 
 
+def diagnostic(error):
+    if isinstance(error, subprocess.TimeoutExpired):
+        reason = f"Timed out after {error.timeout} seconds"
+    elif isinstance(error, subprocess.CalledProcessError):
+        reason = f"Command exited with status {error.returncode}"
+    else:
+        return {"error": str(error)}
+    data = {"error": reason}
+    for key in ("stdout", "stderr"):
+        value = getattr(error, key)
+        if value is not None:
+            data[key] = value.decode(errors="replace") if isinstance(value, bytes) else value
+    return data
+
+
 def run_test(source, build, evidence, revision):
     data = dict(revision)
     try:
         compiler = isolated(source, ["rustc", "-Vv"], build=build)
         data["rustc"] = compiler.stdout
         compiler.check_returncode()
-        data["prepare"] = PREPARE
         prepared = prepare_build(source, build)
+        data["prepare"] = PREPARE
         data["preparation"] = observation(prepared)
         prepared.check_returncode()
         data["command"] = COMMAND
         result = isolated(source, COMMAND, build=build)
         data.update(observation(result))
         return result
-    except subprocess.TimeoutExpired as error:
-        data["error"] = f"Timed out after {error.timeout} seconds"
-        raise
-    except subprocess.CalledProcessError as error:
-        data["error"] = f"Command exited with status {error.returncode}"
-        raise
-    except (OSError, ValueError) as error:
-        data["error"] = str(error)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        data.update(diagnostic(error))
         raise
     finally:
         record(evidence, data)
@@ -192,10 +202,14 @@ def main():
     parser.add_argument("--inputs-only", action="store_true", help="skip the three isolated builds")
     args = parser.parse_args()
     os.umask(0o077)
+    output = None
     try:
         output = private_directory()
         run(output, inputs_only=args.inputs_only)
     except (OSError, ValueError, subprocess.SubprocessError, tarfile.TarError) as error:
+        if output is not None:
+            with suppress(OSError):
+                record(output / "failure.json", diagnostic(error))
         raise SystemExit(f"H0a incomplete ({type(error).__name__}). Check the prerequisites and private records.") from None
     print("Verified two isolated read-only review inputs.")
     if not args.inputs_only:

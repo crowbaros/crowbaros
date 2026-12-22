@@ -217,13 +217,14 @@ class BuildTests(unittest.TestCase):
             self.assertEqual(data["source"], "fixture")
             self.assertEqual(data["rustc"], compiler.stdout)
             self.assertIn(reason, data["error"])
+            self.assertNotIn("prepare", data)
             self.assertNotIn("command", data)
             self.assertNotIn("returncode", data)
 
     def test_build_timeout_keeps_the_stage_without_recording_a_result(self):
         compiler = subprocess.CompletedProcess(["rustc", "-Vv"], 0, "rustc version\n", "")
         prepared = subprocess.CompletedProcess(isolation.PREPARE, 0, "ready", "")
-        timeout = subprocess.TimeoutExpired(["private-argument"], 1800)
+        timeout = subprocess.TimeoutExpired(["private-argument"], 1800, output=b"partial", stderr=b"warning\xff")
         evidence = self.root / "record.json"
         with (
             patch.object(verify, "isolated", side_effect=[compiler, timeout]),
@@ -235,7 +236,24 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(data["preparation"], verify.observation(prepared))
         self.assertEqual(data["command"], verify.COMMAND)
         self.assertIn("1800", data["error"])
+        self.assertEqual(data["stdout"], "partial")
+        self.assertEqual(data["stderr"], "warning\ufffd")
         self.assertNotIn("private-argument", evidence.read_text())
+        self.assertNotIn("returncode", data)
+
+    def test_compiler_errors_stay_with_the_build_and_do_not_start_preparation(self):
+        evidence = self.root / "compiler.json"
+        failure = subprocess.CompletedProcess(["rustc", "-Vv"], 1, "", "missing library")
+        with (
+            patch.object(verify, "isolated", return_value=failure),
+            patch.object(verify, "prepare_build") as prepare,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            verify.run_test(self.project, self.build, evidence, {})
+        prepare.assert_not_called()
+        data = json.loads(evidence.read_text())
+        self.assertEqual(data["stderr"], "missing library")
+        self.assertNotIn("prepare", data)
         self.assertNotIn("returncode", data)
 
     def test_failed_preparation_leaves_the_compiler_and_diagnostics_without_running_the_test(self):
@@ -260,6 +278,29 @@ class BuildTests(unittest.TestCase):
 
 
 class ObservationTests(unittest.TestCase):
+    def test_early_failure_leaves_a_private_diagnostic_without_printing_it(self):
+        for failure, reason in (
+            (ValueError("archive mismatch"), "archive mismatch"),
+            (subprocess.CalledProcessError(1, ["private-argument"], stderr=b"probe failure"), "probe failure"),
+        ):
+            with (
+                tempfile.TemporaryDirectory() as root,
+                patch.object(verify, "LAB", Path(root) / "private"),
+                patch.object(verify, "run", side_effect=failure),
+                patch("sys.argv", ["verify", "--inputs-only"]),
+                patch.object(os, "umask"),
+            ):
+                with self.assertRaises(SystemExit) as exit:
+                    verify.main()
+                self.assertNotIn(reason, str(exit.exception))
+                self.assertNotIn("private-argument", str(exit.exception))
+                self.assertIn("H0a incomplete", str(exit.exception))
+                output, = verify.LAB.iterdir()
+                data = (output / "failure.json").read_text()
+                self.assertIn(reason, data)
+                self.assertNotIn("private-argument", data)
+                self.assertFalse((output / "verified.json").exists())
+
     def test_no_evidence_is_created_under_a_writable_shared_parent(self):
         with tempfile.TemporaryDirectory() as root, patch.object(verify, "LAB", Path(root) / ".lab/hone"):
             verify.LAB.parent.mkdir()

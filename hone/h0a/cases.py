@@ -90,7 +90,8 @@ def prepare(repo, files, change):
     if files.keys() != EXCERPTS.keys() | {"AGENTS.md"}:
         raise ValueError("unexpected review inputs")
     repo.mkdir(mode=0o700)
-    git(repo, "init", "--quiet", "--template=", "--initial-branch=review", "--object-format=sha1")
+    git(repo, "-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=",
+        "--initial-branch=review", "--object-format=sha1")
     for name, data in files.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)

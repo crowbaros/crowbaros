@@ -91,6 +91,10 @@ them in CI.
 
 - `inputs.json` holds revisions, ranges, file digests, briefs and checks.
 - `mapping.json` links fresh opaque IDs to the expected outcomes.
+- `failure.json` gives the reason an incomplete check stopped, including
+  errors in the input probe or source archive. When a command times out,
+  the record includes any output captured before it stopped. This record
+  requires a writable private directory.
 - `proof/` holds the compiler version, commands, source digests, exit
   statuses and original output separately from the mapping. Check
   `error` there if a build stops on a missing archive, an ambiguous
