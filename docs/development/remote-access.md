@@ -4,11 +4,10 @@ Watch a running thread from across the room, steer an Agent turn while away
 from the desk, answer a harness question or start a new thread from an iPhone
 over Tailscale—with no cloud relay in the middle.
 
-**Design for delivery.** This plan resolves the *"Away from the desk"* open
-question in the [vision](../VISION.md#open-questions) and extends the
-[architecture guide](../architecture.md) with a dedicated network-facing
-service (`crowbar-remote`). The 23 decisions below map to the
-[delivery plan and acceptance checks](remote-access-issues.md).
+**Design for delivery.** The [vision](../VISION.md#remote-access) sets the
+product direction. The [architecture guide](../architecture.md#remote-access)
+sets service ownership, isolation and trust boundaries. The 23 decisions below
+map to the [delivery plan and acceptance checks](remote-access-issues.md).
 [Tracker #1636](https://github.com/crowbaros/crowbaros/issues/1636) follows
 the work on GitHub.
 
@@ -189,10 +188,11 @@ CrowbarOS already enforces strict boundaries that remote access must preserve:
   `AnswerSecret` prompts (masked input over Tailscale HTTPS, never written to
   SQLite, transcripts or logs).
 - **R23. Two-phase delivery and deferred v2 scope.** Execute in two phases:
-  1. **Phase 1 (`crowbaros/crowbaros`):** Amend [VISION.md](../VISION.md) and
-     [architecture.md](../architecture.md), build `crowbar-remote`, its auth
-     and sequence ring buffer, and the `person_only` `crowbar remote` CLI +
-     Tailscale Serve integration, verified end to end over Tailscale.
+  1. **Phase 1 (`crowbaros/crowbaros`):** Build the remote wire contract,
+     `crowbar-remote`, its auth and sequence ring buffer, and the
+     `person_only` `crowbar remote` CLI + Tailscale Serve integration
+     (updating [architecture.md](../architecture.md) live service and socket
+     tables as code lands), verified end to end over Tailscale.
   2. **Phase 2 (`crowbar-mobile`):** Build `packages/contracts`,
      `packages/client-runtime` and `apps/mobile` against the running bridge.
 
