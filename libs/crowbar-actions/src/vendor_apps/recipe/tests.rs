@@ -136,6 +136,16 @@ fn chrome_starts_with_base_s_program_and_only_a_package_s_launcher_entry_can() {
         ),
         (
             "argument = \"--crowbar-agent-clear\"",
+            "argument = \"--\"",
+            "must be one option",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
+            "argument = \"---\"",
+            "must be one option",
+        ),
+        (
+            "argument = \"--crowbar-agent-clear\"",
             "argument = \"a\"",
             "must be one option",
         ),

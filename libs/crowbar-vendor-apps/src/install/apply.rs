@@ -296,7 +296,7 @@ pub(super) fn put_in_place(
         && let Some(target) = links.get_mut(&recipe.version[0])
     {
         check_program(&staged, target).map_err(|e| format!("cannot start {name}: {e}"))?;
-        write_start(cx, found, &start.with, &staged)?;
+        write_start(cx, found, start, &staged)?;
         *target = START_FILE.into();
     }
     for (link, target) in &links {

@@ -476,6 +476,69 @@ fn update_installs_the_newer_version_the_index_names() {
 }
 
 #[test]
+fn an_update_of_a_chrome_installed_before_start_programs_puts_the_script_in_place() {
+    let person = Person::new();
+    let shipped = person.root.join("shipped/google-chrome.toml");
+    let recipe = std::fs::read_to_string(&shipped).unwrap();
+    let (before, rest) = recipe.split_once("[start]").unwrap();
+    let (_, signature) = rest.split_once("[signature]").unwrap();
+    std::fs::write(&shipped, format!("{before}[signature]{signature}")).unwrap();
+    person.publish("158.0.8127.88");
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
+    let link = person.at(".local/bin/google-chrome");
+    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(PROGRAM));
+    assert!(!person.at(START).exists());
+
+    std::fs::write(&shipped, recipe).unwrap();
+    person.publish("158.0.8127.101");
+    person.ok(&["vendor-apps", "update"]);
+    assert_eq!(std::fs::read_link(&link).unwrap(), person.at(START));
+    let entry = std::fs::read_to_string(person.at(LAUNCHER_ENTRY)).unwrap();
+    assert!(entry.contains(" --crowbar-agent-sign-in\n"), "{entry}");
+    assert!(
+        entry.contains(&format!("\nExec={} %U\n", person.at(START).display())),
+        "{entry}"
+    );
+}
+
+#[test]
+fn without_base_s_start_program_chrome_starts_itself_and_refuses_the_agent_s_actions() {
+    let person = Person::new();
+    person.publish("158.0.8127.88");
+    person.ok(&["vendor-apps", "install", "google-chrome"]);
+    let program = "#!/bin/sh\nprintf '%s\\n' started \"$@\"\n";
+    std::fs::write(person.at(PROGRAM), program).unwrap();
+    let start = std::fs::read_to_string(person.at(START)).unwrap();
+    let start = start.replace("/usr/local/lib/crowbaros/start/", "/nonexistent/");
+    let script = person.root.join("start");
+    std::fs::write(&script, start).unwrap();
+    let run = |args: &[&str]| {
+        Command::new("/bin/sh")
+            .arg(&script)
+            .args(args)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap()
+    };
+    let ordinary = run(&["--incognito", "https://example.org/a b"]);
+    assert!(ordinary.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ordinary.stdout),
+        "started\n--incognito\nhttps://example.org/a b\n"
+    );
+    for action in ["--crowbar-agent-sign-in", "--crowbar-agent-clear"] {
+        let refused = run(&[action]);
+        assert_eq!(refused.status.code(), Some(64), "{action}");
+        assert!(refused.stdout.is_empty(), "{action}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("google-chrome: this action needs a newer CrowbarOS"),
+            "{action}"
+        );
+    }
+}
+
+#[test]
 fn update_installs_a_new_debian_revision_with_the_same_version_output_and_skips_an_older_feed() {
     let person = Person::new();
     person.publish("158.0.8127.88");
@@ -532,10 +595,16 @@ fn removing_chrome_takes_its_files_its_link_its_entry_and_icons_and_keeps_its_pr
     std::fs::write(person.at(sign_ins), "the Agent's").unwrap();
     let out = person.ok(&["vendor-apps", "remove", "google-chrome"]);
     assert!(out.contains("Removed its launcher entry and icons, 4 files."), "{out}");
-    assert!(
-        out.contains("~/.local/state/crowbaros/agent-browser/google-chrome"),
-        "{out}"
-    );
+    for kept in [
+        ".config/google-chrome",
+        ".local/state/crowbaros/agent-browser/google-chrome",
+    ] {
+        assert!(
+            out.contains(&format!("its own settings and data in ~/{kept}, ")),
+            "{out}"
+        );
+        assert!(out.contains(&format!("rm -r ~/{kept}")), "{out}");
+    }
     assert_eq!(person.files_in_local(), [sign_ins]);
     assert_eq!(std::fs::read_to_string(&profile).unwrap(), "the person's");
 }

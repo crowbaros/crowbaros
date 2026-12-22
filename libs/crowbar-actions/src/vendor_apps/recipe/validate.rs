@@ -357,7 +357,8 @@ fn check_start(start: &Start) -> Result<(), String> {
                 action.id
             ));
         }
-        if !action.argument.starts_with("--") || !word(&action.argument) {
+        let option = action.argument.strip_prefix("--");
+        if !option.is_some_and(|rest| word(rest) && !rest.starts_with('-')) {
             return Err(format!(
                 "`start.actions.{}`: `argument` must be one option, such as `--sign-in`",
                 action.id

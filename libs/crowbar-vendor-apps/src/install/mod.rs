@@ -18,7 +18,7 @@ use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
 use crowbar_actions::software::XBPS_INSTALL_NAME;
-use crowbar_actions::vendor_apps::recipe::{Format, Found, Places};
+use crowbar_actions::vendor_apps::recipe::{Format, Found, Places, Start};
 
 pub(crate) use apply::install_app;
 pub(crate) use lifecycle::{check_apps, remove_app, update_apps};
@@ -258,16 +258,29 @@ pub(super) fn kept_program(cx: &Context, found: &Found) -> Result<PathBuf, Strin
 
 /// Writes the `[start]` script into the staged app folder. It hands the
 /// vendor's program and every argument to Base's start program, or starts
-/// the vendor's program itself on a Base that does not ship one.
-pub(super) fn write_start(cx: &Context, found: &Found, with: &str, staged: &Path) -> Result<(), String> {
+/// the vendor's program itself on a Base that does not ship one. There it
+/// refuses the arguments of the recipe's own actions, which the vendor's
+/// program would take for an ordinary start.
+pub(super) fn write_start(cx: &Context, found: &Found, start: &Start, staged: &Path) -> Result<(), String> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt;
     let program = vendor_program(cx, found)?;
     desktop_entry::exec_argument(&program)?;
     let program = program.display();
-    let start = format!("{START_PROGRAMS}/{with}");
+    let with = format!("{START_PROGRAMS}/{}", start.with);
+    let arguments: Vec<&str> = start.actions.iter().map(|action| action.argument.as_str()).collect();
+    let refusal = if arguments.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "case \"${{1:-}}\" in\n  {})\n    said=\"{}: this action needs a newer CrowbarOS\"\n    \
+             echo \"$said\" >&2\n    notify-send \"$said\" 2>/dev/null\n    exit 64 ;;\nesac\n",
+            arguments.join("|"),
+            found.name
+        )
+    };
     let script = format!(
-        "#!/bin/sh\nif [ -x \"{start}\" ]; then\n  exec \"{start}\" \"{program}\" \"$@\"\nfi\nexec \"{program}\" \"$@\"\n"
+        "#!/bin/sh\nif [ -x \"{with}\" ]; then\n  exec \"{with}\" \"{program}\" \"$@\"\nfi\n{refusal}exec \"{program}\" \"$@\"\n"
     );
     std::fs::OpenOptions::new()
         .write(true)
