@@ -658,7 +658,9 @@ The [actions](src/sound.rs) and the Sound page check the kind, ID and name
 against a fresh device list before writing. If the device is gone, the ID
 is ambiguous or the name has changed, the result is `conflict`. Read the
 list again and choose a device. A setting already in effect needs no write.
-After a change, the actions read both lists back from PipeWire. If the
+After a change, the actions read both lists back from PipeWire. A new
+default succeeds only once PipeWire reports it. If it does not follow
+within half a second, the result is `conflict`. If the
 audio service is down, `sound get` gives `unavailable`.
 
 ## Displays

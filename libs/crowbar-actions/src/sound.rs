@@ -4,12 +4,16 @@ use crate::wpctl::status::{self, StatusList, StatusRow, StatusTree};
 use crate::wpctl::{self, Node};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::time::Duration;
 
 #[cfg(test)]
 mod tests;
 
 /// The maximum volume in whole percentage points, including amplification.
 pub const MAX_VOLUME_PERCENT: u32 = 150;
+
+const DEFAULT_CHECKS: u32 = 10;
+const DEFAULT_CHECK_EVERY: Duration = Duration::from_millis(50);
 
 /// Arguments for `sound get`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +208,7 @@ pub fn set(args: &SoundSetArgs) -> Result<SoundSnapshot, ActionError> {
 }
 
 /// Checks the target against a fresh read and writes at most once, only when needed.
+/// WirePlumber can take a moment to follow a new default, so success waits for it.
 pub fn set_with(
     args: &SoundSetArgs,
     mut read: impl FnMut() -> Result<SoundSnapshot, ActionError>,
@@ -225,14 +230,27 @@ pub fn set_with(
     let endpoint = args.target.check(&current)?;
     let unchanged = match args.change {
         Change::Default {} => endpoint.is_default,
-        Change::Volume { percent } => endpoint.volume_percent == percent,
+        Change::Volume { percent } => endpoint.volume_percent == percent && percent < MAX_VOLUME_PERCENT,
         Change::Mute { muted } => endpoint.muted == muted,
     };
     if unchanged {
         return Ok(current);
     }
     write(endpoint.id, args.change)?;
-    let updated = read()?;
-    args.target.check(&updated)?;
+    let mut updated = read()?;
+    for _ in 0..DEFAULT_CHECKS {
+        if !matches!(args.change, Change::Default {}) || args.target.check(&updated)?.is_default {
+            break;
+        }
+        std::thread::sleep(DEFAULT_CHECK_EVERY);
+        updated = read()?;
+    }
+    let endpoint = args.target.check(&updated)?;
+    if matches!(args.change, Change::Default {}) && !endpoint.is_default {
+        return Err(ActionError::conflict(format!(
+            "{} is not the default yet. Run 'crowbar sound get' to check.",
+            args.target.name.escape_debug()
+        )));
+    }
     Ok(updated)
 }

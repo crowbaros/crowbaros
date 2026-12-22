@@ -143,7 +143,7 @@ fn a_missing_service_is_distinct_from_a_graph_without_devices() {
 }
 
 #[test]
-fn every_volume_is_written_in_hundredths_only_when_it_changes_and_the_readback_wins() {
+fn every_volume_below_the_highest_is_written_in_hundredths_only_when_it_changes_and_the_readback_wins() {
     let mut graph = parse_status(sample!("dummy-output")).unwrap();
     let target = Target::new(EndpointKind::Output, &graph.outputs[0]);
     for before in 0..=150 {
@@ -177,10 +177,11 @@ fn every_volume_is_written_in_hundredths_only_when_it_changes_and_the_readback_w
                 },
             )
             .unwrap();
-            assert_eq!(writes, usize::from(before != percent));
+            let written = before != percent || percent == MAX_VOLUME_PERCENT;
+            assert_eq!(writes, usize::from(written));
             assert_eq!(reads, 1 + writes);
             assert_eq!(result.outputs[0].volume_percent, percent);
-            assert_eq!(result.outputs[0].muted, before != percent);
+            assert_eq!(result.outputs[0].muted, written);
         }
     }
 }
@@ -257,4 +258,69 @@ fn a_lost_device_or_a_failed_write_is_never_reported_as_success_or_retried() {
         set_with(&args, || Ok(once.take().unwrap()), |_, _| Err(failed.clone())),
         Err(failed)
     );
+}
+
+fn listing(default: u32, volume: u32) -> SoundSnapshot {
+    SoundSnapshot {
+        outputs: vec![
+            endpoint(32, "Speakers", volume, false, default == 32),
+            endpoint(45, "HDMI", 40, false, default == 45),
+        ],
+        inputs: Vec::new(),
+    }
+}
+
+fn hdmi(change: Change) -> SoundSetArgs {
+    SoundSetArgs {
+        target: Target {
+            kind: EndpointKind::Output,
+            id: 45,
+            name: "HDMI".into(),
+        },
+        change,
+    }
+}
+
+#[test]
+fn a_new_default_succeeds_only_once_it_is_the_default() {
+    for (follows, succeeds) in [(1, true), (4, true), (u32::MAX, false)] {
+        let mut reads = 0;
+        let mut writes = 0;
+        let result = set_with(
+            &hdmi(Change::Default {}),
+            || {
+                reads += 1;
+                Ok(listing(if reads > follows { 45 } else { 32 }, 40))
+            },
+            |_, _| {
+                writes += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(writes, 1);
+        match result {
+            Ok(updated) => assert!(succeeds && updated.outputs[1].is_default, "{follows}"),
+            Err(error) => assert!(!succeeds && error.kind == ErrorKind::Conflict, "{follows} {error:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_highest_volume_is_written_even_if_the_device_already_reads_as_that_high() {
+    let mut args = hdmi(Change::Volume {
+        percent: MAX_VOLUME_PERCENT,
+    });
+    args.target.id = 32;
+    args.target.name = "Speakers".into();
+    let mut written = None;
+    set_with(
+        &args,
+        || Ok(listing(32, MAX_VOLUME_PERCENT)),
+        |id, change| {
+            written = Some((id, change));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(written, Some((32, args.change)));
 }
