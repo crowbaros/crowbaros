@@ -47,7 +47,7 @@ pub(super) fn open(home: &Path, create: bool) -> Result<Option<Repository>> {
     }
     if created {
         let mut options = RepositoryInitOptions::new();
-        options.initial_head("main").external_template(false).no_reinit(true);
+        options.initial_head("main")?.external_template(false).no_reinit(true);
         let repo = Repository::init_opts(&root, &options)?;
         return Ok(Some(repo));
     }
@@ -256,10 +256,10 @@ pub(super) fn save(
         if current == Some(id) {
             return head.map(Commit::id).ok_or_else(|| refused(INVALID_HOME));
         }
-        update.upsert(&relative, id, FileMode::Blob);
+        update.upsert(&relative, id, FileMode::Blob)?;
         "Save"
     } else {
-        update.remove(&relative);
+        update.remove(&relative)?;
         "Remove"
     };
     let tree = repo.find_tree(update.create_updated(repo, &baseline)?)?;
