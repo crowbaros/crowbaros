@@ -333,7 +333,7 @@ impl AgentController {
             self.in_hand.remember(source.thread.clone(), place);
         }
         self.project.close();
-        self.show_thread(ThreadSource::History(link), true, effects);
+        self.show_thread(ThreadSource::Returned(link.thread), true, effects);
         self.in_hand.before_visit = activity.map(|origin| Visit::Activity(*origin));
         self.asks.choose(None);
         effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
@@ -539,17 +539,17 @@ impl AgentController {
         {
             self.composer.restore_selection(&mut self.state, &draft);
         }
-        let missing_visit = matches!(
+        let missing_thread = matches!(
             event,
             AgentEvent::Connected {
                 resumed: None,
                 preserved_thread: None,
                 ..
             }
-        ) && self.visiting_history()
-            && self.state.thread().is_some();
+        ) && self.state.thread().is_some()
+            && (self.visiting_history() || !self.current_draft().is_empty());
         let leaving_thread =
-            (missing_visit || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
+            (missing_thread || matches!(event, AgentEvent::Lifecycle { .. })) && !self.state.list_view();
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
         let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
@@ -661,7 +661,7 @@ impl AgentController {
             AgentEvent::Message { .. } | AgentEvent::Request { .. } | AgentEvent::ShareRequest { .. }
         );
         let changed = self.state.apply(event, self.drawer_up);
-        if missing_visit {
+        if missing_thread {
             self.state.enter_list_view();
         }
         if activity || listing || turn_ended || history || is_sent || turn_update {

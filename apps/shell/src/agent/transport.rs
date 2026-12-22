@@ -1125,9 +1125,11 @@ struct BootstrapResult {
     resume_error: Option<String>,
 }
 
+const PREVIOUS_THREAD_UNAVAILABLE: &str = "Could not load the previous thread right now. Try again in a moment.";
+
 fn bootstrap_error_copy(code: &ErrorCode, message: &str) -> String {
     if *code == ErrorCode::StorageError {
-        "Could not load the previous thread right now. Try again in a moment.".into()
+        PREVIOUS_THREAD_UNAVAILABLE.into()
     } else {
         calm_turn_error(message)
     }
@@ -1139,47 +1141,74 @@ fn resume_thread_before(
     deadline: Instant,
 ) -> Result<ResumeOutcome, ResumeError> {
     let thread_id = selection.thread();
-    let request = match selection {
+    let mut request = match selection {
         ThreadSource::Conversation(thread) => ClientRequest::Resume { thread: thread.clone() },
         ThreadSource::History(link) => ClientRequest::OpenHistory {
             request: 0,
             link: link.clone(),
         },
+        ThreadSource::Returned(_) => ClientRequest::List {
+            watch: false,
+            archived: false,
+        },
     };
-    if let Err(e) = stream.write_frame_before(&request, deadline) {
-        return Err(match e {
-            FrameError::TimedOut => ResumeError::TimedOut,
-            other => ResumeError::Fatal(frame_error_to_anyhow(other)),
-        });
-    }
-    match read_bootstrap_reply(stream, deadline) {
-        Ok(Reply::HistorySource { request: 0, source, .. }) if matches!(selection, ThreadSource::History(_)) => {
-            Ok(source
-                .filter(|s| s.thread == thread_id)
-                .map_or(ResumeOutcome::NotFound, |r| {
-                    ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r)))
-                }))
+    loop {
+        if let Err(e) = stream.write_frame_before(&request, deadline) {
+            return Err(match e {
+                FrameError::TimedOut => ResumeError::TimedOut,
+                other => ResumeError::Fatal(frame_error_to_anyhow(other)),
+            });
         }
-        Ok(Reply::Resumed(r)) if matches!(selection, ThreadSource::Conversation(_)) => {
-            Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r))))
-        }
-        Ok(Reply::Error {
-            code: ErrorCode::NoThread,
-            thread: None,
-            ..
-        }) => Ok(ResumeOutcome::NotFound),
-        Ok(Reply::Error {
-            code,
-            message,
-            thread: None,
-            ..
-        }) => {
-            log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
-            Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
-        }
-        Err(NoReply::Frame(FrameError::TooLong { len, .. })) => Err(ResumeError::TooLong(len)),
-        Err(NoReply::Frame(FrameError::TimedOut)) => Err(ResumeError::TimedOut),
-        other => Err(ResumeError::Fatal(not_the_reply("resume", other))),
+        return match read_bootstrap_reply(stream, deadline) {
+            Ok(Reply::List { threads }) if matches!(request, ClientRequest::List { .. }) => {
+                let Some(row) = threads.into_iter().find(|row| row.thread == thread_id && !row.archived) else {
+                    return Ok(ResumeOutcome::NotFound);
+                };
+                request = ClientRequest::OpenHistory {
+                    request: 0,
+                    link: crowbar_protocol::lever::HistoryLink {
+                        thread: row.thread,
+                        project: row.project,
+                        point: None,
+                        position: None,
+                    },
+                };
+                continue;
+            }
+            Ok(Reply::HistorySource { request: 0, source, .. })
+                if matches!(request, ClientRequest::OpenHistory { .. }) =>
+            {
+                Ok(match source {
+                    Some(record) if record.thread == thread_id => {
+                        ResumeOutcome::Resumed(Box::new(resumed_from_wire(*record)))
+                    }
+                    _ if matches!(selection, ThreadSource::Returned(_)) => {
+                        ResumeOutcome::RecoverableError(PREVIOUS_THREAD_UNAVAILABLE.into())
+                    }
+                    _ => ResumeOutcome::NotFound,
+                })
+            }
+            Ok(Reply::Resumed(r)) if matches!(selection, ThreadSource::Conversation(_)) => {
+                Ok(ResumeOutcome::Resumed(Box::new(resumed_from_wire(*r))))
+            }
+            Ok(Reply::Error {
+                code: ErrorCode::NoThread,
+                thread: None,
+                ..
+            }) => Ok(ResumeOutcome::NotFound),
+            Ok(Reply::Error {
+                code,
+                message,
+                thread: None,
+                ..
+            }) => {
+                log::warn!("Lever could not resume thread {thread_id} ({code}): {message}");
+                Ok(ResumeOutcome::RecoverableError(bootstrap_error_copy(&code, &message)))
+            }
+            Err(NoReply::Frame(FrameError::TooLong { len, .. })) => Err(ResumeError::TooLong(len)),
+            Err(NoReply::Frame(FrameError::TimedOut)) => Err(ResumeError::TimedOut),
+            other => Err(ResumeError::Fatal(not_the_reply("resume", other))),
+        };
     }
 }
 
@@ -1271,7 +1300,7 @@ fn connect_and_bootstrap(
                 Ok(ResumeOutcome::Resumed(r)) => resumed = Some(r),
                 Ok(ResumeOutcome::NotFound) => {}
                 Ok(ResumeOutcome::RecoverableError(msg)) => {
-                    if matches!(selection, ThreadSource::Conversation(_)) {
+                    if !matches!(selection, ThreadSource::History(_)) {
                         preserved_thread = Some(tid);
                     }
                     resume_error = Some(msg);

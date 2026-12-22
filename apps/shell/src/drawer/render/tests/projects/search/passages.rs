@@ -161,7 +161,7 @@ fn check_markdown_passage(cx: &mut TestAppContext, before: &str, literal: &str) 
     let text = format!("{before}{literal} notes.");
     let start = before.len().saturating_sub(192);
     let passage = &text[start..];
-    let mut hit = hit("old", "one", 2, &text[before.len().saturating_sub(12)..]);
+    let mut hit = hit("old", "one", 2, &text[before.len().saturating_sub(12)..], literal);
     hit["link"]["position"] = json!({"offset":before.len(),"text":literal});
     deliver(&view, win, results(query(&commands).request, &[hit]));
     win.simulate_keystrokes("enter");

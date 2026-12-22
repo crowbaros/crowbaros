@@ -90,16 +90,17 @@ fn open(commands: &Receiver<AgentCommand>) -> (u64, HistoryLink) {
         .expect("open command")
 }
 
-fn hit(thread: &str, project: &str, turn: u64, excerpt: &str) -> Value {
-    json!({"link":{"thread":thread,"project":project,"point":{"turn":turn,"message":"reply"}},"excerpt":excerpt})
+fn hit(thread: &str, project: &str, turn: u64, excerpt: &str, text: &str) -> Value {
+    json!({"link":{"thread":thread,"project":project,"point":{"turn":turn,"message":"reply"},
+                    "position":{"offset":excerpt.find(text).unwrap(),"text":text}},"excerpt":excerpt})
 }
 
 fn old() -> Value {
-    hit("old", "one", 2, EXCERPT)
+    hit("old", "one", 2, EXCERPT, "blue heron")
 }
 
 fn other() -> Value {
-    hit("route", "two", 1, "Another blue heron.")
+    hit("route", "two", 1, "Another blue heron.", "blue heron")
 }
 
 fn results(request: u64, hits: &[Value]) -> Value {
@@ -119,8 +120,17 @@ fn turns(first: u64, last: u64) -> Vec<Value> {
         .collect()
 }
 
+fn passage(text: &str) -> Value {
+    json!({"offset":0,"text":text,"bytes":text.len()})
+}
+
+fn old_reply(request: u64) -> Value {
+    json!({"reply":"history-source","request":request,"passage":passage(EXCERPT),
+           "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}})
+}
+
 fn source(request: u64) -> Value {
-    json!({"reply":"history-source","request":request,"source":{
+    json!({"reply":"history-source","request":request,"passage":passage(EXCERPT),"source":{
         "thread":"old","cwd":"/studio/Books","turns":turns(97,160),"more":true,
     }})
 }
@@ -291,7 +301,7 @@ fn the_same_words_in_a_message_and_two_follow_ups_open_the_chosen_follow_up(cx: 
     win.simulate_input("Please check");
     let request = query(&commands).request;
     let hits = [json!("message"), json!({"steer":0}), json!({"steer":1})].map(|part| {
-        let mut item = hit("old", "one", 2, "Please check");
+        let mut item = hit("old", "one", 2, "Please check", "Please check");
         item["link"]["point"]["message"] = part;
         item
     });
@@ -322,7 +332,7 @@ fn the_same_words_in_a_message_and_two_follow_ups_open_the_chosen_follow_up(cx: 
         &view,
         win,
         json!({"reply":"history-source","request":request,
-        "source":{"thread":"old","cwd":"/studio/Books","turns":page}}),
+        "passage":passage("Please check"),"source":{"thread":"old","cwd":"/studio/Books","turns":page}}),
     );
     win.update(gpui::Window::simulate_next_frame);
     win.run_until_parked();
@@ -466,7 +476,7 @@ fn scrolling_and_more_results_keep_the_intended_message_in_view_and_leave_the_qu
     let first = query(&commands);
     let hits: Vec<_> = (9..=40)
         .rev()
-        .map(|n| hit("old", "one", n, &format!("heron {n}")))
+        .map(|n| hit("old", "one", n, &format!("heron {n}"), "heron"))
         .collect();
     let cursor = json!({"record":8,"part":1});
     let mut page = results(first.request, &hits);
@@ -551,12 +561,7 @@ fn back_to_a_thread_uses_only_saved_history_and_keeps_the_composer_selection(cx:
         deliver(&view, win, results(query(&commands).request, &[old()]));
         win.simulate_keystrokes("enter");
         let (request, _) = open(&commands);
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,
-            "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-        );
+        deliver(&view, win, old_reply(request));
         assert!(has(win, Role::Button, "Back to results"));
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
@@ -606,12 +611,7 @@ fn returning_to_a_list_preserves_the_keyboard_row_and_the_draft_behind_it(cx: &m
     deliver(&view, win, results(query(&commands).request, &[old()]));
     win.simulate_keystrokes("enter");
     let (request, _) = open(&commands);
-    deliver(
-        &view,
-        win,
-        json!({"reply":"history-source","request":request,
-        "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-    );
+    deliver(&view, win, old_reply(request));
     win.simulate_keystrokes("alt-left");
     win.run_until_parked();
     assert!(selected(win).contains(EXCERPT));
@@ -682,7 +682,7 @@ fn an_arriving_page_keeps_the_selected_thread_and_current_controls_in_place(cx: 
     deliver(
         &view,
         win,
-        results(pending.request, &[hit("old", "one", 2, "The old route.")]),
+        results(pending.request, &[hit("old", "one", 2, "The old route.", "route")]),
     );
     assert_eq!(control_bounds(&view, win, id), Some(row));
     assert_eq!(selected(win), title);

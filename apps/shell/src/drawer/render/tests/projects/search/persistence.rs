@@ -121,13 +121,11 @@ fn back_after_reconnect_follows_the_selected_passage_across_new_pages(cx: &mut T
             let hits: Vec<_> = (2.max(last.saturating_sub(31))..=last)
                 .rev()
                 .map(|n| {
-                    let mut hit = if n == 2 {
+                    if n == 2 {
                         old()
                     } else {
-                        hit("old", "one", n, &format!("The blue heron {n}"))
-                    };
-                    hit["link"]["position"] = json!({"offset":4,"text":"blue heron"});
-                    hit
+                        hit("old", "one", n, &format!("The blue heron {n}"), "blue heron")
+                    }
                 })
                 .collect();
             let mut result = results(request, &hits);
@@ -145,13 +143,7 @@ fn back_after_reconnect_follows_the_selected_passage_across_new_pages(cx: &mut T
         assert!(saved.contains(EXCERPT));
         win.simulate_keystrokes("enter");
         let (request, link) = open(&commands);
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,
-            "passage":{"offset":0,"text":EXCERPT,"bytes":EXCERPT.len()},
-            "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-        );
+        deliver(&view, win, old_reply(request));
         reconnect_before_render(&view, win);
         deliver(&view, win, threads());
         win.simulate_keystrokes("alt-left");
@@ -261,12 +253,11 @@ fn check_nested_search(cx: &mut TestAppContext, pending: bool, reconnect: bool) 
     let (request, link) = open(&commands);
     assert_eq!(link.thread, "old");
     assert_eq!(link.point.is_none(), pending);
-    deliver(
-        &view,
-        win,
-        json!({"reply":"history-source","request":request,
-        "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-    );
+    let mut reply = old_reply(request);
+    if pending {
+        reply["passage"] = Value::Null;
+    }
+    deliver(&view, win, reply);
     assert!(has(win, Role::Button, "Back to results"));
     win.simulate_keystrokes("ctrl-k");
     win.simulate_input("other");
@@ -293,7 +284,7 @@ fn check_nested_search(cx: &mut TestAppContext, pending: bool, reconnect: bool) 
         deliver(&view, win, results(first.request, &[]));
         assert!(has(win, Role::Status, "Searching saved messages…"));
         let hit = if pending {
-            hit("old", "one", 2, "Read the manuscript.")
+            hit("old", "one", 2, "Read the manuscript.", "manuscript")
         } else {
             old()
         };
@@ -324,7 +315,7 @@ fn a_page_of_invisible_matches_is_skipped_before_and_after_delivery(cx: &mut Tes
             win.simulate_input("heron");
             let hits: Vec<_> = (9..=40)
                 .rev()
-                .map(|n| hit("old", "one", n, &format!("heron {n}")))
+                .map(|n| hit("old", "one", n, &format!("heron {n}"), "heron"))
                 .collect();
             let mut page = results(query(&commands).request, &hits);
             let cursor = json!({"record":8,"part":1});
@@ -401,13 +392,76 @@ fn visit_old_reply(view: &Entity<AgentSurface>, win: &mut VisualTestContext, com
     win.simulate_keystrokes("enter");
     let (request, link) = open(commands);
     assert_eq!(link.thread, "old");
-    deliver(
-        view,
-        win,
-        json!({"reply":"history-source","request":request,
-               "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-    );
+    deliver(view, win, old_reply(request));
     assert!(has(win, Role::Button, "Back to results"));
+}
+
+#[gpui::test]
+fn a_draft_on_the_thread_restored_by_back_never_turns_into_a_new_conversation(cx: &mut TestAppContext) {
+    for outcome in ["moved", "preserved", "missing"] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 360.);
+        win.simulate_keystrokes("end shift-left");
+        visit_old_reply(&view, win, &commands);
+        win.simulate_keystrokes("alt-left");
+        let (request, link) = open(&commands);
+        assert_eq!(link.thread, "parent");
+        let original = json!({"thread":"parent","cwd":"/studio/Books","turns":turns(1,1)});
+        deliver(
+            &view,
+            win,
+            json!({"reply":"history-source","request":request,"source":original}),
+        );
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        no_harness(&commands.try_iter().collect::<Vec<_>>());
+        deliver_event(&view, win, AgentEvent::Disconnected);
+        let mut event = connected_before_first_model();
+        let AgentEvent::Connected {
+            resumed,
+            preserved_thread,
+            resume_error,
+            ..
+        } = &mut event
+        else {
+            unreachable!()
+        };
+        let mut rows = threads();
+        rows["threads"][0]["project"] = json!("two");
+        match outcome {
+            "moved" => {
+                let mut reply = original;
+                reply["reply"] = json!("resumed");
+                let AgentEvent::Resumed(thread) = parse_agent_event(&reply).unwrap() else {
+                    unreachable!()
+                };
+                *resumed = Some(Box::new(thread));
+            }
+            "preserved" => {
+                *preserved_thread = Some("parent".into());
+                *resume_error = Some("Could not reopen this thread.".into());
+            }
+            _ => {
+                rows["threads"].as_array_mut().unwrap().remove(0);
+            }
+        }
+        deliver_event(&view, win, event);
+        deliver(&view, win, rows);
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            let agent = &v.model.read(cx).agent;
+            if outcome == "missing" {
+                assert!(agent.state().list_view());
+                assert!(!v.input.focus_handle(cx).is_focused(w));
+            } else {
+                assert_eq!(agent.state().thread(), Some("parent"));
+                assert_eq!(agent.current_draft(), DRAFT);
+                assert!(v.input.focus_handle(cx).is_focused(w));
+                assert_eq!(v.input.read(cx).text(), DRAFT);
+                assert_eq!(v.input.read(cx).selection(), (DRAFT.len(), DRAFT.len() - 1));
+            }
+        });
+    }
 }
 
 #[gpui::test]
@@ -550,12 +604,7 @@ fn removing_the_visited_match_keeps_back_to_the_other_results(cx: &mut TestAppCo
             deliver(&view, win, results(query(&commands).request, &[old(), other()]));
             win.simulate_keystrokes("enter");
             let (request, _) = open(&commands);
-            deliver(
-                &view,
-                win,
-                json!({"reply":"history-source","request":request,
-                    "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-            );
+            deliver(&view, win, old_reply(request));
             assert!(has(win, Role::Button, "Back to results"));
             if returning {
                 win.simulate_keystrokes("alt-left");
@@ -621,12 +670,7 @@ fn returning_after_the_original_thread_disappears_focuses_the_mounted_list(cx: &
         deliver(&view, win, results(query(&commands).request, &[old()]));
         win.simulate_keystrokes("enter");
         let (request, _) = open(&commands);
-        deliver(
-            &view,
-            win,
-            json!({"reply":"history-source","request":request,
-            "source":{"thread":"old","cwd":"/studio/Books","turns":turns(1,3)}}),
-        );
+        deliver(&view, win, old_reply(request));
         let mut rows = threads();
         if archived {
             rows["threads"][0]["archived"] = json!(true);
@@ -728,8 +772,7 @@ fn a_reply_missing_the_saved_match_cannot_open_a_different_passage(cx: &mut Test
     let (view, win, commands) = setup(cx, model, 360.);
     win.simulate_keystrokes("ctrl-k");
     win.simulate_input("blue heron");
-    let mut hit = old();
-    hit["link"]["position"] = json!({"text":"blue heron","offset":4});
+    let hit = old();
     deliver(&view, win, results(query(&commands).request, &[hit]));
     win.simulate_keystrokes("enter");
     let (request, _) = open(&commands);

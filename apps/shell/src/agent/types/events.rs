@@ -437,12 +437,13 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 pub(crate) enum ThreadSource {
     Conversation(String),
     History(crowbar_protocol::lever::HistoryLink),
+    Returned(String),
 }
 
 impl ThreadSource {
     pub(crate) fn thread(&self) -> &str {
         match self {
-            Self::Conversation(id) => id,
+            Self::Conversation(id) | Self::Returned(id) => id,
             Self::History(link) => &link.thread,
         }
     }
