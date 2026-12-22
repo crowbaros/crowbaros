@@ -24,7 +24,7 @@ fn show(view: &Entity<Packages>, win: &mut VisualTestContext, page: Page, set: i
             set(&mut app.workflow);
             app.focus_search(w, cx);
             app.refilter_vendor_apps(cx);
-        })
+        });
     });
     win.run_until_parked();
 }
@@ -51,7 +51,7 @@ fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &m
         view.update(cx, |app, cx| {
             app.inventory = Inventory::Ready(packages);
             app.refilter(cx);
-        })
+        });
     });
     let all = assert_window_tree(win);
     assert!(all.assert_visible(Role::TextInput, "Filter installed packages").focused);
@@ -97,7 +97,7 @@ fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &m
             app.inventory = Inventory::Error("Inventory unavailable.".into());
             app.visible.clear();
             cx.notify();
-        })
+        });
     });
     let error = assert_window_tree(win);
     error.assert_visible(Role::Alert, "Inventory unavailable.");
@@ -127,7 +127,7 @@ fn repository_search_names_each_version_and_shows_pending_failed_and_ready_detai
                     ..hit()
                 },
             ];
-        })
+        });
     });
     assert_window_tree(win)
         .assert_visible(Role::Button, "Repositories")
@@ -205,7 +205,7 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
                 rows: vec![format!("{action} example-2_1")],
                 download: 64,
                 disk_change: -10,
-            })
+            });
         });
         let plan = assert_window_tree(win);
         plan.assert_visible(Role::Label, &format!("{action} example-2_1"));
@@ -220,7 +220,7 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
             rows: vec![],
             download: 0,
             disk_change: 0,
-        })
+        });
     });
     let empty = assert_window_tree(win);
     empty.assert_visible(Role::Status, "No package changes available.");
@@ -238,7 +238,7 @@ fn preview_names_the_exact_changes_and_leaves_raw_transaction_output_private(cx:
         assert_window_omits(win, "private-command-output");
     }
     show(&view, win, Page::Finished(Operation::Updates), |flow| {
-        flow.error = Some("Update failed.\nprivate-command-output".into())
+        flow.error = Some("Update failed.\nprivate-command-output".into());
     });
     let failed = assert_window_tree(win);
     failed.assert_visible(Role::Alert, "Update failed.");

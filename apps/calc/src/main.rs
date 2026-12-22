@@ -172,7 +172,7 @@ impl Calc {
                 let _ = entity.update(cx, |m, cx| m.execute(action, w, cx));
             },
         )
-        .when_some(selected, |button, selected| button.aria_selected(selected))
+        .when_some(selected, gpui::StatefulInteractiveElement::aria_selected)
         .when(action == Control::Clear, |button| button.aria_label("Clear expression"))
         .when(action == Control::Copy, |button| button.aria_label("Copy result"))
         .when(action == Control::ClearHistory, |button| {

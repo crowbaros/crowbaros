@@ -388,7 +388,7 @@ impl Monitor {
                 Control::Sort(sort) => Some(sort == self.sort),
                 _ => None,
             },
-            |button, selected| button.aria_selected(selected),
+            gpui::StatefulInteractiveElement::aria_selected,
         )
     }
     fn chart(&self, label: &str, key: &str, value: String, maximum: Option<f64>) -> gpui::Stateful<gpui::Div> {

@@ -241,7 +241,7 @@ fn service_actions_follow_the_named_service_and_the_tree_omits_raw_logs(cx: &mut
         view.update(cx, |m, cx| {
             m.service_busy = true;
             cx.notify();
-        })
+        });
     });
     assert!(
         assert_window_tree(win)

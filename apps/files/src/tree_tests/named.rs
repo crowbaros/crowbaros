@@ -36,7 +36,7 @@ fn browser<'a>(cx: &'a mut TestAppContext, folder: &Path) -> (gpui::Entity<Files
                 path: folder.join("Drive"),
             }];
             cx.notify();
-        })
+        });
     });
     (app, win)
 }
@@ -234,7 +234,7 @@ fn a_save_picker_reports_an_unavailable_destination_and_prevents_saving(cx: &mut
         app.update(cx, |app, cx| {
             app.controller.pane_mut().error = Some("Folder unavailable.".into());
             cx.notify();
-        })
+        });
     });
     let failed = assert_window_tree(win);
     failed.assert_visible(Role::Alert, "Folder unavailable.");
@@ -307,7 +307,7 @@ fn archive_progress_keeps_cancel_in_view(cx: &mut TestAppContext) {
                     .is_some()
             );
             cx.notify();
-        })
+        });
     });
     let progress = assert_window_tree(win);
     progress.assert_visible(Role::Status, "Compressing…");
