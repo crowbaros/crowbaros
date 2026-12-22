@@ -1776,6 +1776,10 @@ ACP today:
     for the scan to finish. A write beyond the export's own startup write
     during that last recheck can give quiet sessions, including the one
     being checked, one more try within the foreground budget.
+    A write during the delayed listing can use that same check, even
+    if the only export is still running or an empty session writes
+    again as its export starts. If the listing stays the same, further
+    writes during the extra check cannot trigger another one.
 
     OpenCode can write once just by starting a listing. It can even
     recreate the log. Lever treats this as a repeat only if the database

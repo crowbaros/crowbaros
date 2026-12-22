@@ -195,6 +195,8 @@ pub struct Classified {
     /// ran commands of the harness's own then, which write to its store, or
     /// the listing saw a write then.
     pub changed_after: bool,
+    /// Start of a listing that overlapped a write to the store.
+    pub listing_write_since: Option<Instant>,
     pub final_check: Option<StoreCheck>,
     /// Whether sessions were left for the next pass.
     pub more: bool,
@@ -302,6 +304,13 @@ impl DiscoveryRunner {
                 }
             }
             let mut found = discoverer.classify_sessions(std::mem::take(&mut listing.sessions), &known);
+            if let Some(since) = &mut found.quiet_since
+                && let Some(at) = quiet_until.or(known
+                    .listing_started
+                    .filter(|_| known.startup_writes.is_none() && known.listing_writes == 0))
+            {
+                *since = (*since).min(at);
+            }
             if let Some(check) = &mut found.verification {
                 if let Some(at) = quiet_until
                     && Some(check.since) == known.listing_started
@@ -314,7 +323,12 @@ impl DiscoveryRunner {
             found.unreadable += listing.unreadable;
             // Fold changes observed during the job so only post-handoff changes re-trigger.
             let checked_at = Instant::now();
-            found.changed_after |= changed_before_exports || known.listing_writes > 0 || listing.changed_since();
+            let listing_changed =
+                changed_before_exports || known.listing_writes > 0 || !found.changed_after && listing.changed_since();
+            if listing_changed && discoverer.needs_classification() {
+                found.listing_write_since = known.listing_started;
+            }
+            found.changed_after |= listing_changed;
             if !found.changed_after {
                 found.final_check = Some(StoreCheck {
                     at: checked_at,
@@ -337,6 +351,9 @@ impl DiscoveryRunner {
             let mut found = discoverer.classify_sessions(sessions, &known);
             // Mark changed_after since a live harness cannot be store-watched apart from its own turn.
             found.changed_after = true;
+            if known.listing_writes > 0 {
+                found.listing_write_since = known.listing_started;
+            }
             Ok((found, known.listing_fingerprint))
         });
     }
@@ -527,9 +544,14 @@ impl DiscoverySchedule {
             .as_ref()
             .is_some_and(|check| check.covered && self.missed < Some(check.at));
         let expected = usize::from(!quiet || found.repeated_startup);
-        if let Some(since) = found.reconcile.or(found.quiet_since)
-            && self.busy_writes[expected] > Some(since)
-        {
+        let during_listing = found
+            .listing_write_since
+            .is_some_and(|since| self.busy_writes[0] >= Some(since));
+        let during_recheck = found
+            .reconcile
+            .or(found.quiet_since)
+            .is_some_and(|since| self.busy_writes[expected] > Some(since));
+        if during_listing || during_recheck {
             if matches!(self.reconciliation, Reconciliation::Done { .. }) {
                 self.request_extra_check();
             } else {
@@ -1268,6 +1290,57 @@ mod tests {
                 assert_eq!(s.writes.background, Some(start));
             }
             assert_eq!(s.wait(now), None);
+        }
+    }
+
+    #[test]
+    fn writes_seen_during_the_delayed_listing_bring_at_most_one_fresh_listing() {
+        for first in [0usize, 1, 2, usize::MAX] {
+            for second in [0, 1, 2] {
+                for repeated_startup in [false, true] {
+                    let (mut s, mut now) = schedule();
+                    let end = PassEnd::Listed {
+                        fingerprint: 1,
+                        changed_after: true,
+                        progressed: false,
+                    };
+                    s.request(now);
+                    for _ in 0..MAX_UNCHANGED_FOLLOWUPS + 2 {
+                        assert!(s.take_due(now));
+                        s.store_events(now, true, 2);
+                        s.pass_finished(now, end);
+                        now += s.debounce;
+                    }
+                    let previous = now.checked_sub(s.debounce).unwrap();
+                    let since = previous + RECONCILE_AFTER;
+                    assert!(s.take_due(since));
+                    s.store_events(since, true, first);
+                    let later = since + Duration::from_millis(1);
+                    s.store_events(later, true, second);
+                    let mut listing = Classified {
+                        listing_write_since: Some(since),
+                        repeated_startup,
+                        pending: true,
+                        ..Classified::default()
+                    };
+                    s.observe_handoff(&mut listing);
+                    s.pass_finished(later, end);
+                    let extra = first > 0 || second > 0;
+                    let last = if second > 0 { later } else { since };
+                    assert_eq!(s.writes.foreground_only, extra.then_some(last));
+                    assert_eq!(s.take_due(later), extra);
+                    if extra {
+                        let next = later + Duration::from_millis(1);
+                        s.store_events(next, true, 2);
+                        listing.listing_write_since = Some(next);
+                        s.observe_handoff(&mut listing);
+                        s.pass_finished(next, end);
+                        assert_eq!(s.writes.foreground_only, Some(last));
+                    }
+                    assert_eq!(s.writes.background, Some(previous));
+                    assert_eq!(s.wait(later), None);
+                }
+            }
         }
     }
 
