@@ -87,7 +87,7 @@ pub struct StoreWrites {
     pub foreground: Option<Instant>,
     /// The most recent write that can invalidate a background recheck.
     pub background: Option<Instant>,
-    /// A write between passes while the last background recheck still ran.
+    /// A write while the last background recheck still ran.
     pub foreground_only: Option<Instant>,
 }
 
@@ -387,13 +387,17 @@ impl DiscoverySchedule {
             self.missed = Some(now);
             return;
         }
-        self.writes.revisit(now, !self.rechecking);
-        if self.rechecking && matches!(self.reconciliation, Reconciliation::Done) {
-            self.writes.foreground_only = Some(now);
-        }
+        self.revisit_after_write(now, true);
         self.followup_next = self.classification_pending;
         let since = *self.dirty_since.get_or_insert(now);
         self.debounce_due = Some((now + self.debounce).min(since + self.max_wait));
+    }
+
+    fn revisit_after_write(&mut self, write: Instant, allow_background: bool) {
+        self.writes.revisit(write, allow_background && !self.rechecking);
+        if self.rechecking && matches!(self.reconciliation, Reconciliation::Done) {
+            self.writes.foreground_only = self.writes.foreground_only.max(Some(write));
+        }
     }
 
     /// Asks for a pass at `at` at the latest, whatever the store does.
@@ -507,7 +511,8 @@ impl DiscoverySchedule {
         if let Some(write) = self.missed.take()
             && again
         {
-            self.writes.revisit(write, !continuing);
+            let allow_background = !continuing && !matches!(self.reconciliation, Reconciliation::Done);
+            self.revisit_after_write(write, allow_background);
             self.followup_next = true;
             self.request(now + self.debounce);
         }
@@ -901,6 +906,43 @@ mod tests {
         s.rechecking = false;
         s.store_changed(busy, false);
         assert_eq!(s.writes.background, Some(busy));
+    }
+
+    #[test]
+    fn a_busy_write_cannot_restore_the_full_deadline_after_reconciliation() {
+        for (rechecking, reconciled) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut s, start) = schedule();
+            s.request(start);
+            assert!(s.take_due(start));
+            s.pass_finished(start, listed(1));
+            let due = start + RECONCILE_AFTER;
+            if reconciled {
+                s.reconcile_write(start, start);
+            } else {
+                s.request_followup(due);
+            }
+            assert!(s.take_due(due));
+            let write = due + Duration::from_millis(100);
+            s.store_changed(write, true);
+            s.classification_pending = rechecking;
+            s.rechecking = rechecking;
+            s.pass_finished(
+                due + Duration::from_secs(2),
+                PassEnd::Listed {
+                    fingerprint: 1,
+                    changed_after: true,
+                    progressed: false,
+                },
+            );
+            let expected = match (rechecking, reconciled) {
+                (_, true) => Some(start),
+                (true, false) => None,
+                (false, false) => Some(write),
+            };
+            assert_eq!(s.writes.background, expected);
+            assert_eq!(s.writes.foreground_only, (rechecking && reconciled).then_some(write));
+            assert_eq!(s.writes.foreground, Some(write));
+        }
     }
 
     #[test]

@@ -857,13 +857,21 @@ fn first_message_during_export(write: StoreWrite) {
     expect_arrival(&mut watcher, "empty", None);
 }
 
-fn write_during_last_background_recheck(dir: &Path, next: Option<&[u8]>) -> (RunningLever, UnixStream, PathBuf) {
+fn write_during_last_background_recheck(
+    dir: &Path,
+    next: Option<&[u8]>,
+    export_writes: bool,
+) -> (RunningLever, UnixStream, PathBuf) {
     let db = dir.join("opencode.db");
     let held = hold_export(dir, "slow");
     let exports = dir.join("exports.log");
     write_sessions_file(&db, &json!([unstamped("slow")]));
     let wal = dir.join("opencode.db-wal");
-    let lever = scripted_opencode(dir, &db, Some(&wal)).start(dir, my_uid());
+    let mut stub = scripted_opencode(dir, &db, Some(&wal));
+    if export_writes {
+        stub = stub.env("STUB_TOUCH", wal.to_str().unwrap());
+    }
+    let lever = stub.start(dir, my_uid());
     let mut watcher = watch_empty(&lever);
     let listings = dir.join("listings");
     let wait_for_listing = |before| {
@@ -904,7 +912,7 @@ fn write_during_last_background_recheck(dir: &Path, next: Option<&[u8]>) -> (Run
 #[test]
 fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_recheck() {
     let dir = TempDir::new();
-    let (_lever, mut watcher, _) = write_during_last_background_recheck(&dir.0, Some(NONEMPTY));
+    let (_lever, mut watcher, _) = write_during_last_background_recheck(&dir.0, Some(NONEMPTY), false);
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "slow", None);
     assert_eq!(
@@ -919,8 +927,17 @@ fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_re
 
 #[test]
 fn a_listing_startup_write_cannot_restart_a_timed_out_foreground_recheck() {
+    check_foreground_timeout(false);
+}
+
+#[test]
+fn export_startup_writes_cannot_restore_the_full_deadline_after_reconciliation() {
+    check_foreground_timeout(true);
+}
+
+fn check_foreground_timeout(export_writes: bool) {
     let dir = TempDir::new();
-    let (_lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None);
+    let (_lever, mut watcher, held) = write_during_last_background_recheck(&dir.0, None, export_writes);
     wait_for_interruption(&held, 4);
     std::thread::sleep(Duration::from_millis(800));
     let exports = dir.0.join("exports.log");

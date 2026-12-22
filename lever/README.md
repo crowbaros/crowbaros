@@ -1660,10 +1660,10 @@ ACP today:
     recheck might itself have caused a write, Lever can check again on
     the one later pass after 5 s. Further writes can share that pass
     without postponing it or letting two slow exports keep restarting
-    each other. A write between passes during that last recheck gives
-    quiet sessions, including the one being checked, one more try within
-    the foreground budget. A timeout here cannot start another background
-    export.
+    each other. A write during that last recheck can give quiet sessions,
+    including the one being checked, one more try within the foreground
+    budget. Neither a timeout nor a write from that attempt can start
+    another background export.
 
     After the three follow-ups and the delayed pass, a write during an
     unchanged listing can still look like the harness's own. In that
