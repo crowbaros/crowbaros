@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 pub(crate) use surface::present_jump;
-pub use surface::{bind_jump, inspect, jump_socket, launch_person, present, validate_presentation};
+pub use surface::{bind_jump, inspect, jump_socket, launch_person, present, trim, validate_presentation};
 
 /// How long Viewer is left to answer for stills: longer than it gives itself.
 const STILLS_WAIT: Duration = STILLS_LIMIT.saturating_add(Duration::from_secs(2));

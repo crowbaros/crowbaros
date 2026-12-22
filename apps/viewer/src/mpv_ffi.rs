@@ -110,6 +110,10 @@ pub(crate) struct Player {
     subtitles: BTreeMap<RawFd, Arc<File>>,
 }
 
+fn seconds(micros: u64) -> String {
+    format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000)
+}
+
 extern "C" fn wake(owner: Handle) {
     unsafe { (&*owner.cast::<Thread>()).unpark() };
 }
@@ -187,7 +191,7 @@ impl Player {
             (c"audio-file-auto", c"no"),
             (c"cover-art-auto", c"no"),
             (c"demuxer", c"lavf"),
-            (c"demuxer-lavf-o", c"protocol_whitelist=file"),
+            (c"demuxer-lavf-o", c"protocol_whitelist=file,advanced_editlist=1"),
             (c"vo", c"libmpv"),
             (c"keep-open", c"yes"),
             (c"pause", c"yes"),
@@ -269,6 +273,30 @@ impl Player {
 
     pub(crate) fn seek(&self, ms: u64) -> Result<(), String> {
         self.command(&["seek", &format!("{}.{:03}", ms / 1000, ms % 1000), "absolute+exact"])
+    }
+
+    /// Shows `frame`. The player shows the first one that begins no more than 5 ms
+    /// before the time it is given, so it is given one that leaves out the one before.
+    /// In a video that is `entered_late` it begins to look from before the key frame.
+    pub(crate) fn show(&self, frame: crowbar_actions::ffmpeg::trim::Frame, entered_late: bool) -> Result<(), String> {
+        const EARLY: u64 = 5_000;
+        const SECOND: u64 = 1_000_000;
+        let after = frame.start.saturating_sub(frame.before);
+        let aim = frame.start.saturating_add(EARLY.saturating_sub(after / 2));
+        if entered_late {
+            let back = frame.start.saturating_sub(frame.enter).saturating_add(SECOND);
+            self.command(&["set", "hr-seek-demuxer-offset", &seconds(back)])?;
+        }
+        self.command(&["seek", &seconds(aim), "absolute+exact"])
+    }
+
+    /// Ends playback with `last`, before the frame after it, or with the file.
+    pub(crate) fn end_with(&self, last: Option<crowbar_actions::ffmpeg::trim::Frame>) -> Result<(), String> {
+        let end = last.map_or_else(
+            || "none".into(),
+            |last| seconds(last.end - crowbar_actions::ffmpeg::trim::margin(last.start, last.end)),
+        );
+        self.command(&["set", "end", &end])
     }
 
     pub(crate) fn seek_relative(&self, ms: i64) -> Result<(), String> {

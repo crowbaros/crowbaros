@@ -433,9 +433,10 @@ heard yet whether the desktop is locked.
 
 The shell cannot read the file. Open sends its full path through the launcher
 service's `OpenFile`, as for any other file. To ask whether the file is still
-there, for the Trash and for stills the shell names a recording instead, and
+there, for Trim, for the Trash and for stills the shell names a recording instead, and
 the launcher takes only the name of a file in the recordings folder, so the
-shell can move nothing else to the Trash. The launcher has Viewer make the
+shell can move nothing else to the Trash. For Trim the launcher starts
+`crowbaros-viewer --trim` with the recording's path. The launcher has Viewer make the
 stills and stops a Viewer that does not answer. `crowbaros-viewer --headless`
 runs `ffmpeg` as the person under Viewer's limits on time, memory and output,
 and answers with small PNGs and the length. The recorder does not make them,
@@ -1428,18 +1429,20 @@ descriptor checked by `crowbar-fs`. The player and the readers reopen that
 descriptor through procfs, so renaming or replacing the path cannot redirect
 a frame capture. Viewer is the one program that starts `ffprobe` and `ffmpeg`
 to read media, for stream and chapter information, grid thumbnails, preview
-strips and full-resolution PNGs. Their command lines, their limits and the
+strips and full-resolution PNGs. It also writes video, for
+[Trim](#trim). Their command lines, their limits and the
 readers of what they print are
 [`crowbar_actions::ffmpeg`](../libs/crowbar-actions/src/ffmpeg.rs), which starts
 neither. A program that needs pictures from a video without showing it sends
 `Read::Stills` to `crowbaros-viewer --headless`. It asks for up to four, spread
 from the first frame to the last, and gets those made within 20 seconds. The
-[recorder](#screen-recording) writes video and owns that half of `ffmpeg`.
+[recorder](#screen-recording) owns the command lines that write a recording.
 Closing or replacing the grid cancels its thumbnail readers. The readers accept
 local file input and a bounded list of containers. They share the Poppler
 child runner in `apps/viewer/src/child.rs`, whose only unsafe operation sets
-address space, CPU and file size limits before exec. On timeout or cancellation
-the runner kills and waits for the child.
+address space, CPU and file size limits before exec, and has the kernel end the
+child with Viewer. On timeout or cancellation the runner kills and waits for the
+child.
 
 [mpv_ffi.rs](../apps/viewer/src/mpv_ffi.rs) is the sole libmpv exception in
 `UNSAFE_FILES`. It resolves the C ABI of `libmpv.so.2` on first use. Only the
@@ -1447,7 +1450,10 @@ owner thread uses the client and render context. Both callbacks wake that
 thread through a stable pointer held until context release and synchronous
 player destruction. Events are read before the next poll invalidates their
 data. The software renderer writes into aligned four-byte pixels with a
-matching stride. Viewer keeps only the latest GPUI image. Captures use
+matching stride. The player asks FFmpeg to apply an MP4's edit list, as
+`ffprobe` does, so both leave out what the file hides and give a frame
+the same time. libmpv 0.37 turns that off unless it is asked for.
+Viewer keeps only the latest GPUI image. Captures use
 the source at the playback position, independent of display scaling.
 Explicit captures and background previews each have a bounded queue and
 a dedicated reader. Attaching a frame to Quote gives the queue, timestamp
@@ -1495,6 +1501,78 @@ signal, up to 150%. Until the audio output offers a stream level, the
 player applies the requested level in software. It assigns the two levels
 again when the output becomes available or changes. No control selects
 a system sink or another stream.
+
+### Trim
+
+Trim writes a shorter copy of a video as an MP4. Its command lines are
+[`crowbar_actions::ffmpeg::trim`](../libs/crowbar-actions/src/ffmpeg/trim.rs).
+[Viewer](../apps/viewer/src/trim/save.rs) runs them.
+
+**There is no plain stream copy.** One can begin only at a key frame, so a cut
+between two keeps the frames back to the one before and hides them behind an
+edit list. They play again in any program that ignores the list, and a person
+may be trimming to take something private out. A cut is made in one of two ways,
+and neither leaves anything of what was cut in the file, in picture or in sound:
+
+| Way | For | What it does |
+| --- | --- | --- |
+| Join | A recording that the recorder encoded on the CPU, with a key frame inside what is kept | Encodes the frames before that key frame, copies the rest and encodes the sound |
+| Encode | Every other video | Encodes picture and sound. Eight-bit color becomes H.264, deeper color ten-bit HEVC. No frame is out of order, so that the last one keeps its length. |
+
+Every frame keeps its own time, to within a millisecond, and the last one stays as
+long as it did. An MPEG file or a transport stream is entered a second before the
+key frame that a decoder needs, since a seek in it lands late. Frames that a file
+gives no time get theirs from the decoder. An AVI with frames out of order has no
+times that players agree on, so Trim is not offered for it.
+
+**A joined file has one set of H.264 parameters.** Some players take them from
+the head of the file alone and would garble one part of a file that holds two.
+The first frames are encoded with the recorder's own options, which give the
+same sets byte for byte. Viewer compares a hash of both before it joins and
+again in the finished file, and encodes in full when they differ, as they do
+for a recording made on an NVIDIA or VAAPI encoder. An option changed in the
+recorder and not in `head_args` costs the fast way and nothing else. The guest
+check fails then, since it expects a join.
+
+The sound is always encoded, because a copied AAC packet can hold 21 ms of what
+was cut. Every track keeps its language. One that `ffmpeg` knows no decoder of, as
+the spatial track of a phone, is left out, and Trim says so. Red, green and blue
+become BT.709 and are tagged so. Subtitles, chapters and the file's own
+tags are left out.
+
+**The original is only ever moved, and last.** The steps are in this order, and
+what goes wrong at one leaves what the steps before it made:
+
+1. Write into a file in the original's folder that has no name
+   (`crowbar_fs::Unfinished`). It is gone if Viewer or the machine stops. A
+   filesystem that has no such files, as FAT, gets a hidden temporary one.
+2. Read it back: its first and last frame, its length, its tracks. Sync it.
+3. Check that the original is the file that was opened. One that changed ends
+   the save. One that was moved or deleted does not.
+4. Pass the one point after which Cancel no longer stops the save, and is gone.
+5. Name the file `<name>-trimmed.mp4`, or the first free name after it. A long
+   name is cut short.
+6. To replace, move the original to the Trash, then rename the new file. If
+   another file has that name, it keeps `-trimmed`. Viewer holds the new file
+   open, and before each of the two checks that its path still leads to it and that
+   nobody wrote to it. So nothing else takes the original's name.
+
+A Trash on another disk gets a copy. The original goes only after that disk has
+written the copy and its record out (`crowbar_fs`), as for every Delete.
+
+A writer may use 6 GiB of address space, which a 4K encoder needs, and no other
+child of Viewer's may. It has no limit on time. It is stopped after 30 seconds
+in which `ffmpeg` reports nothing new, longer only while a large file's index is
+moved to its front. A file can say that it is a day long and hold two frames, so
+processor time and the size of the new file are bounded by what the original
+holds. A late start of a track and a gap inside it are filled with silence in full,
+within those bounds. A track that ends early ends early in the copy too, and one with
+no sound in what is kept has a second of silence, since a track cannot be empty.
+
+The handles stand on frames read with `ffprobe` a few seconds around them, so a long
+video opens as fast as a short one. A time given to `ffmpeg` or the player lies
+between two frames and never reaches the one before, however close they are
+(`trim::margin`).
 
 ## Inside Fulcrum and inside Lever
 
@@ -2444,7 +2522,7 @@ it. Where no check does, a reviewer holds it.
     crate that owns it, and every other crate takes it from there. So is the
     place and the environment of a program from outside, as OpenCode's. What
     CrowbarOS knows of XBPS's tools, `wpctl`, `pw-mon`, `gsettings`, iwd,
-    BlueZ, and reading media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
+    BlueZ, and reading and trimming media with `ffmpeg` and `ffprobe` is one module of `crowbar-actions` for each: its name and path, its command
     lines, the names it answers to, and the readers of what it prints. A
     caller runs the program or reaches the bus itself, and takes the rest
     from that module. The names of the Secret Service on the bus are
@@ -2891,7 +2969,7 @@ the programs a crate starts is
   `xbps-install`, `xbps-remove`, and `/var/db/xbps` (`crowbar-actions` and
   `base/helpers`); `curl`, `wpctl`, `pw-mon`, `fjord`, `net.connman.iwd`, and `org.bluez`
   (`crowbar-actions`); `ffprobe` (`crowbar-actions`) and `ffmpeg`
-  (`crowbar-actions` to read, `base/recorder` to write); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
+  (`crowbar-actions` to read and trim, `base/recorder` to record); `/usr/bin/reboot`, `/usr/bin/poweroff`, and
   `/usr/bin/zzz` (`crowbar-ipc`, through `PowerAct::program`); `/usr/bin/sv`,
   `visudo`, and `/usr/bin/gnome-keyring-daemon` (`base/helpers`); and `org.a11y.Bus`
   (`crowbar-protocol`, in `crowbar_protocol::buses`).

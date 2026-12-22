@@ -106,6 +106,10 @@ pub(crate) struct Viewer {
     pub(crate) lightbox: Option<lightbox::Lightbox>,
     pub(crate) held: Option<lightbox::Item>,
     pub(crate) markup: Option<markup::Markup>,
+    pub(crate) trim: Option<trim::Trim>,
+    pub(crate) opening_trim: bool,
+    /// Whether the next frame gives the focus back to the picture.
+    pub(crate) refocus: bool,
     pub(crate) retired: Vec<Arc<RenderImage>>,
     pub(crate) pages: BTreeMap<usize, Raster>,
     pub(crate) page_sizes: BTreeMap<usize, (f32, f32)>,
@@ -203,6 +207,9 @@ impl Viewer {
             lightbox: None,
             held: None,
             markup: None,
+            trim: None,
+            opening_trim: false,
+            refocus: false,
             retired: Vec::new(),
             pages: BTreeMap::new(),
             page_sizes: BTreeMap::new(),
@@ -334,6 +341,7 @@ impl Viewer {
             && !self.sheet
             && self.prompt.is_none()
             && self.markup.is_none()
+            && self.trim.is_none()
             && self.lightbox.is_none()
             && !self.fill.protects_document()
     }
@@ -409,6 +417,21 @@ impl Viewer {
         }
     }
 
+    /// Shows `path`, which took the open file's place, and says `status`.
+    pub(crate) fn open_in_place(&mut self, path: PathBuf, status: String, cx: &mut Context<Self>) {
+        let Some(current) = self.collection.current else { return };
+        let mut collection = self.collection.clone();
+        if let Some(place) = Arc::make_mut(&mut collection.paths).get_mut(current) {
+            *place = path;
+        }
+        self.load(Request::Select(collection, status), cx);
+    }
+
+    /// Where the Trash is that a file of the person's goes to.
+    pub(crate) fn trash_folder(&self) -> Result<PathBuf, String> {
+        self.trash.root.clone()
+    }
+
     pub(crate) fn reload_current(&mut self, cx: &mut Context<Self>) {
         if self.document.is_none() {
             return;
@@ -435,6 +458,7 @@ impl Viewer {
             _ => None,
         };
         let fresh = matches!(request, Request::Open(..));
+        self.opening_trim = matches!(request, Request::Open(_, Location::Trim));
         if !reload {
             self.status = "Opening…".into();
         }
@@ -672,6 +696,7 @@ impl Viewer {
         self.citation = None;
         self.generation += 1;
         self.pending_reload = false;
+        self.trim = None;
         self.fill.clear(&mut self.retired);
         self.prompt = None;
         self.path = None;
@@ -2339,7 +2364,7 @@ impl Viewer {
         }
         self.fullscreen = fullscreen;
         self.edge_controls = false;
-        if !self.sheet && self.prompt.is_none() && self.markup.is_none() {
+        if !self.sheet && self.prompt.is_none() && self.markup.is_none() && self.trim.is_none() {
             self.focus.focus(w, cx);
         }
         if fullscreen {

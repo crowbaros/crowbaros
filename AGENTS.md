@@ -280,6 +280,11 @@ or a Wayfinder type. They do not describe who should work on an issue or what
 stage it is in. Use assignees for ownership, linked pull requests for review,
 and native issue dependencies for blockers.
 
+File every issue under the tracker for its area. When you change a blocker or
+an issue closes, update the board's **Blocked by** column for the issues it
+affects, as [Keeping blockers current](docs/agents/issue-workflow.md#keeping-blockers-current)
+says.
+
 Do not add or restore workflow labels such as `needs-triage`, `needs-info`,
 `ready-for-agent`, `ready-for-human`, `human-review`, or `wontfix`. Use the
 project status, an issue comment when context is needed, and GitHub's close
