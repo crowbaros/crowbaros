@@ -1,3 +1,5 @@
+mod failed_repeat;
+
 use super::*;
 use crate::claude_code::{claude_instance_json, wait_for_instance_state, write_stub_account};
 

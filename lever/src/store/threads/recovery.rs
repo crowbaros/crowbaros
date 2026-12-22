@@ -9,7 +9,7 @@ pub(super) fn summary(row: &rusqlite::Row<'_>, independent: bool) -> rusqlite::R
     let revision = row.get::<_, i64>("recovery_version")? as u64;
     let state = match row.get::<_, String>("delivery")?.as_str() {
         "held" if !independent && row.get::<_, bool>("eligible_for_recovery")? => {
-            if row.get::<_, bool>("prompt_unsent")? {
+            if row.get::<_, Option<bool>>("prompt_may_have_been_sent")? == Some(false) {
                 RecoveryState::Unsent
             } else {
                 RecoveryState::Uncertain

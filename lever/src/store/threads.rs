@@ -173,7 +173,7 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                             UNION ALL
                             SELECT substr(th.text,1,256) AS text, th.seq AS seq FROM thoughts th WHERE th.thread_id=t.child_thread AND th.turn_number=t.child_turn
                         ) ORDER BY seq DESC LIMIT 1)
-                    ) WHEN t.state='interrupted' THEN (
+                    ) WHEN t.state IN ('interrupted','failed') THEN (
                         SELECT COALESCE(nullif(substr(p.answer,1,512),''), p.act_title)
                         FROM interrupted_progress p WHERE p.task=t.id
                     ) END,
@@ -185,13 +185,14 @@ const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instanc
                     CASE WHEN g.return_turn IS NOT NULL THEN
                         (SELECT r.state FROM turns r WHERE r.thread_id=g.parent_thread AND r.turn_number=g.return_turn)
                     END AS return_state,
-                    CASE WHEN t.state='interrupted' AND t.progress_turn IS NOT NULL THEN
+                    CASE WHEN t.state IN ('interrupted','failed') AND t.progress_turn IS NOT NULL THEN
                         (SELECT nullif(p.turn_number,t.child_turn) FROM interrupted_progress p WHERE p.task=t.id)
                     END AS progress_turn,
-                    CASE WHEN t.state='interrupted' THEN EXISTS (
+                    CASE WHEN t.state='interrupted' THEN NOT EXISTS (
                         SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
                           AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
-                    ELSE 0 END AS prompt_unsent,
+                         WHEN t.state='failed' AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
+                         THEN 1 END AS prompt_may_have_been_sent,
                     CASE WHEN t.state='interrupted' AND t.stop_scope IS NULL THEN EXISTS (
                         SELECT 1 FROM turns c JOIN threads h ON h.id=c.thread_id
                         WHERE c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -287,6 +288,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         purpose: r.get(15)?,
         activity: first_line_preview(r.get(18)?),
         progress_turn: r.get::<_, Option<i64>>("progress_turn")?.map(|turn| turn as u64),
+        prompt_may_have_been_sent: r.get("prompt_may_have_been_sent")?,
         excerpt: single_line_preview(r.get(19)?),
         at: r.get::<_, Option<i64>>(20)?.map(|at| at as u64),
         seq: r.get::<_, Option<i64>>(21)?.map(|seq| seq as u64),
@@ -513,7 +515,7 @@ impl Store {
         self.child_assignment(thread, None)
     }
 
-    pub(crate) fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
+    fn assignments_for_child(&self, thread: &str) -> Result<Vec<(String, TaskSummary)>, String> {
         let failed = |e| format!("could not read the child's assignments: {e}");
         self.conn
             .prepare(&format!(
@@ -2791,8 +2793,15 @@ impl Store {
     /// subagents' sessions as deleted in the same transaction, so a listing
     /// of the harness's sessions taken before the delete never brings them
     /// back as threads.
-    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<(), String> {
+    pub fn delete_thread(&self, thread: &str, now: i64) -> Result<Vec<(String, TaskSummary)>, String> {
         self.all_or_none("delete thread", || {
+            let failed = |e| format!("could not read the deleted thread’s assignments: {e}");
+            let assignments: String = self.conn.query_row(
+                "SELECT json_group_array(id) FROM (
+                    SELECT t.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+                    WHERE t.child_thread=?1 AND g.delivery<>'held' ORDER BY t.child_turn
+                )", [thread], |row| row.get(0),
+            ).map_err(failed)?;
             self.conn
                 .execute("DELETE FROM meta WHERE key IN (SELECT 'queued_folder:' || id FROM queued WHERE thread_id=?1)", [thread])
                 .map_err(|e| format!("could not forget the thread's queued folders: {e}"))?;
@@ -2847,7 +2856,14 @@ impl Store {
             self.conn
                 .execute("DELETE FROM threads WHERE id = ?1", params![thread])
                 .map_err(|e| format!("could not delete thread: {e}"))?;
-            Ok(())
+            self.conn.prepare_cached(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM json_each(?1) deleted
+                 CROSS JOIN tasks t ON t.id=deleted.value JOIN task_groups g ON g.id=t.group_id
+                 ORDER BY deleted.key"
+            )).map_err(failed)?
+                .query_map([assignments], |row| Ok((row.get(0)?, task_summary(row)?)))
+                .map_err(failed)?
+                .collect::<Result<_,_>>().map_err(failed)
         })
     }
 

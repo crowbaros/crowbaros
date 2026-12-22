@@ -70,7 +70,7 @@ pub(crate) use dock::run_dock;
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 pub(crate) use record::run_record;
 
-pub(crate) const SCENES: [&str; 87] = [
+pub(crate) const SCENES: [&str; 88] = [
     "thread",
     "thread-more",
     "generated-image",
@@ -133,6 +133,7 @@ pub(crate) const SCENES: [&str; 87] = [
     "reviews-failed",
     "reviews-interrupted",
     "reviews-uncertain",
+    "reviews-repeat-failed",
     "reviews-continuing",
     "reviews-resumed",
     "reviews-saved",
@@ -722,6 +723,7 @@ mod tests {
                 }
                 "reviews-interrupted"
                 | "reviews-uncertain"
+                | "reviews-repeat-failed"
                 | "reviews-continuing"
                 | "reviews-resumed"
                 | "reviews-saved"
@@ -745,6 +747,14 @@ mod tests {
                     if name == "reviews-uncertain" {
                         assert_eq!(tasks[2].child.as_ref().unwrap().turn, 2);
                         assert_eq!(tasks[2].progress_turn, Some(1));
+                    }
+                    if name == "reviews-repeat-failed" {
+                        assert!(tasks[1..].iter().all(|t| t.failed_repeat_warning().is_some()
+                            && t.child.as_ref().unwrap().turn == 2
+                            && RecoveryAction::for_task(t).is_none()));
+                        assert!(tasks[1].activity.is_none() && tasks[1].progress_turn.is_none());
+                        assert_eq!(tasks[2].progress_turn, Some(1));
+                        assert!(state.turns()[2].from_task);
                     }
                     assert_eq!(
                         RecoveryAction::ReturnResults {}.request("parent", tasks).is_some(),

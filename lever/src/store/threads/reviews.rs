@@ -97,7 +97,7 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         }
     });
     let activity = task.activity.take();
-    let partial = if task.state == TaskState::Interrupted && row.get::<_, bool>("unfinished")? {
+    let partial = if row.get::<_, bool>("unfinished")? {
         answer.take().filter(|text| !text.is_empty()).or(activity)
     } else {
         None
@@ -112,11 +112,6 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
     if task.state != TaskState::Refused {
         task.error = None;
     }
-    let prompt_may_have_been_sent = if task.state == TaskState::Interrupted {
-        Some(!row.get::<_, bool>("prompt_unsent")?)
-    } else {
-        None
-    };
     task.recovery = None;
     task.excerpt = None;
     task.at = None;
@@ -129,7 +124,6 @@ fn review_result(row: &rusqlite::Row<'_>, offset: u32) -> rusqlite::Result<Revie
         conditions: (done_when.is_some() || stop_when.is_some()).then_some(TaskConditions { done_when, stop_when }),
         answer,
         partial,
-        prompt_may_have_been_sent,
         truncated,
         next_task_result,
     })
@@ -681,9 +675,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,
-                    c.state IS 'interrupted' AS unfinished,
+                    t.state IN ('interrupted','failed') AND c.state IS NOT 'done' AS unfinished,
                     CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),?5+1,?3)
-                         WHEN t.state='interrupted' AND c.state='interrupted' THEN
+                         WHEN t.state IN ('interrupted','failed') THEN
                            (SELECT substr(CAST(p.answer AS BLOB),1,?3) FROM interrupted_progress p WHERE p.task=t.id)
                     END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
@@ -709,9 +703,9 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},c.done_when,c.stop_when,t.cwd AS folder,g.delivery IN ('suppressed','held') AS report_suppressed,
-                c.state IS 'interrupted' AS unfinished,
+                t.state IN ('interrupted','failed') AND c.state IS NOT 'done' AS unfinished,
                 CASE WHEN t.state IN ('done','interrupted') AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?2)
-                     WHEN t.state='interrupted' AND c.state='interrupted' THEN
+                     WHEN t.state IN ('interrupted','failed') THEN
                        (SELECT substr(CAST(p.answer AS BLOB),1,?2) FROM interrupted_progress p WHERE p.task=t.id)
                      WHEN t.ended_at IS NULL AND c.state='working' THEN substr(CAST(c.answer AS BLOB),-?2)
                      END AS excerpt,

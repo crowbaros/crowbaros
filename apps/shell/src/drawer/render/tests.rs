@@ -5938,6 +5938,63 @@ fn recovery_controls_keep_an_uncertain_prompt_out_of_the_group_choice_and_requir
 }
 
 #[gpui::test]
+fn a_failed_repeat_shows_prior_uncertainty_without_offering_another_prompt(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    for width in [360., 900.] {
+        let model = review_drawer(cx);
+        let tasks = (0..3)
+            .map(|i| {
+                json!({"id":format!("test-{i}"),"group":"check","turn":1,"position":i,
+                    "state":"failed","instance":"work","model":"example","purpose":format!("Check {i}"),
+                    "started":1,"ended":5,"child":{"thread":format!("child-{i}"),"turn":3},
+                    "activity":(i==0).then_some("Running cargo test"),"progress_turn":(i==0).then_some(1),
+                    "prompt_may_have_been_sent":(i!=2).then_some(true),
+                    "recovery":{"state":"claimed","turn":2,"revision":4}})
+            })
+            .collect::<Vec<_>>();
+        model.update(cx, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        let (_view, win) = cx
+            .add_window_view(|_, cx| super::AgentSurface::new(model.clone(), "Virtual-1".into(), 0., width, false, cx));
+        win.simulate_resize(size(px(width), px(960.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        for i in 0..3 {
+            let prefix = format!("Check {i} · Failed");
+            let label = tree
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label())
+                .find(|l| l.starts_with(&prefix))
+                .unwrap();
+            assert_eq!(label.matches("Failed").count(), 1, "{label}");
+            assert_eq!(
+                label.contains("An earlier prompt may have been sent"),
+                i != 2,
+                "{label}"
+            );
+            assert_eq!(
+                label.contains("Last progress from turn 1 · Running cargo test"),
+                i == 0,
+                "{label}"
+            );
+        }
+        assert!(!tree.nodes.iter().any(|(_, n)| n.role() == Role::Button
+            && n.label().is_some_and(|l| l.starts_with("Send again")
+                || l.starts_with("Resume")
+                || l.starts_with("Return saved"))));
+    }
+}
+
+#[gpui::test]
 fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
     use crate::agent::wire::parse_agent_event;
     use gpui::{px, size};

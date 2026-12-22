@@ -1866,10 +1866,13 @@ from what [Lever supports today](../lever/README.md#review).
   of work can join a group continuation. Missing admission history or
   any earlier uncertain attempt requires a separate confirmation. On a
   repeat, save the source turn of the assignment’s last progress with
-  the new attempt. Use it only when the repeat stopped before dispatch
-  with no evidence of work. Attribute that progress to its turn in the
-  clients and the report. The person can release the available results
-  with partial progress and the uncertainty marked for the parent.
+  the new attempt. Use it only when the repeat was interrupted or failed
+  before dispatch with no evidence of work. Keep a failed repeat closed.
+  Preserve the earlier uncertainty even if there is no progress to show.
+  Attribute any progress to its turn in both clients, the report and
+  handoffs. A group that finishes with a failed repeat can report
+  automatically. Tell the parent to leave uncertain effects for the
+  person to decide. The person can also release a held report.
   Keep a completed assigned answer readable in pages even when an
   interrupted helper or harness continuation holds the group. Bound
   unfinished replies separately from the single-line preview and mark

@@ -200,16 +200,18 @@ pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>)
             line.push_str(" · ");
             line.push_str(&recovery.state.label());
         }
-        if let Some(progress) = task
-            .activity
-            .as_deref()
-            .filter(|_| task.state == TaskState::Interrupted)
-        {
-            line.push_str("\n    ");
-            line.push_str(&task.last_progress_label());
-            line.push_str(" · ");
-            line.push_str(&plain(progress));
-        }
+    }
+    if let Some(warning) = task.failed_repeat_warning() {
+        line.push_str("\n    ");
+        line.push_str(warning);
+    }
+    if let Some(progress) = task.activity.as_deref()
+        && (task.state == TaskState::Interrupted || task.failed_repeat_warning().is_some())
+    {
+        line.push_str("\n    ");
+        line.push_str(&task.last_progress_label());
+        line.push_str(" · ");
+        line.push_str(&plain(progress));
     }
     if let Some(error) = &task.error {
         for detail in plain(error).lines() {
@@ -976,6 +978,7 @@ mod tests {
             independent: false,
             activity: Some("Reading files".into()),
             progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
             seq: None,

@@ -139,6 +139,7 @@ that the confirmation wraps without hiding **Cancel**.
 | `reviews-interrupted` | A saved answer and two prompts that never left Lever. Resume one or both. |
 | `reviews-continuing` | One review continues while another still needs a decision. |
 | `reviews-uncertain` | The last observed work and a warning before **Send again**. Escape cancels. |
+| `reviews-repeat-failed` | Two repeats failed before dispatch. Both warn about an earlier prompt. Only one has progress to show. Neither offers another repeat. |
 | `reviews-resumed` | A long command and a question waiting for the person. |
 | `reviews-saved` | All answers are saved. Return them to the parent. |
 | `reviews-return-interrupted` | The report has its own parent turn. It cannot be sent twice. |

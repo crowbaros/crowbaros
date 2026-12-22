@@ -120,6 +120,15 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
 
 /// Single-line preview text shown inline on a delegated task row.
 pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, online: bool) -> Option<String> {
+    let last_progress = || {
+        task.activity
+            .as_deref()
+            .and_then(|s| agent::single_line_excerpt(s, 160))
+            .map(|s| format!("{} · {s}", task.last_progress_label()))
+    };
+    if task.failed_repeat_warning().is_some() {
+        return last_progress();
+    }
     let activity = Activity::of(task, child, online);
     match activity {
         Activity::Working | Activity::Independent => task
@@ -146,11 +155,7 @@ pub(super) fn task_preview(task: &TaskSummary, child: Option<&ThreadSummary>, on
             .as_deref()
             .and_then(|s| agent::single_line_excerpt(s, 160))
             .map(|s| format!("Answer saved · {s}")),
-        Activity::Interrupted if task.activity.is_some() => task
-            .activity
-            .as_deref()
-            .and_then(|s| agent::single_line_excerpt(s, 160))
-            .map(|s| format!("{} · {s}", task.last_progress_label())),
+        Activity::Interrupted if task.activity.is_some() => last_progress(),
         Activity::Failed | Activity::Refused | Activity::Interrupted => task
             .error
             .as_deref()
@@ -934,6 +939,7 @@ impl AgentSurface {
             }
         });
         let preview = task_preview(task, child, state.connected());
+        let warning = task.failed_repeat_warning();
         let right_text = match activity {
             Activity::Waiting if task.ended.is_some() => String::new(),
             Activity::Independent => format!("Independent · {elapsed}"),
@@ -969,10 +975,13 @@ impl AgentSurface {
             _ => status,
         };
         let mut label = format!("{title} · {aria_status}");
+        if let Some(warning) = warning {
+            let _ = write!(label, " · {warning}");
+        }
         if let Some(ref excerpt) = preview {
             let _ = write!(label, " · {excerpt}");
         }
-        if !right_text.is_empty() {
+        if !right_text.is_empty() && right_text != aria_status {
             let _ = write!(label, " · {right_text}");
         }
         let _ = write!(label, " · {} · {model}", mark.name);
@@ -983,8 +992,9 @@ impl AgentSurface {
             label.push_str(" · May be stale");
         }
 
-        let (inline, progress) = if task.recovery.is_some()
-            && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
+        let (inline, progress) = if warning.is_some()
+            || task.recovery.is_some()
+                && matches!(activity, Activity::Working | Activity::Interrupted | Activity::Waiting)
         {
             (None, preview)
         } else {
@@ -1083,14 +1093,18 @@ impl AgentSurface {
                         .when(is_active, |right| right.child(style::state_dot(activity.colour(p)))),
                 )
             });
-        let body = if let Some(progress) = progress {
+        let body = if warning.is_some() || progress.is_some() {
             div().w_full().min_w_0().flex().flex_col().child(body).child(
                 div()
                     .pl(px(26.))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
                     .text_size(p.interface.px(style::SMALL))
                     .line_height(p.interface.line(18.))
                     .text_color(rgb(p.muted))
-                    .child(progress),
+                    .children(warning.map(|text| div().text_color(rgb(p.warning())).child(text)))
+                    .children(progress),
             )
         } else {
             body

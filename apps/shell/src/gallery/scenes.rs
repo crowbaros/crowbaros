@@ -1660,6 +1660,7 @@ pub(super) fn scene(name: &str) -> Scene {
         | "reviews-failed"
         | "reviews-interrupted"
         | "reviews-uncertain"
+        | "reviews-repeat-failed"
         | "reviews-continuing"
         | "reviews-resumed"
         | "reviews-saved"
@@ -1834,6 +1835,7 @@ fn reviews(name: &str) -> Scene {
             | ("reviews-continuing", "restart")
             | ("reviews-saved", _) => Some(RecoveryState::Held),
             ("reviews-uncertain", "tests") => Some(RecoveryState::Uncertain),
+            ("reviews-repeat-failed", _) => Some(RecoveryState::Claimed { turn: 3 }),
             ("reviews-interrupted" | "reviews-uncertain" | "reviews-continuing", _) => Some(RecoveryState::Unsent),
             ("reviews-resumed", _) => Some(RecoveryState::Resumed),
             ("reviews-return-interrupted", _) => Some(RecoveryState::ReturnInterrupted { turn: 3 }),
@@ -1846,6 +1848,8 @@ fn reviews(name: &str) -> Scene {
             "interrupted"
         } else if name == "reviews-stopped" {
             "stopped"
+        } else if name == "reviews-repeat-failed" {
+            "failed"
         } else if failed {
             if id == "tests" { "failed" } else { "stopped" }
         } else if id == "tests" {
@@ -1872,7 +1876,8 @@ fn reviews(name: &str) -> Scene {
         row.mode = Some("read-only".into());
         row.effort = Some("high".into());
         row.working |= row.waiting;
-        let blocked_repeat = recovery == Some(RecoveryState::Uncertain);
+        let blocked_repeat =
+            recovery == Some(RecoveryState::Uncertain) || name == "reviews-repeat-failed" && status == "failed";
         row.turns = if blocked_repeat || row.working && recovery.is_some() {
             2
         } else {
@@ -1908,10 +1913,11 @@ fn reviews(name: &str) -> Scene {
             }),
             started: row.started,
             ended: (!row.working).then_some(row.updated),
-            error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
-            progress_turn: blocked_repeat.then_some(1),
+            error: (failed && status == "failed").then(|| "The connection closed before the review finished.".into()),
+            progress_turn: (blocked_repeat && id == "tests").then_some(1),
+            prompt_may_have_been_sent: (blocked_repeat || status == "interrupted").then_some(blocked_repeat),
             activity: match recovery {
-                Some(RecoveryState::Uncertain) => Some("Running the restart tests".into()),
+                _ if blocked_repeat && id == "tests" => Some("Running the restart tests".into()),
                 _ if row.waiting => Some("Waiting on scope clarification".into()),
                 Some(_) if row.working => Some("cargo test --test restart".into()),
                 _ if row.working => Some("Reading worker/retry.rs".into()),
@@ -2023,6 +2029,17 @@ fn reviews(name: &str) -> Scene {
     }
     let repeat = RecoveryAction::SendAgain { task: "tests".into() }.request("parent", &ask.tasks);
     let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
+    if name == "reviews-repeat-failed" {
+        let mut result = turn(
+            3,
+            "Review results for turn 2.",
+            "The limit holds in a single run. The restart checks are unfinished. Check the earlier attempts before deciding whether to run them again.",
+            TurnState::Done,
+            (10, 3),
+        );
+        result.from_task = true;
+        parent.turns.push(result);
+    }
     if name == "reviews-return-interrupted" {
         let mut result = turn(
             3,

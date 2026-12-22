@@ -634,6 +634,87 @@ fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queu
 }
 
 #[test]
+fn a_handoff_keeps_failed_repeat_evidence_apart_from_private_and_subsequent_work() {
+    use super::super::recovery::{decision, tasks};
+
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["long command", "Which change?", "wait"]);
+    let first = receipt["tasks"][0]["child"].as_str().unwrap();
+    let last = receipt["tasks"][2]["child"].as_str().unwrap();
+    wait_until("the command, private question and partial answer", || {
+        let live = tasks(&mut peer, &parent);
+        live[0]["activity"].as_str().is_some_and(|a| a.contains("cargo test"))
+            && live[1]["waiting"] == true
+            && resume(&mut peer, last)["turns"][0]["answer"] == "waiting"
+    });
+    lever.kill_and_wait();
+    let (lever, mut peer) = reopen(&dir.0, &other.0);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let repeat = |task: &Value| decision(&parent, task, json!({"kind":"send-again","task":task["id"]}));
+    std::fs::write(dir.0.join("tools-error"), "").unwrap();
+    for index in [0, 1] {
+        let held = &tasks(&mut peer, &parent)[index];
+        assert_eq!(call(&mut peer, repeat(held))["reply"], "ok");
+        wait_until("the failed repeat", || {
+            tasks(&mut peer, &parent)[index]["state"] == "failed"
+        });
+        expect_delivery(&store(&lever), "held");
+    }
+    std::fs::remove_file(dir.0.join("tools-error")).unwrap();
+    let follow = call(&mut peer, json!({"op":"send","thread":first,"text":"Private review"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    assert_eq!(text_of(&turn_events(&mut peer, first, 3)), "Independent answer");
+    let held = tasks(&mut peer, &parent);
+    let again = repeat(&held[2]);
+    assert_eq!(call(&mut peer, again.clone())["reply"], "ok");
+    wait_until("the one dispatched repeat", || {
+        resume(&mut peer, last)["turns"][1]["answer"] == "waiting"
+    });
+    let turn = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, turn)), "answered");
+    let context = &prompts(&other.0)[0];
+    let snapshot: Vec<Value> =
+        serde_json::from_str(context.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    assert_eq!(snapshot.len(), 3);
+    for task in &snapshot[..2] {
+        assert_eq!(task["state"], "failed", "{task}");
+        assert_eq!(task["child"]["turn"], 2);
+        assert_eq!(task["prompt_may_have_been_sent"], true);
+        assert_eq!(task["decisions"], json!([]));
+    }
+    assert_eq!(snapshot[0]["progress_turn"], 1);
+    assert!(snapshot[0]["partial"].as_str().unwrap().contains("cargo test"));
+    assert!(snapshot[1].get("partial").is_none() && snapshot[1].get("progress_turn").is_none());
+    assert_eq!(snapshot[2]["progress"], "waiting");
+    assert!(snapshot[2].get("progress_turn").is_none() && snapshot[2].get("partial").is_none());
+    for private in [
+        "Which change",
+        "Codex has a question",
+        "Private review",
+        "Independent answer",
+    ] {
+        assert!(!context.contains(private), "{private}");
+    }
+    assert!(context.contains("Do not repeat an uncertain action."));
+    assert!(!context.contains("person chose to return"));
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    assert_eq!(call(&mut peer, again)["code"], "refused");
+    wait_until("the stopped repeat", || {
+        tasks(&mut peer, &parent)[2]["state"] == "stopped"
+    });
+    let stopped = tasks(&mut peer, &parent);
+    assert!(stopped[2].get("progress_turn").is_none() && stopped[2].get("prompt_may_have_been_sent").is_none());
+    expect_delivery(&store(&lever), "suppressed");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap().lines().count(),
+        5
+    );
+}
+
+#[test]
 fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_parent_session() {
     use super::super::recovery::{decision, tasks};
 

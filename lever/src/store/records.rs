@@ -228,8 +228,6 @@ pub(crate) struct ReviewResult {
     pub answer: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub partial: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prompt_may_have_been_sent: Option<bool>,
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_task_result: Option<TaskResultPage>,

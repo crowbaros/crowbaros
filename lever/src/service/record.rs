@@ -1879,8 +1879,7 @@ impl<'a> Recorder<'a> {
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.assignments_for_child(thread_id)?;
-        self.store.delete_thread(thread_id, unix_now())?;
+        let assignments = self.store.delete_thread(thread_id, unix_now())?;
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
@@ -1893,15 +1892,7 @@ impl<'a> Recorder<'a> {
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
-            .filter(|(_, task)| !task.recovery.is_some_and(|r| r.state.held()))
-            .map(|(thread, mut task)| {
-                task.child = None;
-                task.waiting = false;
-                task.independent = false;
-                task.activity = None;
-                task.excerpt = None;
-                task_event(thread, task)
-            })
+            .map(|(thread, task)| task_event(thread, task))
             .collect())
     }
 

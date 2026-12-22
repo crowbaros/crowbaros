@@ -172,6 +172,7 @@ mod proofs {
             error: None,
             activity: None,
             progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
             seq: None,

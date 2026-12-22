@@ -2354,11 +2354,11 @@ task ID. A summary may include `at` (how many bytes of the parent turn's answer
 had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
 bounded single-line `activity` preview of the child's current act or reasoning.
-An interrupted task can show the first line of the partial answer or the
+An interruption can leave the first line of a partial answer or the
 last act title in `activity`. The preview skips questions and acts
-linked to requests. When a repeat stops before dispatch,
-`progress_turn` identifies the earlier turn that supplied this progress.
-`child.turn` still identifies the latest attempt. A finished assigned
+linked to requests. If a repeat is interrupted or fails before dispatch,
+`progress_turn` identifies the earlier turn that supplied any saved
+progress. `child.turn` still identifies the latest attempt. A finished assigned
 turn can show a bounded single-line `excerpt` of its answer even if
 related work was interrupted.
 The preview leaves out the brief, raw failure and full transcript. Here the
@@ -2430,9 +2430,13 @@ If Lever cannot start or finish an account check after you choose to
 continue, it holds the assignment without sending that prompt. Check the
 sign-in and choose again. If an earlier attempt may have reached the Model,
 you still need to confirm **Send again…** for that assignment.
-If a repeat stops before dispatch, the **Last progress** label names
-the earlier turn. The parent receives the same turn number with any
-partial reply or act. Once a new prompt is dispatched, only progress
+
+If a repeat fails before Lever sends it, the drawer and terminal show
+**Failed** and warn that an earlier prompt may have been sent. The
+failed task has no repeat action. Check the child for any effects, even
+if it has no visible progress. When earlier work is available, **Last
+progress** names its turn. The parent receives the same turn number with
+the partial reply or act. Once a new prompt is dispatched, only progress
 from that attempt counts.
 
 Changing the parent’s account or session folder can prevent recovery.
@@ -2472,9 +2476,10 @@ retries a failed resume by sending the assignment to a fresh session.
 When you stop, archive, make independent or delete a child, its recovery
 choice goes away. A later turn in the child, including a new research
 assignment, also withdraws that choice. The parent receives the updated
-group revision. The report’s `prompt_may_have_been_sent` describes the
-interrupted turn using its saved evidence, even when the child can no
-longer resume it.
+group revision. In summaries and reports, `prompt_may_have_been_sent`
+describes the interrupted assignment using its saved evidence, even
+when the child can no longer resume it. A repeat that fails before
+dispatch keeps this flag true for the earlier attempt.
 
 The report stays on hold while any interruption remains unresolved.
 After the last continuation, the group is `resumed` and follows the usual
@@ -2793,8 +2798,10 @@ finished, `answer` and its pages are still available. If the turn itself
 was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
 reply or a preview of the last act when there is no reply. A longer reply
 sets `truncated` to true. Only completed answers have a next page.
-When `progress_turn` is present, cite that turn for `partial`. Later
-follow-ups and other assignments in the child stay out of the report.
+When `progress_turn` is present, cite that turn for `partial`. This also
+applies when a repeat fails before dispatch and the group reports
+automatically. Later follow-ups and other assignments in the child
+stay out of the report.
 The parent must identify what remains and which uncertain effects
 need the person's decision.
 A return carries no desktop context, chooses no new
