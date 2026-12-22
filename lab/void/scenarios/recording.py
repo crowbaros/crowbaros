@@ -915,6 +915,38 @@ def camera_in_the_theme(session, recordings, theme):
     compare(session, recordings, path, seen)
 
 
+def camera_that_is_slow(session, recordings):
+    """A camera that answers nobody for a while: the count waits for it with its sign up, Enter skips the wait,
+    and the camera joins the recording."""
+    def stands_still(still):
+        session.run(f"pkill -{'STOP' if still else 'CONT'} -f '[u]sb_camera.py {CAMERA}'")
+
+    cards_leave(session)
+    before = recordings.files()
+    nothing = pixels(session, 'recording-camera-slow-before')
+    signs = (700, 2, 260, 20)
+    picker(session)
+    session.key('b')
+    stands_still(True)
+    try:
+        session.key('ctrl', 'a')
+        time.sleep(3.4)
+        idle = recordings.is_in('idle')
+        session.capture('recording-camera-slow-waits')
+        session.key('ret')
+        session.wait('Enter starts the recording without it', lambda: recordings.is_in('recording'), 3)
+        session.capture('recording-camera-slow-begun')
+    finally:
+        stands_still(False)
+    waits, begun = (guest.png_pixels(session.work / f'recording-camera-slow-{name}.png')[2] for name in ('waits', 'begun'))
+    session.check('the count is over and nothing is recorded', idle)
+    session.check('the sign is up while the camera opens', differing(nothing, waits, signs) is not None)
+    session.check('nobody is seen yet', not Bubble(begun).box)
+    session.wait('the camera joins the recording', lambda: bubble_on_display(session, 'recording-camera-slow-joins').is_one_disc(), 15)
+    session.key('meta_l', 'sysrq')
+    recordings.new_file(before, 'a recording whose camera was slow is saved')
+
+
 def camera_kept_from_a_thread(session, recordings):
     """A thread the display is shared with is given the desktop and not the camera's preview."""
     look = 'Look at the display'
@@ -1331,6 +1363,7 @@ def endings(session, mark):
     camera_beside_sound(session, recordings)
     cost(session, recordings, camera=True)
     camera_in_use(session, recordings)
+    camera_that_is_slow(session, recordings)
     camera_kept_from_a_thread(session, recordings)
     camera_let_go(session, recordings)
     unplug(session, CAMERA)
