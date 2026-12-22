@@ -15,7 +15,9 @@ Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 `chromium` and `google-chrome` started in a thread use that thread's own
 profiles, never the person's. A site that needs a sign-in can be signed in
 to by the person in the thread's window, and it lasts as long as the thread.
-For sign-ins that every new thread's Google Chrome starts with, the person
-chooses Sign in for the Agent on Google Chrome in the launcher. That action
-and Clear the Agent's sign-ins are the person's to use. A thread that has
-already opened Chrome does not get sign-ins saved later.
+For sign-ins that threads share, the person chooses Sign in for the Agent on
+Google Chrome in the launcher, then closes every window it opened. A thread
+gets the saved sign-ins when it first opens Google Chrome, and none saved
+later. That action and Clear the Agent's sign-ins are the person's to use.
+Those windows and a thread's have the app ID `google-chrome-agent`. The
+person's own have `google-chrome`.

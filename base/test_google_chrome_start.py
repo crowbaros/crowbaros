@@ -1,11 +1,15 @@
 """Base's Google Chrome start program leaves the person's Chrome alone, gives a
 thread's a profile of its own, and copies the Agent's saved sign-ins one way."""
+import fcntl
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 DESKTOP = Path(__file__).parent / 'desktop'
@@ -13,10 +17,20 @@ SIGN_IN = '--crowbar-agent-sign-in'
 CLEAR = '--crowbar-agent-clear'
 THREAD = 't-0123456789ab'
 FAKE = '''#!/bin/sh
+[ "${1:-}" != --crowbar-fake-relaunch ] || { shift; sleep 0.4; }
 for a in "$@"; do
   printf '%s\\n' "$a"
   case "$a" in --user-data-dir=*) profile=${a#*=} ;; esac
 done
+echo "started $*" >> "$ROOT/log"
+printf %s "${CHROME_CONFIG_HOME:-}" > "$ROOT/config-home"
+[ -n "${profile:-}" ] && [ -d "$profile" ] || exit "${CODE:-0}"
+[ -z "${SLOW:-}" ] || sleep "$SLOW"
+holder=$(readlink "$profile/SingletonLock") && [ -e "/proc/${holder##*-}" ] && {
+  echo handed-over >> "$ROOT/log"
+  exit 0
+}
+ln -sfn "host-$$" "$profile/SingletonLock"
 [ -z "${SITE:-}" ] || {
   d="$profile/Default"
   mkdir -p "$d/Local Storage" "$d/IndexedDB" "$d/Cache"
@@ -25,9 +39,27 @@ done
   printf '%s' '{"os_crypt":{"key":"k"},"account_info":"private"}' > "$profile/Local State"
 }
 [ -z "${LINK:-}" ] || ln -sfn "$LINK" "$profile/Default/IndexedDB/link"
-[ -z "${HELD:-}" ] || ln -sfn "host-$HELD" "$profile/SingletonLock"
+while [ -n "${HOLD:-}" ] && [ -e "$HOLD" ]; do sleep 0.05; done
+rm -f "$profile/SingletonLock"
+[ -z "${RELAUNCH:-}" ] || SITE=$RELAUNCH RELAUNCH= "$0" --crowbar-fake-relaunch "$@" > /dev/null &
 exit "${CODE:-0}"
 '''
+PAUSE = '''while [ -e "$ROOT/pause-{name}" ]; do
+  : > "$ROOT/paused-{name}"
+  sleep 0.05
+done
+'''
+SYNC = '#!/bin/sh\necho "$*" >> "$ROOT/synced"\n' + PAUSE.replace('{name}', 'sync')
+REMOVE = ('#!/bin/sh\nif [ -d "$ROOT/home/.local/state/crowbaros/agent-browser/google-chrome/cleared" ]; then\n'
+          + PAUSE.replace('{name}', 'rm') + 'fi\nexec /bin/rm "$@"\n')
+FOOT = '''#!/bin/sh
+printf '%s\\n' "$@" >> "$ROOT/asked"
+[ -n "${REPLY+set}" ] || exit 230
+while :; do case "$1" in --*) shift ;; *) break ;; esac; done
+printf '%s\\n' "$REPLY" | "$@"
+'''
+NOTIFY = '#!/bin/sh\nprintf "%s\\n" "$@" >> "$ROOT/told"\n'
+QUICK = ('relaunch_wait=2', 'relaunch_wait=0')
 
 
 class GoogleChromeStart(unittest.TestCase):
@@ -42,10 +74,10 @@ class GoogleChromeStart(unittest.TestCase):
         self.app.chmod(0o755)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        notify = self.bin / 'notify-send'
-        notify.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{self.root}/told"\n')
-        notify.chmod(0o755)
-        self.program = self.write_program()
+        for name, text in (('notify-send', NOTIFY), ('sync', SYNC), ('rm', REMOVE), ('foot', FOOT)):
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        self.program = self.write_program(QUICK)
         state = self.home / '.local/state/crowbaros'
         self.agent = state / 'agent-browser/google-chrome'
         self.threads = state / 'threads'
@@ -64,7 +96,7 @@ class GoogleChromeStart(unittest.TestCase):
         return program
 
     def command(self, *args, thread=None, **extra):
-        env = {'HOME': str(self.home), 'PATH': f'{self.bin}:{os.environ["PATH"]}', **extra}
+        env = {'HOME': str(self.home), 'ROOT': str(self.root), 'PATH': f'{self.bin}:{os.environ["PATH"]}', **extra}
         if thread is not None:
             env['CROWBAR_THREAD_ID'] = thread
         return ['sh', str(self.program), str(self.app), *args], env
@@ -72,6 +104,38 @@ class GoogleChromeStart(unittest.TestCase):
     def start(self, *args, thread=None, **extra):
         command, env = self.command(*args, thread=thread, **extra)
         return subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
+
+    def begin(self, *args, thread=None, **extra):
+        command, env = self.command(*args, thread=thread, **extra)
+        process = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                   start_new_session=True)
+        self.addCleanup(self.end, process)
+        return process
+
+    def end(self, process):
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(10)
+
+    def until(self, ready):
+        limit = time.monotonic() + 20
+        while not ready():
+            self.assertLess(time.monotonic(), limit, 'nothing happened')
+            time.sleep(0.02)
+
+    def read(self, name):
+        path = self.root / name
+        return path.read_text() if path.exists() else ''
+
+    def hold(self, name):
+        path = self.root / name
+        path.touch()
+        return path
+
+    def saved(self):
+        return (self.agent / 'saved/Default/Cookies').read_text()
 
     def profile(self, thread=THREAD):
         return self.threads / thread / 'google-chrome'
@@ -88,17 +152,19 @@ class GoogleChromeStart(unittest.TestCase):
             result = self.start('--incognito', 'https://example.org/a b', thread=thread)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), ['--incognito', 'https://example.org/a b'])
+        self.assertEqual(self.read('config-home'), '')
         self.assertFalse((self.home / '.local').exists())
 
     def test_a_threads_chrome_has_a_profile_of_its_own_and_its_page_in_the_tree(self):
         result = self.start('https://example.org', thread=THREAD)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            '--ozone-platform=wayland', '--force-renderer-accessibility',
+            '--class=google-chrome-agent', '--ozone-platform=wayland', '--force-renderer-accessibility',
             f'--user-data-dir={self.profile()}', '--no-first-run', '--no-default-browser-check',
             'https://example.org'])
         for made in (self.profile(), self.profile().parent, self.threads):
             self.assertEqual(stat.S_IMODE(made.stat().st_mode), 0o700, made)
+        self.assertEqual(self.read('config-home'), f'{self.threads}/{THREAD}/google-chrome-config')
         self.assertFalse((self.profile() / 'Default/Cookies').exists())
         self.assertNotIn(str(self.profile()), self.start(thread='t-other').stdout)
 
@@ -112,7 +178,10 @@ class GoogleChromeStart(unittest.TestCase):
         self.start(thread='t-before')
         saved = self.start(SIGN_IN, SITE='signed in', LINK='/etc/passwd')
         self.assertEqual(saved.returncode, 0, saved.stderr)
-        self.assertIn(f'--user-data-dir={self.agent}/open', saved.stdout)
+        for flag in (f'--user-data-dir={self.agent}/open', '--class=google-chrome-agent', '--disable-background-mode'):
+            self.assertIn(flag, saved.stdout.splitlines())
+        self.assertEqual(self.read('config-home'), f'{self.agent}/open')
+        self.assertEqual(self.read('synced'), f'-f {self.agent}/saved.new\n')
         self.assertIn('Sign-ins saved for the Agent', (self.root / 'told').read_text())
         self.assertEqual(self.start(thread=THREAD).returncode, 0)
         copied = sorted(str(p.relative_to(self.profile())) for p in self.profile().rglob('*'))
@@ -142,18 +211,117 @@ class GoogleChromeStart(unittest.TestCase):
 
     def test_a_save_that_fails_keeps_the_one_before(self):
         self.start(SIGN_IN, SITE='good')
-        for number, extra in enumerate(({'CODE': '1'}, {'HELD': str(os.getpid())})):
-            result = self.start(SIGN_IN, SITE='bad', **extra)
-            self.assertEqual(result.returncode, 1, extra)
-            self.assertIn("Could not save the Agent's sign-ins", result.stderr)
-            self.start(thread=f't-{number}')
-            self.assertEqual(self.cookie(f't-{number}'), 'good')
-        (self.agent / 'open/SingletonLock').unlink()
-        self.program = self.write_program(('max_kib=524288', 'max_kib=1'))
+        result = self.start(SIGN_IN, SITE='bad', CODE='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not save the Agent's sign-ins", result.stderr)
+        self.program = self.write_program(QUICK, ('max_kib=524288', 'max_kib=1'))
         self.assertEqual(self.start(SIGN_IN, SITE='large').returncode, 1)
-        self.assertFalse((self.agent / 'saved.new').exists())
         self.start(thread=THREAD)
         self.assertEqual(self.cookie(), 'good')
+
+    def test_a_sign_in_during_a_save_waits_and_is_saved_too(self):
+        pause = self.hold('pause-sync')
+        first = self.begin(SIGN_IN, SITE='first')
+        self.until((self.root / 'paused-sync').exists)
+        second = self.begin(SIGN_IN, SITE='second')
+        time.sleep(0.5)
+        self.assertEqual(self.read('log').count('started'), 1)
+        pause.unlink()
+        self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
+        self.assertNotIn('handed-over', self.read('log'))
+        self.assertEqual(self.saved(), 'second')
+
+    def test_a_sign_in_during_a_clear_waits_and_starts_signed_out(self):
+        self.start(SIGN_IN, SITE='good')
+        pause = self.hold('pause-rm')
+        clear = self.begin(CLEAR, REPLY='yes')
+        self.until((self.root / 'paused-rm').exists)
+        sign_in = self.begin(SIGN_IN)
+        time.sleep(0.5)
+        self.assertEqual(self.read('log').count('started'), 1)
+        pause.unlink()
+        self.assertEqual((clear.wait(20), sign_in.wait(20)), (0, 0))
+        self.assertFalse((self.agent / 'saved/Default/Cookies').exists())
+        self.assertTrue((self.agent / 'saved').exists())
+
+    def test_a_clear_during_a_save_waits_and_clears_what_was_saved(self):
+        pause = self.hold('pause-sync')
+        sign_in = self.begin(SIGN_IN, SITE='good')
+        self.until((self.root / 'paused-sync').exists)
+        clear = self.begin(CLEAR, REPLY='yes')
+        time.sleep(0.5)
+        self.assertIsNone(clear.poll())
+        pause.unlink()
+        self.assertEqual((sign_in.wait(20), clear.wait(20)), (0, 0))
+        self.assertFalse((self.agent / 'saved').exists())
+        self.assertFalse((self.agent / 'open').exists())
+
+    def test_waiting_for_a_save_has_a_limit_and_says_so(self):
+        self.program = self.write_program(QUICK, ('work_wait=90', 'work_wait=0.2'))
+        self.agent.mkdir(parents=True)
+        with open(self.agent / 'work.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result = self.start(SIGN_IN, SITE='late')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Could not open the Agent's Chrome", result.stderr)
+        self.assertEqual(self.read('log'), '')
+
+    def test_a_second_sign_in_joins_the_open_window_even_as_it_starts(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='good', HOLD=str(hold), SLOW='0.8')
+        self.until(lambda: 'started' in self.read('log'))
+        self.assertEqual(self.start(SIGN_IN).returncode, 0)
+        self.assertIn('handed-over', self.read('log'))
+        self.assertIsNone(first.poll())
+        hold.unlink()
+        self.assertEqual(first.wait(20), 0)
+        self.assertEqual(self.saved(), 'good')
+        self.assertEqual(self.read('told').count('Sign-ins saved'), 1)
+
+    def test_a_chrome_whose_start_program_was_killed_is_said_and_still_saved(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='good', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        first.kill()
+        first.wait(10)
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 1)
+        second = self.begin(SIGN_IN)
+        self.until(lambda: "The Agent's Chrome was already open" in self.read('told'))
+        self.until(lambda: 'handed-over' in self.read('log'))
+        time.sleep(0.3)
+        self.assertIsNone(second.poll())
+        self.assertFalse((self.agent / 'saved').exists())
+        hold.unlink()
+        self.assertEqual(second.wait(20), 0)
+        self.assertEqual(self.saved(), 'good')
+        self.assertNotIn('Could not', self.read('told'))
+
+    def test_a_chrome_that_opens_during_the_copy_is_copied_again_once_closed(self):
+        pause = self.hold('pause-sync')
+        first = self.begin(SIGN_IN, SITE='torn')
+        self.until((self.root / 'paused-sync').exists)
+        code = 'import sys, time; time.sleep(60)'
+        other = subprocess.Popen([sys.executable, '-c', code, f'--user-data-dir={self.agent}/open'])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        (self.agent / 'open/SingletonLock').symlink_to(f'host-{other.pid}')
+        pause.unlink()
+        time.sleep(0.5)
+        self.assertFalse((self.agent / 'saved').exists())
+        (self.agent / 'open/Default/Cookies').write_text('whole')
+        (self.agent / 'open/SingletonLock').unlink()
+        self.assertEqual(first.wait(20), 0)
+        self.assertEqual(self.saved(), 'whole')
+
+    def test_a_chrome_that_relaunches_itself_is_saved_when_the_new_one_closes(self):
+        self.program = self.write_program(('relaunch_wait=2', 'relaunch_wait=1'))
+        self.assertEqual(self.begin(SIGN_IN, SITE='before', RELAUNCH='after').wait(20), 0)
+        self.assertEqual(self.saved(), 'after')
+
+    def test_a_lock_left_by_a_crash_does_not_look_open(self):
+        (self.agent / 'open/Default').mkdir(parents=True)
+        (self.agent / 'open/SingletonLock').symlink_to(f'host-{os.getpid()}')
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 0)
 
     def test_a_swap_that_stopped_halfway_leaves_the_save_before_in_use(self):
         self.start(SIGN_IN, SITE='good')
@@ -182,29 +350,82 @@ class GoogleChromeStart(unittest.TestCase):
             self.assertEqual(self.cookie(thread), 'good')
             self.assertEqual((self.profile(thread) / 'Default/IndexedDB/data').read_text(), 'good')
 
-    def test_clearing_leaves_new_threads_signed_out_and_waits_for_the_window_to_close(self):
-        self.start(SIGN_IN, SITE='good', HELD=str(os.getpid()))
-        self.assertEqual(self.start(CLEAR).returncode, 1)
-        self.assertTrue((self.agent / 'open').exists())
-        (self.agent / 'open/SingletonLock').unlink()
+    def test_clearing_asks_first_and_leaves_new_threads_signed_out(self):
         self.start(SIGN_IN, SITE='good')
         self.start(thread='t-before')
-        result = self.start(CLEAR)
+        for reply in ('', 'y', 'no'):
+            self.assertEqual(self.start(CLEAR, REPLY=reply).returncode, 0)
+            self.assertEqual(self.saved(), 'good')
+        self.assertIn('bookmarks, history and settings', self.read('asked'))
+        self.assertIn('--app-id=google-chrome-agent', self.read('asked'))
+        result = self.start(CLEAR, REPLY='yes')
         self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
-        self.assertEqual(sorted(p.name for p in self.agent.iterdir()), ['lock', 'open.lock'])
+        self.assertEqual(sorted(p.name for p in self.agent.iterdir()), ['lock', 'run.lock', 'work.lock'])
         self.start(thread=THREAD)
         self.assertFalse((self.profile() / 'Default/Cookies').exists())
         self.assertEqual(self.cookie('t-before'), 'good')
 
+    def test_a_question_that_cannot_be_shown_clears_nothing_and_says_so(self):
+        self.start(SIGN_IN, SITE='good')
+        result = self.start(CLEAR)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Nothing was cleared', result.stderr)
+        self.assertEqual(self.saved(), 'good')
+
+    def test_a_clear_stopped_while_deleting_leaves_nothing_a_thread_copies(self):
+        self.start(SIGN_IN, SITE='good')
+        shutil.copytree(self.agent / 'saved', self.agent / 'saved.old')
+        pause = self.hold('pause-rm')
+        clear = self.begin(CLEAR, REPLY='yes')
+        self.until((self.root / 'paused-rm').exists)
+        self.end(clear)
+        pause.unlink()
+        self.assertTrue((self.agent / 'cleared/saved').exists())
+        self.start(thread=THREAD)
+        self.assertFalse((self.profile() / 'Default/Cookies').exists())
+        self.assertEqual(self.start(SIGN_IN, SITE='again').returncode, 0)
+        self.assertFalse((self.agent / 'cleared').exists())
+        self.assertEqual(self.saved(), 'again')
+
+    def test_a_clear_waits_for_the_window_to_close(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='good', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        result = self.start(CLEAR, REPLY='yes')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("The Agent's Chrome is open", result.stderr)
+        hold.unlink()
+        self.assertEqual(first.wait(20), 0)
+        self.assertEqual(self.saved(), 'good')
+
+    def test_threads_read_the_saved_copy_together_and_never_during_a_swap(self):
+        self.start(SIGN_IN, SITE='good')
+        with open(self.agent / 'lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            self.assertEqual(self.begin(thread='t-a').wait(10), 0)
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = self.begin(thread='t-b')
+            time.sleep(0.4)
+            self.assertIsNone(waiting.poll())
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            self.assertEqual(waiting.wait(10), 0)
+        self.assertEqual(self.cookie('t-b'), 'good')
+
+    def test_a_missing_lock_file_does_not_stop_a_thread(self):
+        self.start(SIGN_IN, SITE='good')
+        (self.agent / 'lock').unlink()
+        self.assertEqual(self.start(thread=THREAD).returncode, 0)
+        self.assertEqual(self.cookie(), 'good')
+
     def test_a_thread_is_refused_the_persons_actions(self):
         self.start(SIGN_IN, SITE='good')
         for action in (SIGN_IN, CLEAR):
-            result = self.start(action, thread=THREAD, SITE='bad')
+            result = self.start(action, thread=THREAD, SITE='bad', REPLY='yes')
             self.assertEqual((result.returncode, result.stdout), (64, ''))
         group = self.root / 'cgroup'
         group.write_text('0::/crowbar-lever/threads/t-0123456789ab\n')
         self.program = self.write_program(('/proc/self/cgroup', str(group)))
-        self.assertEqual(self.start(CLEAR).returncode, 64)
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 64)
         self.assertEqual((self.agent / 'saved/Default/Cookies').read_text(), 'good')
 
     def test_a_profile_that_is_a_link_is_not_followed(self):
@@ -219,6 +440,28 @@ class GoogleChromeStart(unittest.TestCase):
         (self.agent / 'saved').symlink_to(self.person)
         self.start(thread='t-other')
         self.assertFalse((self.profile('t-other') / 'Default/Cookies').exists())
+
+    def test_a_link_in_the_saved_copy_is_not_followed(self):
+        self.start(SIGN_IN, SITE='good')
+        cookies = self.agent / 'saved/Default/Cookies'
+        cookies.unlink()
+        cookies.symlink_to(self.person / 'Default/Cookies')
+        self.assertEqual(self.start(thread='t-a').returncode, 0)
+        self.assertFalse(os.path.lexists(self.profile('t-a') / 'Default/Cookies'))
+        shutil.rmtree(self.agent / 'saved/Default')
+        (self.agent / 'saved/Default').symlink_to(self.person / 'Default')
+        self.assertEqual(self.start(thread='t-b').returncode, 1)
+        self.assertFalse(self.profile('t-b').exists())
+
+    def test_a_profile_that_becomes_a_link_while_a_start_waits_is_refused(self):
+        self.start(thread=THREAD)
+        shutil.rmtree(self.profile())
+        with open(self.profile().parent / 'google-chrome.lock', 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            waiting = self.begin(thread=THREAD)
+            time.sleep(0.4)
+            self.profile().symlink_to(self.person)
+        self.assertEqual(waiting.wait(10), 1)
 
 
 if __name__ == '__main__':

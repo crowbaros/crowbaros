@@ -592,23 +592,36 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   separate process whichever starts first. The person can sign in there, and
   that sign-in lasts as long as the thread.
   An installed Chrome gets this when it next updates or is installed again.
+- The Agent's Google Chrome windows, a thread's and the one below, have the
+  app ID `google-chrome-agent`. The shell names them Google Chrome for the
+  Agent, and a click on Google Chrome never goes to one. `CHROME_CONFIG_HOME`
+  keeps their crash reports out of the person's folder too, so the person's
+  own profile is never read, copied or changed.
 - **Sign in for the Agent**, an action on Google Chrome's launcher entry,
   opens a Chrome kept for the Agent in
-  `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person
-  closes it, its cookies and site storage are saved, and every new thread's
-  profile starts with a copy. Every thread can then use those sign-ins.
+  `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person has
+  closed every window of it, its cookies and site storage are saved and a
+  notification says so. Any thread that opens Google Chrome for the first time
+  after that starts with a copy, so every thread can use those sign-ins.
   Passwords, history, extensions and Chrome sync are not copied, and nothing
   returns from a thread. Cookies that end with the browser session are not
   kept, and a site may still ask a thread to sign in. The copy is limited to
   512 MiB; past that, the one saved before stays.
-  **Clear the Agent's sign-ins** deletes the saved ones. A thread that already
-  copied them keeps its copy until it is deleted, so signing out on the site
-  is what ends those. Removing Google Chrome leaves the saved sign-ins, and
-  says where they are and how to delete them.
-  The person's own profile is never read, copied or changed.
-  A thread is refused both actions, by its `CROWBAR_THREAD_ID` and its control
+  Signing in again while it is being saved or cleared waits up to 90 seconds.
+  When Chrome restarts itself, the save waits for the new one to close. A new
+  one that takes more than two seconds to start can miss that save, and its
+  changes are saved after the next Sign in for the Agent.
+- **Clear the Agent's sign-ins** asks in a terminal window first, as Base's
+  notifications have no buttons. It then deletes the Agent's Chrome, bookmarks
+  and history included, and the saved copy. A thread that already copied the
+  sign-ins keeps them until it is deleted. A site's own list of signed-in
+  devices, where it has one, can end those sooner. Removing Google Chrome
+  leaves the saved sign-ins, and says where they are and how to delete them.
+- A thread is refused both actions, by its `CROWBAR_THREAD_ID` and its control
   group. That guards the normal route and is not a boundary: a thread runs as
   the person's account, so its processes can read and write those files.
+  That a copied cookie opens with a real keyring is not yet proven. It was
+  tested only with Chrome's own basic password store.
 - Base also installs a built-in Chromium/Chrome `Quote` extension
   ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
   [`host/pack-crx3.py`](host/pack-crx3.py) into
