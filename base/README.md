@@ -797,16 +797,21 @@ a time, without sound, to `~/Videos/Recordings`. It listens on
 [`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
 for the person's programs, such as
 [`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
-refuses a caller in a thread's control group.
+refuses every caller in Lever's control group.
 
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
-serves the recorder alone. The video is H.264 High in BT.709 at a constant
+serves the recorder alone. The folder belongs to the group `crowbar-recorder`,
+which has no member: `recorder-run` gives it to the service, so no other
+program of the person's can open the socket. A machine from an image without
+the group gets it from `crowbar_dev.py apply`. Until then nothing can record
+and the rest of the desktop is unaffected. The video is H.264 High in BT.709 at a constant
 60 frames a second, at most 3840x2160, or 2160x3840 when it is taller than
 wide. On an NVIDIA GPU a picture stays in the GPU's memory from Fulcrum to
 NVENC, and FFmpeg only writes the file. On any other, the service gives FFmpeg
 each picture as NV12, to encode with VA-API or with x264 on the CPU. A way that
-fails before any video is in the file gives way to the next, for at most
-30 seconds in all. When nothing on the screen changes, the last picture is
+fails while nothing in the file plays gives way to the next, even once the
+recording has started. The clock then starts again and only what came before is
+missing. A start is answered within 30 seconds. When nothing on the screen changes, the last picture is
 repeated. A window that changes size is fitted inside the size it started at,
 with black around it.
 
@@ -817,7 +822,8 @@ repeated and dropped and the frames cut for each recording.
 
 A recording ends when it is stopped, the desktop locks, its window closes, its
 display goes away, the disk runs low or something fails. The frames still owed
-get four seconds, and the rest are cut. Each ending saves what there is, and a
+get four seconds, and the rest are cut. An encoder that stopped reading gets
+four more to close the file. Each ending saves what there is, and a
 notification says where and why. Recording needs 1 GiB free to start and stops
 below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so the file
 plays up to its last half second or so if the recorder is killed. A recording
@@ -829,9 +835,12 @@ The service's next run gives a name to a file left by a recorder that was
 killed. It does the same for one that could not be given its name, which stays
 hidden in the folder until then. Only a file with nothing to play is removed.
 When runit stops the service, the recording is saved within 5.5 seconds, and
-one of more than 64 MiB is not rewritten.
+one of more than 64 MiB is not rewritten. Before a suspend,
+[`zzz-lock`](desktop/zzz-lock) locks the desktop, which ends a recording, and
+waits up to five seconds for it to be saved.
 
-Each socket has 32 places of its own. A caller has two seconds to send its
+Each socket has 32 places of its own, and 16 programs can follow the recorder
+through each. A caller has two seconds to send its
 request. A thread is refused before it sends one and takes no place, so nothing
 on the person's socket keeps the shell from stopping a recording.
 

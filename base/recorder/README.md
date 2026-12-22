@@ -22,10 +22,15 @@ draws the picture and what is left out of it. The messages are
 | `desktop.rs` | Notifications, held until the desktop is unlocked |
 
 A recording tries its routes in order: NVENC, reading back from the GPU, then
-ordinary memory. The first that takes Fulcrum's offer makes the buffers. If it
-fails before the recording has started, as when Fulcrum cannot draw into them
-or the first frame does not encode, the next is tried with a capture session of
-its own. A recording has started once the head of the video is in its file.
+ordinary memory. The first that takes Fulcrum's offer makes the buffers. With
+the last two, `ffmpeg` tries its encoders on each GPU and then x264. What is
+left to try is a `Plan` in `encode.rs`.
+
+A recording has started once the head of the video is in its file. That does
+not prove the encoder, because `ffmpeg` writes it before it encodes. So while
+nothing in the file plays, a route or an encoder that fails gives way to the
+next of the plan, with a capture session of its own, whether or not the start
+was answered.
 
 NVENC takes a frame from 145 by 49 to 4096 by 4096 on the driver it was tried
 with. A smaller region, or a GPU without NVENC, is read back as NV12 for

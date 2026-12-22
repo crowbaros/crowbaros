@@ -23,7 +23,7 @@ mod shm;
 mod tests;
 
 use crowbar_ipc::cgroup::DEFAULT_LEVER_CGROUP_PATH;
-use crowbar_protocol::recorder::{SURFACE_SOCKET, socket_for_caller};
+use crowbar_protocol::recorder::{START_LIMIT, SURFACE_SOCKET, socket_for_caller};
 use nix::sys::signal::{SigSet, Signal};
 use recording::Options;
 use service::{Door, Service};
@@ -116,7 +116,9 @@ fn run(arguments: Arguments) -> io::Result<()> {
         fulcrum,
         home,
         disk: footage::Disk::PERSONS,
-        routes: |from, output| Box::new(graphics::Fitting::new(from, output)),
+        hardware: ffmpeg::hardware,
+        routes: |plan, output| Box::new(graphics::Fitting::new(plan, output)),
+        start_limit: START_LIMIT,
     };
     let service = Service::new(options, notifier.sender(), DEFAULT_LEVER_CGROUP_PATH.to_owned());
     if let Err(error) = service.recover() {

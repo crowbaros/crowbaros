@@ -6,16 +6,15 @@ use crate::displays;
 use crate::error::ActionError;
 use crate::fulcrum::FulcrumBridge;
 use crowbar_ipc::line::{LineError, read_bounded_line, write_json_line};
-use crowbar_protocol::recorder::{MAX_LINE, Refusal, Reply, Request, Saved, State, Target, socket_for_caller};
+use crowbar_protocol::recorder::{
+    MAX_LINE, Refusal, Reply, Request, START_ANSWER, Saved, State, Target, socket_for_caller,
+};
 use serde::{Deserialize, Serialize};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-/// The recorder answers a start once the first picture is encoded, trying
-/// each encoder in turn.
-const START_TIMEOUT: Duration = Duration::from_secs(45);
 /// The recorder answers a stop once the file is saved, however long it is.
 const STOP_TIMEOUT: Duration = Duration::from_secs(660);
 
@@ -151,7 +150,7 @@ pub fn start_with(args: &RecordStartArgs, fulcrum: &dyn FulcrumBridge) -> Result
         target: target.clone(),
         pointer: args.pointer.unwrap_or(true),
     };
-    match ask(&start, START_TIMEOUT)? {
+    match ask(&start, START_ANSWER)? {
         Reply::Started => Ok(RecordStarted { target }),
         _ => Err(unexpected()),
     }

@@ -2,8 +2,7 @@
 //! FFmpeg, which encodes raw frames and rewrites a finished recording. It is
 //! handed open files and never the name of one.
 
-use crate::encode::By;
-use crate::pace::RATE;
+use crate::pace::{By, RATE};
 use crate::picture::Size;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -44,17 +43,14 @@ const MANY_CORES: usize = 8;
 
 /// An H.264 encoder to try.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Encoder {
+pub(crate) enum Encoder {
     Nvenc,
     Vaapi(PathBuf),
     Software(&'static str),
 }
 
-/// The encoders to try for a video of this size, best first. The last one
-/// needs no GPU.
-fn encoders(video: Size) -> Vec<Encoder> {
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let nvidia = Path::new("/dev/nvidiactl").exists();
+/// The encoders on this machine's GPUs, best first.
+pub(crate) fn hardware() -> Vec<Encoder> {
     let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
         .into_iter()
         .flatten()
@@ -66,31 +62,44 @@ fn encoders(video: Size) -> Vec<Encoder> {
         })
         .collect();
     nodes.sort();
-    order(video, cores, nvidia, nodes)
-}
-
-fn order(video: Size, cores: usize, nvidia: bool, nodes: Vec<PathBuf>) -> Vec<Encoder> {
-    let pixels = u64::from(video.width) * u64::from(video.height);
-    let preset = if pixels <= PLAIN_PIXELS && cores >= MANY_CORES {
-        "veryfast"
-    } else {
-        "ultrafast"
-    };
-    nvidia
+    Path::new("/dev/nvidiactl")
+        .exists()
         .then_some(Encoder::Nvenc)
         .into_iter()
         .chain(nodes.into_iter().map(Encoder::Vaapi))
-        .chain([Encoder::Software(preset)])
         .collect()
 }
 
-/// Start the first encoder that takes the first frame, writing to `output`.
-pub(crate) fn start(video: Size, output: &File, first: &[u8]) -> io::Result<Encoding> {
-    for encoder in encoders(video) {
-        match encoder.start(video, output, first) {
+/// The encoder on the CPU, as fast as this much work asks for.
+fn software(video: Size, cores: usize) -> Encoder {
+    let pixels = u64::from(video.width) * u64::from(video.height);
+    Encoder::Software(if pixels <= PLAIN_PIXELS && cores >= MANY_CORES {
+        "veryfast"
+    } else {
+        "ultrafast"
+    })
+}
+
+/// Start the first encoder that takes the first frame, writing to `output`:
+/// one of `hardware`, or else the CPU. With it come those of `hardware` after
+/// it, or nothing when it is the CPU.
+pub(crate) fn start(
+    video: Size,
+    output: &File,
+    first: &[u8],
+    hardware: &[Encoder],
+    by: By<'_>,
+) -> io::Result<(Encoding, Option<Vec<Encoder>>)> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let software = software(video, cores);
+    let on_gpus = (1..)
+        .zip(hardware)
+        .map(|(after, encoder)| (encoder, hardware.get(after..)));
+    for (encoder, after) in on_gpus.chain([(&software, None)]) {
+        match Encoding::begin(encoder.command(video), output, first, by) {
             Ok(encoding) => {
                 eprintln!("Recording {}x{} with {}.", video.width, video.height, encoder.name());
-                return Ok(encoding);
+                return Ok((encoding, after.map(<[Encoder]>::to_vec)));
             }
             Err(error) => eprintln!("{} did not start: {error}", encoder.name()),
         }
@@ -139,12 +148,6 @@ impl Encoder {
             .args(FRAGMENTS);
         command
     }
-
-    /// Start encoding into `output`, which is emptied first, and hand over the
-    /// first frame.
-    fn start(&self, video: Size, output: &File, first: &[u8]) -> io::Result<Encoding> {
-        Encoding::begin(self.command(video), output, first)
-    }
 }
 
 /// Pass on what an encoder complains of, and keep when it first did.
@@ -171,22 +174,22 @@ pub(crate) struct Encoding {
 impl Encoding {
     /// Put H.264 that is already encoded into `output`, which is emptied first,
     /// beginning with its first picture.
-    pub(crate) fn wrap(output: &File, first: &[u8]) -> io::Result<Self> {
+    pub(crate) fn wrap(output: &File, first: &[u8], by: By<'_>) -> io::Result<Self> {
         let mut command = quiet();
         command
             .args(["-probesize", "32", "-analyzeduration", "0"])
             .args(["-f", "h264", "-framerate", &RATE.to_string(), "-i", "pipe:0"])
             .args(["-c", "copy"])
             .args(FRAGMENTS);
-        Self::begin(command, output, &[first, &PICTURE_END].concat())
+        Self::begin(command, output, &[first, &PICTURE_END].concat(), by)
     }
 
     /// Run `command`, which reads `first` and writes to `output`. It has begun
     /// once the head of the file is there.
-    fn begin(mut command: Command, mut output: &File, first: &[u8]) -> io::Result<Self> {
+    fn begin(mut command: Command, mut output: &File, first: &[u8], by: By<'_>) -> io::Result<Self> {
         output.set_len(0)?;
         output.rewind()?;
-        let by = Instant::now() + START_TIMEOUT;
+        let begin_by = Instant::now() + START_TIMEOUT;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(output.try_clone()?)
@@ -198,9 +201,10 @@ impl Encoding {
         let complained = complaints.map(log).transpose()?.unwrap_or_default();
         encoding.prepare()?;
         let given_up = || {
+            let usual = begin_by.min(by());
             complained
                 .get()
-                .map_or(by, |complained| by.min(*complained + COMPLAINT_TIMEOUT))
+                .map_or(usual, |complained| usual.min(*complained + COMPLAINT_TIMEOUT))
         };
         encoding.write_by(first, |_| given_up())?;
         while output.metadata()?.len() == 0 {
@@ -223,9 +227,10 @@ impl Encoding {
         Ok(())
     }
 
-    /// Write one frame, unless the encoder takes nothing for too long.
-    pub(crate) fn write(&mut self, frame: &[u8]) -> io::Result<()> {
-        self.write_by(frame, |progress| progress + STALL_TIMEOUT)
+    /// Write one frame until `by`, unless the encoder takes nothing for too
+    /// long before that.
+    pub(crate) fn write(&mut self, frame: &[u8], by: By<'_>) -> io::Result<()> {
+        self.write_by(frame, |progress| by().min(progress + STALL_TIMEOUT))
     }
 
     /// Write `bytes`, giving up at the moment `by` says from when the encoder
@@ -314,23 +319,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_encoder_that_needs_no_gpu_is_always_last_and_is_faster_for_more_work() {
+    fn the_cpu_encodes_faster_when_there_is_more_to_do_or_less_to_do_it_with() {
         let small = Size {
             width: 1920,
             height: 1080,
         };
-        let node = PathBuf::from("/dev/dri/renderD128");
         for (video, cores, preset) in [
             (small, 16, "veryfast"),
             (small, 4, "ultrafast"),
             (crate::picture::LARGEST, 16, "ultrafast"),
         ] {
-            let last = Encoder::Software(preset);
-            assert_eq!(order(video, cores, false, Vec::new()), std::slice::from_ref(&last));
-            assert_eq!(
-                order(video, cores, true, vec![node.clone()]),
-                [Encoder::Nvenc, Encoder::Vaapi(node.clone()), last]
-            );
+            assert_eq!(software(video, cores), Encoder::Software(preset));
         }
+    }
+    #[test]
+    fn a_write_ends_at_its_limit_though_the_encoder_stopped_in_the_middle_of_a_frame() {
+        let output = tempfile::tempfile().unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "printf head; head -c 3000000 > /dev/null; exec sleep 60"]);
+        let far = Instant::now() + Duration::from_secs(60);
+        let mut encoding = Encoding::begin(command, &output, b"first", &|| far).unwrap();
+        let ended_from = Instant::now() + Duration::from_millis(300);
+        let by = || {
+            if Instant::now() < ended_from {
+                far
+            } else {
+                ended_from + Duration::from_millis(200)
+            }
+        };
+        let began = Instant::now();
+        assert!(encoding.write(&vec![0; 8 << 20], &by).is_err());
+        assert!(
+            (300..2000).contains(&began.elapsed().as_millis()),
+            "{:?}",
+            began.elapsed()
+        );
     }
 }

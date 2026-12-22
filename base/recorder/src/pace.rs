@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The recording's clock: which frame is due when, whatever arrives.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// A moment by which something is given up. It may come nearer while it is
+/// waited for.
+pub(crate) type By<'a> = &'a (dyn Fn() -> Instant + Sync);
 
 pub(crate) const RATE: u32 = 60;
 const NANOS: u128 = 1_000_000_000;

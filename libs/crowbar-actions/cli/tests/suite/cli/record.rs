@@ -95,6 +95,17 @@ fn a_stop_says_where_the_file_is_and_a_status_what_is_recorded() {
         target: Target::Display { output: "DP-1".into() },
         elapsed_ms: 83_400,
     };
+    let idle = Reply::Status { status: State::Idle };
+    let json = text(&exchange(
+        &home,
+        &["record", "status", "--json"],
+        &Request::Status,
+        &idle,
+    ));
+    assert!(
+        json.contains(r#""state": "idle""#),
+        "the suspend hook looks for it: {json}"
+    );
     for (status, said) in [
         (status, "Recording DP-1 for 1:23."),
         (State::Idle, "Nothing is being recorded."),

@@ -33,6 +33,16 @@ printf '\000\000\000\010ftyp\000\000\000\010moov'
 cat > "$here/frames"
 printf '\000\000\000\010moof\000\000\000\010mdat'
 "#;
+/// An encoder that writes a fragment, reads its first frame of 1280x960 and
+/// stops in the middle of the next.
+pub(crate) const STUCK: &str = r#"case "$*" in
+*"-c copy"*) exit 1 ;;
+*h264_nvenc*|*h264_vaapi*) exit 1 ;;
+esac
+printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000\010mdat'
+head -c 2500000 > /dev/null
+exec sleep 60
+"#;
 /// An encoder that takes everything and never ends by itself, whether it
 /// encodes or rewrites.
 pub(crate) const ENDLESS: &str = r#"case "$*" in

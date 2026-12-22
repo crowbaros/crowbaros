@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: MIT
 
 #[path = "../tests/fulcrum/mod.rs"]
-mod fulcrum;
+pub(crate) mod fulcrum;
 #[path = "../tests/tools/mod.rs"]
 pub(crate) mod tools;
 
-use crate::encode::{Attempt, BUFFERS, By, Memory, Offer, Route};
+use crate::encode::{Attempt, BUFFERS, Memory, Offer, Plan, Route};
+use crate::ffmpeg::Encoder;
 use crate::footage::Disk;
 use crate::gpu::Plane;
 use crate::graphics::Fitting;
+use crate::pace::By;
 use crate::recording::{Options, Outcome, Progress, Stop, record};
-use crowbar_protocol::recorder::{Ending, Refusal, Target};
+use crowbar_protocol::recorder::{Ending, Refusal, START_LIMIT, Target};
 use fulcrum::{DISPLAY, Do, Fulcrum, Refuses, Scene, Seen, WINDOW};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -30,7 +32,7 @@ fn window() -> Target {
     Target::Window { id: WINDOW.into() }
 }
 
-const SCENE: Scene = Scene {
+pub(crate) const SCENE: Scene = Scene {
     size: (64, 64),
     changes: Some(Duration::from_millis(20)),
     locked: false,
@@ -39,8 +41,8 @@ const SCENE: Scene = Scene {
     refuses: Refuses::Nothing,
 };
 
-fn fitting(from: Attempt, output: File) -> Box<dyn Route> {
-    Box::new(Fitting::new(from, output))
+pub(crate) fn fitting(plan: Plan, output: File) -> Box<dyn Route> {
+    Box::new(Fitting::new(plan, output))
 }
 
 fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync) -> (Outcome, usize) {
@@ -54,7 +56,7 @@ fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync)
 }
 
 fn recorded_by(
-    routes: fn(Attempt, File) -> Box<dyn Route>,
+    routes: fn(Plan, File) -> Box<dyn Route>,
     scene: Scene,
     target: &Target,
     disk: Disk,
@@ -66,7 +68,9 @@ fn recorded_by(
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
         disk,
+        hardware: Vec::new,
         routes,
+        start_limit: START_LIMIT,
     };
     let outcome = std::thread::scope(|scope| {
         record(&options, target, true, &Stop::default(), &|progress| {
@@ -82,7 +86,7 @@ fn recorded_by(
 }
 
 /// Memory that Fulcrum is told is a GPU's, whose first frame fails.
-struct Broken(Attempt);
+struct Broken(Plan);
 
 impl Route for Broken {
     fn allocate(&mut self, _: &Offer) -> io::Result<Vec<Memory>> {
@@ -101,15 +105,15 @@ impl Route for Broken {
             .collect()
     }
 
-    fn attempt(&self) -> Option<Attempt> {
-        Some(self.0)
+    fn next(&self) -> Option<Plan> {
+        self.0.clone().next()
     }
 
     fn show(&mut self, _: usize) -> io::Result<()> {
         Ok(())
     }
 
-    fn emit(&mut self) -> io::Result<()> {
+    fn emit(&mut self, _: By<'_>) -> io::Result<()> {
         Err(io::Error::other("the first frame failed"))
     }
 
@@ -120,14 +124,166 @@ impl Route for Broken {
 
 const OFFERED: (u64, u32, u64) = (0, 1, 2);
 
-fn broken(from: Attempt, _: File) -> Box<dyn Route> {
-    Box::new(Broken(from))
+fn broken(plan: Plan, _: File) -> Box<dyn Route> {
+    Box::new(Broken(plan))
 }
 
-fn broken_gpu(from: Attempt, output: File) -> Box<dyn Route> {
-    match from {
-        Attempt::Memory => fitting(from, output),
-        from => broken(from, output),
+fn broken_gpu(plan: Plan, output: File) -> Box<dyn Route> {
+    match plan.attempt {
+        Attempt::Memory => fitting(plan, output),
+        _ => broken(plan, output),
+    }
+}
+
+/// A route through ordinary memory that goes wrong at some frame.
+struct Wrong {
+    inner: Box<dyn Route>,
+    plan: Plan,
+    output: File,
+    frames: u64,
+    how: How,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum How {
+    /// The head of the video is written, and then the encoder is gone.
+    AfterTheHead,
+    /// It panics when it is to make buffers.
+    PanicAtOnce,
+    /// It panics two seconds in.
+    PanicLater,
+    /// It waits as long as it may for its first frame.
+    Hang,
+}
+
+impl Route for Wrong {
+    fn allocate(&mut self, offer: &Offer) -> io::Result<Vec<Memory>> {
+        assert!(self.how != How::PanicAtOnce, "a panic the test asked for");
+        self.inner.allocate(offer)
+    }
+
+    fn next(&self) -> Option<Plan> {
+        let after = self.plan.hardware.get(1..).map(<[Encoder]>::to_vec);
+        self.plan.clone().past(after)
+    }
+
+    fn show(&mut self, buffer: usize) -> io::Result<()> {
+        self.inner.show(buffer)
+    }
+
+    fn emit(&mut self, by: By<'_>) -> io::Result<()> {
+        self.frames += 1;
+        assert!(
+            self.how != How::PanicLater || self.frames < 120,
+            "a panic the test asked for"
+        );
+        match self.how {
+            How::AfterTheHead if self.frames == 1 => self.output.write_all(b"\0\0\0\x08ftyp\0\0\0\x08moov"),
+            How::AfterTheHead => Err(io::Error::other("the encoder is gone")),
+            How::Hang => {
+                while Instant::now() < by() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(io::ErrorKind::TimedOut.into())
+            }
+            How::PanicAtOnce | How::PanicLater => self.inner.emit(by),
+        }
+    }
+
+    fn finish(self: Box<Self>, by: By<'_>) -> io::Result<()> {
+        self.inner.finish(by)
+    }
+}
+
+fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+    let memory = Plan {
+        attempt: Attempt::Memory,
+        hardware: Vec::new(),
+    };
+    Box::new(Wrong {
+        inner: fitting(memory, output.try_clone().unwrap()),
+        plan,
+        output,
+        frames: 0,
+        how,
+    })
+}
+
+fn all_but_the_last(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+    if plan.attempt == Attempt::Memory && plan.hardware.is_empty() {
+        fitting(plan, output)
+    } else {
+        wrong(plan, output, how)
+    }
+}
+
+fn a_while_later(fulcrum: &Fulcrum) {
+    std::thread::sleep(Duration::from_millis(1500));
+    fulcrum.tell(Do::Lock);
+}
+
+#[test]
+fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_on() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    for (routes, sessions, starts) in [
+        (
+            (|plan, output| all_but_the_last(plan, output, How::AfterTheHead)) as fn(Plan, File) -> Box<dyn Route>,
+            3,
+            3,
+        ),
+        (|plan, output| all_but_the_last(plan, output, How::PanicAtOnce), 3, 1),
+    ] {
+        let started = AtomicU64::new(0);
+        let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
+            started.fetch_add(1, Ordering::Relaxed);
+            a_while_later(fulcrum);
+        });
+        assert!(
+            matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
+            "{outcome:?}"
+        );
+        assert_eq!((files, seen.sessions), (1, sessions));
+        assert_eq!(started.into_inner(), starts);
+    }
+}
+
+#[test]
+fn a_panic_after_the_start_keeps_what_plays() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let routes = |plan, output| wrong(plan, output, How::PanicLater);
+    let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
+    assert!(
+        matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Failed),
+        "{outcome:?}"
+    );
+    assert_eq!((files, seen.sessions), (1, 1));
+}
+
+#[test]
+fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_away() {
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let limit = Duration::from_millis(900);
+    for socket in [fulcrum.socket.clone(), folder.path().join("missing")] {
+        let options = Options {
+            fulcrum: Arc::new(crate::capture::Fulcrum::new(socket)),
+            home: folder.path().to_owned(),
+            disk: Disk::PERSONS,
+            hardware: || vec![Encoder::Nvenc, Encoder::Nvenc],
+            routes: |plan, output| wrong(plan, output, How::Hang),
+            start_limit: limit,
+        };
+        let asked = Instant::now();
+        let outcome = record(&options, &display(), true, &Stop::default(), &|_| panic!("it started"));
+        assert!(
+            matches!(outcome, Outcome::Refused(Refusal::Unavailable, _)),
+            "{outcome:?}"
+        );
+        assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
     }
 }
 

@@ -2,8 +2,9 @@
 //! The route through ordinary memory: Fulcrum writes a picture into a shared
 //! file, it is drawn once as NV12, and FFmpeg reads that for each frame.
 
-use crate::encode::{Attempt, BUFFERS, By, Memory, Offer, Route};
+use crate::encode::{BUFFERS, Memory, Offer, Plan, Route};
 use crate::ffmpeg::{self, Encoding};
+use crate::pace::By;
 use crate::picture::{Size, draw};
 use fulcrum_wire::protocol::wayland::wl_shm::format;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
@@ -12,6 +13,8 @@ use std::io;
 use std::os::unix::fs::FileExt;
 
 pub(crate) struct Shm {
+    /// What is left to try once this one fails.
+    plan: Option<Plan>,
     output: File,
     video: Option<Size>,
     picture: Size,
@@ -22,8 +25,9 @@ pub(crate) struct Shm {
 
 impl Shm {
     /// A route that writes the recording to `output`.
-    pub(crate) fn new(output: File) -> Self {
+    pub(crate) fn new(plan: Plan, output: File) -> Self {
         Self {
+            plan: Some(plan),
             output,
             video: None,
             picture: Size { width: 0, height: 0 },
@@ -73,19 +77,21 @@ impl Route for Shm {
         draw(&read, self.picture, video, &mut self.frame)
     }
 
-    fn attempt(&self) -> Option<Attempt> {
-        Some(Attempt::Memory)
+    fn next(&self) -> Option<Plan> {
+        self.encoding.as_ref().and(self.plan.clone())
     }
 
-    fn emit(&mut self) -> io::Result<()> {
-        match (&mut self.encoding, self.video) {
-            (Some(encoding), _) => encoding.write(&self.frame),
-            (None, Some(video)) => {
-                self.encoding = Some(ffmpeg::start(video, &self.output, &self.frame)?);
-                Ok(())
-            }
-            (None, None) => Err(io::Error::other("There is no picture.")),
+    fn emit(&mut self, by: By<'_>) -> io::Result<()> {
+        if let Some(encoding) = &mut self.encoding {
+            return encoding.write(&self.frame, by);
         }
+        let (Some(video), Some(plan)) = (self.video, self.plan.take()) else {
+            return Err(io::Error::other("There is no picture."));
+        };
+        let (encoding, after) = ffmpeg::start(video, &self.output, &self.frame, &plan.hardware, by)?;
+        self.encoding = Some(encoding);
+        self.plan = plan.past(after);
+        Ok(())
     }
 
     fn finish(mut self: Box<Self>, by: By<'_>) -> io::Result<()> {

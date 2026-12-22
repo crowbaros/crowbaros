@@ -2,10 +2,10 @@
 //! The routes through the GPU: Fulcrum draws into its memory, and the picture
 //! goes to NVENC there or is read back as NV12 for FFmpeg to encode.
 
-use crate::encode::{Attempt, BUFFERS, By, DmabufOffer, Memory, Offer, Route};
+use crate::encode::{Attempt, BUFFERS, DmabufOffer, Memory, Offer, Plan, Route};
 use crate::ffmpeg::{self, Encoding};
 use crate::gpu::{self, Buffer, Gpu, NvidiaEncoder, PictureReader, Reading};
-use crate::pace::RATE;
+use crate::pace::{By, RATE};
 use crate::picture::Size;
 use crate::shm::Shm;
 use std::fs::File;
@@ -23,6 +23,10 @@ enum Way {
 }
 
 struct Graphics {
+    /// What is left to try once this one fails.
+    next: Option<Plan>,
+    /// FFmpeg's encoders on a GPU, for pictures read back.
+    plan: Plan,
     output: File,
     video: Size,
     way: Way,
@@ -36,15 +40,17 @@ struct Graphics {
 }
 
 impl Graphics {
-    fn open(attempt: Attempt, offer: &DmabufOffer, picture: Size, output: File) -> io::Result<Self> {
+    fn open(plan: Plan, offer: &DmabufOffer, picture: Size, output: File) -> io::Result<Self> {
         let gpu = Gpu::open_device(offer.device)?;
         let video = picture.of_video();
-        let way = match attempt {
+        let way = match plan.attempt {
             Attempt::Nvidia => Way::Nvidia(Box::new(NvidiaEncoder::new(&gpu, video, RATE)?)),
             Attempt::Readback => Way::Readback(Box::new(PictureReader::new(&gpu, video)?)),
             Attempt::Memory => return Err(io::Error::other("Ordinary memory is not the GPU's.")),
         };
         Ok(Self {
+            next: plan.clone().next(),
+            plan,
             output,
             video,
             way,
@@ -97,22 +103,22 @@ impl Route for Graphics {
         Ok(())
     }
 
-    fn attempt(&self) -> Option<Attempt> {
-        Some(match self.way {
-            Way::Nvidia(_) => Attempt::Nvidia,
-            Way::Readback(_) => Attempt::Readback,
-        })
+    fn next(&self) -> Option<Plan> {
+        self.next.clone()
     }
 
-    fn emit(&mut self) -> io::Result<()> {
+    fn emit(&mut self, by: By<'_>) -> io::Result<()> {
         match (&mut self.way, &mut self.encoding) {
-            (Way::Nvidia(encoder), Some(encoding)) => encoding.write(encoder.tick()?)?,
-            (Way::Readback(reader), Some(encoding)) => encoding.write(reader.tick()?)?,
+            (Way::Nvidia(encoder), Some(encoding)) => encoding.write(encoder.tick()?, by)?,
+            (Way::Readback(reader), Some(encoding)) => encoding.write(reader.tick()?, by)?,
             (Way::Nvidia(encoder), encoding) => {
-                *encoding = Some(Encoding::wrap(&self.output, encoder.tick_at_once()?)?);
+                *encoding = Some(Encoding::wrap(&self.output, encoder.tick_at_once()?, by)?);
             }
             (Way::Readback(reader), encoding) => {
-                *encoding = Some(ffmpeg::start(self.video, &self.output, reader.tick()?)?);
+                let (started, after) =
+                    ffmpeg::start(self.video, &self.output, reader.tick()?, &self.plan.hardware, by)?;
+                *encoding = Some(started);
+                self.next = self.plan.clone().past(after);
             }
         }
         self.frames += 1;
@@ -120,33 +126,39 @@ impl Route for Graphics {
     }
 
     fn finish(mut self: Box<Self>, by: By<'_>) -> io::Result<()> {
-        if matches!(self.way, Way::Nvidia(_)) && self.frames == 1 {
-            self.emit()?;
-        }
-        let Some(mut encoding) = self.encoding.take() else {
-            return Ok(());
+        let last = if matches!(self.way, Way::Nvidia(_)) && self.frames == 1 {
+            self.emit(by)
+        } else {
+            Ok(())
         };
-        if let Way::Nvidia(encoder) = &mut self.way {
-            encoding.write(encoder.finish()?)?;
-        }
-        encoding.finish(by)
+        let Some(mut encoding) = self.encoding.take() else {
+            return last;
+        };
+        let rest = match &mut self.way {
+            Way::Nvidia(encoder) => encoder
+                .finish()
+                .map_err(io::Error::from)
+                .and_then(|video| encoding.write(video, by)),
+            Way::Readback(_) => Ok(()),
+        };
+        let finished = encoding.finish(by);
+        last.and(rest).and(finished)
     }
 }
 
-/// The first route from an [`Attempt`] on that takes Fulcrum's first offer:
-/// the GPU's memory where Fulcrum offers it and the GPU can record, else
-/// ordinary memory.
+/// The first route of a [`Plan`] that takes Fulcrum's first offer: the GPU's
+/// memory where Fulcrum offers it and the GPU can record, else ordinary memory.
 pub(crate) struct Fitting {
-    from: Attempt,
+    plan: Plan,
     output: File,
     chosen: Option<Box<dyn Route>>,
 }
 
 impl Fitting {
     /// A route that writes the recording to `output`.
-    pub(crate) fn new(from: Attempt, output: File) -> Self {
+    pub(crate) fn new(plan: Plan, output: File) -> Self {
         Self {
-            from,
+            plan,
             output,
             chosen: None,
         }
@@ -158,11 +170,11 @@ impl Fitting {
             .ok_or_else(|| io::Error::other("There are no buffers yet."))
     }
 
-    fn fitted(&self, attempt: Attempt, offer: &Offer) -> io::Result<(Box<dyn Route>, Vec<Memory>)> {
+    fn fitted(&self, plan: Plan, offer: &Offer) -> io::Result<(Box<dyn Route>, Vec<Memory>)> {
         let output = self.output.try_clone()?;
-        let mut route: Box<dyn Route> = match (attempt, &offer.dmabuf) {
-            (Attempt::Memory, _) => Box::new(Shm::new(output)),
-            (_, Some(dmabuf)) => Box::new(Graphics::open(attempt, dmabuf, offer.size, output)?),
+        let mut route: Box<dyn Route> = match (plan.attempt, &offer.dmabuf) {
+            (Attempt::Memory, _) => Box::new(Shm::new(plan, output)),
+            (_, Some(dmabuf)) => Box::new(Graphics::open(plan, dmabuf, offer.size, output)?),
             (_, None) => return Err(io::Error::other("Fulcrum offers none of the GPU's memory.")),
         };
         let memory = route.allocate(offer)?;
@@ -183,33 +195,34 @@ impl Route for Fitting {
         if let Some(route) = &mut self.chosen {
             return route.allocate(offer);
         }
-        let mut attempt = self.from;
+        let mut plan = self.plan.clone();
         loop {
-            match (self.fitted(attempt, offer), attempt.next()) {
+            let way = described(plan.attempt);
+            match (self.fitted(plan.clone(), offer), plan.next()) {
                 (Ok((route, memory)), _) => {
-                    eprintln!("Recording with {}.", described(attempt));
+                    eprintln!("Recording with {way}.");
                     self.chosen = Some(route);
                     return Ok(memory);
                 }
                 (Err(error), None) => return Err(error),
                 (Err(error), Some(next)) => {
-                    eprintln!("Not recording with {}: {error}", described(attempt));
-                    attempt = next;
+                    eprintln!("Not recording with {way}: {error}");
+                    plan = next;
                 }
             }
         }
     }
 
-    fn attempt(&self) -> Option<Attempt> {
-        self.chosen.as_ref()?.attempt()
+    fn next(&self) -> Option<Plan> {
+        self.chosen.as_ref()?.next()
     }
 
     fn show(&mut self, buffer: usize) -> io::Result<()> {
         self.chosen()?.show(buffer)
     }
 
-    fn emit(&mut self) -> io::Result<()> {
-        self.chosen()?.emit()
+    fn emit(&mut self, by: By<'_>) -> io::Result<()> {
+        self.chosen()?.emit(by)
     }
 
     fn finish(self: Box<Self>, by: By<'_>) -> io::Result<()> {
@@ -228,6 +241,13 @@ mod tests {
         width: 640,
         height: 360,
     };
+
+    fn plan(attempt: Attempt) -> Plan {
+        Plan {
+            attempt,
+            hardware: ffmpeg::hardware(),
+        }
+    }
 
     /// What `ffprobe` says of the video, one value to a line.
     fn probed(file: &std::path::Path, entries: &str) -> Vec<String> {
@@ -272,6 +292,7 @@ mod tests {
             return;
         }
         let folder = tempfile::tempdir().unwrap();
+        let by = Instant::now() + Duration::from_secs(60);
         for attempt in [Attempt::Nvidia, Attempt::Readback] {
             let path = folder.path().join(format!("{attempt:?}.mp4"));
             let output = File::options()
@@ -281,7 +302,7 @@ mod tests {
                 .open(&path)
                 .unwrap();
             let first = offer(&gpu, device, PICTURE);
-            let mut route = match Graphics::open(attempt, first.dmabuf.as_ref().unwrap(), PICTURE, output) {
+            let mut route = match Graphics::open(plan(attempt), first.dmabuf.as_ref().unwrap(), PICTURE, output) {
                 Ok(route) => route,
                 Err(error) => {
                     gpu::tests::skipped(error);
@@ -305,11 +326,10 @@ mod tests {
                     route.show(buffer).unwrap();
                 }
                 for _ in 0..frames {
-                    route.emit().unwrap();
+                    route.emit(&|| by).unwrap();
                     assert!(path.metadata().unwrap().len() > 0, "{attempt:?}");
                 }
             }
-            let by = Instant::now() + Duration::from_secs(20);
             Box::new(route).finish(&|| by).unwrap();
             let video = probed(
                 &path,
@@ -334,7 +354,7 @@ mod tests {
 
     #[test]
     fn a_device_that_is_not_there_leaves_ordinary_memory() {
-        let mut route = Fitting::new(Attempt::Nvidia, tempfile::tempfile().unwrap());
+        let mut route = Fitting::new(plan(Attempt::Nvidia), tempfile::tempfile().unwrap());
         let offer = Offer {
             size: PICTURE,
             shm_formats: vec![fulcrum_wire::protocol::wayland::wl_shm::format::XRGB8888],
@@ -345,6 +365,5 @@ mod tests {
         };
         let memory = route.allocate(&offer).unwrap();
         assert!(memory.iter().all(|memory| matches!(memory, Memory::Shm { .. })));
-        assert_eq!(route.attempt(), Some(Attempt::Memory));
     }
 }

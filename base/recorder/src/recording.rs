@@ -2,9 +2,10 @@
 //! One recording, from its first picture to its file.
 
 use crate::capture::{Capture, Fulcrum, Happening, NoSession};
-use crate::encode::{Attempt, By, End, Handover, Route};
+use crate::encode::{Attempt, Handover, Limits, Plan, Route};
+use crate::ffmpeg::Encoder;
 use crate::footage::{self, Disk};
-use crate::pace::Tally;
+use crate::pace::{By, Tally};
 use crowbar_fs::capture::{Draft, Kind};
 use crowbar_protocol::recorder::{Ending, Refusal, Saved, Target};
 use std::fs::File;
@@ -15,8 +16,6 @@ use std::time::{Duration, Instant};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long finding a route that records may take, over every attempt.
-const BEGIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long after its end a recording may take to get its last frames, to get
 /// out of the encoder, and to be rewritten. Each counts from the end or, when
@@ -46,14 +45,21 @@ const DISK_INTERVAL: Duration = Duration::from_secs(1);
 /// captured in vain.
 const PICTURE_INTERVAL: Duration = Duration::from_millis(12);
 const MISSES: u32 = 100;
+/// How much of the time a start may take is for finding a way to record. The
+/// rest is for ending the last attempt.
+const BEGIN_SHARE: f32 = 0.9;
 
 pub(crate) struct Options {
     pub fulcrum: Arc<Fulcrum>,
     /// The person's home directory.
     pub home: PathBuf,
     pub disk: Disk,
-    /// Makes a route that writes to a file, from an attempt on.
-    pub routes: fn(Attempt, File) -> Box<dyn Route>,
+    /// FFmpeg's encoders on this machine's GPUs, best first.
+    pub hardware: fn() -> Vec<Encoder>,
+    /// Makes the best route of a plan, which writes to a file.
+    pub routes: fn(Plan, File) -> Box<dyn Route>,
+    /// The longest a start goes without an answer.
+    pub start_limit: Duration,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -161,27 +167,45 @@ pub(crate) fn record(
         Ok(_) => {}
         Err(error) => return unavailable(error),
     }
-    let begin_by = Instant::now() + BEGIN_TIMEOUT;
-    let mut from = Attempt::Nvidia;
+    let session = Session {
+        options,
+        draft: &draft,
+        stop,
+        progress,
+    };
+    let begin_within = options.start_limit.mul_f32(BEGIN_SHARE);
+    let begin_by = Instant::now() + begin_within;
+    let mut told = false;
+    let mut plan = Plan {
+        attempt: Attempt::Nvidia,
+        hardware: (options.hardware)(),
+    };
     let taken = loop {
+        let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
         let mut turn = match options.fulcrum.capture(target, pointer, open_by) {
             Ok(turn) => turn,
+            Err(error) if told => {
+                eprintln!("The recording could not go on: {error:?}");
+                return keep(draft, Ending::Failed, options.disk, stop);
+            }
             Err(NoSession::Locked) => return locked(),
             Err(NoSession::NoTarget) => return no_target(target),
             Err(NoSession::Failed(error)) => return unavailable(error),
         };
-        let taken = take(options, &draft, &mut turn.capture, from, begin_by, stop, progress);
-        match taken.attempt.and_then(Attempt::next) {
-            Some(next) if !taken.started && taken.ending == Ending::Failed && Instant::now() < begin_by => {
+        let mut taken = session.take(&mut turn.capture, &plan, begin_by, told);
+        told |= taken.started;
+        let again = taken.ending == Ending::Failed && !footage::plays(&draft) && Instant::now() < begin_by;
+        match taken.next.take() {
+            Some(next) if again => {
                 let why = taken.error.unwrap_or_else(|| io::Error::other("it gave no reason"));
                 eprintln!("Trying another way to record: {why}");
-                from = next;
+                plan = next;
             }
             _ => break taken,
         }
     };
-    if !taken.started {
+    if !told {
         return match taken.ending {
             Ending::Locked => locked(),
             Ending::WindowClosed | Ending::DisplayRemoved => no_target(target),
@@ -192,6 +216,9 @@ pub(crate) fn record(
             ),
             Ending::Failed => unavailable(taken.error.unwrap_or_else(|| io::Error::other("no picture came"))),
         };
+    }
+    if taken.ending == Ending::Failed {
+        progress(Progress::Saving);
     }
     let tally = taken.tally;
     eprintln!(
@@ -216,60 +243,80 @@ pub(crate) fn record(
     keep(draft, ending, options.disk, stop)
 }
 
+/// What every capture session of one recording shares.
+struct Session<'a> {
+    options: &'a Options,
+    draft: &'a Draft,
+    stop: &'a Stop,
+    progress: &'a (dyn Fn(Progress) + Sync),
+}
+
 /// What one capture session made.
 struct Taken {
-    /// The route that made buffers, if one did.
-    attempt: Option<Attempt>,
     started: bool,
+    /// What to try in place of it.
+    next: Option<Plan>,
     tally: Tally,
     ending: Ending,
     error: Option<io::Error>,
 }
 
-fn take(
-    options: &Options,
-    draft: &Draft,
-    capture: &mut Capture,
-    from: Attempt,
-    begin_by: Instant,
-    stop: &Stop,
-    progress: &(dyn Fn(Progress) + Sync),
-) -> Taken {
-    let handover = Handover::default();
-    let ended_at = Mutex::new(None);
-    let flush_by = || {
-        let ended = *ended_at.lock().unwrap_or_else(PoisonError::into_inner);
-        stop.limit(ended.unwrap_or_else(Instant::now), |patience| patience.flush)
-    };
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            handover.write(
-                || Ok((options.routes)(from, draft.file().try_clone()?)),
-                |at| progress(Progress::Started(at)),
-                &flush_by,
-            )
-        });
-        let ended = follow(capture, &handover, draft, options.disk, begin_by, stop);
-        let now = Instant::now();
-        *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(now);
-        handover.end(End {
-            at: ended.at,
-            emit_by: stop.limit(now, |patience| patience.emit),
-        });
-        if handover.started() {
-            progress(Progress::Saving);
-        }
-        let (tally, written) = writer
-            .join()
-            .unwrap_or_else(|_| (Tally::default(), Err(io::Error::other("The encoder's thread failed."))));
-        Taken {
-            attempt: handover.attempt(),
-            started: handover.started(),
-            tally,
-            ending: ended.ending,
-            error: written.err().or(ended.error),
-        }
-    })
+impl Session<'_> {
+    /// Record from one capture session. `told` is whether the recording has
+    /// started with an earlier one.
+    fn take(&self, capture: &mut Capture, plan: &Plan, begin_by: Instant, told: bool) -> Taken {
+        let Self {
+            options,
+            draft,
+            stop,
+            progress,
+        } = *self;
+        let handover = Handover::default();
+        let ended_at = Mutex::new(None);
+        let limit = |step: fn(&Patience) -> Duration| {
+            let ended = *ended_at.lock().unwrap_or_else(PoisonError::into_inner);
+            stop.limit(ended.unwrap_or_else(Instant::now), step)
+        };
+        let emit_by = || limit(|patience| patience.emit);
+        let finish_by = || limit(|patience| patience.flush);
+        let playable = || footage::plays(draft);
+        let limits = Limits {
+            start: begin_by,
+            emit: &emit_by,
+            finish: &finish_by,
+            playable: &playable,
+        };
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                handover.write(
+                    || Ok((options.routes)(plan.clone(), draft.file().try_clone()?)),
+                    |at| progress(Progress::Started(at)),
+                    limits,
+                )
+            });
+            let ended = follow(capture, &handover, draft, options.disk, begin_by, stop);
+            *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+            handover.end(ended.at);
+            if (told || handover.started()) && ended.ending != Ending::Failed {
+                progress(Progress::Saving);
+            }
+            let joined = writer.join();
+            let next = if joined.is_ok() {
+                handover.next_plan()
+            } else {
+                plan.clone().next()
+            };
+            let (tally, written) =
+                joined.unwrap_or_else(|_| (Tally::default(), Err(io::Error::other("The encoder's thread failed."))));
+            Taken {
+                started: handover.started(),
+                next,
+                tally,
+                ending: ended.ending,
+                error: written.err().or(ended.error),
+            }
+        })
+    }
 }
 
 /// Give a draft its name, and say what became of it.

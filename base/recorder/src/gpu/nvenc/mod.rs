@@ -311,7 +311,7 @@ impl Input {
         parameters.width = width;
         parameters.height = height;
         parameters.pitch = pitch;
-        parameters.resource = std::ptr::with_exposed_provenance_mut(
+        parameters.resource = std::ptr::without_provenance_mut(
             usize::try_from(frame.pointer).map_err(|error| Error::failed("a frame", error))?,
         );
         parameters.format = ffi::FORMAT_NV12;

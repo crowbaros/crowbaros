@@ -10,7 +10,9 @@ test -n "$PERSON_GID" || exit 1
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-apps
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent/threads
-install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/recorder
+RECORDER_GROUP=$(getent group crowbar-recorder | cut -d: -f1)
+test -n "$RECORDER_GROUP" || { RECORDER_GROUP=root; echo "crowbar-compositor: there is no crowbar-recorder group, so nothing can record the screen"; }
+install -d -o crowbar-compositor -g "$RECORDER_GROUP" -m 2750 /run/crowbar-trusted/recorder
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/unlock
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/root-helper
 chown crowbar-compositor:crowbar-compositor /home/crowbar-compositor

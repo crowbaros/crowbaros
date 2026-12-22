@@ -89,7 +89,7 @@ impl Fulcrum {
     /// moment.
     pub(crate) fn capture(&self, target: &Target, pointer: bool, by: Instant) -> Result<Turn<'_>, NoSession> {
         let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        let retry_until = Instant::now() + RETRY_TIMEOUT;
+        let retry_until = by.min(Instant::now() + RETRY_TIMEOUT);
         loop {
             match Capture::open(&self.socket, target, pointer, by) {
                 Ok(capture) => return Ok(Turn { capture, _turn: turn }),

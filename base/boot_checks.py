@@ -217,6 +217,7 @@ LEVER_PERSON_SOCKET = f"/run/user/{image.PERSON_UID}/crowbar-lever/person"
 LEVER_STATE = ".local/state/crowbaros/lever"
 SERVICES_REPORT = "/run/crowbar-monitor/services"
 LEVER_HEARD_NOTIFICATION = "the shell told of a notification"
+FULCRUM_RECORDER_SOCKET = "/run/crowbar-trusted/recorder/wayland"
 LEVER_CGROUP = "/sys/fs/cgroup/crowbar-lever"
 # Idle RSS ceiling in MiB (issues #371, #373).
 LEVER_MEMORY_MIB = 50
@@ -305,6 +306,19 @@ def lever_status_ok(answer):
             and isinstance(harnesses[0], dict)
             and harnesses[0].get("id") == "opencode"
             and harnesses[0].get("name") == "OpenCode")
+
+
+def only_the_recorder_reaches_fulcrum(out):
+    """Whether the folder of Fulcrum's recorder socket is open to the recorder's
+    group alone, which has no member: the person's own groups are refused at
+    it, and the running recorder has the group and gets through."""
+    lines = labelled(out)
+    return (only(lines, "person") == "PermissionError"
+            and only(lines, "recorder") == "reached"
+            and only(lines, "directory") == "crowbar-compositor crowbar-recorder 2750"
+            and only(lines, "socket") == "crowbar-compositor crowbar-recorder 660"
+            and only(lines, "members") == "0"
+            and only(lines, "process") == "has the group")
 
 
 def lever_answers_surface(out):
@@ -1899,6 +1913,26 @@ CHECKS = [
      f"stat -c 'socket %u %g %a' {LEVER_SURFACE_SOCKET}; "
      "echo \"shell-account $(id -u crowbar-shell) $(id -g crowbar-shell)\"",
      lambda out: lever_answers_surface(out)),
+    ("only the recorder reaches Fulcrum's recorder socket",
+     PERSON_IN_GUEST
+     + "probe() { chpst -u \"$1\" python3 -c '\n"
+     "import socket, sys\n"
+     "try:\n"
+     "    socket.socket(socket.AF_UNIX).connect(sys.argv[1])\n"
+     "    print(\"reached\")\n"
+     "except OSError as error:\n"
+     "    print(type(error).__name__)\n"
+     f"' {FULCRUM_RECORDER_SOCKET}; }}; "
+     "g=\"$u:$(id -Gn \"$u\" | tr ' ' ':')\"; echo \"person $(probe \"$g\")\"; "
+     "echo \"recorder $(probe \"$g:crowbar-recorder\")\"; "
+     f"stat -c 'directory %U %G %a' {FULCRUM_RECORDER_SOCKET.rsplit('/', 1)[0]}; "
+     f"stat -c 'socket %U %G %a' {FULCRUM_RECORDER_SOCKET}; "
+     "echo \"members $(getent group crowbar-recorder | cut -d: -f4 | wc -w)\"; "
+     "gid=$(getent group crowbar-recorder | cut -d: -f3); "
+     "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
+     "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
+     "|| echo 'process lacks the group'",
+     lambda out: only_the_recorder_reaches_fulcrum(out)),
     ("Lever answers the person's account on its person socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
      + f"echo \"person $(probe {LEVER_PERSON_SOCKET} \"$u\")\"; "

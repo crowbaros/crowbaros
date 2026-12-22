@@ -13,7 +13,7 @@ use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, State, Target};
 use fulcrum::{DISPLAY, Do, Scene, Seen};
 use nix::sys::signal::Signal;
-use program::{ENDLESS, Recorder, SCENE, STUB, WAIT, display, index_is_first, probe, refusal, saved, window};
+use program::{ENDLESS, Recorder, SCENE, STUB, STUCK, WAIT, display, index_is_first, probe, refusal, saved, window};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tools::installed;
@@ -322,16 +322,42 @@ fn an_encoder_that_dies_leaves_what_it_wrote() {
     let mut follower = recorder.follow();
     assert_eq!(recorder.begin(display()), Reply::Started);
     assert_eq!(follower.until_saved().ending, Ending::Failed);
-    let nothing = STUB.replace("cat > \"$here/frames\"", "head -c 2000000 > \"$here/frames\"; exit 1");
-    let recorder = Recorder::start(SCENE, Some(&nothing));
-    let mut follower = recorder.follow();
+}
+
+#[test]
+fn an_encoder_gone_after_the_head_of_the_file_gives_way_to_the_next() {
+    let head = r"printf '\000\000\000\010ftyp\000\000\000\010moov'";
+    let gone = STUB.replace("echo tried >> \"$here/gpu\"; exit 1", &format!("{head}; exit 1"));
+    let recorder = Recorder::start(SCENE, Some(&gone));
     assert_eq!(recorder.begin(display()), Reply::Started);
-    loop {
-        match follower.next() {
-            Event::Lost { .. } => break,
-            Event::Saved(saved) => panic!("{saved:?}"),
-            Event::State { .. } => {}
-        }
-    }
-    assert!(recorder.files().is_empty());
+    std::thread::sleep(Duration::from_millis(1500));
+    let file = saved(recorder.ask(&Request::Stop));
+    assert_eq!(file.ending, Ending::Stopped);
+    assert_eq!(recorder.files().len(), 1);
+}
+
+#[test]
+fn an_encoder_stuck_in_the_middle_of_a_frame_holds_up_neither_stop_nor_the_end_of_the_service() {
+    let scene = Scene {
+        size: (1280, 960),
+        ..SCENE
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let recorder = Recorder::start(scene, Some(STUCK));
+            assert_eq!(recorder.begin(display()), Reply::Started);
+            std::thread::sleep(Duration::from_millis(500));
+            let asked = Instant::now();
+            saved(recorder.ask(&Request::Stop));
+            assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
+        });
+        scope.spawn(|| {
+            let mut recorder = Recorder::start(scene, Some(STUCK));
+            assert_eq!(recorder.begin(display()), Reply::Started);
+            std::thread::sleep(Duration::from_millis(500));
+            recorder.signal(Signal::SIGTERM);
+            let [name] = recorder.files().try_into().unwrap();
+            assert!(!name.starts_with('.'), "{name}");
+        });
+    });
 }
