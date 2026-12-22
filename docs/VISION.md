@@ -128,6 +128,21 @@ Locking the desktop ends a recording and saves it. A recording is the
 person's to start: the Agent has no tool for one, and the recorder refuses
 a thread.
 
+## The time zone
+
+When the machine joins a network in another time zone, CrowbarOS offers to
+switch the clock. A notification shows the time there and the time the
+machine shows, with **Switch** and **Keep**. Nothing changes unless the
+person presses Switch, and Keep is remembered for that network. A VPN is
+not a new place.
+
+To know the zone, CrowbarOS asks `ipapi.co` over HTTPS, once for each new
+network. The request says nothing about the person, the machine or
+CrowbarOS. The service sees the public address it comes from, as any site
+does. Only a lookup that fails is tried again, less and less often. This is
+the one lookup of where the machine is, and CrowbarOS makes it without being
+asked. Suggestions start on. With them off no lookup is made.
+
 ## The Agent
 
 1. **Always reachable.** One gesture, Super+L, brings the Agent up over
@@ -436,5 +451,6 @@ this vision decides what to do about it.
   decided in [Remote access](#remote-access). Whether CrowbarOS adds a
   browser client, background push alerts without a cloud relay, or remote
   approval of desktop-only acts remains open.
-- **What leaves the machine.** What each harness sends to a model provider
+- **What leaves the machine.** Beyond the [time zone lookup](#the-time-zone),
+  what each harness sends to a model provider
   and what the person may choose to share beyond a thread's own machine.

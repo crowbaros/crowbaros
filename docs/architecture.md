@@ -54,6 +54,7 @@ in `PROGRAMS`.
 | Transfer, `crowbar-transfer` | runit, in the launcher's environment for apps ([`transfer-run`](../base/desktop/transfer-run)) | The person's account |
 | The recorder, `crowbar-recorder` | runit, in the launcher's environment for apps ([`recorder-run`](../base/desktop/recorder-run)) | The person's account |
 | The vendor-app update check, `crowbar-vendor-updates` | runit, in the launcher's environment for apps ([`vendor-updates-run`](../base/desktop/vendor-updates-run)). It runs the `crowbar` command's `vendor-apps check` every 6 hours | The person's account |
+| The zone suggestions, `crowbar-zone-suggestions` | runit, in the launcher's environment for apps ([`zone-suggestions-run`](../base/desktop/zone-suggestions-run)). It looks up the time zone of each new network once and offers it in a notification | The person's account |
 | A harness | Lever, one process for each thread that needs one, in that thread's control group | The person's account |
 | Lever's tool bridge, `crowbar-lever mcp-bridge` | A harness, as the server of the Agent's tools | The person's account |
 | The `crowbar` command | The person at a terminal, Lever for a thread's action, or the vendor-app update check | The person's account |
@@ -367,7 +368,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-trusted/unlock/compositor` | Fulcrum, for root alone | The unlock helper | `lock` and `unlock`, held by the fixtures [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) |
 | `/run/crowbar-ctrl-alt-del/socket` | `crowbar-ctrl-alt-del`, for Fulcrum's account | Fulcrum | One line, held by the fixture [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) |
 | `/run/crowbar-unlock/socket` | The unlock helper, for the shell's account | The shell's lock screen | `crowbar_ipc::unlock`, with its messages in [`libs/crowbar-ipc/fixtures/unlock/`](../libs/crowbar-ipc/fixtures/unlock/README.md) |
-| `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
+| `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, the zone suggestions, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
 | `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
 | `/run/crowbar-displays/socket` | The shell, for the person's account. It relays settings requests to Fulcrum and shares the negotiated frame capabilities | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
@@ -381,7 +382,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/user/<uid>/crowbar-studio-settings/socket` | [Studio Settings](../apps/studio-settings/README.md), for the person's account | Later invocations of `crowbaros-studio-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The first process locks `socket.lock` before removing a stale socket on `ECONNREFUSED`. |
 | `/run/user/<uid>/crowbar-lever-settings/socket` | [Lever Settings](../apps/lever-settings/README.md), for the person's account | Later invocations of `crowbaros-lever-settings` | `crowbar_protocol::settings` (`crowbar_ipc::line`). Both ends verify the peer UID with `SO_PEERCRED`. The window protects unsaved harness and Provider drafts. |
 | A tool socket in Lever's state folder | Lever, for the person's account | Lever's tool bridge, which a harness starts | `crowbar_protocol::lever`, with the tools' names in `crowbar_protocol::lever::tools` |
-| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer, the vendor-app update check and Lever | D-Bus |
+| `/run/user/<uid>/bus` | The person's session bus | Apps, the notification service, the portal backend, Transfer, the vendor-app update check, the zone suggestions and Lever | D-Bus |
 
 One contract is a file and no socket: Base's service report, which root
 writes at `/run/crowbar-monitor/services` and `crowbar-actions` and Lever
@@ -717,6 +718,29 @@ that takes no other program's word for who is asking.
 - **Lever's tool socket tells one thread from another** by a secret Lever
   gives each harness in its environment, never on a command line
   ([`lever/src/mcp.rs`](../lever/src/mcp.rs)).
+
+### Where the machine is
+
+[`crowbar-zone-suggestions`](../base/README.md#time-zone-suggestions) asks an
+outside service where the machine is, with nobody asking it to.
+
+- **The call goes to `https://ipapi.co/timezone/`** and nowhere else, through
+  the lookup in `crowbar_actions::zone_suggestions`. It carries no key, cookie
+  or name of CrowbarOS. The service sees the machine's public address and
+  answers with a time zone's name.
+- **It is made once for each new network.** A failed lookup is tried again
+  after 5 minutes, then twice as long each time, up to a day. With the
+  setting off, or in a file that cannot be read, no call is made and one
+  under way is stopped.
+- **A VPN or another tunnel is no new place.** The kernel says which link
+  would carry the traffic. Only a gateway on Ethernet or Wi-Fi counts.
+- **The answer is not trusted.** It is at most 66 bytes, follows no redirect
+  and is used only when it names a zone the system ships. It changes nothing.
+  It becomes an offer, and only the person's press of Switch, on the same
+  network and with the time zone unchanged, calls `time-zone set`.
+- **What is kept says little.** A network is a salted hash of its gateway's
+  address and link address, with its time zone and what the person kept. No
+  address, network name or time of a visit is written.
 
 ### The lock
 
@@ -1125,7 +1149,7 @@ CrowbarOS organizes its Rust crates into two Cargo workspaces:
 | **UI toolkit** | `crowbar-ui` | `crowbar-theme`, `crowbar-spelling`, Foundation crates, `gpui-pre` / `gpui-component` | `crowbar-actions`, `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Apps** | `apps/*` (11 workspace crates) | `libs/*` except the `crowbar` command and `crowbar-transfer`, GPUI crates | Other `apps/*`, `base/*`, `lever/*`, `compositor/*` |
 | **Command** | `crowbar-cli`, the `crowbar` command (`libs/crowbar-actions/cli`) | Foundation and Domain crates except `crowbar-transfer`. It hands `crowbar-vendor-apps`'s engine to `crowbar-actions`'s dispatch. Its tests alone use `fulcrum-wire`, to stand in for Fulcrum | `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `lever/*`, `compositor/*`; no crate may depend on it |
-| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
+| **Base** | `crowbar-helpers`, `crowbar-launcher`, `crowbar-notify`, `crowbar-portal`, `crowbar-recorder`, `crowbar-transfer-service`, `crowbar-vendor-updates`, `crowbar-zone-suggestions`, and the library `crowbar-person` | Foundation crates. Only `crowbar-transfer-service` may link `crowbar-transfer`, the LocalSend engine. `crowbar-recorder` may also use `fulcrum-wire`, to capture. `crowbar-helpers` and `crowbar-launcher` may also use `crowbar-person`, the one library in Base, which holds the person's account and the environment their programs start with, and itself takes Foundation crates only. `crowbar-launcher`, `crowbar-notify`, and `crowbar-portal` may also use `crowbar-theme`, and `crowbar-launcher` uses `crowbar-actions` for power, spelling, time format, desktop entries, Transfer discovery and applying a theme. `crowbar-vendor-updates` uses `crowbar-actions` for the vendor-app check's answer and `apps start`, and starts the `crowbar` command for the check instead of linking `crowbar-vendor-apps`. `crowbar-zone-suggestions` uses `crowbar-actions` for its setting, the lookup, the time format and `time-zone set` | `crowbar-ui`, GPUI/UI crates, `apps/*`, other `base/*` but for `crowbar-person`, `lever/*`, `compositor/*`; `crowbar-helpers`, which holds the root helper, and `crowbar-person` also take no Domain crate and never `crowbar-protocol`; nothing outside `crowbar-helpers` and `crowbar-launcher` may depend on `crowbar-person` |
 | **Lever** | `crowbar-lever`, `crowbar-agent` | Foundation crates; `crowbar-lever` also uses `fulcrum-wire`. `crowbar-lever`'s tests alone use `crowbar-agent`'s library, to build the terminal client they start against Lever | `crowbar-actions` (it discovers actions dynamically via `crowbar describe`), `crowbar-theme`, `crowbar-ui`, GPUI/UI crates, `apps/*`, `base/*`, `crowbar-agent -> crowbar-lever`, `crowbar-lever -> crowbar-agent` outside tests, `crowbar-compositor`, `fulcrum-sys` |
 | **Tooling** | `xtask` | Standard library and workspace metadata parsers | No crate may depend on `xtask`, and Base never builds it |
 
@@ -2420,12 +2444,14 @@ person's decision at the pull request ([`AGENTS.md`](../AGENTS.md#checks)).
   a nearby device over HTTPS, pins its certificate and disables proxies and
   redirects. Lever calls configured direct Providers on cancellable workers
   with redirects disabled. Only a worker reads the selected API key.
-- **Public Omarchy imports use Base's `curl`.** Only `crowbar-actions`
-  starts it, for bounded HTTPS reads from GitHub's API and raw file
-  host at one revision. The reader clears the environment, disables
-  user configuration and refuses redirects. This lets Theme Studio
-  preview individual files without linking an HTTP client, the installer
-  or its archive readers.
+- **Public Omarchy imports and the time zone lookup use Base's `curl`.** Only
+  `crowbar-actions` starts it, in its `curl` module, for bounded HTTPS reads:
+  from GitHub's API and raw file host at one revision, and from the
+  [time zone lookup](#where-the-machine-is). The reader clears the
+  environment, disables user configuration and refuses redirects. This lets
+  Theme Studio preview individual files, and the zone suggestions look a
+  network up, without linking an HTTP client, the installer or its archive
+  readers.
 - **Only `crowbar-transfer-service` links `crowbar-transfer`.** The engine
   takes Foundation crates for private files and the shared contract.
   The actions and desktop clients use the local socket. This keeps the
@@ -2583,7 +2609,7 @@ the programs a crate starts is
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
   in (`active.json`, `appearance.lock`, `draft.json`, `input.json`,
-  `spelling.json`, `spelling.lock`, `time-format.json`, `time-format.lock`, `power.json`, `windows.json`, `windows.lock`, `drawer.json`,
+  `spelling.json`, `spelling.lock`, `time-format.json`, `time-format.lock`, `power.json`, `windows.json`, `windows.lock`, `zone-suggestions.json`, `drawer.json`,
   `lever.json`, `transfer.json`, `dock.json`, `files.json`) to one crate that names it. Any
   other crate that spells the name outside tests, as a whole part of any
   path, fails the test.

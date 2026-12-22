@@ -1,0 +1,28 @@
+[package]
+name = "crowbar-zone-suggestions"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Notices a network in another time zone and offers to switch the machine's clock to it. Part of Base."
+
+[[bin]]
+name = "crowbar-zone-suggestions"
+path = "src/main.rs"
+
+[dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-fs = { path = "../../libs/crowbar-fs" }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
+rustix = { workspace = true, features = ["net"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+zbus = { workspace = true, features = ["async-io"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
