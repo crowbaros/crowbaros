@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use crowbar_protocol::lever::{
-    PROMOTION_EXPLANATION, REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskState, TaskSummary,
-    ThreadState, ThreadSummary,
+    PROMOTION_EXPLANATION, REPEAT_WARNING, RecoveryAction, RecoveryState, SideContext, TaskDiscussion, TaskState,
+    TaskSummary, ThreadState, ThreadSummary,
 };
 use std::fmt::Write as _;
 
@@ -99,6 +99,62 @@ fn harness(task: &TaskSummary, state: &agent::AgentState) -> rows::HarnessMark {
 
 fn has_result(task: &TaskSummary) -> bool {
     task.state == TaskState::Done && task.child.is_some()
+}
+
+fn discussion(parent: &agent::AgentState, tasks: &[TaskSummary], p: Palette) -> Option<Div> {
+    let first = tasks.first()?;
+    let record = first.discussion.as_deref()?;
+    if record.messages.is_empty() && !record.limited {
+        return None;
+    }
+    let mut column = div()
+        .w_full()
+        .min_w_0()
+        .pl(px(26.))
+        .pr(px(6.))
+        .py(px(6.))
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .text_size(p.interface.px(style::SMALL))
+        .line_height(p.interface.line(18.))
+        .text_color(rgb(p.muted));
+    for message in &record.messages {
+        let title = message.heading(parent.thread().unwrap_or_default(), tasks.iter());
+        column = column.child(
+            div()
+                .id(SharedString::from(format!(
+                    "task-message:{}:{}",
+                    first.group, message.id
+                )))
+                .role(Role::Label)
+                .aria_label(format!("{title}\n{}", message.text))
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().w_full().font_weight(FontWeight::MEDIUM).child(title))
+                .child(
+                    div()
+                        .w_full()
+                        .text_size(p.interface.px(style::BODY))
+                        .line_height(p.interface.line(21.))
+                        .text_color(rgb(p.text))
+                        .child(message.text.clone()),
+                ),
+        );
+    }
+    Some(column.when(record.limited, |d| {
+        d.child(
+            div()
+                .id(SharedString::from(format!("task-message-limit:{}", first.group)))
+                .role(Role::Label)
+                .aria_label(TaskDiscussion::LIMIT_NOTICE)
+                .text_color(rgb(p.warning()))
+                .child(TaskDiscussion::LIMIT_NOTICE),
+        )
+    }))
 }
 
 pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
@@ -669,7 +725,9 @@ impl AgentSurface {
         }
         let mut col = div().w_full().min_w_0().flex().flex_col().gap(px(2.)).child(heading);
         if tasks.iter().any(|t| t.recovery.is_some()) {
-            return col.child(self.recovery_group(controller, parent, tasks, p, now, cx));
+            return col
+                .child(self.recovery_group(controller, parent, tasks, p, now, cx))
+                .children(discussion(parent, tasks, p));
         }
         for task in tasks {
             col = col.child(self.inline_task_row(controller, task, p, now, cx));
@@ -724,7 +782,7 @@ impl AgentSurface {
                 col = col.child(footer);
             }
         }
-        col
+        col.children(discussion(parent, tasks, p))
     }
 
     fn recovery_group(

@@ -125,3 +125,69 @@ fn an_unexpected_tool_withholds_the_brief_from_a_collaborator() {
     assert_eq!(task["state"], "failed", "{task}");
     assert!(!dir.0.join("reviews").exists());
 }
+
+#[test]
+fn terminal_keeps_the_group_discussion_apart_from_the_persons_decision() {
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.0.join("discussion"),
+        json!({
+            "key":"draft","purpose":"Review the draft","research":{"collaborate":true},
+            "assignments":[
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Check the draft.","purpose":"Draft"},
+                {"instance":"fixture","model":"fixture","effort":"high","brief":"Count the examples.","purpose":"Examples"}
+            ]
+        }).to_string(),
+    ).unwrap();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let (_, n) = send(&mut peer, Some(&parent), "Discuss the draft");
+    assert_eq!(
+        text_of(&turn_events(&mut peer, &parent, n)),
+        "The collaborators are checking the draft."
+    );
+    let mut page = Value::Null;
+    crate::common::wait_until("the decision in Draft", || {
+        page = call(&mut peer, json!({"op":"tasks","thread":parent}));
+        page["tasks"][0]["waiting"] == true
+    });
+    let child = page["tasks"][0]["child"]["thread"].as_str().unwrap();
+    let listed = recovery::terminal(&dir.0, &lever, &["tasks", &parent], "", true);
+    for label in [
+        "Waiting for you",
+        "Question for parent · Draft",
+        "Parent’s answer to Draft",
+        "Direct · Draft to Examples",
+        "Group · Examples · Relayed from Draft",
+        "crowbar-agent stop-group",
+    ] {
+        assert!(listed.contains(label), "{label} missing from {listed}");
+    }
+    assert!(!listed.contains("Which draft may I quote?"));
+    let from_child = recovery::terminal(&dir.0, &lever, &["tasks", child], "", true);
+    assert!(
+        from_child.contains(&parent) && !from_child.contains("Which section"),
+        "{from_child}"
+    );
+    let mut drawer = handshake(&lever.surface);
+    let record = resume(&mut drawer, child);
+    let request = &record["turns"][0]["requests"][0];
+    assert_eq!(
+        call(
+            &mut drawer,
+            json!({"op":"answer","thread":child, "request":request["request"],"answer":"reply","responses":{"draft":"choice-1"}})
+        )["reply"],
+        "ok"
+    );
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
+    let resumed = recovery::terminal(&dir.0, &lever, &["--resume", &parent], "", true);
+    for line in [
+        "Which section needs a check?",
+        "Check the recovery section.",
+        "How many recovery examples are there?",
+        "Both examples are covered.",
+    ] {
+        for text in [&listed, &resumed] {
+            assert_eq!(text.matches(line).count(), 1, "{line} in {text}");
+        }
+    }
+}

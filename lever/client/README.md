@@ -238,6 +238,15 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```sh
   crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
   ```
+- **[Read a task discussion](../README.md#task-messages).** Use
+  `crowbar-agent tasks PARENT` to read group and direct messages together.
+  While watching the parent, each new message appears on standard error
+  with its group ID. **Question for parent** and **Parent’s answer**
+  need no action from you. For **Waiting for you**, use
+  `crowbar-agent --resume CHILD` with the thread ID on that task. Read
+  the question and decide there. To return, use `crowbar-agent --resume PARENT`.
+  A possible reply loop closes the discussion. The listed
+  `crowbar-agent stop-group PARENT GROUP` command ends unfinished work.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   checked in the current folder, and says when it has none. Like `models`,
   it can take `--harness ID`. `--resume ID --effort E` sets a thread's effort

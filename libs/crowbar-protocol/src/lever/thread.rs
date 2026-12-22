@@ -128,6 +128,43 @@ pub struct TaskMessage {
     pub text: String,
 }
 
+impl TaskMessage {
+    pub fn heading<'a>(&self, parent: &str, tasks: impl Iterator<Item = &'a TaskSummary> + Clone) -> String {
+        let name = |id: &str| {
+            if id == parent {
+                return "Parent".to_owned();
+            }
+            let Some(task) = tasks.clone().find(|t| t.child.as_ref().is_some_and(|c| c.thread == id)) else {
+                return id.to_owned();
+            };
+            match task.purpose.as_deref() {
+                Some(label)
+                    if label != "Parent" && !tasks.clone().any(|t| t.id != task.id && t.purpose == task.purpose) =>
+                {
+                    label.to_owned()
+                }
+                _ => format!("{} {}", task.kind.label(), task.position + 1),
+            }
+        };
+        let from = name(&self.sender.thread);
+        match (self.kind, self.to.as_deref()) {
+            (TaskMessageKind::Question, _) => format!("Question for parent · {from}"),
+            (TaskMessageKind::Answer, Some(to)) => format!("Parent’s answer to {}", name(to)),
+            _ => {
+                let mut title = match self.to.as_deref() {
+                    Some(to) => format!("Direct · {from} to {}", name(to)),
+                    None => format!("Group · {from}"),
+                };
+                if self.origin != self.sender {
+                    title.push_str(" · Relayed from ");
+                    title.push_str(&name(&self.origin.thread));
+                }
+                title
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskDiscussion {
     pub revision: u64,
@@ -136,8 +173,7 @@ pub struct TaskDiscussion {
 }
 
 impl TaskDiscussion {
-    pub const LIMIT_NOTICE: &'static str =
-        "Possible reply loop. Lever stopped new messages in this group. Use Stop group to end the work.";
+    pub const LIMIT_NOTICE: &'static str = "Possible reply loop. Lever stopped new messages in this group.";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

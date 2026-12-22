@@ -992,7 +992,7 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     show_act(&mut answer, act)?;
                 }
                 for task in &turn.tasks {
-                    activity.show_task(&mut answer, task)?;
+                    activity.show_task(&mut answer, thread, task)?;
                 }
                 for sub in &turn.subagents {
                     let sub_title = plain(&sub.title);
