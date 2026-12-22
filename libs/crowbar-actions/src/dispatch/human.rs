@@ -1,4 +1,5 @@
 mod history;
+mod record;
 mod transfer;
 
 use crate::appearance::drafts::{DraftInfo, DraftPage, SavedTheme, SuggestionResult};
@@ -517,6 +518,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::RecordStart => record::started(output),
+        ActionId::RecordStop => record::saved(output),
+        ActionId::RecordStatus => record::status(output),
         ActionId::TransferStatus => transfer::status(output),
         ActionId::TransferSet => transfer::config(output),
         ActionId::TransferDevices => transfer::devices(output),

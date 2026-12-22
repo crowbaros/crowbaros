@@ -10,6 +10,7 @@ mod drafts;
 mod export;
 mod history;
 mod icons;
+mod record;
 mod settings;
 mod spelling;
 mod system;
@@ -133,11 +134,14 @@ pub enum ActionId {
     DisplaysConfigure,
     DisplaysKeep,
     DisplaysRevert,
+    RecordStart,
+    RecordStop,
+    RecordStatus,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 94;
+    pub const COUNT: usize = 97;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -235,6 +239,9 @@ impl ActionId {
         Self::DisplaysConfigure,
         Self::DisplaysKeep,
         Self::DisplaysRevert,
+        Self::RecordStart,
+        Self::RecordStop,
+        Self::RecordStatus,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -334,6 +341,9 @@ impl ActionId {
             Self::DisplaysConfigure => 91,
             Self::DisplaysKeep => 92,
             Self::DisplaysRevert => 93,
+            Self::RecordStart => 94,
+            Self::RecordStop => 95,
+            Self::RecordStatus => 96,
         }
     }
 
@@ -358,6 +368,7 @@ impl ActionId {
             Self::GitClone => "git",
             Self::InputGet | Self::InputSet => "input",
             Self::DisplaysList | Self::DisplaysConfigure | Self::DisplaysKeep | Self::DisplaysRevert => "displays",
+            Self::RecordStart | Self::RecordStop | Self::RecordStatus => "record",
             Self::SpellingGet | Self::SpellingSet | Self::SpellingAdd | Self::SpellingRemove => "spelling",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
             Self::SnapshotsList | Self::SnapshotsCreate | Self::SnapshotsRestore => "snapshots",
@@ -424,9 +435,9 @@ impl ActionId {
             | Self::VendorAppsList
             | Self::DisplaysList
             | Self::ThemeList => "list",
-            Self::AppsStart | Self::ServicesStart => "start",
+            Self::AppsStart | Self::ServicesStart | Self::RecordStart => "start",
             Self::AppsOpenFolder => "open-folder",
-            Self::ServicesStop => "stop",
+            Self::ServicesStop | Self::RecordStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
@@ -474,7 +485,7 @@ impl ActionId {
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
-            Self::TransferStatus => "status",
+            Self::TransferStatus | Self::RecordStatus => "status",
             Self::TransferSet => "set",
             Self::TransferDevices => "devices",
             Self::TransferSend => "send",
@@ -566,6 +577,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::DisplaysConfigure => displays::describe(id, displays::Action::Configure),
         ActionId::DisplaysKeep => displays::describe(id, displays::Action::Keep),
         ActionId::DisplaysRevert => displays::describe(id, displays::Action::Revert),
+        ActionId::RecordStart => record::describe(id, record::Action::Start),
+        ActionId::RecordStop => record::describe(id, record::Action::Stop),
+        ActionId::RecordStatus => record::describe(id, record::Action::Status),
         ActionId::PowerGet => settings::describe(id, settings::Action::PowerGet),
         ActionId::PowerSet => settings::describe(id, settings::Action::PowerSet),
         ActionId::IdleArtGet => settings::describe(id, settings::Action::IdleArtGet),

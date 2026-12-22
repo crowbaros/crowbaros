@@ -17,6 +17,7 @@ members = [
     "base/notify",
     "base/person",
     "base/portal",
+    "base/recorder",
     "base/transfer",
     "base/vendor-updates",
     "lever",

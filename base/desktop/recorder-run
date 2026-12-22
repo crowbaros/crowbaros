@@ -1,0 +1,15 @@
+#!/bin/sh
+# Root prepares /run/crowbar-recorder (2750 setgid so the surface socket gets the crowbar-shell group) before chpst drops to the person.
+set -eu
+exec 2>&1
+PERSON_UID=1003
+PERSON=$(getent passwd "$PERSON_UID" | cut -d: -f1)
+test -n "$PERSON" || { echo "no account has user ID $PERSON_UID"; exit 1; }
+SHELL_UID=$(id -u crowbar-shell)
+install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
+install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder
+exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':')" \
+  /usr/local/bin/crowbar-launcher as-app \
+  /usr/local/bin/crowbar-recorder \
+  --surface-socket /run/crowbar-recorder/surface --shell-uid "$SHELL_UID" \
+  --fulcrum-wayland-socket /run/crowbar-trusted/recorder/wayland

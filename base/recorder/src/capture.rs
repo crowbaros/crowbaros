@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: MIT
+//! One capture session on the socket Fulcrum keeps for the recorder.
+
+use crate::encode::{Memory, Offer};
+use crate::picture::Size;
+use crowbar_protocol::recorder::{Ending, Target};
+use fulcrum_wire::client::{self, Connect, Received, SendError, Session};
+use fulcrum_wire::protocol::crowbar_recorder_v1::crowbar_recorder_source_manager_v1 as recorder;
+use fulcrum_wire::protocol::ext_foreign_toplevel_list_v1::{
+    ext_foreign_toplevel_handle_v1, ext_foreign_toplevel_list_v1,
+};
+use fulcrum_wire::protocol::ext_image_capture_source_v1::{
+    ext_foreign_toplevel_image_capture_source_manager_v1 as window_sources, ext_image_capture_source_v1,
+    ext_output_image_capture_source_manager_v1 as output_sources,
+};
+use fulcrum_wire::protocol::ext_image_copy_capture_v1::{
+    ext_image_copy_capture_frame_v1 as frame, ext_image_copy_capture_manager_v1 as manager,
+    ext_image_copy_capture_session_v1 as session,
+};
+use fulcrum_wire::protocol::wayland::{wl_buffer, wl_callback, wl_output, wl_shm, wl_shm_pool};
+use fulcrum_wire::{ArgReader, ConnectionError, Encode, Incoming, ObjectId};
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Display;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::time::{Duration, Instant};
+
+const LOCK_TIMEOUT: Duration = Duration::from_secs(1);
+const RETRY_TIMEOUT: Duration = Duration::from_secs(1);
+const RETRY_INTERVAL: Duration = Duration::from_millis(50);
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+/// The version of `wl_output` that says a display's name.
+const OUTPUT_VERSION: u32 = 4;
+
+/// Why there is no session.
+#[derive(Debug)]
+pub(crate) enum NoSession {
+    Locked,
+    NoTarget,
+    Failed(io::Error),
+}
+
+impl From<io::Error> for NoSession {
+    fn from(error: io::Error) -> Self {
+        Self::Failed(error)
+    }
+}
+
+/// What Fulcrum said.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Happening {
+    /// New buffers are needed.
+    Offer(Offer),
+    /// The buffer asked for holds a picture.
+    Filled(usize),
+    /// The buffer asked for holds none, and another may be asked for.
+    Missed(usize),
+    /// Nothing more comes.
+    Over(Ending),
+}
+
+/// Fulcrum's socket for the recorder, which takes one connection at a time.
+pub(crate) struct Fulcrum {
+    socket: PathBuf,
+    turn: Mutex<()>,
+}
+
+/// A session, and its turn on the socket.
+pub(crate) struct Turn<'a> {
+    pub capture: Capture,
+    _turn: MutexGuard<'a, ()>,
+}
+
+impl Fulcrum {
+    pub(crate) fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            turn: Mutex::new(()),
+        }
+    }
+
+    /// Begin a session on `target`, by `by`. Fulcrum turns a connection away
+    /// until it has seen the last one end, so a failure is tried again for a
+    /// moment.
+    pub(crate) fn capture(&self, target: &Target, pointer: bool, by: Instant) -> Result<Turn<'_>, NoSession> {
+        let turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let retry_until = Instant::now() + RETRY_TIMEOUT;
+        loop {
+            match Capture::open(&self.socket, target, pointer, by) {
+                Ok(capture) => return Ok(Turn { capture, _turn: turn }),
+                Err(NoSession::Failed(_)) if Instant::now() < retry_until => std::thread::sleep(RETRY_INTERVAL),
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Whether the desktop is there and not locked. It is while it is recorded.
+    pub(crate) fn unlocked(&self) -> bool {
+        match self.turn.try_lock() {
+            Err(TryLockError::WouldBlock) => true,
+            Err(TryLockError::Poisoned(_)) | Ok(_) => {
+                Capture::connect(&self.socket, Instant::now() + LOCK_TIMEOUT).is_ok_and(|capture| !capture.locked)
+            }
+        }
+    }
+}
+
+fn lost(error: impl Display) -> io::Error {
+    io::Error::other(format!("The connection to Fulcrum failed: {error}"))
+}
+
+impl From<SendError> for NoSession {
+    fn from(error: SendError) -> Self {
+        Self::Failed(lost(error))
+    }
+}
+
+/// What the recording follows, and how its going away is told.
+#[derive(Clone, Copy, Debug)]
+enum Subject {
+    Display { global: u32 },
+    Window { handle: u32 },
+}
+
+struct Output {
+    global: u32,
+    object: u32,
+    name: Option<String>,
+}
+
+pub(crate) struct Capture {
+    wayland: Session,
+    outputs: Vec<Output>,
+    windows: HashMap<u32, Option<String>>,
+    list: u32,
+    shm: u32,
+    lock: u32,
+    session: u32,
+    subject: Option<Subject>,
+    offer: Offer,
+    size: Size,
+    buffers: Vec<u32>,
+    asked: Option<(u32, usize)>,
+    settled: Option<u32>,
+    locked: bool,
+    happenings: VecDeque<Happening>,
+}
+
+impl Capture {
+    /// Connect to `socket` and learn what there is to record, by `by`.
+    fn connect(socket: &Path, by: Instant) -> Result<Self, NoSession> {
+        let stream = client::connect(socket, Connect::Before(by)).map_err(lost)?;
+        let nothing = Size { width: 0, height: 0 };
+        let mut this = Self {
+            wayland: Session::new(stream).map_err(lost)?,
+            outputs: Vec::new(),
+            windows: HashMap::new(),
+            list: 0,
+            shm: 0,
+            lock: 0,
+            session: 0,
+            subject: None,
+            offer: Offer {
+                size: nothing,
+                shm_formats: Vec::new(),
+            },
+            size: nothing,
+            buffers: Vec::new(),
+            asked: None,
+            settled: None,
+            locked: false,
+            happenings: VecDeque::new(),
+        };
+        this.wayland.get_registry()?;
+        this.settle(by)?;
+        this.shm = this.bind(wl_shm::NAME, 1)?;
+        this.lock = this.bind(recorder::NAME, 1)?;
+        this.list = this.bind(ext_foreign_toplevel_list_v1::NAME, 1)?;
+        let displays: Vec<_> = this
+            .wayland
+            .globals()
+            .iter()
+            .filter(|global| global.interface == wl_output::NAME)
+            .map(|global| (global.name, global.version.min(OUTPUT_VERSION)))
+            .collect();
+        for (global, version) in displays {
+            let object = this.wayland.bind(global, wl_output::NAME, version)?;
+            this.outputs.push(Output {
+                global,
+                object,
+                name: None,
+            });
+        }
+        this.settle(by)?;
+        Ok(this)
+    }
+
+    /// Begin a session on `target`, by `by`.
+    fn open(socket: &Path, target: &Target, pointer: bool, by: Instant) -> Result<Self, NoSession> {
+        let mut this = Self::connect(socket, by)?;
+        if this.locked {
+            return Err(NoSession::Locked);
+        }
+        let source = this.source(target)?;
+        let manager = this.bind(manager::NAME, 1)?;
+        let session = this.wayland.new_id(session::NAME);
+        this.session = session.0;
+        let options = if pointer { manager::options::PAINT_CURSORS } else { 0 };
+        this.send(
+            manager,
+            manager::Request::CreateSession {
+                session,
+                source: ObjectId(source),
+                options,
+            },
+        )?;
+        this.send(source, ext_image_capture_source_v1::Request::Destroy)?;
+        Ok(this)
+    }
+
+    fn bind(&mut self, interface: &'static str, version: u32) -> io::Result<u32> {
+        let name = self
+            .wayland
+            .global(interface)
+            .map(|global| global.name)
+            .ok_or_else(|| io::Error::other(format!("Fulcrum does not offer the recorder {interface}.")))?;
+        self.wayland.bind(name, interface, version).map_err(lost)
+    }
+
+    fn send(&mut self, object: u32, request: impl Encode) -> io::Result<()> {
+        self.wayland.queue(object, request).map_err(lost)
+    }
+
+    fn output(&self, name: &str) -> Result<&Output, NoSession> {
+        self.outputs
+            .iter()
+            .find(|output| output.name.as_deref() == Some(name))
+            .ok_or(NoSession::NoTarget)
+    }
+
+    fn source(&mut self, target: &Target) -> Result<u32, NoSession> {
+        let source = match target {
+            Target::Display { output } | Target::Region { output, .. } => {
+                let &Output { global, object, .. } = self.output(output)?;
+                self.subject = Some(Subject::Display { global });
+                let source = self.wayland.new_id(ext_image_capture_source_v1::NAME);
+                let output = ObjectId(object);
+                if let &Target::Region {
+                    x, y, width, height, ..
+                } = target
+                {
+                    if x < 0 || y < 0 || width <= 0 || height <= 0 {
+                        return Err(NoSession::NoTarget);
+                    }
+                    let request = recorder::Request::CreateRegionSource {
+                        source,
+                        output,
+                        x,
+                        y,
+                        width,
+                        height,
+                    };
+                    self.send(self.lock, request)?;
+                } else {
+                    let manager = self.bind(output_sources::NAME, 1)?;
+                    self.send(manager, output_sources::Request::CreateSource { source, output })?;
+                }
+                source
+            }
+            Target::Window { id } => {
+                let handle = self
+                    .windows
+                    .iter()
+                    .find_map(|(handle, name)| (name.as_deref() == Some(id)).then_some(*handle))
+                    .ok_or(NoSession::NoTarget)?;
+                self.subject = Some(Subject::Window { handle });
+                let manager = self.bind(window_sources::NAME, 1)?;
+                let source = self.wayland.new_id(ext_image_capture_source_v1::NAME);
+                self.send(
+                    manager,
+                    window_sources::Request::CreateSource {
+                        source,
+                        toplevel_handle: ObjectId(handle),
+                    },
+                )?;
+                source
+            }
+        };
+        Ok(source.0)
+    }
+
+    /// Wait until Fulcrum has handled everything sent so far.
+    fn settle(&mut self, by: Instant) -> io::Result<()> {
+        let callback = self.wayland.sync().map_err(lost)?;
+        while self.settled != Some(callback) {
+            self.flush(by)?;
+            match self.wayland.next_before(by, WAIT_SLICE).map_err(lost)? {
+                Some(incoming) => self.take_in(incoming)?,
+                None => return Err(lost("it did not answer")),
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, by: Instant) -> io::Result<()> {
+        if self.wayland.flush_before(by, WAIT_SLICE).map_err(lost)? {
+            Ok(())
+        } else {
+            Err(lost("it is not reading"))
+        }
+    }
+
+    /// What happened next, waiting for it until `until`.
+    pub(crate) fn next(&mut self, until: Instant) -> io::Result<Option<Happening>> {
+        loop {
+            if let Some(happening) = self.happenings.pop_front() {
+                return Ok(Some(happening));
+            }
+            self.flush(Instant::now() + WAIT_SLICE * 10)?;
+            match self.wayland.next_before(until, WAIT_SLICE).map_err(lost)? {
+                Some(incoming) => self.take_in(incoming)?,
+                None => return Ok(None),
+            }
+        }
+    }
+
+    /// Capture into these buffers from now on.
+    pub(crate) fn attach(&mut self, size: Size, memory: Vec<Memory>) -> io::Result<()> {
+        for buffer in std::mem::take(&mut self.buffers) {
+            self.send(buffer, wl_buffer::Request::Destroy)?;
+        }
+        self.size = size;
+        let [width, height] = [size.width, size.height].map(|length| i32::try_from(length).unwrap_or(i32::MAX));
+        for Memory::Shm { fd, format, stride } in memory {
+            let stride = i32::try_from(stride).map_err(io::Error::other)?;
+            let pool = self.wayland.new_id(wl_shm_pool::NAME);
+            let id = self.wayland.new_id(wl_buffer::NAME);
+            let bytes = stride.saturating_mul(height);
+            self.send(
+                self.shm,
+                wl_shm::Request::CreatePool {
+                    id: pool,
+                    fd,
+                    size: bytes,
+                },
+            )?;
+            self.send(
+                pool.0,
+                wl_shm_pool::Request::CreateBuffer {
+                    id,
+                    offset: 0,
+                    width,
+                    height,
+                    stride,
+                    format,
+                },
+            )?;
+            self.send(pool.0, wl_shm_pool::Request::Destroy)?;
+            self.buffers.push(id.0);
+        }
+        Ok(())
+    }
+
+    /// Whether a picture is asked for and has not come.
+    pub(crate) fn asked(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Ask for the next picture in a buffer. Fulcrum answers once something
+    /// changed.
+    pub(crate) fn ask(&mut self, buffer: usize) -> io::Result<()> {
+        let object = *self
+            .buffers
+            .get(buffer)
+            .ok_or_else(|| io::Error::other("There is no such buffer."))?;
+        let frame = self.wayland.new_id(frame::NAME);
+        self.send(self.session, session::Request::CreateFrame { frame })?;
+        self.send(
+            frame.0,
+            frame::Request::AttachBuffer {
+                buffer: ObjectId(object),
+            },
+        )?;
+        let [width, height] = [self.size.width, self.size.height].map(|side| i32::try_from(side).unwrap_or(i32::MAX));
+        self.send(
+            frame.0,
+            frame::Request::DamageBuffer {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+        )?;
+        self.send(frame.0, frame::Request::Capture)?;
+        self.asked = Some((frame.0, buffer));
+        Ok(())
+    }
+
+    /// Give up on the picture asked for, as new buffers take its place.
+    pub(crate) fn withdraw(&mut self) -> io::Result<()> {
+        self.asked
+            .take()
+            .map_or(Ok(()), |(frame, _)| self.send(frame, frame::Request::Destroy))
+    }
+
+    fn take_in(&mut self, incoming: Incoming) -> io::Result<()> {
+        match self.wayland.sort(incoming) {
+            Received::Error(error) => return Err(lost(error.message)),
+            Received::Unreadable(_, error) => return Err(lost(error)),
+            Received::Handled => {
+                if let Some(Subject::Display { global }) = self.subject
+                    && !self.wayland.globals().iter().any(|known| known.name == global)
+                {
+                    self.happenings.push_back(Happening::Over(Ending::DisplayRemoved));
+                }
+            }
+            Received::Event(incoming) => self.event(&incoming).map_err(lost)?,
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, incoming: &Incoming) -> Result<(), ConnectionError> {
+        let object = incoming.header.object;
+        let opcode = incoming.header.opcode;
+        let mut args = ArgReader::new(&incoming.body, self.wayland.fds());
+        if object == self.session {
+            let event = session::Event::decode(opcode, &mut args)?;
+            self.session_event(event);
+        } else if self.asked.is_some_and(|(frame, _)| frame == object) {
+            let event = frame::Event::decode(opcode, &mut args)?;
+            self.frame_event(&event);
+        } else if object == self.lock {
+            let recorder::Event::LockState { state } = recorder::Event::decode(opcode, &mut args)?;
+            self.locked = state != recorder::lock_state::UNLOCKED;
+            if self.locked {
+                self.happenings.push_back(Happening::Over(Ending::Locked));
+            }
+        } else if object == self.list {
+            if let ext_foreign_toplevel_list_v1::Event::Toplevel { toplevel } =
+                ext_foreign_toplevel_list_v1::Event::decode(opcode, &mut args)?
+            {
+                self.windows.insert(toplevel.0, None);
+            }
+        } else if self.windows.contains_key(&object) {
+            let event = ext_foreign_toplevel_handle_v1::Event::decode(opcode, &mut args)?;
+            self.window_event(object, event);
+        } else if let Some(output) = self.outputs.iter_mut().find(|output| output.object == object) {
+            if let wl_output::Event::Name { name } = wl_output::Event::decode(opcode, &mut args)? {
+                output.name = Some(name);
+            }
+        } else if self.wayland.interface(object) == Some(wl_callback::NAME) {
+            self.settled = Some(object);
+        }
+        Ok(())
+    }
+
+    fn window_event(&mut self, handle: u32, event: ext_foreign_toplevel_handle_v1::Event) {
+        match event {
+            ext_foreign_toplevel_handle_v1::Event::Identifier { identifier } => {
+                self.windows.insert(handle, Some(identifier));
+            }
+            ext_foreign_toplevel_handle_v1::Event::Closed => {
+                self.windows.remove(&handle);
+                if matches!(self.subject, Some(Subject::Window { handle: followed }) if followed == handle) {
+                    self.happenings.push_back(Happening::Over(Ending::WindowClosed));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn session_event(&mut self, event: session::Event) {
+        match event {
+            session::Event::BufferSize { width, height } => self.offer.size = Size { width, height },
+            session::Event::ShmFormat { format } => self.offer.shm_formats.push(format),
+            session::Event::DmabufDevice { .. } | session::Event::DmabufFormat { .. } => {}
+            session::Event::Done => {
+                let offer = self.offer.clone();
+                self.offer.shm_formats.clear();
+                self.happenings.push_back(Happening::Offer(offer));
+            }
+            session::Event::Stopped => {
+                let ending = match self.subject {
+                    _ if self.locked => Ending::Locked,
+                    Some(Subject::Window { .. }) => Ending::WindowClosed,
+                    Some(Subject::Display { .. }) | None => Ending::DisplayRemoved,
+                };
+                self.happenings.push_back(Happening::Over(ending));
+            }
+        }
+    }
+
+    fn frame_event(&mut self, event: &frame::Event) {
+        let filled = match event {
+            frame::Event::Ready => true,
+            frame::Event::Failed { .. } => false,
+            _ => return,
+        };
+        if let Some((frame, buffer)) = self.asked.take() {
+            let _ = self.wayland.queue(frame, frame::Request::Destroy);
+            self.happenings.push_back(if filled {
+                Happening::Filled(buffer)
+            } else {
+                Happening::Missed(buffer)
+            });
+        }
+    }
+}

@@ -1674,6 +1674,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crowbar-recorder"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crowbar-fs",
+ "crowbar-ipc",
+ "crowbar-protocol",
+ "fulcrum-wire",
+ "nix",
+ "proptest",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "crowbar-spelling"
 version = "0.1.0"
 dependencies = [

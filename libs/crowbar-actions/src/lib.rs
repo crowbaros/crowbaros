@@ -23,6 +23,7 @@ pub mod iwd;
 pub mod meminfo;
 pub mod power;
 pub mod pw_mon;
+pub mod record;
 pub mod root_helper;
 pub mod screencopy;
 pub mod services;

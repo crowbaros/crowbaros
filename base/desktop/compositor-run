@@ -10,6 +10,7 @@ test -n "$PERSON_GID" || exit 1
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-apps
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent
 install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/agent/threads
+install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/recorder
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/unlock
 install -d -o crowbar-compositor -g root -m 0700 /run/crowbar-trusted/root-helper
 chown crowbar-compositor:crowbar-compositor /home/crowbar-compositor
@@ -27,6 +28,7 @@ exec openvt -c 2 -s -f -w -- chrt --reset-on-fork --rr 10 chpst -u crowbar-compo
   --shell-control-socket /run/crowbar-trusted/compositor/control \
   --apps-socket /run/crowbar-apps/wayland-0 --apps-uid 1003 \
   --agent-wayland-socket /run/crowbar-trusted/agent/wayland \
+  --recorder-socket /run/crowbar-trusted/recorder/wayland \
   --person-actions-socket /run/crowbar-apps/actions \
   --thread-cgroups /crowbar-lever/threads \
   --unlock-socket /run/crowbar-trusted/unlock/compositor --unlock-uid 0 \

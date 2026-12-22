@@ -787,6 +787,38 @@ engine, for certificate-pinned LocalSend registration, and
 `crowbar-vendor-apps`, for installer downloads. Only the service links
 the LocalSend engine.
 
+## Screen recording
+
+runit starts [`crowbar-recorder`](recorder/) through
+[`desktop/recorder-run`](desktop/recorder-run), as the person in the apps'
+environment, as it starts Transfer. It records one display, window or region at
+a time, without sound, to `~/Videos/Recordings`. It listens on
+`/run/crowbar-recorder/surface` for the shell and on
+[`/run/user/<uid>/crowbar-recorder/socket`](../libs/crowbar-protocol/README.md)
+for the person's programs, such as
+[`crowbar record`](../libs/crowbar-actions/README.md#screen-recording). It
+refuses a caller in a thread's control group.
+
+Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
+serves the recorder alone. The service draws each one as NV12 and FFmpeg
+encodes H.264 High in BT.709 at a constant 60 frames a second, at most
+3840x2160. It tries NVENC when NVIDIA's driver is loaded, then VA-API on each
+render node, then x264 on the CPU, and takes the first that starts. When
+nothing on the screen changes, the last picture is repeated. An encoder that
+falls behind loses pictures, never time. A window that changes size is fitted
+inside the size it started at, with black around it. The log gives the
+pictures captured, repeated and dropped for each recording.
+
+A recording ends when it is stopped, the desktop locks, its window closes, its
+display goes away, the disk runs low or something fails. Each saves what there
+is, and a notification says where and why. Recording needs 1 GiB free to start
+and stops below 512 MiB. FFmpeg writes a private fragmented MP4 as it goes, so
+the file plays up to its last half second or so if the recorder is killed. The
+service's next run gives that file its name. A recording that ends in the
+ordinary way is rewritten with its index first, without encoding it again. If
+that fails or the disk has no room for a second copy, the fragmented file is
+kept.
+
 ## Vendor-app updates
 
 runit starts [`crowbar-vendor-updates`](vendor-updates/) through

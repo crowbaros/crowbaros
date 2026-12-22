@@ -699,7 +699,8 @@ class Desktop(BuildFixture):
             'crowbaros-viewer', 'crowbaros-calc', 'crowbaros-software', 'crowbaros-theme-studio',
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
-            'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-vendor-updates'])
+            'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-recorder',
+            'crowbar-vendor-updates'])
         self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -1936,6 +1937,24 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-transfer'))
         self.assertFalse(self.passes(self.status(crowbar_transfer='down: {}: 12s')))
 
+    def test_the_recorder_runs_as_the_person_and_meets_the_shell_and_fulcrum_at_their_sockets(self):
+        self.assertEqual(image.PROGRAMS['crowbar-recorder'], 'base/recorder')
+        run = (rootfs.HERE / 'desktop/recorder-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
+        self.assertIn('exec chpst -u "$PERSON:', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
+        surface = re.search(r'SURFACE_SOCKET: &str = "([^"]+)"', contract).group(1)
+        self.assertIn(f'--surface-socket {surface} --shell-uid "$SHELL_UID"', run)
+        fulcrum = '/run/crowbar-trusted/recorder/wayland'
+        self.assertTrue(run.rstrip().endswith(f'--fulcrum-wayland-socket {fulcrum}'))
+        compositor = (rootfs.HERE / 'desktop/compositor-run').read_text()
+        self.assertIn(f'--recorder-socket {fulcrum} ', compositor)
+        self.assertIn(
+            'install -d -o crowbar-compositor -g "$PERSON_GID" -m 2750 /run/crowbar-trusted/recorder\n', compositor)
+        self.assertFalse(self.passes(self.status(crowbar_recorder='down: {}: 12s')))
+
     def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):
         self.assertEqual(image.PROGRAMS['crowbar-vendor-updates'], 'base/vendor-updates')
         run = (rootfs.HERE / 'desktop/vendor-updates-run').read_text()
@@ -1952,7 +1971,7 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer vendor-updates; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -1961,7 +1980,7 @@ class DesktopServicesCheck(unittest.TestCase):
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
-                        'crowbar-vendor-updates'):
+                        'crowbar-recorder', 'crowbar-vendor-updates'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):
