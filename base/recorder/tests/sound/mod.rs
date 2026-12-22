@@ -463,3 +463,33 @@ fn the_last_word_on_the_microphone_stands_though_an_earlier_one_is_slower() {
     assert!(!tools.join("heard-microphone").exists());
     saved(recorder.ask(&Request::Stop { id: None }));
 }
+
+#[test]
+fn a_microphone_that_is_off_is_not_heard_once_that_is_answered() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    for wait in [0, 1, 3, 8, 20, 45, 60, 0, 2, 5, 30, 50] {
+        std::thread::scope(|scope| {
+            let on = scope.spawn(|| recorder.ask(&Request::Microphone { id: None, on: true }));
+            std::thread::sleep(Duration::from_millis(wait));
+            assert_eq!(
+                recorder.ask(&Request::Microphone { id: None, on: false }),
+                Reply::Changed
+            );
+            on.join().unwrap();
+        });
+        if sources(&recorder.status()).1 == Source::On {
+            assert_eq!(
+                recorder.ask(&Request::Microphone { id: None, on: false }),
+                Reply::Changed
+            );
+        }
+        std::thread::sleep(Duration::from_millis(70));
+        assert!(!recorder.listens_to("microphone"), "after {wait} ms");
+        assert_eq!(sources(&recorder.status()).1, Source::Off, "after {wait} ms");
+    }
+    saved(recorder.ask(&Request::Stop { id: None }));
+}

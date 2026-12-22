@@ -55,8 +55,8 @@ pub(crate) struct Sources {
 #[derive(Default)]
 struct Ear {
     listener: Option<Listener>,
-    /// What the listener before gave, until the mix is past it.
-    tail: Option<Tail>,
+    /// What the listeners before gave, until the mix is past it.
+    tails: Vec<Tail>,
     lost: bool,
     retry_at: Option<Instant>,
 }
@@ -73,7 +73,7 @@ impl Ear {
     /// Let go of the source, and keep what it gave.
     fn release(&mut self) {
         if let Some(listener) = self.listener.take() {
-            self.tail = Some(listener.release());
+            self.tails.push(listener.release());
         }
     }
 
@@ -203,17 +203,21 @@ impl Sound {
     #[cfg(test)]
     fn counting(origin: Instant) -> Self {
         let sound = Self::default();
-        sound.lock().desktop.tail = Some(Tail::counting(origin));
+        sound.lock().desktop.tails.push(Tail::counting(origin));
         sound
     }
 
     /// Add to `out` what the sources heard in the time that ends at `upto`.
     fn mix_into(&self, out: &mut [Frame], upto: Instant) {
-        let ears = self.lock();
-        for ear in [&ears.desktop, &ears.microphone] {
-            if let Some(tail) = &ear.tail {
+        let mut ears = self.lock();
+        let Ears {
+            desktop, microphone, ..
+        } = &mut *ears;
+        for ear in [desktop, microphone] {
+            for tail in &ear.tails {
                 tail.mix_into(out, upto);
             }
+            ear.tails.retain(|tail| tail.goes_past(upto));
             if let Some(listener) = &ear.listener {
                 listener.mix_into(out, upto);
             }

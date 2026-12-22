@@ -44,8 +44,9 @@ impl Writer {
         self.pump()
     }
 
-    /// Pass on what fits.
-    fn pump(&mut self) -> io::Result<()> {
+    /// Pass on what fits. Call it also when there is nothing to add: FFmpeg may
+    /// need what waits here before it takes another picture.
+    pub(super) fn pump(&mut self) -> io::Result<()> {
         while !self.waiting.is_empty() {
             match self.pipe.write(self.waiting.as_slices().0) {
                 Ok(count) => drop(self.waiting.drain(..count)),
@@ -65,6 +66,24 @@ impl Writer {
 }
 
 impl Feed {
+    /// As [`Feed::plug`], through a pipe of this many bytes.
+    #[cfg(test)]
+    pub(super) fn plug_of(&self, bytes: usize) -> io::Result<Plug> {
+        let plug = self.plug()?;
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(writer) = &mut *held {
+            let mut left = LEAD * size_of::<Frame>();
+            while left > 0 {
+                writer.pump()?;
+                let mut some = vec![0; left.min(4096)];
+                left -= io::Read::read(&mut &plug.0, &mut some)?;
+            }
+            rustix::pipe::fcntl_setpipe_size(&writer.pipe, bytes)?;
+        }
+        drop(held);
+        Ok(plug)
+    }
+
     /// A new pipe with the lead on its way, in place of the one before.
     pub(crate) fn plug(&self) -> io::Result<Plug> {
         let (reading, writing) = pipe_with(PipeFlags::CLOEXEC)?;

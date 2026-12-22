@@ -84,6 +84,8 @@ struct Asked {
 /// What the person wants of a recording while it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Wishes {
+    /// Counts what was asked, so that who asks knows when it is done.
+    pub revision: u64,
     pub paused: bool,
     pub sound: Wanted,
 }
@@ -120,8 +122,12 @@ impl Controls {
             .discard
     }
 
-    pub(crate) fn wish(&self, wish: impl FnOnce(&mut Wishes)) {
-        wish(&mut self.wishes.lock().unwrap_or_else(PoisonError::into_inner));
+    /// Ask for something else. Gives the revision that asks for it.
+    pub(crate) fn wish(&self, wish: impl FnOnce(&mut Wishes)) -> u64 {
+        let mut wishes = self.wishes.lock().unwrap_or_else(PoisonError::into_inner);
+        wish(&mut wishes);
+        wishes.revision += 1;
+        wishes.revision
     }
 
     pub(crate) fn wishes(&self) -> Wishes {
@@ -162,6 +168,8 @@ pub(crate) enum Progress {
     Started(Clock),
     /// It was paused or goes on.
     Turned(Clock),
+    /// What was asked up to this revision is done.
+    Done(u64),
     /// Its sources of sound fare otherwise.
     Sound(Sources),
     /// Capture is over.
@@ -246,6 +254,7 @@ pub(crate) fn record(
                     progress(Progress::Turned(standing.clone()));
                 }
                 session.hear(&wishes.sound, false);
+                progress(Progress::Done(wishes.revision));
             });
             if let Some(ending) = ended {
                 stop.ask(ending);
@@ -602,7 +611,7 @@ impl Session<'_> {
         let mut ask_from = Instant::now();
         let mut disk_from = Instant::now();
         let mut paused = false;
-        let mut heard = None;
+        let mut heard: Option<(Instant, (Wishes, bool))> = None;
         loop {
             if let Some(asked) = stop.asked() {
                 return Ok(Ended {
@@ -626,6 +635,12 @@ impl Session<'_> {
                 .is_none_or(|(at, before)| now >= *at + HEAR_INTERVAL || *before != now_is)
             {
                 self.hear(&now_is.0.sound, now_is.1 && !now_is.0.paused);
+                if heard
+                    .as_ref()
+                    .is_none_or(|(_, before)| before.0.revision != now_is.0.revision)
+                {
+                    (self.progress)(Progress::Done(now_is.0.revision));
+                }
                 heard = Some((now, now_is));
             }
             if !filled && now >= first_by {

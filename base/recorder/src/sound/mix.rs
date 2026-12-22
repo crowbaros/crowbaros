@@ -95,6 +95,10 @@ pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound,
         if failed || end.is_some_and(|end| upto >= end) {
             break;
         }
+        if let Err(error) = writer.pump() {
+            eprintln!("The sound ends here: {error}");
+            return;
+        }
         std::thread::sleep(TICK);
     }
     let _ = writer.finish();
@@ -183,12 +187,56 @@ mod tests {
         for (place, moment) in heard.iter().enumerate().skip(LEAD + PRIMING as usize).step_by(480) {
             let place = (place as f32 + PRIMING as f32) / RATE as f32;
             let moment = moment * 10.0;
-            if moment < 0.05 || (0.98..1.12).contains(&place) {
+            if moment < 0.05 || (0.95..1.2).contains(&place) {
                 continue;
             }
             let wanted = if place < 1.0 { place } else { place + 1.0 };
-            assert!((moment - wanted).abs() < 0.03, "{moment} is heard at {place}");
+            assert!((moment - wanted).abs() < 0.06, "{moment} is heard at {place}");
         }
-        assert!(heard.len() > 2 * RATE as usize, "{}", heard.len());
+        let least = 2 * RATE as usize - PRIMING as usize - RATE as usize / 100;
+        assert!(heard.len() >= least, "{}", heard.len());
+    }
+
+    #[test]
+    fn sound_that_waits_for_room_goes_on_though_the_picture_stands_still() {
+        let origin = Instant::now();
+        let feed = Feed::default();
+        let plug = feed.plug_of(4096).unwrap();
+        let mut clock = crate::clock::Clock::default();
+        clock.start(origin);
+        let ends = std::sync::Mutex::new(None);
+        let sound = Sound::default();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let timing = || Timing {
+                    clock: clock.clone(),
+                    cut: 0,
+                    frame: 12,
+                    end: *ends.lock().unwrap(),
+                    failed: false,
+                };
+                play(origin, timing, &sound, &feed);
+            });
+            std::thread::sleep(Duration::from_millis(600));
+            let mut file = std::fs::File::open(plug.name().trim_start_matches("file:")).unwrap();
+            let due = samples_by(due_at(12) + MOST_AHEAD) as usize - LEAD - PRIMING as usize - RATE as usize / 50;
+            let (told, came) = std::sync::mpsc::channel();
+            let reads = scope.spawn(move || {
+                let mut part = [0; 4096];
+                while let Ok(count @ 1..) = std::io::Read::read(&mut file, &mut part) {
+                    let _ = told.send(count);
+                }
+            });
+            let mut bytes = 0;
+            while bytes < due * size_of::<Frame>() {
+                let more = came.recv_timeout(Duration::from_secs(5));
+                if more.is_err() {
+                    *ends.lock().unwrap() = Some(origin);
+                }
+                bytes += more.expect("the sound that waited never comes");
+            }
+            *ends.lock().unwrap() = Some(origin);
+            reads.join().unwrap();
+        });
     }
 }

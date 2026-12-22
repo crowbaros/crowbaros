@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const PW_RECORD: &str = "pw-record";
 const PW_METADATA: &str = "pw-metadata";
 /// How long PipeWire has to say which microphone is the default.
-const NAME_TIMEOUT: Duration = Duration::from_millis(500);
+const NAME_TIMEOUT: Duration = Duration::from_secs(2);
 const FRAME_BYTES: usize = size_of::<Frame>();
 /// Samples PipeWire hands over at a time, which is what it does by itself.
 const CHUNK: &str = "1024";
@@ -106,6 +106,11 @@ impl Tail {
 
     pub(super) fn mix_into(&self, out: &mut [Frame], upto: Instant) {
         lock(&self.0).track.mix_into(out, upto);
+    }
+
+    /// Whether it has sound from after `upto`.
+    pub(super) fn goes_past(&self, upto: Instant) -> bool {
+        lock(&self.0).track.reaches().is_some_and(|end| end > upto)
     }
 }
 

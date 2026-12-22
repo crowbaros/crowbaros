@@ -67,7 +67,9 @@ struct Inner {
     controls: Arc<Controls>,
     sources: Sources,
     /// Counts the requests for the microphone, so that the last one stands.
-    microphone_asks: u64,
+    microphone_asks: u32,
+    /// How much of what was asked of the recording is done.
+    done: u64,
     waiting: Vec<SyncSender<Finished>>,
     subscribers: Vec<Subscriber>,
     last_subscriber: u64,
@@ -260,6 +262,7 @@ impl Service {
             }
             inner.id += 1;
             inner.sources = Sources::default();
+            inner.done = 0;
             inner.controls = Arc::default();
             inner.controls.wish(|wishes| wishes.sound = sound);
             let controls = Arc::clone(&inner.controls);
@@ -305,6 +308,7 @@ impl Service {
                     inner.enter(Phase::Recording(target.clone(), clock));
                 }
             }
+            Progress::Done(revision) => inner.done = revision,
             Progress::Sound(sources) => {
                 let before = std::mem::replace(&mut inner.sources, sources);
                 if matches!(inner.phase, Phase::Recording(..)) {
@@ -415,28 +419,25 @@ impl Service {
             id,
             |inner| {
                 if inner.microphone_asks != ask {
-                    return;
+                    return inner.controls.wishes().revision;
                 }
                 let running = inner.sources.microphone == Source::On;
-                let turn = inner.sources.turn.map_or(1, |turn| turn.wrapping_add(1));
                 inner.controls.wish(|wishes| {
                     let microphone = &mut wishes.sound.microphone;
                     if !on {
                         *microphone = None;
                     } else if !running || microphone.is_none() {
-                        *microphone = Some(Microphone { turn, name });
+                        *microphone = Some(Microphone { turn: ask, name });
                     }
-                });
+                })
             },
-            |inner| {
-                let wished = inner.controls.wishes().sound.microphone;
-                inner.sources.turn == wished.map(|microphone| microphone.turn)
-            },
+            |_| true,
         )
     }
 
-    /// Ask something of the recording that runs, and answer once it is `done`.
-    fn change(&self, id: Option<u64>, ask: impl FnOnce(&Inner), done: impl Fn(&Inner) -> bool) -> Reply {
+    /// Ask something of the recording that runs, and answer once the recording
+    /// has done what that revision asks, and it is `so`.
+    fn change(&self, id: Option<u64>, ask: impl FnOnce(&Inner) -> u64, so: impl Fn(&Inner) -> bool) -> Reply {
         let inner = self.lock();
         if !inner.is(id) {
             return not_recording();
@@ -448,7 +449,8 @@ impl Service {
             );
         }
         let id = Some(inner.id);
-        ask(&inner);
+        let revision = ask(&inner);
+        let done = |inner: &Inner| inner.done >= revision && so(inner);
         let runs = |inner: &Inner| inner.is(id) && matches!(inner.phase, Phase::Recording(..));
         let (inner, _) = self
             .changed

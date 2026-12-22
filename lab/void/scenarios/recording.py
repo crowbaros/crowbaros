@@ -402,7 +402,9 @@ def sound(session, recordings):
                   f"{found['picture']} and {found['sound']} of {length}")
     session.log('The microphone is missing at, for ms: ' + json.dumps(found['gaps']))
     missing = [ms for at, ms in found['gaps'] if at > .5 and at + ms / 1000 < found['sound'] - .2]
-    session.check('the microphone is in the recording but for moments', sum(missing) < 1500, str(missing))
+    lost = found['gaps'][-1][0]
+    session.check('the microphone is in the recording but for moments', lost > 8 and sum(missing) < 1500,
+                  f'{missing}, and from {lost} s')
     session.check('and not once it is lost', found['gaps'][-1][0] + found['gaps'][-1][1] / 1000 > found['sound'] - .1
                   and found['gaps'][-1][1] > 500, str(found['gaps'][-1]))
     session.check('nothing clips', found['highest'] < 1, str(found['highest']))

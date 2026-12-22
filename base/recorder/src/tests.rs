@@ -355,8 +355,8 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
             start_limit: limit,
         };
         let asked = Instant::now();
-        let outcome = record(&options, &display(), true, &Controls::default(), &|_| {
-            panic!("it started")
+        let outcome = record(&options, &display(), true, &Controls::default(), &|progress| {
+            assert!(matches!(progress, Progress::Done(_)), "it started");
         });
         assert!(
             matches!(outcome, Outcome::Refused(Refusal::Unavailable, _)),
@@ -532,7 +532,7 @@ fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recordi
             assert!(!waits.is_finished());
             match order {
                 Some(order) => fulcrum.tell(order),
-                None if resumes => controls.wish(|wishes| wishes.paused = false),
+                None if resumes => _ = controls.wish(|wishes| wishes.paused = false),
                 None => controls.ask(Ending::Stopped),
             }
             assert_eq!(waits.join().unwrap(), ending);
@@ -620,4 +620,45 @@ fn a_pause_that_meets_a_failing_encoder_is_told_and_nothing_is_captured_until_it
         matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Locked),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn what_is_asked_is_done_once_that_is_told() {
+    if !tools::installed(&["ffmpeg"]) {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let fulcrum = Fulcrum::start(folder.path(), SCENE);
+    let options = Options {
+        fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
+        home: folder.path().to_owned(),
+        disk: Disk::PERSONS,
+        devices: folder.path().join("dev"),
+        routes: fitting,
+        start_limit: START_LIMIT,
+    };
+    let controls = Controls::default();
+    let (done, paused) = (AtomicU64::new(0), AtomicU64::new(0));
+    std::thread::scope(|scope| {
+        record(&options, &display(), true, &controls, &|progress| match progress {
+            Progress::Started(_) => {
+                scope.spawn(|| {
+                    for turn in 1..=12_u64 {
+                        let revision = controls.wish(|wishes| wishes.paused = turn % 2 == 1);
+                        assert_eq!(revision, turn);
+                        let asked = Instant::now();
+                        while done.load(Ordering::Acquire) < revision {
+                            assert!(asked.elapsed() < Duration::from_secs(5));
+                            std::thread::yield_now();
+                        }
+                        assert_eq!(paused.load(Ordering::Acquire), turn % 2);
+                    }
+                    controls.ask(Ending::Stopped);
+                });
+            }
+            Progress::Turned(clock) => paused.store(u64::from(clock.is_paused()), Ordering::Release),
+            Progress::Done(revision) => done.store(revision, Ordering::Release),
+            _ => {}
+        });
+    });
 }
