@@ -14,7 +14,6 @@ gpui = { workspace = true }
 gpui_platform = { workspace = true }
 crowbar-spelling = { path = "../../libs/crowbar-spelling" }
 crowbar-actions = { path = "../../libs/crowbar-actions" }
-crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
