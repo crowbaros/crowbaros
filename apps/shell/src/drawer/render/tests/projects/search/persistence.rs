@@ -1070,13 +1070,15 @@ fn back_restores_answer_focus_only_for_the_same_waiting_question(cx: &mut TestAp
         return_to_waiting_parent(&view, win, &commands, parent);
         if state == "waiting" {
             assert_eq!(focused(win), "Answer question");
-            win.simulate_keystrokes("enter");
-            win.run_until_parked();
+        } else {
+            win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w), "{state}"));
         }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
         win.update(|w, cx| {
             let v = view.read(cx);
             let agent = &v.model.read(cx).agent;
-            assert!(v.input.focus_handle(cx).is_focused(w), "{state}");
+            assert_eq!(v.input.focus_handle(cx).is_focused(w), state == "waiting", "{state}");
             assert_eq!(agent.pending_question().is_some(), state == "waiting");
             assert_eq!(v.input.read(cx).text(), if state == "waiting" { "" } else { DRAFT });
             assert_eq!(agent.draft_for("parent"), Some(DRAFT));
@@ -1140,29 +1142,82 @@ fn question_on_parent() -> Value {
            "answers":[{"answer":"no","name":"Skip"}],"questions":[{"id":"part","prompt":"Which part?"}]})
 }
 
+fn focus_working_parent(view: &Entity<AgentSurface>, win: &mut VisualTestContext, control: &str) -> (Value, Value) {
+    let mut rows = threads();
+    rows["threads"][0]["working"] = json!(true);
+    deliver(view, win, rows.clone());
+    let mut parent = json!({"reply":"resumed","thread":"parent","working":true,"cwd":"/studio/Books",
+        "turns":[{"turn":1,"state":"working","message":"Watch the build","mode":"ask-first"}]});
+    if control == "Stop waiting command" {
+        parent["turns"][0]["acts"] = json!([{"act":"a","kind":"command","title":"Running tail -f build.log",
+            "detail":"First line\nSecond line","state":"working","at":0}]);
+    }
+    deliver(view, win, parent.clone());
+    crate::drawer::render::tests::focus_button(win, control);
+    assert_eq!(focused(win), control);
+    (parent, rows)
+}
+
+fn attach_child(view: &Entity<AgentSurface>, win: &mut VisualTestContext, mut rows: Value) {
+    rows["threads"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"thread":"child","title":"Check the tests","working":true,
+        "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}));
+    deliver(view, win, rows);
+}
+
+#[gpui::test]
+fn stop_keeps_focus_when_the_work_changes_in_place(cx: &mut TestAppContext) {
+    for (control, new_turn, label, expected) in [
+        (
+            "Stop",
+            false,
+            "Stop all work in this thread and its attached threads",
+            None,
+        ),
+        ("Stop", true, "Stop", Some(2)),
+        ("Stop waiting command", false, "Stop waiting command", Some(1)),
+    ] {
+        let model = from_thread(cx, "parent");
+        let (view, win, commands) = setup(cx, model, 427.);
+        let (mut parent, rows) = focus_working_parent(&view, win, control);
+        if new_turn {
+            parent["turns"][0]["turn"] = json!(2);
+            deliver(&view, win, parent);
+        } else {
+            attach_child(&view, win, rows);
+        }
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+        assert_eq!(focused(win), label);
+        assert!(request_choices(&commands).is_empty());
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        let sent = request_choices(&commands);
+        assert!(
+            matches!(sent.as_slice(), [AgentCommand::Stop {thread, turn}] if thread == "parent" && *turn == expected),
+            "{control}: {sent:?}"
+        );
+        view.read_with(win, |v, cx| assert_eq!(v.input.read(cx).text(), DRAFT));
+    }
+}
+
 #[gpui::test]
 fn search_restores_stop_only_for_the_same_live_work(cx: &mut TestAppContext) {
     for (control, change) in [
         ("Stop", "same"),
         ("Stop", "done"),
         ("Stop", "another turn"),
+        ("Stop", "attached"),
+        ("Stop waiting command", "attached"),
         ("Stop waiting command", "same"),
         ("Stop waiting command", "another command"),
     ] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 427.);
-        let mut rows = threads();
-        rows["threads"][0]["working"] = json!(true);
-        deliver(&view, win, rows.clone());
-        let mut parent = json!({"reply":"resumed","thread":"parent","working":true,"cwd":"/studio/Books",
-            "turns":[{"turn":1,"state":"working","message":"Watch the build","mode":"ask-first"}]});
-        if control == "Stop waiting command" {
-            parent["turns"][0]["acts"] = json!([{"act":"a","kind":"command","title":"Running tail -f build.log",
-                "detail":"First line\nSecond line","state":"working","at":0}]);
-        }
-        deliver(&view, win, parent.clone());
+        let (mut parent, mut rows) = focus_working_parent(&view, win, control);
         parent.as_object_mut().unwrap().remove("reply");
-        crate::drawer::render::tests::focus_button(win, control);
         visit_old_reply(&view, win, &commands);
         match change {
             "done" => {
@@ -1175,6 +1230,7 @@ fn search_restores_stop_only_for_the_same_live_work(cx: &mut TestAppContext) {
                 deliver(&view, win, rows);
                 parent["turns"][0]["turn"] = json!(2);
             }
+            "attached" => attach_child(&view, win, rows),
             "another command" => parent["turns"][0]["acts"][0]["act"] = json!("b"),
             _ => {}
         }
@@ -1199,23 +1255,36 @@ fn search_restores_stop_only_for_the_same_live_work(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn dismissing_search_before_the_return_frame_preserves_the_chosen_control(cx: &mut TestAppContext) {
-    for control in ["Reject", "Decline to answer", "Review request", "Stop"] {
+    for control in [
+        "Reject",
+        "Decline to answer",
+        "Review request",
+        "Stop",
+        "Request details",
+    ] {
         let model = from_thread(cx, "parent");
         let (view, win, commands) = setup(cx, model, 427.);
         let question = control == "Decline to answer";
-        let request = if question {
+        let mut request = if question {
             win.simulate_keystrokes("ctrl-a backspace");
             win.run_until_parked();
             question_on_parent()
         } else {
             permission_on_parent()
         };
+        if control == "Request details" {
+            request["detail"] = json!("Read this command before deciding.\n".repeat(90));
+        }
         let parent = set_waiting_on_parent(&view, win, request);
         if question {
             win.simulate_input("Tomorrow");
             win.run_until_parked();
         }
-        crate::drawer::render::tests::focus_button(win, control);
+        if control == "Request details" {
+            crate::drawer::render::tests::asks::focus_request_details(win);
+        } else {
+            crate::drawer::render::tests::focus_button(win, control);
+        }
         visit_old_reply(&view, win, &commands);
         win.simulate_keystrokes("alt-left");
         win.run_until_parked();
@@ -1236,12 +1305,26 @@ fn dismissing_search_before_the_return_frame_preserves_the_chosen_control(cx: &m
         win.run_until_parked();
         assert_eq!(focused(win), control);
         assert!(request_choices(&commands).is_empty());
+        if control == "Request details" {
+            let before = win.debug_bounds("requested-command").unwrap().top();
+            win.simulate_keystrokes("pagedown");
+            win.run_until_parked();
+            assert!(win.debug_bounds("requested-command").unwrap().top() < before);
+        }
         win.simulate_keystrokes("enter");
         win.run_until_parked();
         let sent = request_choices(&commands);
         match control {
             "Stop" => {
                 assert!(matches!(sent.as_slice(), [AgentCommand::Stop {thread, turn: Some(1)}] if thread == "parent"));
+            }
+            "Request details" => {
+                assert!(sent.is_empty());
+                assert_eq!(focused(win), control);
+                view.read_with(win, |v, cx| {
+                    assert!(!v.model.read(cx).agent.pending_ask().unwrap().collapsed);
+                    assert_eq!(v.input.read(cx).text(), DRAFT);
+                });
             }
             "Review request" => assert!(sent.is_empty()),
             _ => assert!(
@@ -1319,6 +1402,8 @@ fn search_returns_to_the_same_decision_before_enter_acts(cx: &mut TestAppContext
 fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut TestAppContext) {
     for (control, change) in [
         ("Allow once", "gone"),
+        ("Collapse Allow this command?", "gone"),
+        ("Review request", "gone"),
         ("Allow once", "changed"),
         ("Collapse Allow this command?", "changed"),
         ("Review request", "changed"),
@@ -1346,20 +1431,19 @@ fn search_discards_the_choice_when_a_permission_changes_or_disappears(cx: &mut T
         win.update(|w, cx| {
             let v = view.read(cx);
             if gone {
-                assert!(v.input.focus_handle(cx).is_focused(w));
+                assert!(v.focus.is_focused(w), "{control} {change}");
             } else {
                 assert!(v.decision_focus().unwrap().heading.is_focused(w), "{control} {change}");
             }
             assert_eq!(v.input.read(cx).text(), DRAFT);
         });
-        if !gone {
-            win.simulate_keystrokes("enter");
-            win.run_until_parked();
-            view.read_with(win, |v, cx| {
-                assert!(v.model.read(cx).agent.pending_ask().unwrap().collapsed);
-                assert_eq!(v.input.read(cx).text(), DRAFT);
-            });
-        }
+        win.simulate_keystrokes("enter");
+        win.run_until_parked();
+        view.read_with(win, |v, cx| {
+            let ask = v.model.read(cx).agent.pending_ask();
+            assert_eq!(ask.map(|a| a.collapsed), (!gone).then_some(true));
+            assert_eq!(v.input.read(cx).text(), DRAFT);
+        });
         assert!(request_choices(&commands).is_empty(), "{control} {change}");
     }
 }

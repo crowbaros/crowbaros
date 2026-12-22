@@ -93,8 +93,14 @@ impl Visit {
     }
 }
 
+pub(in crate::drawer::thread_list) struct ReturnFocus {
+    thread: Option<String>,
+    previous: SearchFocus,
+    retried_details: bool,
+}
+
 #[derive(Clone)]
-pub(in crate::drawer::thread_list) enum SearchFocus {
+enum SearchFocus {
     Control(FocusHandle),
     Stop(StopTarget),
     Heading(Arc<agent::PendingAskSnapshot>),
@@ -448,7 +454,11 @@ impl AgentSurface {
                 w.focus(handle, cx);
             } else {
                 let thread = self.model.read(cx).agent.state().thread().map(str::to_owned);
-                self.navigation_mut().return_focus = Some((thread, search.previous.clone()));
+                self.navigation_mut().return_focus = Some(ReturnFocus {
+                    thread,
+                    previous: search.previous.clone(),
+                    retried_details: false,
+                });
                 self.focus_after_interruption(w, cx);
             }
         }
@@ -456,7 +466,7 @@ impl AgentSurface {
     }
 
     pub(in crate::drawer) fn restore_search_focus_after_draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((thread, previous)) = self.navigation_mut().return_focus.take() else {
+        let Some(mut restore) = self.navigation_mut().return_focus.take() else {
             return;
         };
         cx.defer_in(window, move |view, w, cx| {
@@ -464,17 +474,23 @@ impl AgentSurface {
             if !view.focus.is_focused(w)
                 || view.thread_menu_open()
                 || !agent.drawer_up()
-                || agent.state().thread() != thread.as_deref()
+                || agent.state().thread() != restore.thread.as_deref()
             {
                 return;
             }
-            if let Some(handle) = previous.resolve(view, w, cx).filter(|h| h.is_rendered(w)) {
+            if !restore.retried_details
+                && let SearchFocus::Details(ask) = &restore.previous
+                && view
+                    .decision_focus()
+                    .is_some_and(|focus| focus.shown.same_request(ask) && !focus.details.is_rendered(w))
+            {
+                restore.retried_details = true;
+                view.navigation_mut().return_focus = Some(restore);
+                cx.notify();
+                return;
+            }
+            if let Some(handle) = restore.previous.resolve(view, w, cx).filter(|h| h.is_rendered(w)) {
                 w.focus(&handle, cx);
-            } else if matches!(
-                previous,
-                SearchFocus::Heading(_) | SearchFocus::Review(_) | SearchFocus::Button(..)
-            ) {
-                view.focus_composer(w, cx);
             }
         });
     }

@@ -1552,10 +1552,12 @@ shows the shell on Fulcrum on real hardware.
   Lever reconnects.
   If you search while answering a request, Back keeps your answer and
   selection while the same request still waits. You can then go back
-  from that request to your original draft. If a folded question has
-  changed or ended, Escape returns to the message box. If you started
-  on **Stop**, Escape returns to it only for the same work. If that work
-  ended or changed, press Tab to choose where to continue.
+  from that request to your original draft. Escape returns to a
+  request control only while the same request waits. If the request
+  changes, check its heading before choosing an answer. If you started
+  on **Stop**, Escape returns to it only for the same work. When a
+  request or the work you meant to stop has ended, press Tab to choose
+  where to continue. Enter leaves your draft unsent.
   If the folder for a new thread
   changes, Back keeps your unsent command and asks you to choose a
   destination before sending. Opening a result from a second search

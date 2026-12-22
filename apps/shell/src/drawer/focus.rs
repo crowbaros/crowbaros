@@ -61,20 +61,30 @@ pub(super) fn activate_once(
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(super) struct StopTarget {
+struct StopControl {
     thread: Option<String>,
-    turn: Option<u64>,
-    attached: bool,
     element: String,
     control: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StopWork {
+    turn: Option<u64>,
+    attached: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct StopTarget {
+    control: StopControl,
+    work: StopWork,
+}
+
 #[derive(Default)]
-pub(super) struct StopFocus(RefCell<HashMap<StopTarget, FocusHandle>>);
+pub(super) struct StopFocus(RefCell<HashMap<StopControl, (StopWork, FocusHandle)>>);
 
 impl StopFocus {
     pub(super) fn retain_visible(&mut self, w: &Window) {
-        self.0.get_mut().retain(|_, handle| handle.is_rendered(w));
+        self.0.get_mut().retain(|_, (_, handle)| handle.is_rendered(w));
     }
 
     pub(super) fn button(
@@ -84,29 +94,36 @@ impl StopFocus {
         control: &str,
         cx: &App,
     ) -> FocusHandle {
-        let target = StopTarget {
+        let control = StopControl {
             thread: state.thread().map(str::to_owned),
-            turn: state.current_turn(),
-            attached: state.attached_work(),
             element: element.into(),
             control: control.into(),
         };
-        self.0
-            .borrow_mut()
-            .entry(target)
-            .or_insert_with(|| cx.focus_handle().tab_stop(true))
-            .clone()
+        let work = StopWork {
+            turn: state.current_turn(),
+            attached: state.attached_work(),
+        };
+        let mut buttons = self.0.borrow_mut();
+        let (current, handle) = buttons
+            .entry(control)
+            .or_insert_with(|| (work, cx.focus_handle().tab_stop(true)));
+        *current = work;
+        handle.clone()
     }
 
     pub(super) fn focused(&self, w: &Window) -> Option<StopTarget> {
-        self.0
-            .borrow()
-            .iter()
-            .find_map(|(target, handle)| handle.is_focused(w).then(|| target.clone()))
+        self.0.borrow().iter().find_map(|(control, (work, handle))| {
+            handle.is_focused(w).then(|| StopTarget {
+                control: control.clone(),
+                work: *work,
+            })
+        })
     }
 
     pub(super) fn resolve(&self, target: &StopTarget) -> Option<FocusHandle> {
-        self.0.borrow().get(target).cloned()
+        let buttons = self.0.borrow();
+        let (work, handle) = buttons.get(&target.control)?;
+        (*work == target.work).then(|| handle.clone())
     }
 }
 
