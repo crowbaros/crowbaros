@@ -1595,12 +1595,13 @@ ACP today:
     does, run only for sessions not yet classified, so a quiet store goes
     quiet. A follow-up that lists the same, records no session Lever did not
     know of, and still sees a change brings another at most three times in a
-    row, in case a harness
-    writes to its store as it ends; one pass 5 s later then looks once more,
-    and brings no more unless what it lists has changed. Lever's own running harness is asked
-    again when a write came while it listed, which may be its own turn's or
-    the person's, within the same three while what it lists does not
-    change. Only a write during a pass counts against that limit.
+    row, in case a harness writes to its store as it ends. One pass 5 s
+    later looks once more. The same limit applies to Lever's own running
+    harness, where a write during listing can be its own turn's or the
+    person's. A pass that finishes without an overlapping write ends
+    that run of follow-ups. A later burst can bring up to three more
+    while an export is still running, without renewing the delayed pass
+    or the export's deadline.
     A failed pass brings at most one follow-up. A listing that fails
     while a session waits to be tried again or to be written, or a session a
     pass found and could not write, brings another pass after a wait that
@@ -1655,9 +1656,13 @@ ACP today:
     archive state, with a fresh listing after each. If only the second
     listing overlaps a write, Lever checks the list again. A further
     stamp change then needs one more matching export and a fresh
-    listing. Lever checks each session separately, so confirming one
-    cannot confirm its neighbors. A missing session or a conflicting
-    export breaks the sequence.
+    listing. The same checks apply whether either export finishes in
+    the foreground or in the background. A stamped result that needs a
+    final listing gets that check even if the export was a retry and
+    the store has used up its follow-ups. Lever checks each session
+    separately, so confirming one cannot confirm its neighbors. A
+    missing session or stamp, a failed export or a conflicting result
+    breaks the sequence.
 
     These checks establish what the harness reported. A store write
     alone does not say which session changed. If an archive or removal
@@ -1675,8 +1680,8 @@ ACP today:
     Lever always checks a background result against a listing it starts
     after the export finishes. If a listing drops the session, Lever
     discards that result even if the session returns. If its `updated` stamp
-    changes or it has no stamp, Lever asks for a fresh export before
-    recording a thread or a subagent. While the stamp keeps changing,
+    changes, even temporarily, or it has no stamp, Lever asks for a fresh
+    export before recording a thread or a subagent. While the stamp keeps changing,
     two exports that agree about the parent, messages and archive state
     suffice. The title can change. Lever uses the latest listing's title
     or, if it has none, the fresh export's.

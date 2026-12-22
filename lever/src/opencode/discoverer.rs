@@ -254,7 +254,8 @@ impl OpenCodeSessionDiscoverer {
         &self,
         session: &ExternalSession,
         mut confirm: Option<Confirmation>,
-        pending: &mut Option<PendingExport>,
+        work: &mut ExportWork,
+        known: &KnownSessions,
         found: &mut Classified,
     ) -> Option<Export> {
         let mut startup = if session.stamp.is_none() && confirm.is_none() {
@@ -273,7 +274,7 @@ impl OpenCodeSessionDiscoverer {
         }) else {
             return Some(Err(ExportError::Failed));
         };
-        if let Some(check) = &mut confirm {
+        if let Some(Confirmation::Unstamped(check)) = &mut confirm {
             check.expect_startup_write(started);
         }
         let completed = match result.recv_timeout(EXPORT_FLOOR.saturating_sub(started.elapsed())) {
@@ -284,11 +285,19 @@ impl OpenCodeSessionDiscoverer {
             Err(mpsc::RecvTimeoutError::Disconnected) => return Some(Err(ExportError::Failed)),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
         };
-        *pending = Some(PendingExport {
+        if confirm.is_none() && session.stamp.is_some() {
+            confirm = work
+                .stamped
+                .remove(&session.harness_session_id)
+                .map(Confirmation::Stamped);
+        }
+        work.pending = Some(PendingExport {
             id: session.harness_session_id.clone(),
             stamp: session.stamp.clone(),
             started,
-            removed: false,
+            invalidated: false,
+            updated: false,
+            listing_wrote: known.listing_writes > 0,
             startup_write: startup.as_mut().is_some_and(StoreWatcher::drain_changed),
             confirmation: confirm,
             result,
@@ -304,49 +313,48 @@ impl OpenCodeSessionDiscoverer {
         unseen: &mut Vec<ExternalSession>,
         known: &KnownSessions,
         found: &mut Classified,
+        ready: &mut Vec<ExternalSession>,
     ) -> Option<(String, Confirmation)> {
         let mut held = work.pending.take()?;
-        if let Some(check) = &mut held.confirmation {
+        if let Some(Confirmation::Unstamped(check)) = &mut held.confirmation {
             check.observe_writes();
             found.changed_after |= check.changed;
         }
         let current = unseen.iter().position(|s| s.harness_session_id == held.id);
         let Some(export) = known.listing_started.and_then(|at| held.take_before(at)) else {
-            held.removed |= current.is_none();
             if let Some(index) = current {
-                unseen.remove(index);
+                let session = unseen.remove(index);
+                held.invalidated |= session.stamp.is_some() != held.stamp.is_some();
+                held.updated |= session.stamp != held.stamp;
+            } else {
+                held.invalidated = true;
             }
             work.pending = Some(held);
             return None;
         };
-        let i = current.filter(|_| !held.removed)?;
+        let i = current.filter(|_| !held.invalidated)?;
         let stamped = held.stamp.is_some() && unseen[i].stamp.is_some();
-        let changed = held.stamp != unseen[i].stamp;
+        let changed = held.updated || held.stamp != unseen[i].stamp;
         if changed && !stamped {
             return None;
         }
         let export = match export {
-            Ok(summary) if !stamped || changed => match held.confirmation {
+            Ok(summary) if !stamped => match held.confirmation.take() {
                 None if summary.positive() => {
                     return Some((
                         held.id,
-                        Confirmation {
+                        Confirmation::Unstamped(UnstampedConfirmation {
                             summary,
                             startup_write: held.startup_write,
-                            database: if stamped { None } else { database_version(&self.config) },
-                            watcher: if stamped {
-                                None
-                            } else {
-                                StoreWatcher::new(self.watch_specs()).ok().flatten()
-                            },
+                            database: database_version(&self.config),
+                            watcher: StoreWatcher::new(self.watch_specs()).ok().flatten(),
                             changed: false,
-                        },
+                        }),
                     ));
                 }
-                Some(previous) if previous.confirms(&summary, stamped, &self.config) => Ok(summary),
-                _ if changed => return None,
+                Some(Confirmation::Unstamped(previous)) if previous.confirms(&summary, &self.config) => Ok(summary),
                 _ if summary.positive() => {
-                    if work.inconclusive.insert(held.id) {
+                    if work.inconclusive.insert(held.id.clone()) {
                         return None;
                     }
                     Err(ExportError::Failed)
@@ -362,10 +370,32 @@ impl OpenCodeSessionDiscoverer {
                     return None;
                 }
             },
-            _ if changed => return None,
+            Ok(summary) if changed && !summary.positive() => return None,
+            Err(_) if changed => return None,
             other => other,
         };
-        self.finish_export(unseen.remove(i), export, held.started, known, found, work);
+        if let Some((session, summary)) = self.finish_export(unseen[i].clone(), export, held.started, found, work) {
+            if let (Some(stamp), Some(current)) = (held.stamp, &session.stamp) {
+                let previous = match &held.confirmation {
+                    Some(Confirmation::Stamped(last)) => Some(last),
+                    _ => None,
+                };
+                let mut result = StampedExport::new(stamp, summary, previous, held.listing_wrote);
+                match result.review(current, known.listing_writes, held.updated) {
+                    StampedReview::Export => {
+                        return previous.is_none().then_some((held.id, Confirmation::Stamped(result)));
+                    }
+                    StampedReview::Confirmed => ready.push(session),
+                    StampedReview::CheckWrites => {
+                        work.stamped.insert(held.id, result);
+                        found.sessions.push(session);
+                    }
+                }
+            } else {
+                found.sessions.push(session);
+            }
+        }
+        unseen.remove(i);
         None
     }
 
@@ -374,15 +404,14 @@ impl OpenCodeSessionDiscoverer {
         mut session: ExternalSession,
         export: Export,
         started: Instant,
-        known: &KnownSessions,
         found: &mut Classified,
         work: &mut ExportWork,
-    ) {
+    ) -> Option<(ExternalSession, ExportSummary)> {
         let sid = session.harness_session_id.clone();
         let Ok(mut summary) = export else {
             let retry = self.failed(&session);
             found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
-            return;
+            return None;
         };
         self.failures().remove(&sid);
         work.inconclusive.remove(&sid);
@@ -395,32 +424,13 @@ impl OpenCodeSessionDiscoverer {
             } else {
                 work.record_quiet(sid, started, QuietExport::ForegroundRecheck);
             }
-            return;
+            return None;
         } else {
             session.created = summary.created_secs.or(session.created);
             session.title = session.title.or(summary.title.take());
         }
         work.unstamped_quiet.remove(&sid);
-        if let Some(stamp) = &session.stamp {
-            let check = match work.stamped.get(&sid) {
-                Some(last) if last.stamp != *stamp && last.summary.same_classification(&summary) => match last.check {
-                    StampedCheck::Relisted => StampedCheck::Reconfirmed,
-                    _ => StampedCheck::Matched {
-                        listing_wrote: known.listing_writes > 0,
-                    },
-                },
-                _ => StampedCheck::Exported,
-            };
-            work.stamped.insert(
-                sid,
-                StampedExport {
-                    stamp: stamp.clone(),
-                    summary,
-                    check,
-                },
-            );
-        }
-        found.sessions.push(session);
+        Some((session, summary))
     }
 
     fn plan_exports(
@@ -468,21 +478,17 @@ impl OpenCodeSessionDiscoverer {
         verified.title = verified.title.or_else(|| held.title.clone());
         verified.is_subagent = held.is_subagent;
         if let Some(stamp) = &session.stamp {
-            let previous = work.stamped.get_mut(id);
-            let confirmed = match previous.as_deref().map(|last| &last.check) {
-                Some(StampedCheck::Reconfirmed) => true,
-                Some(StampedCheck::Matched { listing_wrote }) => *listing_wrote && known.listing_writes > 0,
-                _ if held.stamp != session.stamp => return false,
-                Some(StampedCheck::Relisted) => true,
-                _ => false,
-            };
-            if confirmed {
-                ready.push(verified);
-                return true;
-            }
-            if let Some(last) = previous {
-                last.stamp.clone_from(stamp);
-                last.check = StampedCheck::Relisted;
+            if let Some(last) = work.stamped.get_mut(id) {
+                match last.review(stamp, known.listing_writes, false) {
+                    StampedReview::Export => return false,
+                    StampedReview::Confirmed => {
+                        ready.push(verified);
+                        return true;
+                    }
+                    StampedReview::CheckWrites => {}
+                }
+            } else if held.stamp != session.stamp {
+                return false;
             }
         } else if held.stamp.is_some() {
             return false;
@@ -560,7 +566,8 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
 
     fn list_sessions(&self) -> Result<Listing, String> {
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(check) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut()) else {
+        let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
+        else {
             drop(work);
             return self.lister.list_sessions();
         };
@@ -590,11 +597,12 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                     && fingerprint == known.listing_fingerprint
                     && database_version(&self.config) == Some(database)
             });
-        if let Some(check) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut()) {
+        if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
+        {
             check.changed |= known.listing_writes > 0 && !repeated_write;
         }
-        let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
         let mut ready = Vec::new();
+        let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found, &mut ready);
         let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found, &mut ready);
         let first = known_count + ready.len();
         found.sessions.splice(known_count..known_count, ready);
@@ -632,7 +640,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
                     .take()
                     .filter(|(id, _)| *id == session.harness_session_id)
                     .map(|(_, summary)| summary);
-                let Some(export) = self.first_export(&session, check, &mut work.pending, &mut found) else {
+                let Some(export) = self.first_export(&session, check, &mut work, known, &mut found) else {
                     continue;
                 };
                 export
@@ -657,7 +665,16 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             let check = check
                 .filter(|_| positive)
                 .map(|check| (session.harness_session_id.clone(), check));
-            self.finish_export(session, export, export_started, known, &mut found, &mut work);
+            if let Some((session, summary)) = self.finish_export(session, export, export_started, &mut found, &mut work)
+            {
+                if let Some(stamp) = &session.stamp {
+                    let id = &session.harness_session_id;
+                    let result =
+                        StampedExport::new(stamp.clone(), summary, work.stamped.get(id), known.listing_writes > 0);
+                    work.stamped.insert(id.clone(), result);
+                }
+                found.sessions.push(session);
+            }
             if let Some((id, check)) = check {
                 work.verifications.insert(id, ForegroundCheck::Exported(check));
                 found.more |= index + 1 < total;
@@ -709,6 +726,41 @@ enum StampedCheck {
     Matched { listing_wrote: bool },
     Relisted,
     Reconfirmed,
+}
+
+enum StampedReview {
+    Export,
+    CheckWrites,
+    Confirmed,
+}
+
+impl StampedExport {
+    fn new(stamp: String, summary: ExportSummary, previous: Option<&Self>, listing_wrote: bool) -> Self {
+        let check = match previous {
+            Some(last) if last.summary.same_classification(&summary) => match last.check {
+                StampedCheck::Relisted => StampedCheck::Reconfirmed,
+                _ => StampedCheck::Matched { listing_wrote },
+            },
+            _ => StampedCheck::Exported,
+        };
+        Self { stamp, summary, check }
+    }
+
+    fn review(&mut self, stamp: &str, listing_writes: u8, updated_during_export: bool) -> StampedReview {
+        let confirmed = match self.check {
+            StampedCheck::Reconfirmed => true,
+            StampedCheck::Matched { listing_wrote } => listing_wrote && listing_writes > 0,
+            _ if updated_during_export || self.stamp != stamp => return StampedReview::Export,
+            StampedCheck::Relisted => true,
+            StampedCheck::Exported => false,
+        };
+        if confirmed {
+            return StampedReview::Confirmed;
+        }
+        stamp.clone_into(&mut self.stamp);
+        self.check = StampedCheck::Relisted;
+        StampedReview::CheckWrites
+    }
 }
 
 enum QuietExport {
@@ -817,7 +869,9 @@ struct PendingExport {
     id: String,
     stamp: Option<String>,
     started: Instant,
-    removed: bool,
+    invalidated: bool,
+    updated: bool,
+    listing_wrote: bool,
     startup_write: bool,
     confirmation: Option<Confirmation>,
     result: mpsc::Receiver<(Instant, Export)>,
@@ -902,7 +956,12 @@ fn database_version(config: &HarnessConfig) -> Option<DatabaseVersion> {
     Some((file.dev(), file.ino(), file.ctime(), file.ctime_nsec()))
 }
 
-struct Confirmation {
+enum Confirmation {
+    Stamped(StampedExport),
+    Unstamped(UnstampedConfirmation),
+}
+
+struct UnstampedConfirmation {
     summary: ExportSummary,
     startup_write: bool,
     database: Option<DatabaseVersion>,
@@ -910,7 +969,7 @@ struct Confirmation {
     changed: bool,
 }
 
-impl Confirmation {
+impl UnstampedConfirmation {
     fn expect_startup_write(&mut self, started: Instant) {
         let Some(watcher) = &mut self.watcher else { return };
         if self.startup_write && self.database.is_some() {
@@ -932,9 +991,11 @@ impl Confirmation {
         self.changed |= self.watcher.as_mut().is_some_and(StoreWatcher::drain_changed);
     }
 
-    fn confirms(&self, summary: &ExportSummary, stamped: bool, config: &HarnessConfig) -> bool {
+    fn confirms(&self, summary: &ExportSummary, config: &HarnessConfig) -> bool {
         self.summary.same_classification(summary)
-            && (stamped || self.watcher.is_some() && !self.changed && self.database == database_version(config))
+            && self.watcher.is_some()
+            && !self.changed
+            && self.database == database_version(config)
     }
 }
 

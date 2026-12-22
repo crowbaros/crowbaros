@@ -575,6 +575,9 @@ impl DiscoverySchedule {
                 progressed,
             } => {
                 let changed_after = changed_after || continuing;
+                if self.missed.is_none() {
+                    self.unchanged_followups = 0;
+                }
                 if self.observe_listing(fingerprint, progressed) {
                     true
                 } else if changed_after && self.missed.is_some() && self.unchanged_followups < MAX_UNCHANGED_FOLLOWUPS {
@@ -965,6 +968,48 @@ mod tests {
                 s.take_due(now + Duration::from_millis(400)),
                 "after {quiet_passes} quiet passes"
             );
+        }
+    }
+
+    #[test]
+    fn a_clean_listing_lets_another_run_of_writes_request_bounded_follow_ups() {
+        let unchanged = PassEnd::Listed {
+            fingerprint: 1,
+            changed_after: true,
+            progressed: false,
+        };
+        let (mut s, mut now) = schedule();
+        let debounce = s.debounce;
+        s.request(now);
+        assert!(s.take_due(now));
+        s.pass_finished(now, unchanged);
+        s.classification_pending = true;
+        s.rechecking = true;
+        let allowed = now + debounce * (MAX_UNCHANGED_FOLLOWUPS + 1);
+        for run in 0..4 {
+            if run > 1 {
+                s.request_followup(now);
+                assert!(s.take_due(now));
+                s.pass_finished(now, unchanged);
+            }
+            s.store_changed(now, false);
+            for _ in 0..=MAX_UNCHANGED_FOLLOWUPS {
+                assert_eq!(s.wait(now), Some(debounce), "write run {run}");
+                now += debounce;
+                assert!(s.take_due(now));
+                s.store_changed(now, true);
+                s.pass_finished(now, unchanged);
+            }
+            if run == 0 {
+                assert_eq!(s.wait(now), Some(RECONCILE_AFTER));
+                now += RECONCILE_AFTER;
+                assert!(s.take_due(now));
+                s.pass_finished(now, unchanged);
+            }
+            assert_eq!(s.wait(now), None);
+            assert_eq!(s.writes.background, Some(allowed));
+            assert!(s.rechecking);
+            assert!(matches!(s.reconciliation, Reconciliation::Done));
         }
     }
 

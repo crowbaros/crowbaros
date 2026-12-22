@@ -611,6 +611,9 @@ impl Service {
             if check.relisted {
                 found.more = false;
                 found.changed_after = true;
+                if d.unverified.values().any(|session| session.stamp.is_some()) {
+                    d.schedule.request_followup(Instant::now() + d.debounce);
+                }
             } else {
                 d.schedule.request_followup(Instant::now());
             }
