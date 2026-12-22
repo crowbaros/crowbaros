@@ -119,6 +119,11 @@ fn sorting_selecting_and_filtering_track_the_process_under_the_pointer_and_keys(
         .click(win);
     let tree = assert_window_tree(win);
     tree.assert_visible(Role::ListBox, "Processes");
+    tree.assert_visible(
+        Role::Status,
+        "2 processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
+    );
+    tree.assert_visible(Role::Status, "Only your own processes can be ended.");
     assert_eq!(tree.assert_visible(Role::Button, "Processes").selected, Some(true));
     for name in ["Name", "PID", "User", "CPU descending", "Memory", "State"] {
         assert_eq!(
@@ -164,6 +169,34 @@ fn sorting_selecting_and_filtering_track_the_process_under_the_pointer_and_keys(
 }
 
 #[gpui::test]
+fn losing_the_selected_process_keeps_the_search_shortcut(cx: &mut TestAppContext) {
+    if person_uid() == 0 {
+        return;
+    }
+    let (view, win) = window(cx);
+    sample(&view, win, Ok(processes()));
+    win.simulate_keystrokes("alt-2 down");
+    win.update(|w, cx| view.update(cx, |m, cx| m.controls.handle(Control::End, cx).focus(w, cx)));
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::Button, "End Process")
+            .focused
+    );
+    sample(&view, win, Ok(Snapshot::default()));
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::Button, "End Process")
+            .disabled
+    );
+    win.simulate_keystrokes("ctrl-f");
+    assert!(
+        assert_window_tree(win)
+            .assert_visible(Role::TextInput, "Search processes")
+            .focused
+    );
+}
+
+#[gpui::test]
 fn force_quit_defaults_to_cancel_and_never_acts_on_a_stale_sample(cx: &mut TestAppContext) {
     let (view, win) = window(cx);
     sample(&view, win, Ok(processes()));
@@ -196,6 +229,12 @@ fn force_quit_defaults_to_cancel_and_never_acts_on_a_stale_sample(cx: &mut TestA
         assert_window_tree(win)
             .assert_visible(Role::Button, "Force Quit…")
             .click(win);
+        win.simulate_keystrokes("tab");
+        assert!(
+            assert_window_tree(win)
+                .assert_visible(Role::Button, "Force Quit")
+                .focused
+        );
     }
     sample(&view, win, Err("Sample unavailable.".into()));
     let stale = assert_window_tree(win);
@@ -207,6 +246,7 @@ fn force_quit_defaults_to_cancel_and_never_acts_on_a_stale_sample(cx: &mut TestA
         assert!(stale.assert_visible(Role::Button, "Force Quit").disabled);
     }
     win.simulate_keystrokes("escape");
+    assert!(assert_window_tree(win).find(Role::Button, "Force Quit").is_none());
     assert!(
         assert_window_tree(win)
             .assert_visible(Role::Button, "Force Quit…")

@@ -38,9 +38,11 @@ struct Packages {
     scroll: UniformListScrollHandle,
     input: Entity<InputState>,
     palette: UiPalette,
+    focus: gpui::FocusHandle,
     window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _input: Subscription,
+    _restore_focus: Subscription,
 }
 
 impl Packages {
@@ -74,9 +76,11 @@ impl Packages {
             scroll: UniformListScrollHandle::default(),
             input,
             palette,
+            focus: cx.focus_handle(),
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _input: subscription,
+            _restore_focus: cx.on_focus_lost(w, |app, w, cx| w.focus(&app.focus, cx)),
         }
     }
 
@@ -165,13 +169,13 @@ fn text(id: impl Into<gpui::ElementId>, role: Role, value: impl Into<gpui::Share
         .child(value)
 }
 
-fn diagnostic(value: &str) -> String {
+fn diagnostic(value: &str, fallback: &str) -> String {
     value
         .lines()
         .next()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.contains("://"))
-        .unwrap_or("Package operation failed.")
+        .unwrap_or(fallback)
         .to_owned()
 }
 
@@ -183,6 +187,7 @@ impl Render for Packages {
             .flex()
             .flex_col()
             .key_context("Packages")
+            .track_focus(&self.focus)
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .font(p.interface.font())
@@ -328,7 +333,9 @@ impl Render for Packages {
                 div()
                     .id("inventory-status")
                     .map(|d| match &self.inventory {
-                        Inventory::Error(_) => d.role(Role::Alert).aria_label(diagnostic(&summary)),
+                        Inventory::Error(_) => d
+                            .role(Role::Alert)
+                            .aria_label(diagnostic(&summary, "Package operation failed.")),
                         _ => d.role(Role::Status).aria_label(summary.clone()),
                     })
                     .px(px(16.))

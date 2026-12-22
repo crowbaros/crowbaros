@@ -30,6 +30,48 @@ fn show(view: &Entity<Packages>, win: &mut VisualTestContext, page: Page, set: i
 }
 
 #[gpui::test]
+fn a_disabled_action_preserves_the_search_shortcut(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    for (page, action, search) in [
+        (Page::Installed, "Refresh", "Filter installed packages"),
+        (Page::Repository, "Search", "Search repositories"),
+    ] {
+        win.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.inventory = Inventory::Ready(vec![]);
+                app.refilter(cx);
+            });
+        });
+        show(&view, win, page, |_| {});
+        win.update(|w, cx| {
+            view.update(cx, |app, cx| {
+                let button = if matches!(app.workflow.page, Page::Installed) {
+                    app.controls.handle(Control::Refresh, cx)
+                } else {
+                    app.workflow.buttons.handle("search".into(), cx)
+                };
+                button.focus(w, cx);
+            });
+        });
+        assert!(assert_window_tree(win).assert_visible(Role::Button, action).focused);
+        win.update(|_, cx| {
+            view.update(cx, |app, cx| {
+                app.inventory = Inventory::Loading;
+                app.workflow.pending = true;
+                cx.notify();
+            });
+        });
+        win.run_until_parked();
+        assert!(assert_window_tree(win).assert_visible(Role::Button, action).disabled);
+        win.simulate_keystrokes("ctrl-l");
+        assert!(
+            assert_window_tree(win).assert_visible(Role::TextInput, search).focused,
+            "{action}"
+        );
+    }
+}
+
+#[gpui::test]
 fn installed_packages_keep_action_targets_and_selection_through_filtering(cx: &mut TestAppContext) {
     let (view, win) = window(cx);
     let loading = assert_window_tree(win);
@@ -261,6 +303,16 @@ fn vendor(name: &str, installed: bool) -> VendorAppSummary {
         version: installed.then(|| "1".into()),
         version_error: None,
     }
+}
+
+#[gpui::test]
+fn a_vendor_warning_with_an_origin_is_neither_a_public_url_nor_an_operation_failure(cx: &mut TestAppContext) {
+    let (view, win) = window(cx);
+    show(&view, win, Page::VendorApps, |flow| {
+        flow.vendor_warnings = vec!["Skipped source https://example.org/recipe".into()];
+    });
+    assert_window_tree(win).assert_visible(Role::Alert, "Vendor app warning.");
+    assert_window_omits(win, "example.org");
 }
 
 #[gpui::test]

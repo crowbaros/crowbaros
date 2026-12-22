@@ -61,6 +61,7 @@ struct Monitor {
     window_controls_focus: WindowControlFocus,
     controls: FocusPool<Control>,
     _search: Subscription,
+    _restore_focus: Subscription,
     _poll: Task<()>,
 }
 impl Monitor {
@@ -133,6 +134,7 @@ impl Monitor {
             window_controls_focus: WindowControlFocus::new(cx),
             controls: FocusPool::new(),
             _search: search,
+            _restore_focus: cx.on_focus_lost(w, |app, w, cx| w.focus(&app.focus, cx)),
             _poll: poll,
         }
     }
@@ -681,10 +683,16 @@ impl Monitor {
                     .aria_label("Search processes")
                     .disabled(self.confirmation.is_some()),
             )
-            .child(div().text_color(rgb(p.muted)).child(format!(
-                "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
-                self.rows.len()
-            )))
+            .child(
+                status(
+                    "process-count",
+                    format!(
+                        "{} processes · CPU uses 100% per core · ↑/↓ select · Ctrl+E end · Ctrl+K force quit",
+                        self.rows.len()
+                    ),
+                )
+                .text_color(rgb(p.muted)),
+            )
             .child(header)
             .when(self.rows.is_empty(), |d| {
                 d.child(status("no-processes", "No processes match your search."))
@@ -707,11 +715,7 @@ impl Monitor {
                     .gap(px(12.))
                     .child(end_btn)
                     .child(force_btn)
-                    .child(
-                        div()
-                            .text_color(rgb(p.muted))
-                            .child("Only your own processes can be ended."),
-                    ),
+                    .child(status("process-owner", "Only your own processes can be ended.").text_color(rgb(p.muted))),
             )
             .into_any_element()
     }
@@ -1035,8 +1039,9 @@ fn footer_text(error: Option<&str>, confirmation: bool, message: &str, warnings:
     status
 }
 
-fn status(id: &'static str, text: &'static str) -> gpui::Stateful<gpui::Div> {
-    div().id(id).role(Role::Status).aria_label(text).child(text)
+fn status(id: &'static str, text: impl Into<gpui::SharedString>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    div().id(id).role(Role::Status).aria_label(text.clone()).child(text)
 }
 
 fn percent(value: Option<f64>) -> String {

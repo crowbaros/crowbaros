@@ -472,7 +472,7 @@ impl Packages {
                 div()
                     .id("xbps-error")
                     .role(Role::Alert)
-                    .aria_label(diagnostic(error))
+                    .aria_label(diagnostic(error, "Package operation failed."))
                     .max_h(px(180.))
                     .overflow_y_scroll()
                     .text_color(rgb(p.danger))
@@ -829,7 +829,7 @@ impl Packages {
                         div()
                             .id("vendor-warnings")
                             .role(Role::Alert)
-                            .aria_label(diagnostic(&warnings))
+                            .aria_label(diagnostic(&warnings, "Vendor app warning."))
                             .text_size(p.interface.px(12.))
                             .text_color(rgb(p.danger))
                             .child(warnings),
