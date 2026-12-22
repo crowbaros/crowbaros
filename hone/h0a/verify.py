@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from . import cases
-from .isolation import isolated, prepare_gpui
+from .isolation import PREPARE, isolated, prepare_build
 
 
 LAB = cases.ROOT / ".lab" / "hone"
@@ -64,11 +64,25 @@ def check(result, assertion, *, should_pass):
     tests = re.findall(r"^test (.+) \.\.\. (.+)$", result.stdout, re.M)
     if (
         result.returncode != (0 if should_pass else 101)
+        or re.findall(r"^running .+$", result.stdout, re.M) != ["running 1 test"]
         or tests != [(TEST, status)]
+        or result.stdout.count("test result:") != 1
         or f"test result: {status}. {totals};" not in result.stdout
         or (not should_pass and assertion not in result.stdout)
     ):
         raise ValueError("unexpected shell test result")
+
+
+def extract(source):
+    with tempfile.TemporaryFile(dir=source.parent) as archive:
+        cases.git(cases.ROOT, "archive", "--format=tar", cases.FIXED, stdout=archive)
+        archive.seek(0)
+        with tarfile.open(fileobj=archive, mode="r|") as tree:
+            tree.extractall(source, filter="data")
+    tracked = cases.git(cases.ROOT, "ls-tree", "-r", "-z", "--name-only", cases.FIXED)
+    paths = {p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file() or p.is_symlink()}
+    if paths != set(tracked.decode().removesuffix("\0").split("\0")):
+        raise ValueError("incomplete source archive")
 
 
 def prove(evidence, files, change, *, should_pass):
@@ -76,21 +90,18 @@ def prove(evidence, files, change, *, should_pass):
         source = Path(directory) / "source"
         build = Path(directory) / "build"
         build.mkdir()
-        with tempfile.TemporaryFile(dir=directory) as archive:
-            cases.git(cases.ROOT, "archive", "--format=tar", cases.FIXED, stdout=archive)
-            archive.seek(0)
-            with tarfile.open(fileobj=archive, mode="r|") as tree:
-                tree.extractall(source, filter="data")
+        extract(source)
         formatter = source / cases.FORMATTER
         if formatter.read_bytes() != files[cases.FORMATTER]:
             raise ValueError("inconsistent archives")
         assertion = expected_assertion(source)
         formatter.write_bytes(change)
-        prepare_gpui(source, build)
+        prepare_build(source, build)
         result = isolated(source, COMMAND, build=build)
         record(evidence, {
             "source": cases.FIXED, "parent": cases.PARENT, "formatter": cases.digest(change),
-            "command": COMMAND, "returncode": result.returncode,
+            "test_file": cases.digest((source / TEST_FILE).read_bytes()),
+            "prepare": PREPARE, "command": COMMAND, "returncode": result.returncode,
             "stdout": result.stdout, "stderr": result.stderr,
         })
         check(result, assertion, should_pass=should_pass)
@@ -113,12 +124,15 @@ def run(output, *, inputs_only):
             probe(repo, review, marker)
             reviews[case_id] = review
             changes[case_id] = change
-    if len({review["base"] for review in reviews.values()}) != 1:
-        raise ValueError("inconsistent starting points")
+    bases = {review["base"] for review in reviews.values()}
+    heads = {review["head"] for review in reviews.values()}
+    if len(bases) != 1 or len(heads) != 2:
+        raise ValueError("expected two changes from one base")
     record(output / "inputs.json", {
         "version": 1, "source": cases.FIXED, "parent": cases.PARENT, "ranges": cases.EXCERPTS,
         "base_files": {name: cases.digest(data) for name, data in files.items()},
-        "reviews": reviews, "isolation": "passed", "review_cleanup": "passed",
+        "reviews": reviews, "review_cleanup": "passed", "persistent_state": [],
+        "isolation": {"project": "read-only", "marker": "hidden", "network": "loopback only"},
     })
     if not inputs_only:
         evidence = output / "proof"

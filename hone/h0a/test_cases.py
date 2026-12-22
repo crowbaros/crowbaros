@@ -1,4 +1,6 @@
+import errno
 import itertools
+import json
 import subprocess
 import tempfile
 import unittest
@@ -79,10 +81,24 @@ class RepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cases.check_project(self.repo, self.review)
 
-    def test_untracked_file_is_an_exposure(self):
-        (self.repo / "notes").write_text("extra")
-        with self.assertRaises(ValueError):
-            cases.check_project(self.repo, self.review)
+    def test_untracked_file_even_inside_git_is_an_exposure(self):
+        for name in ("notes", ".git/notes"):
+            extra = self.repo / name
+            extra.write_text("extra")
+            with self.assertRaises(ValueError):
+                cases.check_project(self.repo, self.review)
+            extra.unlink()
+
+    def test_archive_must_include_every_tracked_path(self):
+        with patch.object(cases, "ROOT", self.repo), patch.object(cases, "FIXED", "HEAD"):
+            archive = self.root / "full"
+            verify.extract(archive)
+            self.assertEqual((archive / cases.FORMATTER).read_bytes(), b"change")
+            (self.repo / ".gitattributes").write_text("AGENTS.md export-ignore\n")
+            cases.git(self.repo, "add", ".gitattributes")
+            cases.git(self.repo, "commit", "-qm", "Exclude a path from archives")
+            with self.assertRaises(ValueError):
+                verify.extract(self.root / "partial")
 
     def test_missing_isolation_never_falls_back_to_host_execution(self):
         marker = self.root / "marker"
@@ -95,10 +111,39 @@ class RepositoryTests(unittest.TestCase):
     def test_readable_marker_or_writable_file_fails_the_probe(self):
         for mode in ("rb", "r+b"):
             with self.assertRaises(RuntimeError):
-                probe.denied(self.repo / "AGENTS.md", mode, 2)
+                probe.denied(self.repo / "AGENTS.md", mode, errno.ENOENT)
 
 
 class ObservationTests(unittest.TestCase):
+    def test_rejects_public_storage_and_links(self):
+        with tempfile.TemporaryDirectory() as root, patch.object(verify, "LAB", Path(root) / "private"):
+            verify.LAB.mkdir()
+            verify.LAB.chmod(0o755)
+            with self.assertRaises(ValueError):
+                verify.private_directory()
+            verify.LAB.rmdir()
+            verify.LAB.symlink_to(root)
+            with self.assertRaises(ValueError):
+                verify.private_directory()
+
+    def test_failed_proof_cannot_leave_a_verified_record(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(verify, "LAB", Path(root) / "private"),
+            patch.object(cases, "inputs", return_value=samples()),
+            patch.object(verify, "probe"),
+            patch.object(verify, "prove", side_effect=[None, ValueError]),
+        ):
+            output = verify.private_directory()
+            with self.assertRaises(ValueError):
+                verify.run(output, inputs_only=False)
+            self.assertFalse((output / "verified.json").exists())
+            manifest = json.loads((output / "inputs.json").read_text())
+            mapping = json.loads((output / "mapping.json").read_text())
+            self.assertEqual(set(mapping), set(manifest["reviews"]))
+            self.assertCountEqual(mapping.values(), [True, False])
+            self.assertNotIn("mapping", manifest)
+
     def test_only_one_exact_test_with_the_expected_result_counts(self):
         for passed, status, code, totals in (
             (True, "ok", 0, "1 passed; 0 failed"),
@@ -109,6 +154,7 @@ class ObservationTests(unittest.TestCase):
             verify.check(subprocess.CompletedProcess([], code, output), "condition", should_pass=passed)
             for rc, stdout in (
                 (101, "build failed"), (0, "running 0 tests"), (1, output),
+                (code, output.replace("running 1 test", "running 0 tests")),
                 (code, output.replace(verify.TEST, "other")), (code, line + output),
                 (code, output.replace(totals, "0 passed; 0 failed")),
             ):

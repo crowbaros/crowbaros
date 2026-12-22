@@ -13,7 +13,9 @@ EXCERPTS = {
     "apps/shell/src/agent/state/events.rs": [(53, 62), (235, 241), (1051, 1065), (1271, 1272)],
     "apps/shell/src/agent/state/mod.rs": [(887, 946)],
     "apps/shell/src/agent/types/turn.rs": [(353, 412)],
-    "apps/shell/src/agent/wire.rs": [(105, 132), (196, 196), (415, 415), (551, 589)],
+    "apps/shell/src/agent/wire.rs": [
+        (105, 136), (196, 196), (267, 272), (413, 416), (421, 424), (551, 589),
+    ],
     "apps/shell/src/drawer/render/turn.rs": [(299, 308), (1243, 1295)],
     "lever/src/antigravity/mod.rs": [(147, 152), (173, 181)],
     "libs/crowbar-protocol/src/lever/harness.rs": [(366, 375), (399, 413)],
@@ -101,6 +103,7 @@ def prepare(repo, files, change):
     return {
         "base": base,
         "head": head,
+        "tree": git(repo, "rev-parse", "HEAD^{tree}").decode().strip(),
         "brief": BRIEF.format(base=base, head=head),
         "files": {name: digest(data) for name, data in (files | {FORMATTER: change}).items()},
     }
@@ -108,12 +111,18 @@ def prepare(repo, files, change):
 
 def check_project(repo, review):
     head, base = review["head"], review["base"]
-    objects = git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)")
-    reachable = git(repo, "rev-list", "--objects", "--no-object-names", "HEAD")
+    reachable = git(repo, "rev-list", "--objects", "--no-object-names", "HEAD").decode().splitlines()
+    allowed = {
+        *review["files"], ".git/HEAD", ".git/config", ".git/index", ".git/COMMIT_EDITMSG",
+        ".git/refs/heads/review", *(f".git/objects/{oid[:2]}/{oid[2:]}" for oid in reachable),
+    }
+    for path in repo.rglob("*"):
+        if path.is_symlink() or (not path.is_dir() and path.relative_to(repo).as_posix() not in allowed):
+            raise ValueError("unexpected file in review repository")
     if (
         git(repo, "rev-list", "--parents", "--all").decode() != f"{head} {base}\n{base}\n"
+        or git(repo, "rev-parse", "HEAD^{tree}").decode().strip() != review["tree"]
         or git(repo, "show-ref").decode() != f"{head} refs/heads/review\n"
-        or set(objects.splitlines()) != set(reachable.splitlines())
         or git(repo, "remote")
         or git(repo, "status", "--porcelain", "--ignored", "--untracked-files=all")
         or git(repo, "diff", "--name-only", base, head).decode().splitlines() != [FORMATTER]

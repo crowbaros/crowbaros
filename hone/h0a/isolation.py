@@ -1,7 +1,11 @@
 import os
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
+
+
+PREPARE = ["python3", "/build/gpui/packaging/prepare-gpui.py"]
 
 
 def registry(part):
@@ -10,14 +14,31 @@ def registry(part):
     return path
 
 
-def prepare_gpui(project, build):
+def prepare_build(project, build):
+    index, crates = registry("index"), registry("cache")
+    target = build / "cargo/registry"
+    packages = tomllib.loads((project / "Cargo.lock").read_text())["package"]
+    paths = {index / "config.json"}
+    for package in packages:
+        if "source" not in package:
+            continue
+        name = package["name"].lower()
+        prefix = {1: "1", 2: "2", 3: "3/" + name[0]}.get(len(name), name[:2] + "/" + name[2:4])
+        paths.add(index / ".cache" / prefix / name)
+        archive = crates / f'{package["name"]}-{package["version"]}.crate'
+        if archive.is_file():
+            paths.add(archive)
+    for path in paths:
+        destination = target / path.relative_to(index.parent.parent)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, destination)
     cache = build / "cache/crowbaros/gpui"
     cache.mkdir(parents=True)
     for name in ("gpui-pre", "gpui-pre-linux", "gpui-pre-wgpu"):
-        shutil.copyfile(registry("cache") / f"{name}-0.3.15.crate", cache / f"{name}-0.3.15.crate")
+        shutil.copyfile(crates / f"{name}-0.3.15.crate", cache / f"{name}-0.3.15.crate")
     gpui = project / "third_party/gpui"
     shutil.copytree(gpui, build / "gpui")
-    result = isolated(project, ["python3", "/build/gpui/packaging/prepare-gpui.py"], build=build)
+    result = isolated(project, PREPARE, build=build)
     result.check_returncode()
     (build / "gpui/gpui-source").rename(gpui / "gpui-source")
 
@@ -42,9 +63,6 @@ def isolated(project, command, *, build=None):
         args.extend(["--proc", "/proc", "--ro-bind", toolchain, "/rust", "--bind", build, "/build"])
         for path in ("/usr/bin", "/usr/include", "/usr/share"):
             args.extend(["--ro-bind", path, path])
-        for part in ("cache", "index"):
-            path = registry(part)
-            args.extend(["--ro-bind", path, f"/build/cargo/registry/{part}/{path.name}"])
         env.update(
             PATH="/rust/bin:/usr/bin", XDG_CACHE_HOME="/build/cache",
             CARGO_HOME="/build/cargo", CARGO_NET_OFFLINE="true",

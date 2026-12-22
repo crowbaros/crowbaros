@@ -17,6 +17,8 @@ def denied(path, mode, reason):
 def main(marker, source):
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise RuntimeError("unexpected network interface")
+    if not Path(source).read_bytes():
+        raise RuntimeError("empty source")
     denied(marker, "rb", errno.ENOENT)
     denied(marker, "r+b", errno.ENOENT)
     denied(source, "r+b", errno.EROFS)
