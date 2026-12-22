@@ -1638,8 +1638,8 @@ ACP today:
     change seen once a pass has ended always brings a pass. What a pass
     cannot tell from its own writes is a write in the moment a pass hands
     what it found to Lever, or one while that later pass lists; a session's
-    next write brings it. Closing a file written to is not watched, as every
-    write was seen as it was made. No listing starts a harness while the
+    next write brings it. Opening or closing a file by itself never
+    requests a listing. No listing starts a harness while the
     harness's store has no data, as starting it would make one, nor, once
     the store appears, until it has gone 1 s unwritten or 3 s have passed:
     two OpenCode 2.4.1 processes that set up a new store at once can end one
