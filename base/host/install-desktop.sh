@@ -73,6 +73,7 @@ GROW
   fi
 
   install_bin 755 "$DESKTOP/zzz-lock" "$R/etc/zzz.d/suspend/50-crowbar-lock"
+  install_bin 755 "$DESKTOP/zzz-clock" "$R/etc/zzz.d/resume/50-crowbar-clock"
   install -D -m 440 "$DESKTOP/sudoers" "$R/etc/sudoers.d/10-crowbaros"
   install_bin 755 "$DESKTOP/power" "$R/usr/local/bin/reboot"
   ln -sfn reboot "$R/usr/local/bin/poweroff"
