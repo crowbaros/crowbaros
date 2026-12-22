@@ -50,6 +50,7 @@ impl Service {
     pub(super) fn instance_status(&self, inst: &HarnessInstanceConfig) -> HarnessInstanceStatus {
         let probe = self.instances.probe_of(&inst.id).cloned().unwrap_or(if !inst.enabled {
             ProbeResult {
+                account: None,
                 installed: false,
                 state: InstanceState::Off,
                 version: None,
@@ -61,6 +62,7 @@ impl Service {
             }
         } else {
             ProbeResult {
+                account: None,
                 installed: true,
                 state: factory::describe(inst.kind).pre_probe_state(),
                 version: None,

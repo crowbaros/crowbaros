@@ -606,10 +606,10 @@ fn only_the_named_group_stops_and_the_other_report_still_returns_once() {
             .handle_request(4, false, false, &json!({"op":"resume","thread":"parent"}), &mut log)
             .reply
             .unwrap();
-        assert_eq!(
-            resume["turns"][0]["tasks"],
-            json!([history["tasks"][1], history["tasks"][0]])
-        );
+        let mut returned = history["tasks"][0].clone();
+        returned["recovery"] = json!({"revision":1,"state":"return-interrupted","turn":3});
+        assert_eq!(resume["turns"][0]["tasks"], json!([history["tasks"][1], returned]));
+        assert_eq!(resume["turns"][2]["state"], "interrupted");
         assert_eq!(task_delivery(&db), "suppressed");
         assert_eq!(saved_returns(&db), 1);
         assert!(returns(&mut svc, &mut log).is_empty());

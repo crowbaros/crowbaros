@@ -106,7 +106,14 @@ pub(super) struct ThreadDelivery {
     pub(super) peer: Option<u64>,
 }
 
+pub(super) struct RecoveryBinding {
+    pub(super) thread: String,
+    pub(super) saved: ThreadMeta,
+    pub(super) child_key: Option<String>,
+}
+
 pub(super) struct WorkingTurn {
+    pub(super) recovery: Option<Box<RecoveryBinding>>,
     pub(super) delivery: Option<Box<ThreadDelivery>>,
     pub(super) launch: Option<Box<LaunchStart>>,
     pub(super) turn: u64,
@@ -167,6 +174,7 @@ impl WorkingTurn {
         Self {
             turn,
             message: String::new(),
+            recovery: None,
             delivery: None,
             from_person: false,
             handoff_prompt: None,
@@ -342,7 +350,7 @@ pub(super) struct TurnTracker {
     active_thoughts: HashMap<(String, u64), (u64, Option<String>)>,
     live_act_output: HashMap<(String, String), String>,
     pending_act_output: HashMap<(String, String), String>,
-    last_task_activity: HashMap<String, Option<String>>,
+    last_task_activity: HashMap<String, (Option<String>, bool)>,
     child_thought_bytes: HashMap<String, usize>,
     pending_deletes: Vec<PendingDelete>,
     /// Threads that moved to a new project folder while a turn was in flight,
@@ -563,7 +571,7 @@ impl TurnTracker {
         let already_full = self
             .last_task_activity
             .get(child_thread)
-            .and_then(|v| v.as_deref())
+            .and_then(|(text, _)| text.as_deref())
             .is_some_and(|s| s.chars().count() >= 160);
         if already_full {
             return false;
@@ -578,9 +586,9 @@ impl TurnTracker {
         }
     }
 
-    pub(super) fn note_child_task_activity(&mut self, child_thread: &str, activity: Option<&str>) -> bool {
-        let next = activity.map(str::to_string);
-        if next.is_none() && !self.last_task_activity.contains_key(child_thread) {
+    pub(super) fn note_child_task_activity(&mut self, child_thread: &str, task: &TaskSummary) -> bool {
+        let next = (task.activity.clone(), task.waiting);
+        if next == (None, false) && !self.last_task_activity.contains_key(child_thread) {
             return false;
         }
         if self.last_task_activity.get(child_thread) == Some(&next) {
@@ -1617,6 +1625,17 @@ impl Service {
             thread_id: thread_id.to_string(),
             message: turn_ended(TurnEnd::Done, thread_id, turn),
         });
+        broadcasts
+    }
+
+    pub(super) fn interrupt_recovery_prompt(&mut self, child: &str, turn: u64, log: &mut Log) -> Vec<Broadcast> {
+        self.turns.take_working_turn(child);
+        let mut broadcasts = self.end_turn(child, turn, TurnState::Interrupted, None, log);
+        broadcasts.push(Broadcast {
+            thread_id: child.to_string(),
+            message: turn_ended(TurnEnd::Interrupted, child, turn),
+        });
+        self.refresh_idle_timers();
         broadcasts
     }
 

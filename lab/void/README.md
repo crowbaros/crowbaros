@@ -20,6 +20,7 @@ requirements](../../base/README.md#what-the-host-needs). The build replaces
 | [Agent drawer](#review-a-drawer-change) | `lab/void/desktop_check.py --only drawer` | 55 `drawer-*.png` frames, projects, cloning, keyboard focus, drafts, first turns, terminal starts, waiting requests and private input |
 | [Generated images](#review-generated-images) | `lab/void/project_gallery.py --generated-images` | 24 frames of inline previews, keyboard focus and a missing original in both themes |
 | [Draft recovery](#review-draft-recovery) | `lab/void/desktop_check.py --only drafts` | Ten `drawer-drafts-*.png` frames, staged material, first keystrokes, restarts and interrupted sends |
+| [Assignment recovery](#review-assignment-recovery) | `lab/void/desktop_check.py --only assignment-recovery` | Eight `drawer-recovery-*.png` frames, one assignment, the rest of its group, a repeat warning, Stop group and restart |
 | [Projects on the desktop](#review-projects-on-the-desktop) | `lab/void/desktop_check.py --only project-desktop` | 27 `projects-*.png` frames, launcher, folder locations, quote destinations, window actions and a refused share |
 | [Independent threads by project name](#review-a-project-launch) | `lab/void/desktop_check.py --only project-launch` | Six `drawer-launch-*.png` frames, destination choices, the new thread link and Back |
 | [Project preferences](#review-project-preferences) | `lab/void/desktop_check.py --only project-preferences` | 13 frames of the drawer and Lever Settings, choice sources, reset, refusal and retry |
@@ -434,6 +435,24 @@ text size, then with larger interface text in a 760-pixel drawer and a
 1,024 × 760 separate window, first in Dark and then in Light.
 Use the [drawer check](#review-a-drawer-change)
 for actual answers, withdrawal and return.
+
+### Review assignment recovery
+
+Run `lab/void/desktop_check.py --only assignment-recovery` on its own.
+The [scenario](scenarios/assignment_recovery.py) interrupts Lever twice
+in the disposable guest. It uses the scripted Codex app server and needs
+no live Model or account.
+
+Open the eight `drawer-recovery-*.png` captures in order. Compare the
+choices with `crowbar-agent tasks` in `desktop.log`.
+
+| Input | Frames | What to check |
+| --- | --- | --- |
+| Interrupt before dispatch. Resume the second assignment. | 01–02 | All three prompts start unsent. The second answer stays visible beside the two remaining Resume controls. |
+| Resume both unsent prompts. Let them finish out of order. | 03–04 | The parent receives one report with all three results in assignment order. |
+| Interrupt a fourth assignment after a partial reply. Choose **Send again…** | 05–06 | The last progress and warning about repeating an action or charge are readable. No prompt repeats. |
+| Cancel, open the warning again and stop that group from the terminal. | 07 | The warning closes and the group offers no retry. The first three answers remain available. |
+| Restart Lever. | 08 | Both clients keep the group stopped. The interrupted child still has its partial answer. |
 
 ### Review stopping a task group
 

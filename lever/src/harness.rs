@@ -1110,9 +1110,16 @@ pub enum FirstTitleTiming {
     OnFirstTurnDoneIfUntitled,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountIdentity {
+    pub store: String,
+    pub continuation_key: String,
+}
+
 /// Outcome of a live account and version probe run by a harness adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountProbe {
+    pub identity: Option<AccountIdentity>,
     pub authenticated: bool,
     pub signed_in_as: Option<String>,
     pub version: Option<String>,
@@ -1121,7 +1128,7 @@ pub struct AccountProbe {
 /// Zero-subprocess local sign-in detector for a harness kind.
 pub type LocalSignInDetector = fn(&[(String, String)], &[String]) -> Option<Option<String>>;
 /// Live subprocess account and version prober for a harness kind.
-pub type AccountProber = fn(&Path, &[String], &[(String, String)], Duration) -> Option<AccountProbe>;
+pub type AccountProber = fn(&Path, &HarnessInstanceConfig, &[(String, String)], Duration) -> Option<AccountProbe>;
 /// Spawns a live [`Harness`] process for a configured instance of a kind.
 pub type HarnessSpawner = fn(&HarnessConfig, HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError>;
 /// Resolves the skills directory for a configured instance of a kind, given

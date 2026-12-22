@@ -2314,3 +2314,145 @@ fn generated_previews_belong_to_the_act_and_launch_by_id_only() {
         assert_eq!(serde_json::to_value(typed).unwrap(), reply);
     }
 }
+
+fn held_assignment() -> TaskSummary {
+    serde_json::from_value(json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"interrupted","ended":2,
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1},
+        "recovery":{"state":"unsent","revision":2}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn a_group_can_only_resume_attached_unsent_assignments_and_cannot_repeat_an_uncertain_prompt() {
+    use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
+    use RecoveryState::{Claimed, Held, Resumed, ReturnInterrupted, Returning, Suppressed, Uncertain, Unsent};
+    for status in [
+        Unsent,
+        Uncertain,
+        Held,
+        Resumed,
+        Returning,
+        Claimed { turn: 4 },
+        ReturnInterrupted { turn: 4 },
+        Suppressed,
+    ] {
+        for state in [
+            "starting",
+            "working",
+            "interrupted",
+            "done",
+            "failed",
+            "refused",
+            "stopped",
+            "future",
+        ] {
+            for (independent, attached) in [(false, true), (true, true), (false, false)] {
+                let mut task = held_assignment();
+                task.independent = independent;
+                if !attached {
+                    task.child = None;
+                }
+                task.state = TaskState::from(state);
+                task.ended = (!task.state.is_active()).then_some(2);
+                task.recovery = Some(TaskRecovery {
+                    state: status,
+                    revision: 2,
+                });
+                let group = std::slice::from_ref(&task);
+                let eligible = attached && !independent && state == "interrupted";
+                let offer = RecoveryAction::for_task(&task);
+                assert_eq!(offer.is_some(), eligible && matches!(status, Unsent | Uncertain));
+                if let Some(action) = offer {
+                    assert_eq!(matches!(action, SendAgain { .. }), status == Uncertain);
+                    assert!(action.request("parent", group).is_some());
+                }
+                for (action, allowed) in [
+                    (Resume { task: "check".into() }, eligible && status == Unsent),
+                    (ResumeRemaining {}, eligible && status == Unsent),
+                    (SendAgain { task: "check".into() }, eligible && status == Uncertain),
+                    (Resume { task: "other".into() }, false),
+                    (SendAgain { task: "other".into() }, false),
+                    (
+                        ReturnResults {},
+                        matches!(state, "interrupted" | "done" | "failed" | "refused" | "stopped")
+                            && matches!(status, Unsent | Uncertain | Held),
+                    ),
+                ] {
+                    let request = action.request("parent", group);
+                    assert_eq!(request.is_some(), allowed, "{action:?} {task:?}");
+                    if let Some(request) = request {
+                        let frame = ClientRequest::RecoverTasks(request);
+                        let encoded = serde_json::to_value(&frame).unwrap();
+                        assert_eq!(serde_json::from_value::<ClientRequest>(encoded).unwrap(), frame);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_new_revision_on_the_same_interrupted_child_can_advance_an_assigned_turn() {
+    let before = held_assignment();
+    let mut next = before.clone();
+    next.state = TaskState::Working;
+    next.ended = None;
+    next.recovery = Some(TaskRecovery {
+        revision: 3,
+        state: RecoveryState::Resumed,
+    });
+    next.child.as_mut().unwrap().turn = 2;
+    assert!(next.supersedes(&before));
+    assert!(!before.supersedes(&next));
+    let mut saved = before.clone();
+    saved.state = TaskState::Done;
+    assert!(!next.supersedes(&saved));
+    let mut stale = next.clone();
+    stale.recovery.as_mut().unwrap().revision = 2;
+    assert!(!stale.supersedes(&before));
+    for state in [
+        RecoveryState::Suppressed,
+        RecoveryState::Claimed { turn: 4 },
+        RecoveryState::Held,
+    ] {
+        let mut closed = before.clone();
+        closed.recovery.as_mut().unwrap().state = state;
+        assert!(!next.supersedes(&closed));
+    }
+    let mut detached = before.clone();
+    detached.independent = true;
+    assert!(!next.supersedes(&detached));
+    next.child.as_mut().unwrap().thread = "other".into();
+    assert!(!next.supersedes(&before));
+    let mut sibling = before.clone();
+    sibling.recovery.as_mut().unwrap().revision = 3;
+    let action = RecoveryAction::ResumeRemaining {};
+    assert!(action.request("parent", &[before, sibling]).is_none());
+}
+
+#[test]
+fn group_stop_closes_every_held_choice_even_with_a_stale_summary() {
+    use RecoveryAction::{Resume, ResumeRemaining, ReturnResults, SendAgain};
+    for state in [RecoveryState::Uncertain, RecoveryState::Unsent, RecoveryState::Held] {
+        let mut task = held_assignment();
+        task.recovery.as_mut().unwrap().state = state;
+        assert!(task.can_stop_group());
+        let mut other = task.clone();
+        other.id = "other".into();
+        task.group_stopped = true;
+        assert!(!task.can_stop_group());
+        assert_eq!(RecoveryAction::for_task(&task), None);
+        for action in [
+            Resume { task: task.id.clone() },
+            ResumeRemaining {},
+            SendAgain { task: task.id.clone() },
+            ReturnResults {},
+        ] {
+            assert!(!action.selects(&task));
+            assert!(action.request("p", std::slice::from_ref(&task)).is_none());
+            assert!(action.request("p", &[other.clone(), task.clone()]).is_none());
+        }
+    }
+}

@@ -196,6 +196,7 @@ pub enum ClientRequest {
         thread: String,
         parent: String,
     },
+    RecoverTasks(super::RecoverTasks),
     ReviewParent {
         thread: String,
     },

@@ -767,6 +767,50 @@ impl<'a> Recorded<'a> {
         self.store.task_result(parent, page)
     }
 
+    pub(super) fn recovering_assignment(&self, child: &str, turn: u64) -> Result<bool, String> {
+        self.store.recovering_assignment(child, turn)
+    }
+
+    pub(super) fn recovery_instances(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+    ) -> Result<Vec<String>, String> {
+        if self.group_stop_pending(&request.group) {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .store
+            .recovery_tasks(request)?
+            .into_iter()
+            .filter(|task| request.action.selects(task))
+            .map(|task| task.instance)
+            .collect())
+    }
+
+    pub(super) fn recovery_plan(
+        &self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+    ) -> Result<Option<crate::store::RecoveryPlan>, String> {
+        if self.group_stop_pending(&request.group) {
+            return Ok(None);
+        }
+        self.store.recovery_plan(request, folder)
+    }
+
+    pub(super) fn recovery_changes(&self, log: &mut Log) -> Vec<Broadcast> {
+        match self.store.take_recovery_changes() {
+            Ok(changes) => changes
+                .into_iter()
+                .map(|(thread, task)| task_event(thread, task))
+                .collect(),
+            Err(err) => {
+                store_failed(log, &err);
+                Vec::new()
+            }
+        }
+    }
+
     pub(super) fn group_to_stop(
         &self,
         parent: &str,
@@ -1432,6 +1476,27 @@ impl<'a> Recorder<'a> {
         })
     }
 
+    pub(super) fn begin_recovery(
+        &mut self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        folder: &ReviewFolder,
+        plan: &crate::store::RecoveryPlan,
+        now: i64,
+    ) -> Result<Vec<u64>, String> {
+        let tasks = self.store.recover_assignments(request, folder, plan, now)?;
+        let mut turns = Vec::new();
+        for task in tasks {
+            if let Some(child) = task.child.clone()
+                && plan.turns.iter().any(|saved| saved.task == task.id)
+            {
+                turns.push(child.turn);
+                self.turns
+                    .remember_parent(&child.thread, Some(&(request.thread.clone(), task)));
+            }
+        }
+        Ok(turns)
+    }
+
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
         self.store.set_waits_stopped(thread, true)
     }
@@ -1511,7 +1576,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn changed_returns(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         self.journal
-            .announce_returns(|parent, group| match self.store.group_tasks(group) {
+            .announce_returns(|parent, group| match self.store.group_tasks(parent, group) {
                 Ok(tasks) => {
                     events.extend(tasks.into_iter().map(|task| task_event(parent.into(), task)));
                     true
@@ -1814,8 +1879,7 @@ impl<'a> Recorder<'a> {
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
-        let assignments = self.store.assignments_for_child(thread_id)?;
-        self.store.delete_thread(thread_id, unix_now())?;
+        let assignments = self.store.delete_thread(thread_id, unix_now())?;
         self.turns.secrets_mut().clear(Some(thread_id));
         self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
@@ -1828,13 +1892,7 @@ impl<'a> Recorder<'a> {
         self.turns.take_session_reset(thread_id);
         Ok(assignments
             .into_iter()
-            .map(|(thread, mut task)| {
-                task.child = None;
-                task.independent = false;
-                task.activity = None;
-                task.excerpt = None;
-                task_event(thread, task)
-            })
+            .map(|(thread, task)| task_event(thread, task))
             .collect())
     }
 
@@ -2132,10 +2190,7 @@ impl<'a> Recorder<'a> {
                 return None;
             }
         };
-        if !self
-            .turns
-            .note_child_task_activity(child_thread, task.activity.as_deref())
-        {
+        if !self.turns.note_child_task_activity(child_thread, &task) {
             return None;
         }
         Some(task_event(parent, task))
@@ -2807,10 +2862,12 @@ impl<'a> Recorder<'a> {
                 (waiting.thread_id, waiting.turn, record)
             }
         };
-        vec![Broadcast {
+        let mut events = vec![Broadcast {
             thread_id: thread_id.clone(),
             message: request_event(&thread_id, turn, &record),
-        }]
+        }];
+        events.extend(self.child_task_activity(&thread_id, log));
+        events
     }
 
     pub(super) fn image_act(&mut self, record: ImageRecord) -> Vec<Broadcast> {

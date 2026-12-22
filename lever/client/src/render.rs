@@ -6,9 +6,9 @@
 use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
-    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
-    SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate,
-    TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
+    ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RecoveryState, Reply, RequestState,
+    RequestWire, SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire,
+    TurnDelegate, TurnOrigin, TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -158,7 +158,8 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
     )
 }
 
-pub(crate) fn task_line(task: &TaskSummary) -> String {
+pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {
+    let warning = task.dispatch_warning();
     let target = match &task.effort {
         Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
         None => plain(&task.model).into_owned(),
@@ -166,7 +167,7 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
     let result = match &task.child {
         Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
         None if matches!(task.state, TaskState::Refused | TaskState::Starting)
-            || (task.group_stopped && task.state == TaskState::Stopped) =>
+            || (task.group_stopped && task.state == TaskState::Stopped && warning.is_none()) =>
         {
             String::new()
         }
@@ -187,6 +188,32 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
     if task.independent {
         line.push_str(" · independent");
     }
+    if task.waiting {
+        line.push_str(" · Waiting for you");
+    }
+    if let Some(recovery) = task.recovery {
+        if task.child.is_some()
+            && (task.state == TaskState::Done || task.state == TaskState::Interrupted && task.excerpt.is_some())
+        {
+            line.push_str(" · Answer saved");
+        }
+        if group_status != Some(recovery.state) {
+            line.push_str(" · ");
+            line.push_str(&recovery.state.label());
+        }
+    }
+    if let Some(warning) = warning {
+        line.push_str("\n    ");
+        line.push_str(warning);
+    }
+    if let Some(progress) = task.activity.as_deref()
+        && (task.state == TaskState::Interrupted || warning.is_some())
+    {
+        line.push_str("\n    ");
+        line.push_str(&task.last_progress_label());
+        line.push_str(" · ");
+        line.push_str(&plain(progress));
+    }
     if let Some(error) = &task.error {
         for detail in plain(error).lines() {
             line.push_str("\n    ");
@@ -194,6 +221,22 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
         }
     }
     line
+}
+
+fn task_update(task: &TaskSummary) -> String {
+    let (label, status) = if task.group_stopped {
+        (" · Group Stop requested", Some(RecoveryState::Suppressed))
+    } else if task.return_pending {
+        (" · Return pending", Some(RecoveryState::Returning))
+    } else {
+        ("", None)
+    };
+    format!(
+        "[task] turn {} · {} · {}{label}",
+        task.turn,
+        task_line(task, status),
+        plain(&task.group)
+    )
 }
 
 #[derive(Default)]
@@ -217,9 +260,7 @@ impl ThreadActivity {
     fn should_print_task(&self, task: &TaskSummary) -> bool {
         match self.tasks.get(&task.id) {
             None => true,
-            Some(old) => {
-                task.supersedes(old) && (old.group_stopped != task.group_stopped || task_line(old) != task_line(task))
-            }
+            Some(old) => task.supersedes(old) && task_update(old) != task_update(task),
         }
     }
 
@@ -235,12 +276,7 @@ impl ThreadActivity {
             return Ok(());
         }
         answer.make_way()?;
-        let group = if task.group_stopped {
-            format!(" · {} · Group Stop requested", plain(&task.group))
-        } else {
-            format!(" · {}", plain(&task.group))
-        };
-        eprintln!("[task] turn {} · {}{group}", task.turn, task_line(task));
+        eprintln!("{}", task_update(task));
         Ok(())
     }
 
@@ -892,10 +928,62 @@ mod tests {
             "instance":"work","model":"example","started":1
         }))
         .unwrap();
-        assert!(super::task_line(&task).ends_with(" · starting"));
+        assert!(super::task_line(&task, None).ends_with(" · starting"));
         task.state = super::TaskState::Stopped;
         task.group_stopped = true;
-        assert!(super::task_line(&task).ends_with(" · stopped"));
+        assert!(super::task_line(&task, None).ends_with(" · stopped"));
+    }
+
+    #[test]
+    fn an_interrupted_assignment_can_have_a_saved_answer() {
+        let task: super::TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"interrupted",
+            "instance":"work","model":"example","started":1,"ended":5,
+            "child":{"thread":"reviewer","turn":2},"excerpt":"The ending fits.",
+            "prompt_may_have_been_sent":true,
+            "recovery":{"state":"held","revision":2}
+        }))
+        .unwrap();
+        let line = super::task_line(&task, None);
+        assert!(line.contains("interrupted · reviewer turn 2 · Answer saved"), "{line}");
+        assert!(!line.contains("prompt may have been sent"));
+        assert!(!line.contains("Last progress"));
+    }
+
+    #[test]
+    fn watching_a_stopped_repeat_forgets_deleted_progress_but_keeps_the_warning() {
+        use super::{Answer, TaskSummary, ThreadActivity, task_update};
+        let mut activity = ThreadActivity::default();
+        let mut answer = Answer::new();
+        let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
+            "id":"check","group":"group","turn":1,"position":0,"state":"stopped",
+            "instance":"work","model":"example","started":1,"ended":5,
+            "child":{"thread":"reviewer","turn":2},"group_stopped":true,
+            "activity":"Checking the first change","progress_turn":1,"prompt_may_have_been_sent":true,
+            "recovery":{"state":"suppressed","revision":4}
+        }))
+        .unwrap();
+        activity.show_task(&mut answer, &task).unwrap();
+        let original = task.clone();
+        let line = task_update(&task);
+        assert!(
+            line.contains("stopped") && line.contains("Last progress from turn 1 · Checking the first change"),
+            "{line}"
+        );
+        task.child = None;
+        task.progress_turn = None;
+        task.activity = None;
+        assert!(activity.should_print_task(&task));
+        activity.show_task(&mut answer, &task).unwrap();
+        assert!(!activity.should_print_task(&original));
+        let deleted = task_update(&task);
+        assert!(
+            deleted.contains("child unavailable") && !deleted.contains("Last progress"),
+            "{deleted}"
+        );
+        for line in [line, deleted] {
+            assert!(line.contains("An earlier prompt may have been sent") && line.contains("Group Stop requested"));
+        }
     }
 
     #[test]
@@ -904,6 +992,8 @@ mod tests {
         let mut activity = ThreadActivity::default();
         let mut answer = Answer::new();
         let base = TaskSummary {
+            recovery: None,
+            waiting: false,
             group_stopped: false,
             return_pending: false,
             id: "t-1".into(),
@@ -926,6 +1016,8 @@ mod tests {
             purpose: None,
             independent: false,
             activity: Some("Reading files".into()),
+            progress_turn: None,
+            prompt_may_have_been_sent: None,
             excerpt: None,
             at: None,
             seq: None,
@@ -945,6 +1037,15 @@ mod tests {
             activity.tasks.get("t-1").and_then(|t| t.activity.as_deref()),
             Some("Running tests")
         );
+
+        let mut waiting = updated.clone();
+        waiting.waiting = true;
+        assert!(activity.should_print_task(&waiting));
+        assert!(super::task_line(&waiting, None).contains("Waiting for you"));
+        activity.show_task(&mut answer, &waiting).unwrap();
+        assert!(activity.should_print_task(&updated));
+        assert!(!super::task_line(&updated, None).contains("Waiting for you"));
+        activity.show_task(&mut answer, &updated).unwrap();
 
         let mut finished = updated.clone();
         finished.state = TaskState::Done;

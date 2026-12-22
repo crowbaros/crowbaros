@@ -69,6 +69,7 @@ impl InstanceProber for FakeProber {
         };
         if !instance.enabled {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Off,
                 version: None,
@@ -81,6 +82,7 @@ impl InstanceProber for FakeProber {
         }
         if !instance.sensitive_env.is_empty() && keyring_locked {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Locked,
                 version: Some("2.4.1".into()),
@@ -97,6 +99,7 @@ impl InstanceProber for FakeProber {
             InstanceState::Ready
         };
         ProbeResult {
+            account: None,
             installed: true,
             state,
             version: Some("2.4.1".into()),
@@ -921,6 +924,7 @@ impl InstanceProber for QuickLockedProber {
     fn quick_probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         if !instance.enabled {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Off,
                 version: None,
@@ -933,6 +937,7 @@ impl InstanceProber for QuickLockedProber {
         }
         if !instance.sensitive_env.is_empty() {
             return ProbeResult {
+                account: None,
                 installed: true,
                 state: InstanceState::Locked,
                 version: None,

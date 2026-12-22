@@ -8,6 +8,7 @@ mod changes;
 mod delegate;
 mod forks;
 mod projects;
+mod recovery;
 mod requests;
 mod secrets;
 mod side;

@@ -1653,6 +1653,9 @@ impl Render for AgentSurface {
                     this.toggle_composer_tools(w, cx);
                 } else if key == "escape" && confirm_delete {
                     this.action(ThreadAction::CancelDelete, w, cx);
+                } else if key == "escape" && this.model.read(cx).agent.confirming_repeat() {
+                    cx.stop_propagation();
+                    this.action(ThreadAction::CancelRepeat, w, cx);
                 } else if key == "escape" && this.model.read(cx).agent.confirm_promotion() {
                     cx.stop_propagation();
                     this.action(ThreadAction::CancelPromotion, w, cx);

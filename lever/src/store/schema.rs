@@ -1,12 +1,12 @@
 //! SQLite schema definition, incremental migrations, and startup crash recovery.
 
-use super::threads::ATTACHED_BRANCH;
+use super::threads::{ATTACHED_BRANCH, UNSETTLED_ASSIGNMENT_WORK};
 use rusqlite::{Connection, OpenFlags, params};
 use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 47;
+pub(super) const SCHEMA_VERSION: u32 = 49;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -454,6 +454,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
              CHECK ((delivery = 'delivered') = (return_turn IS NOT NULL))
          );
          CREATE INDEX IF NOT EXISTS task_groups_history ON task_groups(parent_thread, seq);
+         CREATE INDEX IF NOT EXISTS held_task_groups ON task_groups(parent_thread, parent_turn, seq) WHERE delivery='held';
          CREATE TABLE IF NOT EXISTS tasks (
              id TEXT PRIMARY KEY NOT NULL,
              group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
@@ -495,6 +496,18 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          );"
     ).map_err(|e| format!("could not open task history: {e}"))?;
     ensure_column(&migration, "threads", "pending_task_move", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(
+        &migration,
+        "task_groups",
+        "recovery_version",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    ensure_column(
+        &migration,
+        "turns",
+        "review_admission",
+        "TEXT CHECK(review_admission IN ('initial','resume','send-again'))",
+    )?;
     ensure_column(&migration, "task_groups", "purpose", "TEXT")?;
     ensure_column(&migration, "task_groups", "folder_id", "TEXT")?;
     ensure_column(
@@ -517,6 +530,21 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "tasks", "at", "INTEGER")?;
     ensure_column(&migration, "tasks", "seq", "INTEGER")?;
     ensure_column(&migration, "tasks", "stop_queue_through", "INTEGER")?;
+    ensure_column(&migration, "tasks", "progress_turn", "INTEGER")?;
+    ensure_column(
+        &migration,
+        "tasks",
+        "deleted_prompt_may_have_been_sent",
+        "INTEGER CHECK(deleted_prompt_may_have_been_sent IN (0,1))",
+    )?;
+    if prev_schema_version.is_some_and(|v| v < 49) {
+        migration
+            .execute(
+                "UPDATE tasks SET progress_turn=NULL WHERE child_thread IS NULL AND progress_turn IS NOT NULL",
+                [],
+            )
+            .map_err(|e| format!("could not clear deleted assignment references: {e}"))?;
+    }
     ensure_column(&migration, "steers", "seq", "INTEGER")?;
     if rebuild_tasks {
         migration
@@ -787,6 +815,15 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         .map_err(|e| format!("could not commit the schema upgrade: {e}"))?;
 
     recover_tasks(conn, now)?;
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER interrupted_return AFTER UPDATE OF state ON main.turns
+         WHEN NEW.origin='task-result' AND NEW.state='interrupted'
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE parent_thread=NEW.thread_id AND return_turn=NEW.turn_number;
+         END;",
+    )
+    .map_err(|e| format!("could not track interrupted reports: {e}"))?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(
@@ -818,6 +855,87 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 
     conn.execute_batch(
         "CREATE TEMP TABLE changed_threads (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP TABLE changed_recoveries (id TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TEMP VIEW undispatched_attempts AS
+         SELECT c.thread_id,c.turn_number,c.mode,c.origin,c.review_admission,c.state FROM main.turns c
+         WHERE c.state IN ('interrupted','failed','stopped') AND c.origin IN ('review','research')
+           AND c.review_admission IS NOT NULL AND c.review_source IS NULL
+           AND c.answer='' AND c.continuation_ref IS NULL
+           AND NOT EXISTS (SELECT 1 FROM acts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM thoughts a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM requests a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM subagents a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM compactions a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number)
+           AND NOT EXISTS (SELECT 1 FROM steers a WHERE a.thread_id=c.thread_id AND a.turn_number=c.turn_number);
+         CREATE TEMP VIEW unsent_assignments AS
+         SELECT thread_id,turn_number,mode,origin FROM undispatched_attempts
+         WHERE state='interrupted' AND review_admission IN ('initial','resume');
+         CREATE TEMP VIEW undispatched_repeats AS
+         SELECT t.id AS task FROM main.tasks t JOIN undispatched_attempts c
+           ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+         WHERE c.review_admission='send-again' AND (c.state=t.state OR t.state='stopped');
+         CREATE TEMP VIEW task_dispatch AS
+         SELECT t.id AS task, CASE
+           WHEN t.child_thread IS NULL AND t.deleted_prompt_may_have_been_sent IS NOT NULL
+           THEN t.deleted_prompt_may_have_been_sent
+           WHEN t.state='interrupted' THEN NOT EXISTS (
+             SELECT 1 FROM unsent_assignments c WHERE c.thread_id=t.child_thread
+               AND c.turn_number=t.child_turn AND c.origin=g.kind AND c.mode=t.access)
+           WHEN EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id) THEN 1
+         END AS prompt_may_have_been_sent
+         FROM main.tasks t JOIN main.task_groups g ON g.id=t.group_id
+         WHERE t.state IN ('interrupted','failed','stopped');
+         CREATE TEMP VIEW interrupted_progress AS
+         SELECT t.id AS task,p.turn_number,p.answer,
+           (SELECT a.title FROM acts a WHERE a.thread_id=p.thread_id AND a.turn_number=p.turn_number
+              AND a.kind<>'question' AND NOT EXISTS (SELECT 1 FROM requests q
+                WHERE q.thread_id=a.thread_id AND q.turn_number=a.turn_number AND q.act_id=a.id)
+            ORDER BY a.seq DESC LIMIT 1) AS act_title
+         FROM main.tasks t JOIN main.turns p ON p.thread_id=t.child_thread AND p.turn_number=CASE
+           WHEN t.progress_turn IS NOT NULL AND EXISTS (SELECT 1 FROM undispatched_repeats r WHERE r.task=t.id)
+           THEN t.progress_turn WHEN t.state='interrupted' THEN t.child_turn END
+         WHERE t.state IN ('interrupted','failed','stopped') AND p.state='interrupted';
+         CREATE TEMP TRIGGER recovery_delivery AFTER UPDATE OF delivery ON main.task_groups
+         WHEN NEW.delivery='held' OR OLD.recovery_version>0
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE id=NEW.id;
+         END;
+         CREATE TEMP TRIGGER recovery_owner AFTER UPDATE OF harness_instance,session_instance,harness_session_id,mode,cwd,archived,waits_stopped ON main.threads
+         WHEN NEW.harness_instance IS NOT OLD.harness_instance OR NEW.session_instance IS NOT OLD.session_instance
+           OR NEW.harness_session_id IS NOT OLD.harness_session_id OR NEW.mode IS NOT OLD.mode OR NEW.cwd IS NOT OLD.cwd
+           OR NEW.archived IS NOT OLD.archived OR NEW.waits_stopped IS NOT OLD.waits_stopped
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND parent_thread=NEW.id;
+         END;
+         CREATE TEMP TRIGGER recovery_child_waits AFTER UPDATE OF waits_stopped ON main.threads
+         WHEN NEW.waits_stopped IS NOT OLD.waits_stopped
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE delivery='held'
+             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.id AND state='interrupted' AND stop_scope IS NULL);
+         END;
+         CREATE TEMP TRIGGER recovery_promotion AFTER INSERT ON main.promotions
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND id=NEW.group_id;
+         END;
+         CREATE TEMP TRIGGER recovery_followup AFTER INSERT ON main.turns
+         WHEN NEW.turn_number>1
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1 WHERE delivery='held'
+             AND id IN (SELECT group_id FROM tasks WHERE child_thread=NEW.thread_id
+                        AND child_turn<NEW.turn_number AND state='interrupted');
+         END;
+         CREATE TEMP TRIGGER recovery_child AFTER UPDATE OF stop_scope,child_thread ON main.tasks
+         WHEN NEW.child_thread IS NOT OLD.child_thread OR (OLD.state='interrupted' AND NEW.stop_scope IS NOT OLD.stop_scope)
+         BEGIN
+             UPDATE task_groups SET recovery_version=recovery_version+1
+             WHERE delivery='held' AND id=OLD.group_id;
+         END;
+         CREATE TEMP TRIGGER recovery_change AFTER UPDATE OF recovery_version ON main.task_groups
+         BEGIN
+             INSERT INTO changed_recoveries VALUES (NEW.id) ON CONFLICT(id) DO NOTHING;
+         END;
          CREATE TEMP TRIGGER thread_list_change AFTER UPDATE OF updated_at, unread, project_id, project_choices, cwd ON main.threads
          WHEN NEW.updated_at IS NOT OLD.updated_at OR NEW.unread IS NOT OLD.unread
            OR NEW.project_id IS NOT OLD.project_id OR NEW.project_choices IS NOT OLD.project_choices
@@ -864,23 +982,13 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "WITH pending AS (
-             SELECT thread_id,turn_number FROM subagents WHERE state='working'
-             UNION ALL SELECT thread_id,turn_number FROM requests WHERE state='waiting'
-             UNION ALL SELECT thread_id,turn_number FROM turns WHERE state='working' AND origin='harness'
-         )
-         UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
-         FROM turns c
-         WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-           AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM pending p WHERE p.thread_id=t.child_thread AND p.turn_number>=t.child_turn
-                 AND NOT EXISTS (
-                     SELECT 1 FROM turns later WHERE later.thread_id=t.child_thread
-                       AND later.turn_number>t.child_turn AND later.turn_number<=p.turn_number
-                       AND later.origin IS NOT 'harness'
-                 )
-           )",
+        &format!(
+            "UPDATE tasks AS t SET state=c.state, ended_at=c.ended_at
+             FROM turns c
+             WHERE t.ended_at IS NULL AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+               AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL
+               AND NOT {UNSETTLED_ASSIGNMENT_WORK}"
+        ),
         [],
     )
     .map_err(failed)?;
@@ -890,7 +998,8 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     )
     .map_err(failed)?;
     tx.execute(
-        "UPDATE task_groups SET delivery='held' WHERE delivery IN ('collecting','ready')",
+        "UPDATE task_groups SET delivery='held', recovery_version=recovery_version+1
+         WHERE delivery IN ('collecting','ready','held')",
         [],
     )
     .map_err(failed)?;

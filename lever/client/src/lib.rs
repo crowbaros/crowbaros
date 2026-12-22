@@ -135,6 +135,7 @@ pub fn run() -> ExitCode {
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
         Command::Tasks { thread } => commands::tasks(&mut lever, thread),
+        Command::Recover { thread, group, action } => commands::recover(&mut lever, thread, group.as_deref(), action),
         Command::Promote { thread } => commands::promote(&mut lever, thread),
         Command::Assign(request, task) => commands::assign(&mut lever, request.clone(), task),
         Command::Reviewers { thread, instance } => commands::reviewers(&mut lever, thread, instance.as_deref()),

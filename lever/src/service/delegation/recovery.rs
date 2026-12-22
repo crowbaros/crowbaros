@@ -1,0 +1,295 @@
+use super::super::thread_access;
+use super::super::turns::{TurnDispatch, WorkingTurn};
+use super::{
+    FolderFingerprint, ProjectCheck, ProjectResult, RequestOutcome, ReviewChoice, ReviewFolder, ReviewFolders,
+    ReviewUse, Service, ThreadMeta, factory, refused, storage,
+};
+use crate::store::{RecoveryPlan, RecoveryTurn};
+use crowbar_protocol::lever::RecoverTasks;
+
+pub(in crate::service) struct CheckedRecovery {
+    pub(in crate::service) plan: RecoveryPlan,
+    pub(in crate::service) names: Vec<String>,
+    pub(in crate::service) catalog: Option<FolderFingerprint>,
+}
+
+impl Service {
+    pub(in crate::service) fn handle_recover_tasks(&mut self, peer: u64, request: RecoverTasks) -> RequestOutcome {
+        let parent = match self.recovery_parent(&request.thread) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Recover {
+                request: Box::new(request),
+                folders: self.review_folders(parent.cwd.clone()),
+                parent: Box::new(parent),
+            },
+        )
+    }
+
+    fn recovery_session_owned(&self, instance: &str, thread: &str, session: &str) -> bool {
+        self.task_session_available(instance, thread, session)
+            && !self.session_owned_or_loading_elsewhere(instance, thread, session)
+            && !self.session_disputed(instance, session)
+    }
+
+    pub(in crate::service) fn recovery_parent_instance(&self, child: &str, turn: u64) -> Option<&str> {
+        let active = self.turns.working_turn(child).filter(|active| active.turn == turn)?;
+        active.recovery.as_ref()?.saved.session_instance.as_deref()
+    }
+
+    pub(in crate::service) fn recovery_parent_starting(&self, child: &WorkingTurn) -> bool {
+        child
+            .recovery
+            .as_ref()
+            .and_then(|owner| self.turns.working_turn(&owner.thread))
+            .is_some_and(|parent| {
+                parent.stop_asked.is_none()
+                    && matches!(
+                        parent.dispatch,
+                        TurnDispatch::WaitingForInit
+                            | TurnDispatch::WaitingForSession
+                            | TurnDispatch::WaitingForModel
+                            | TurnDispatch::WaitingForEffort
+                            | TurnDispatch::WaitingForMode
+                    )
+            })
+    }
+
+    pub(super) fn recovery_parent_status(
+        &self,
+        thread: &str,
+        expected: &ThreadMeta,
+        result: &ProjectResult,
+    ) -> Result<(ThreadMeta, bool), RequestOutcome> {
+        let parent = self.recovery_parent(thread)?;
+        if !self.recovery_store_matches(thread, &parent, result) {
+            return Err(refused(
+                "Open the parent and check its session and access before continuing.",
+            ));
+        }
+        if parent.harness_instance != expected.harness_instance
+            || parent.harness_session_id != expected.harness_session_id
+            || parent.session_continuation_key != expected.session_continuation_key
+            || parent.mode != expected.mode
+        {
+            return Err(refused("The parent changed. Check the assignments again."));
+        }
+        let ready = self.thread_harness(thread).is_some()
+            || expected.working_turn.is_none() && parent.latest_turn == expected.latest_turn;
+        Ok((parent, ready))
+    }
+
+    pub(in crate::service) fn recovery_store_matches(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        result: &ProjectResult,
+    ) -> bool {
+        let Some(id) = parent.session_instance.as_deref() else {
+            return false;
+        };
+        let Some(instance) = self.instance_config(id) else {
+            return false;
+        };
+        let Some(configured) = self.instances.continuation_key(id) else {
+            return false;
+        };
+        let saved = parent.session_continuation_key.as_deref().filter(|key| !key.is_empty());
+        let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
+        if factory::review_verification(instance.kind) == Some(factory::ReviewVerification::Store)
+            && (saved.is_none() || result.verified_key(self, id) != saved)
+        {
+            return false;
+        }
+        live.is_none_or(|key| Some(key) == saved)
+            && factory::can_resume_parent(instance, saved, configured, result.account_for(self, id), || {
+                self.resolve_harness_config(id).ok()
+            })
+    }
+
+    fn recovery_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+        let parent = self.review_parent(thread)?;
+        self.check_recovery_owner(thread, &parent)?;
+        Ok(parent)
+    }
+
+    pub(super) fn check_recovery_owner(&self, thread: &str, parent: &ThreadMeta) -> Result<(), RequestOutcome> {
+        if self.machine_turns_stopped(thread) || self.recorded().stop_pending(Some(thread)) {
+            return Err(refused(
+                "Stop still applies to the parent. The assignments will stay on hold.",
+            ));
+        }
+        if parent.has_pending_move() || self.session_change_pending(thread) || parent.needs_history {
+            return Err(refused(
+                "Finish the move or open the parent before resuming its assignments.",
+            ));
+        }
+        if !self.is_thread_instance_runnable(thread) || self.recorded().being_deleted(thread) {
+            return Err(refused("The parent is unavailable. Check its harness and sign-in."));
+        }
+        let unavailable = || refused("Open the parent and check its session and access before continuing.");
+        let (Some(instance), Some(session)) =
+            (parent.harness_instance.as_deref(), parent.harness_session_id.as_deref())
+        else {
+            return Err(unavailable());
+        };
+        let owned = match self.thread_harness(thread) {
+            Some(harness) => {
+                harness.session_for_thread(thread) == Some(session) && thread_access::live_mode(self, thread, parent)
+            }
+            None => parent.working_turn.is_none() && self.recovery_session_owned(instance, thread, session),
+        };
+        if parent.session_instance.as_deref() != Some(instance) || !owned {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    pub(in crate::service) fn review_verification(&self, id: &str) -> Option<factory::ReviewVerification> {
+        factory::review_verification(self.instance_config(id)?.kind)
+    }
+
+    pub(in crate::service) fn recovery_verification_incomplete(
+        &self,
+        child: &str,
+        active: &WorkingTurn,
+        result: &ProjectResult,
+    ) -> bool {
+        let Some(owner) = &active.recovery else { return false };
+        let Some((instance, _, false)) = self.review_slot(child) else {
+            return false;
+        };
+        let Some(parent) = owner.saved.session_instance.as_deref() else {
+            return false;
+        };
+        let mut missing = false;
+        for (thread, id, expected) in [
+            (child, instance, owner.child_key.as_deref()),
+            (
+                owner.thread.as_str(),
+                parent,
+                owner.saved.session_continuation_key.as_deref(),
+            ),
+        ] {
+            if self.review_verification(id).is_none() {
+                continue;
+            }
+            let live = self.session_store_key(&super::super::HarnessKey::Thread(thread.into()));
+            let checked = result.verified_key(self, id);
+            if live.into_iter().chain(checked).any(|key| Some(key) != expected) {
+                return false;
+            }
+            missing |= checked.is_none();
+        }
+        missing
+    }
+
+    pub(super) fn confirm_child_binding(
+        &self,
+        child: &str,
+        instance: &str,
+        saved: Option<&str>,
+        result: &ProjectResult,
+    ) -> Result<(), RequestOutcome> {
+        let Some(key) = saved.filter(|key| factory::review_key_known(key)) else {
+            return Err(refused(
+                "Lever could not identify the child’s original account or session folder. Return the saved results or start a new assignment.",
+            ));
+        };
+        let live = self.session_store_key(&super::super::HarnessKey::Thread(child.into()));
+        if live.is_some_and(|current| current != key) || result.verified_key(self, instance) != Some(key) {
+            return Err(refused(
+                if self.review_verification(instance) == Some(factory::ReviewVerification::Store) {
+                    "Restore the child’s original session folder before continuing."
+                } else {
+                    "Check the child’s original account, workspace and session folder before continuing."
+                },
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_recovery_child(&self, saved: &RecoveryTurn, result: &ProjectResult) -> Result<(), RequestOutcome> {
+        let record = self.recorded();
+        let child = &saved.child.thread;
+        if !self.free_for_machine_turn(child)
+            || record.being_deleted(child)
+            || record.stop_pending(Some(child))
+            || record.return_waits_for_work(child)
+            || record.holds_old_session(child)
+            || self.session_change_pending(child)
+            || self
+                .thread_harness(child)
+                .is_some_and(crate::harness::Harness::has_pending_events)
+        {
+            return Err(refused(
+                "The child is busy or stopped. Check its thread before continuing.",
+            ));
+        }
+        let unavailable = || {
+            refused("The child’s original session is no longer available. Check its work before assigning a new task.")
+        };
+        let instance = self.instance_config(&saved.instance).ok_or_else(unavailable)?;
+        if factory::review_verification(instance.kind).is_some() {
+            self.confirm_child_binding(child, &saved.instance, saved.continuation_key.as_deref(), result)?;
+        } else if let Some(key) = saved.continuation_key.as_deref() {
+            let configured = self
+                .continuation_key_for_instance(&saved.instance)
+                .ok_or_else(unavailable)?;
+            if !factory::can_resume_review(instance.kind, &configured, key) {
+                return Err(unavailable());
+            }
+        }
+        if let Some(session) = &saved.session
+            && (saved.continuation_key.is_none() || !self.recovery_session_owned(&saved.instance, child, session))
+        {
+            return Err(unavailable());
+        }
+        Ok(())
+    }
+
+    pub(in crate::service) fn plan_recovery(
+        &self,
+        request: &RecoverTasks,
+        expected: &ThreadMeta,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        folder: &ReviewFolder,
+    ) -> Result<CheckedRecovery, RequestOutcome> {
+        let (parent, ready) = self.recovery_parent_status(&request.thread, expected, result)?;
+        if !ready {
+            return Err(refused("The parent changed. Check the assignments again."));
+        }
+        let limits = self.review_limits(
+            &request.thread,
+            &parent,
+            &folder.cwd,
+            ReviewUse::Assignment,
+            folders,
+            result.matches(),
+        )?;
+        let directory = self.review_directory(Some(&request.thread), &parent.cwd, result)?;
+        let plan = self.recorded().recovery_plan(request, folder).map_err(storage)?
+            .ok_or_else(|| refused("This choice is no longer available. Check the group, its folder and any work that may already have been sent."))?;
+        self.review_capacity(&request.thread)?.require(plan.turns.len())?;
+        let mut names = Vec::new();
+        for saved in &plan.turns {
+            self.check_recovery_child(saved, result)?;
+            let choice = self
+                .review_choice(&saved.instance, &saved.model, &saved.effort, directory, &limits)
+                .map_err(|status| refused(status.label()))?;
+            match choice {
+                ReviewChoice::Available(name) => names.push(name),
+                ReviewChoice::Unavailable(reason) => return Err(refused(reason)),
+            }
+        }
+        Ok(CheckedRecovery {
+            plan,
+            names,
+            catalog: directory.folders.map(FolderFingerprint::checked),
+        })
+    }
+}

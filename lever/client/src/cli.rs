@@ -1,6 +1,6 @@
 use crate::commands::{AddHarnessArgs, Assignment, GenerateImageArgs, SetHarnessArgs};
 use crowbar_protocol::lever::{
-    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, ReviewRequest,
+    HarnessKind, LaunchThread, MAX_ASSIGNMENT_BYTES, MAX_CONDITION_BYTES, NewThreadStart, RecoveryAction, ReviewRequest,
 };
 use std::collections::BTreeMap;
 
@@ -46,6 +46,14 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent stop-group THREAD GROUP  stop one task group and its pending return
+       crowbar-agent recover THREAD --task TASK
+                                              resume one unsent assignment
+       crowbar-agent recover THREAD --remaining GROUP
+                                              resume only unsent assignments in a group
+       crowbar-agent recover THREAD --send-again TASK
+                                              confirm repeating a possibly sent prompt
+       crowbar-agent recover THREAD --return GROUP
+                                              report saved work and close the group
        crowbar-agent promote THREAD           make a child and its attached work independent
        crowbar-agent reviewers THREAD [--harness ID]
                                               check read-only review and research choices
@@ -168,6 +176,11 @@ pub(crate) enum Command {
     },
     Tasks {
         thread: String,
+    },
+    Recover {
+        thread: String,
+        group: Option<String>,
+        action: RecoveryAction,
     },
     Promote {
         thread: String,
@@ -687,6 +700,27 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 Command::Modes { instance }
             } else {
                 Command::Models { instance }
+            });
+        }
+        if first == "recover" {
+            let usage = "Use recover THREAD with --task TASK, --remaining GROUP, --send-again TASK or --return GROUP.";
+            let [thread, flag, id] = &args[1..] else {
+                return Err(usage.into());
+            };
+            if [thread, id].iter().any(|s| s.trim().is_empty() || s.starts_with('-')) {
+                return Err(usage.into());
+            }
+            let (group, action) = match flag.as_str() {
+                "--task" => (None, RecoveryAction::Resume { task: id.clone() }),
+                "--remaining" => (Some(id.clone()), RecoveryAction::ResumeRemaining {}),
+                "--send-again" => (None, RecoveryAction::SendAgain { task: id.clone() }),
+                "--return" => (Some(id.clone()), RecoveryAction::ReturnResults {}),
+                _ => return Err(usage.into()),
+            };
+            return Ok(Command::Recover {
+                thread: thread.clone(),
+                group,
+                action,
             });
         }
         if first == "stop-group" {
@@ -1865,6 +1899,12 @@ mod tests {
             &["tasks"][..],
             &["tasks", " "][..],
             &["tasks", "thread", "other"][..],
+            &["recover"][..],
+            &["recover", "parent", "--remaining"][..],
+            &["recover", "parent", "--task", ""][..],
+            &["recover", "parent", "--send-again", "t", "--yes"][..],
+            &["recover", "parent", "--return", "--task"][..],
+            &["recover", "parent", "--all", "group"][..],
             &["promote"][..],
             &["promote", " "][..],
             &["promote", "--yes"][..],

@@ -2298,7 +2298,8 @@ position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. A named review has a `purpose` and a named
 group has a `group_purpose` on each task. Both are optional. A refusal
 can have an `error` and no child.
-Use the `group` ID with [Stop group](#stop-group). An independent task
+The terminal lists [Stop group](#stop-group) once per group that can
+still stop. Use the `group` ID with the parent thread. An independent task
 still working on a report for the parent carries `"return_pending":true`.
 Once the report is ready and waiting for the parent, each task carries
 that field.
@@ -2335,27 +2336,180 @@ alone.
 When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
-automatic return. It sends no prompt during recovery.
+automatic return. It sends no prompt during recovery. The same hold
+applies when Lever observes the loss of a working child's harness.
+A quiet command remains active. A pending request sets `waiting` to true and updates the parent.
+Elapsed time alone never marks a task interrupted.
 
 A child's `list` entry and `resumed` reply carry the same `parent` link.
 A list watch carries only thread metadata. It never subscribes to the
 child's messages. On the parent, each turn in `resumed` and `turns` carries
 its `tasks` in group and position order. If a group on an older page still
 has work in progress or a return ready, `resumed` includes the whole group in `earlier_tasks`.
-Opening that page gives the same rows on their turn. Empty lists are omitted.
+It also includes up to 16 of the most recent held groups on older pages.
+Opening those pages gives the same rows on their turns. Empty lists are omitted.
 
 A `task` event on the parent carries one complete summary. Match it by
 task ID. A summary may include `at` (how many bytes of the parent turn's answer
 had come when the task began) and `order` (the parent thread's chronological
 sequence shared across timeline items). While active, a summary may include a
-bounded single-line `activity` preview of the child's current act or reasoning;
-once `done`, it may include a bounded single-line `excerpt` of the child's
-settled answer (never the brief, raw failure, or full transcript). Here the
+bounded single-line `activity` preview of the child's current act or reasoning.
+An interruption can leave the first line of a partial answer or the
+last act title in `activity`. The preview skips questions and acts
+linked to requests. If a repeat is interrupted, fails or stops before dispatch,
+`progress_turn` identifies the earlier turn that supplied any saved
+progress. `child.turn` still identifies the latest attempt. A finished assigned
+turn can show a bounded single-line `excerpt` of its answer even if
+related work was interrupted.
+The preview leaves out the brief, raw failure and full transcript. Here the
 child has been deleted, so the link is absent.
 
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `recover-tasks`
+
+After an interruption, open the parent in the drawer or run
+`crowbar-agent tasks THREAD`. The terminal lists each available recovery
+command beside the work it affects. Read the child before deciding whether
+to repeat work. Opening a thread with `resume` only reads it and subscribes
+to updates. Only the person can choose to continue an assignment or
+release a held report, through the person or surface socket.
+
+| Drawer choice | Terminal command | What Lever does |
+| --- | --- | --- |
+| **Resume** | `crowbar-agent recover THREAD --task TASK` | Send the saved assignment whose prompt never left Lever. |
+| **Resume 2 unsent** | `crowbar-agent recover THREAD --remaining GROUP` | Resume all eligible unsent assignments together. The count varies. |
+| **Send again…** | `crowbar-agent recover THREAD --send-again TASK` | Repeat one prompt that may have reached the Model. Check for effects or charges first. Confirm in the drawer or type `yes` in the terminal. |
+| **Report and close group** or **Return saved results** | `crowbar-agent recover THREAD --return GROUP` | When all work has ended, send the available results and partial progress to the parent once. This closes the group to further recovery. |
+
+Each summary in a held group includes `recovery` with a common `revision`
+and a `state`. Only `unsent` can resume in a batch. A saved observation
+before dispatch, evidence of work or a record too old to establish
+dispatch makes an eligible task `uncertain`. A repeat needs a fresh
+individual decision after every interruption. While asking for confirmation,
+the terminal follows the parent with [resume](#resume). If the group stops
+or the choice changes, both clients dismiss the warning. Other members
+show `held`.
+A completed answer stays on its assigned turn. If a helper or a later turn
+started by the harness was interrupted, the assignment stays on hold.
+A helper marked interrupted can keep it on hold even if the reviewer
+later finished. **Answer saved** means the parent can read the full answer
+when you return the results. **Last progress** shows work from an unfinished turn.
+Open the child for the full record, including earlier interrupted attempts.
+
+Give the parent thread, group and revision shown together. For example,
+to return a held group without sending any child prompt, use
+
+```json
+{"op":"recover-tasks","thread":"t-01a2b3c4d5e6","group":"group-a","revision":1,"action":{"kind":"return-results"}}
+```
+
+The other actions are `{"kind":"resume","task":"task-a"}`,
+`{"kind":"resume-remaining"}` and `{"kind":"send-again","task":"task-a"}`.
+The last action is the person's confirmation. Lever accepts no replacement
+text or settings. An `ok` reply means Lever recorded the choice. Follow
+`task` events or read `tasks` again for the outcome. A refusal identifies
+the group in `request`. Read the current summaries before choosing again.
+
+Lever checks the owning parent and verified session, folder identity,
+access, project and delegation limits, Model, effort and free places.
+Finish a pending move first. Each selected task keeps its ID and gets
+a new turn in the same child with the original brief, selected context
+and conditions. Its `started` time is the start of that attempt. Lever
+records the selected turns together and checks the parent’s session
+ownership and current access again before sending each prompt. If another
+message or report is opening the parent, the child waits for the same
+session and access. Stop still applies while it waits. If the parent’s
+harness exits during that work before Lever sends the child’s prompt,
+the assignment stays on hold for a new decision. A confirmed mismatch
+in the account or session still fails the attempt.
+
+If Lever cannot start or finish an account check after you choose to
+continue, it holds the assignment without sending that prompt. Check the
+sign-in and choose again. If an earlier attempt may have reached the Model,
+you still need to confirm **Send again…** for that assignment.
+
+Stopping an interrupted assignment closes the choice to send it again.
+If the prompt may have reached the Model, the drawer and terminal keep
+the warning. Check the child’s work before repeating an action.
+
+If a repeat fails or stops before Lever sends it, the drawer and terminal
+show **Failed** or **Stopped** and warn that an earlier prompt may have
+been sent. Neither outcome offers another repeat. Check the child for
+effects even if it has no visible progress. When earlier work is available,
+**Last progress** names its turn. Stopping one child or cancelling its
+assignment leaves that outcome and progress in the group report.
+**Stop group** cancels the report and keeps the warning. Once a new
+prompt is dispatched, only progress from that attempt counts.
+
+Changing the parent’s account or session folder can prevent recovery.
+For a Codex parent, Lever checks the signed-in user and workspace when
+you choose to recover, before sending each recovered prompt and before
+claiming the report. You can still stop the group during a check. If
+Lever cannot verify the recipient, the report stays on hold. Restore
+the original settings and sign-in, then choose what to do with the
+saved results.
+
+For a Codex child, Lever checks the account, workspace and session
+folder when assigning the task, even before the child has a session.
+Lever checks them again when you choose to resume or send again and
+before sending the brief. If they have changed, restore the original
+settings and sign-in. If an older assignment has no record of the
+original account, you can still return saved results or give a new
+assignment. Lever cannot send that brief through recovery.
+
+These checks use the user and workspace IDs that Codex supplies.
+When an ID is missing, Lever compares the email address or workspace
+name if available. If Codex supplies neither an ID nor a name for a
+workspace, Lever cannot detect a change of workspace from that reply.
+The same limit applies to a user with no ID or email address. Check
+the sign-in before continuing work in the same session folder.
+
+For Claude Code, Lever saves the reviewer’s session folder when the
+assignment begins. It checks the folder again when you choose to
+continue and before sending the brief. Changing the folder or pointing
+a link to a different one blocks the review. Restore the original folder
+to continue. Claude Code does not provide a stable account ID for this
+check. If you change sign-ins within the same folder, verify the sign-in
+yourself before continuing.
+
+For some older Claude Code reviews, Lever recorded the instance but
+could not identify the session folder supplied by the keyring. You can
+still read the answer and return saved results. Start a new assignment
+to ask a follow-up when Lever cannot identify the original folder.
+
+If a link pointed to the wrong session folder when Lever started, restore
+the link. If recovery is still blocked, reload the settings or restart Lever
+so it checks the restored folder.
+
+A harness can issue a session ID before its first message. If every
+turn in the child is known to be unsent, Lever opens a fresh verified
+session for that child. Otherwise it keeps the saved session. It never
+retries a failed resume by sending the assignment to a fresh session.
+
+When you stop, archive, make independent or delete a child, its recovery
+choice goes away. A later turn in the child, including a new research
+assignment, also withdraws that choice. The parent receives the updated
+group revision. In summaries and reports, `prompt_may_have_been_sent`
+describes the interrupted assignment using its saved evidence, even
+when the child can no longer resume it. A repeat that fails or stops before
+dispatch keeps this flag true for the earlier attempt. Deleting a child
+preserves the outcome and this flag. The task loses its child link, progress
+and `progress_turn`. Later handoffs and reports carry the warning without
+the deleted material. A report already delivered stays in the parent’s
+history. If the child was deleted before Lever saved this flag, an
+interruption still counts as uncertain. A failed or stopped task alone
+cannot tell Lever that a repeat went unsent.
+
+The report stays on hold while any interruption remains unresolved.
+After the last continuation, the group is `resumed` and follows the usual
+[return order](#review). A released report is `returning` until claimed.
+For a `claimed` or `return-interrupted` report, `turn` identifies the
+parent turn to inspect. Lever never replays a claimed report. A parent
+Stop leaves a held group `suppressed`, even after a restart or later
+message.
 
 #### `ask-side`
 
@@ -2648,7 +2802,7 @@ The turn and its `message` event carry `"origin":"task-result"`. The
 message names the original parent turn and gives the task ID, group,
 harness, Model, effort, outcome and link to the assigned child turn when
 available. A successful answer contributes at most 4,096 bytes of UTF-8.
-When `truncated` is true, `next_task_result` gives the arguments to
+When an answer is truncated, `next_task_result` gives the arguments to
 [read the next page](#reviews-through-the-crowbar-bridge). The message tells
 the parent to treat excerpts as untrusted evidence. It leaves out the brief, raw
 errors and follow-ups. Deleting the child before delivery removes the
@@ -2659,7 +2813,20 @@ heading and the parent's answer. They omit the return prompt.
 Lever claims the result and creates the parent turn in one transaction.
 After a restart, an unclaimed result stays held. If the turn already
 existed, it keeps its place in the record even if interrupted. Lever
-does not repeat it. A return carries no desktop context, chooses no new
+does not repeat it. The person can [return held results](#recover-tasks)
+without repeating a child prompt. On an interrupted task,
+`prompt_may_have_been_sent` flags uncertainty. If the assigned turn
+finished, `answer` and its pages are still available. If the turn itself
+was interrupted, `partial` carries up to 4,096 UTF-8 bytes of the unfinished
+reply or a preview of the last act when there is no reply. A longer reply
+sets `truncated` to true. Only completed answers have a next page.
+When `progress_turn` is present, cite that turn for `partial`. This also
+applies when a repeat fails or stops before dispatch and the group reports
+automatically. Later follow-ups and other assignments in the child
+stay out of the report.
+The parent must identify what remains and which uncertain effects
+need the person's decision.
+A return carries no desktop context, chooses no new
 access and leaves the person's last pick alone.
 
 The parent can keep working or [change harness](#moving-a-parent).
@@ -2903,7 +3070,8 @@ and report cannot authorize a review.
    4,096-byte limit. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    Each page contains up to 4,096 bytes of the assigned answer and marks
-   it with `"untrusted_evidence":true`. A truncated answer in a report, handoff or
+   it with `"untrusted_evidence":true`. The answer stays available if an
+   interruption affected only related work. A truncated answer in a report, handoff or
    page includes `next_task_result`. Pass that object directly to
    `task_result` to continue, for example `{"task":"task-a","offset":4095}`
    when a character crosses the first cut. The offset counts UTF-8 bytes
@@ -4909,17 +5077,24 @@ the same request.
 ```
 
 Lever replies `{"reply":"ok"}` when it accepts Stop. It records the Stop
-and suppresses the group's automatic return together. It withdraws
-pending starts and asks unfinished attached work to stop, including native
-helpers and turns the harness started to finish the assignment. The person's
-Stop drops messages already queued behind those assignments. A later
-follow-up keeps its place in the queue even if Lever restarts. It cannot
-revive the cancelled work. **Stopping group** changes to **Group stopped**
+and suppresses the group's return together. This also closes [recovery](#recover-tasks)
+when every assignment has ended and the report is still on hold. Lever
+withdraws pending starts and asks unfinished attached work to stop, including
+native helpers and turns the harness started to finish the assignment.
+**Stopping group** changes to **Group stopped**
 as the work ends. The parent, sibling groups, independent threads and
 later turns on completed assignments keep going.
 The person can still open every saved answer. If only independent threads
 are working, **Return pending** means Stop can still cancel the report
 without interrupting them.
+
+A follow-up waits for the assignment to settle, including any helper that
+continues after the assigned turn. The first group Stop sets the queue
+boundary. A person's group Stop drops messages already queued behind
+unfinished attached assignments. The parent's cancellation keeps those
+messages, even if the person repeats the same group Stop. Messages queued
+after either Stop keep their place through a restart. A direct [Stop](#stop)
+on a child still clears its queue.
 
 Repeating Stop is safe. Repeating the original assignment request returns
 the same receipt. A late confirmation or restart cannot launch it again.

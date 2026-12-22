@@ -32,6 +32,7 @@ struct QuietProber;
 impl InstanceProber for QuietProber {
     fn probe(&self, instance: &HarnessInstanceConfig) -> ProbeResult {
         ProbeResult {
+            account: None,
             installed: true,
             state: if instance.enabled {
                 InstanceState::Ready

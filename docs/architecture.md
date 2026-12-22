@@ -1922,6 +1922,63 @@ from what [Lever supports today](../lever/README.md#review).
   keeps the results without waking. A restart cannot establish that an
   external program never acted, so uncertain work needs the person to
   resume it.
+- **Recover only on the person's decision.** A lost harness or a restart
+  holds an unclaimed group. Silence alone leaves a command or request
+  active. The [recovery operation](../lever/README.md#recover-tasks)
+  checks the held revision and current ownership, session, folder,
+  capacity and access. The store records all selected turns and the
+  group's delivery decision in one transaction. Preserve every earlier
+  turn, task ID, brief and condition. Only the assigned turn can advance,
+  on the same attached child with no later work. Keep completed answers
+  fixed. Check the live restricted session before each dispatch.
+  Once a new Codex assignment passes its policy and capacity checks,
+  check the chosen account, workspace and store on the background
+  worker. Allow time for the version and account checks on each distinct
+  instance in addition to the folder check. Save the opaque continuation
+  key with the child before opening its first session. If the check
+  cannot identify the account, the last known key can restrict the first
+  start. The live session must match that key. Without a saved key, refuse
+  recovery of the brief.
+  Recheck the parent and selected Codex children at the recovery
+  decision and before each recovered prompt. Recheck a Codex parent
+  before claiming the report. Bind each answer to its instance and
+  pending operation. Discard it on Stop, a settings change or a newer
+  sign-in check. A readiness snapshot alone cannot authorize delivery.
+  If the worker is busy, a required account check cannot finish or the
+  working parent loses its harness before dispatch, interrupt the approved
+  attempt and hold the group for a fresh decision. Preserve uncertainty
+  about earlier attempts. A confirmed mismatch fails the attempt without
+  sending the prompt.
+  For Claude Code, bind each new assignment to the effective session
+  folder before opening the reviewer. Resolve links on the worker at
+  admission, recovery and dispatch. Compare that key with the saved
+  binding and the live adapter. Keep a fingerprint when the keyring
+  supplies the folder. An instance ID alone cannot identify the folder,
+  and a display name cannot identify a sign-in within it.
+- **Record the boundary before sending.** Each assigned turn records
+  how the person or parent started it. Recovery requires a live, attached
+  assignment at dispatch, even if the former parent has gone away.
+  Lever saves the source observation before it calls the
+  harness with a prompt. Only a known unsent attempt with no evidence
+  of work can join a group continuation. Missing admission history or
+  any earlier uncertain attempt requires a separate confirmation. On a
+  repeat, save the source turn of the assignment’s last progress with
+  the new attempt. Use it only when the repeat was interrupted, failed or
+  stopped before dispatch with no evidence of work. A saved Stop takes
+  precedence even if the turn was interrupted during shutdown. Failed and
+  stopped repeats stay closed. Preserve earlier uncertainty even if there
+  is no progress to show. Attribute progress to its turn in both clients,
+  the report and handoffs. When deleting a child, save the dispatch flag
+  on each assignment in the same transaction that clears the link and
+  progress reference. Never infer a repeat from a leftover turn number.
+  A group can report a failed or stopped assignment automatically unless
+  its return was suppressed. Tell the parent to leave uncertain effects
+  for the person to decide. The person can also release a held report.
+  Keep a completed assigned answer readable in pages even when an
+  interrupted helper or harness continuation holds the group. Bound
+  unfinished replies separately from the single-line preview and mark
+  any truncation. Leave questions and request details out of the report.
+  A Stop that suppressed delivery or an existing claim closes recovery.
 - **Stop one group by its ID and parent.** Save the [group Stop](../lever/README.md#stop-group),
   the scope on each unfinished attached assignment and suppression of
   the unsent report in one transaction. Promotion ends the parent's control
@@ -1929,13 +1986,17 @@ from what [Lever supports today](../lever/README.md#review).
   is independent. Stop covers native helpers and any turn the harness
   began while the assignment remained open. A parent's cancellation
   keeps the person's queued messages.
-  A person's Stop also clears the queues behind the stopped assignments.
+  A person's group Stop drops only messages already queued behind the
+  stopped assignments. The first group Stop sets that boundary even
+  across a retry or restart. A held report can still be stopped after
+  all assignments have ended.
   Keep the receipt, completed outcomes and links to the assigned turns.
 - **Clients read the same record.** Parent events and history carry
   bounded task summaries keyed by task ID, including at most a single-line live
-  activity preview while working or a bounded single-line excerpt of a finished
-  answer (never the child's brief, raw failure, or full transcript, and never on
-  list watches). Opening a child reads its
+  activity preview while working, the last act or partial answer after
+  interruption, or a bounded single-line excerpt of a finished answer.
+  Keep the child's brief, raw failure and full transcript out of summaries.
+  List watches carry none of these excerpts. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
   subscribe to every child's output to know what needs attention.
 - **A copy preserves the person's choice.** Keep the starting state and

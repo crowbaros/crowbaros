@@ -387,6 +387,20 @@ never confirmed from a saved answer or an interrupted parent turn.
 - Resume one task and then the remaining group. Recheck policy and ownership,
   never silently repeat an uncertain effect, and ensure a stopped group stays
   stopped.
+- Compare a long command and a pending question with a lost harness.
+  Check the [drawer scenes](../../apps/shell/README.md#assignment-recovery-scenes)
+  and [terminal choices](../../lever/README.md#recover-tasks). Return
+  partial progress and identify what still needs the person's decision.
+
+See the [drawer and terminal recovery check](lever-assignment-recovery-2026-12-21.md),
+[Stop, concurrent decisions and upgrades](lever-assignment-recovery-stop-2026-12-21.md),
+[parent startup and workspace changes](lever-assignment-recovery-parent-2026-12-21.md),
+[who receives a recovered assignment](lever-assignment-recovery-destinations-2026-12-21.md),
+[slow account checks and quiet work](lever-assignment-recovery-checks-2026-12-21.md),
+[reading saved progress](lever-assignment-recovery-answers-2026-12-22.md),
+[a repeat that fails before sending](lever-assignment-recovery-repeat-2026-12-22.md),
+[stopping a repeat or deleting its child thread](lever-assignment-recovery-stopped-repeat-2026-12-22.md),
+and [stopping an interrupted assignment](lever-assignment-recovery-warning-2026-12-22.md).
 
 ### L15. Retry only failures known to be safe
 

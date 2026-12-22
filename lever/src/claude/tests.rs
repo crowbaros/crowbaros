@@ -1134,7 +1134,7 @@ printf '%s\n' '{"type":"control_response","response":{"subtype":"success","reque
     perms.set_mode(0o700);
     std::fs::set_permissions(&script, perms).unwrap();
 
-    let got = probe_claude_account(&script, &[], &[], Duration::from_secs(3))
+    let got = probe_claude_account(&script, &super::builtin_instance(), &[], Duration::from_secs(3))
         .expect("should parse response even on immediate EOF");
     assert!(got.authenticated);
     assert_eq!(got.signed_in_as.as_deref(), Some("fast@example.org"));
@@ -1916,6 +1916,38 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         let saved = first.session_continuation_key().unwrap().to_string();
         assert!(!saved.contains("private-home") && !saved.contains(expected));
         drop(first);
+        let reviewer_key = || {
+            crate::factory::review_store(&instance, |vars| {
+                assert_eq!(vars, [key]);
+                let values = keys.read_env(&instance.id, vars).ok()?;
+                Some(to_harness_config_with_secrets(&instance, &values))
+            })
+        };
+        let reviewer = || {
+            let values = keys.read_env(&instance.id, &instance.sensitive_env).unwrap();
+            let config = to_harness_config_with_secrets(&instance, &values);
+            let options = HarnessLaunchOptions {
+                thread_id: Some("reader".into()),
+                session_continuation_key: Some(saved.clone()),
+                sensitive_env: instance.sensitive_env.clone(),
+                review: Some(crate::harness::ReviewSession {
+                    cwd: "/tmp".into(),
+                    model: "sonnet".into(),
+                    effort: "high".into(),
+                }),
+                ..Default::default()
+            };
+            ClaudeHarness::spawn_with_options(&config, options)
+        };
+        assert!(reviewer_key().as_ref() == Some(&saved));
+        assert!(reviewer().unwrap().session_continuation_key() == Some(saved.as_str()));
+        let can_recover = || {
+            crate::factory::can_resume_parent(&instance, Some(&saved), &scope, None, || {
+                let secrets = keys.read_env(&instance.id, &instance.sensitive_env).ok()?;
+                Some(to_harness_config_with_secrets(&instance, &secrets))
+            })
+        };
+        assert!(can_recover());
         let id = new_uuid_v4();
         let mut resumed = launch(Some(saved.clone()));
         resumed.ensure_session("thread", 2, root.to_str().unwrap(), Some(&id), &[]);
@@ -1923,13 +1955,20 @@ fn private_claude_accounts_resume_only_the_same_store_without_discovering_or_rec
         Box::new(resumed).kill_tree(&[]);
 
         keys.seed(&instance.id, key, root.join("different").to_str().unwrap());
-        let mut changed = launch(Some(saved));
+        assert!(!can_recover());
+        assert!(reviewer_key().as_ref() != Some(&saved));
+        assert!(reviewer().is_err());
+        let mut changed = launch(Some(saved.clone()));
         changed.ensure_session("thread", 3, root.to_str().unwrap(), Some(&id), &[]);
         assert!(changed.transport.is_none());
         assert!(matches!(
             changed.pending_events.back(),
             Some(HarnessEvent::SessionFailed { .. })
         ));
+        keys.seed(&instance.id, key, value);
+        assert!(can_recover());
+        assert!(reviewer_key().as_ref() == Some(&saved));
+        assert!(reviewer().is_ok());
     }
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -6,13 +6,17 @@ mod launch;
 use super::catalog::CatalogSource;
 use super::catalog::{FirstChoices, ModelQuery, StartRequest};
 use super::decode::SendRequest;
-use super::delegation::{DelegateCheck, ReviewDelivery, ReviewRequester};
-use super::instances::{AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders};
+use super::delegation::{DelegateCheck, ReviewDelivery, ReviewPlans, ReviewRequester};
+use super::instances::{
+    AssignmentCheck, AutomaticStart, CheckedCopy, DirectoryRequest, ProjectCheck, ProjectResult, ReviewFolders,
+};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
 use super::thread_access::ThreadPermit;
-use super::turns::{LaunchStart, PendingMoveCommit, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn};
+use super::turns::{
+    LaunchStart, PendingMoveCommit, RecoveryBinding, TaskContext, ThreadDelivery, TurnDispatch, Wanted, WorkingTurn,
+};
 use super::wire::{
     ACTIVITY, Broadcast, DRAWER_LIST_SUBSCRIPTION, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame,
     RequestOutcome, THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title,
@@ -27,8 +31,8 @@ use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
 use crate::store::{
-    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewGroup, ReviewPlan, ReviewReturn,
-    TaskEvidence, ThreadMeta, ThreadRecord, WaitRecord,
+    HandoffKind, NewThread, QueuedFolder, QueuedRecord, ReviewFolder, ReviewPlan, ReviewReturn, TaskEvidence,
+    ThreadMeta, ThreadRecord, WaitRecord,
 };
 use crate::sys;
 use crate::version::LEVER_VERSION;
@@ -42,8 +46,7 @@ use std::collections::HashSet;
 
 pub(super) struct CheckedStart {
     pub(super) start: AutomaticStart,
-    pub(super) destination: Option<Result<Vec<Folder>, ProjectError>>,
-    pub(super) copy: Option<CheckedCopy>,
+    pub(super) result: ProjectResult,
 }
 
 type CheckedStarts = [CheckedStart];
@@ -90,7 +93,7 @@ enum SendOrigin<'a> {
     },
     Wait(&'a WaitRecord),
     TaskResult(&'a ReviewReturn),
-    Review(&'a ReviewGroup),
+    Review(&'a TurnOrigin),
     Launch {
         record: &'a crate::store::LaunchRecord<'a>,
         revision: u64,
@@ -237,6 +240,7 @@ impl SendPlan {
 
 /// Resolved target thread state ready to begin a new turn.
 struct SendTarget {
+    recovery: Option<Box<RecoveryBinding>>,
     thread_id: String,
     instance_id: String,
     harness_name: String,
@@ -271,6 +275,7 @@ impl SendTarget {
         effort: &str,
     ) -> Self {
         Self {
+            recovery: None,
             thread_id,
             instance_id: instance.into(),
             harness_name,
@@ -689,7 +694,13 @@ impl Service {
         }
     }
 
-    fn automatic_folder(&mut self, thread: &str, queued: Option<&str>, checked: &CheckedStarts) -> StartFolder {
+    fn automatic_folder(
+        &mut self,
+        thread: &str,
+        queued: Option<&str>,
+        recovery_group: Option<&str>,
+        checked: &CheckedStarts,
+    ) -> StartFolder {
         if self.checking_automatic_start(thread) {
             return StartFolder::Checking;
         }
@@ -703,32 +714,43 @@ impl Service {
             return StartFolder::Retry;
         };
         let expected = expected.flatten();
-        if expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities() {
+        let home = expected.is_none() && meta.cwd == default_cwd() && !self.has_project_capabilities();
+        if home && recovery_group.is_none() {
             return StartFolder::Ready(None);
         }
         let start = AutomaticStart {
             thread: thread.to_owned(),
             instance,
-            cwd: meta.cwd,
+            cwd: meta.cwd.clone(),
             queued: queued.map(str::to_owned),
+            recovery_group: recovery_group.map(str::to_owned),
         };
-        if let Some(checked) = checked.iter().find(|item| item.start == start) {
-            return self.checked_automatic_folder(
-                thread,
-                &start.instance,
-                &start.cwd,
-                expected,
-                checked.destination.as_ref(),
-                checked.copy.as_ref(),
-            );
+        let result = checked.iter().find(|item| item.start == start).map(|item| &item.result);
+        if let Some(result) = result {
+            if recovery_group.is_some() && !self.recovery_store_matches(thread, &meta, result) {
+                return StartFolder::Changed;
+            }
+            if recovery_group.is_none() || result.destination.is_some() {
+                return self.checked_automatic_folder(
+                    thread,
+                    &start.instance,
+                    &start.cwd,
+                    expected,
+                    result.destination.as_ref(),
+                    result.checked_copy.as_ref(),
+                );
+            }
         }
-        let Ok(reserved) = self.recorded().reserved_project_folders() else {
-            return StartFolder::Retry;
+        let reserved = if home {
+            None
+        } else {
+            let Ok(roots) = self.recorded().reserved_project_folders() else {
+                return StartFolder::Retry;
+            };
+            (!roots.is_empty() || self.has_project_capabilities() || matches!(expected, Some(QueuedFolder::Checked(_))))
+                .then_some(roots)
         };
-        if reserved.is_empty()
-            && !self.has_project_capabilities()
-            && !matches!(expected, Some(QueuedFolder::Checked(_)))
-        {
+        if reserved.is_none() && (recovery_group.is_none() || result.is_some()) {
             return StartFolder::Ready(None);
         }
         let outcome = self.start_project_check(None, ProjectCheck::Automatic { start, reserved });
@@ -1025,7 +1047,7 @@ impl Service {
                     folders.map(FolderFingerprint::checked)
                 }
                 (None, Drain::Automatic(checked)) => {
-                    match self.automatic_folder(thread_id, Some(&queued.id), checked) {
+                    match self.automatic_folder(thread_id, Some(&queued.id), None, checked) {
                         StartFolder::Ready(folder) => folder,
                         StartFolder::Checking => return,
                         StartFolder::Retry => {
@@ -1132,14 +1154,16 @@ impl Service {
                 continue;
             }
             let delivery = match self.review_delivery(&target) {
-                Ok(ReviewDelivery::Send(text)) => match self.automatic_folder(parent, None, checked) {
-                    StartFolder::Ready(folder) => Some((text, folder)),
-                    StartFolder::Changed => None,
-                    status => {
-                        self.record().keep_return(target, matches!(status, StartFolder::Retry));
-                        continue;
+                Ok(ReviewDelivery::Send(text)) => {
+                    match self.automatic_folder(parent, None, target.recovered.then_some(&target.group), checked) {
+                        StartFolder::Ready(folder) => Some((text, folder)),
+                        StartFolder::Changed => None,
+                        status => {
+                            self.record().keep_return(target, matches!(status, StartFolder::Retry));
+                            continue;
+                        }
                     }
-                },
+                }
                 Ok(ReviewDelivery::Wait) => {
                     self.record().keep_return(target, false);
                     continue;
@@ -1191,7 +1215,7 @@ impl Service {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match self.automatic_folder(&start.record.thread_id, None, checked) {
+            let outcome = match self.automatic_folder(&start.record.thread_id, None, None, checked) {
                 StartFolder::Checking => continue,
                 StartFolder::Retry | StartFolder::Changed => RequestOutcome::default(),
                 StartFolder::Ready(folder) => match SendRequest::to_thread(&start.record.thread_id, &start.text) {
@@ -1510,6 +1534,22 @@ impl Service {
         request: ClientRequest,
         log: &mut Log,
     ) -> RequestOutcome {
+        if let ClientRequest::RecoverTasks(recovery) = request {
+            if client.caller != SendCaller::Person {
+                return error_outcome(
+                    ErrorCode::Unauthorized,
+                    "Only the person can resume assignments or return held results.",
+                );
+            }
+            if self.checking_instances() {
+                self.wait_for_saved_catalog(client, ClientRequest::RecoverTasks(recovery));
+                return RequestOutcome::default();
+            }
+            let key = recovery.group.clone();
+            let mut outcome = self.handle_recover_tasks(client.peer_id, recovery);
+            outcome.reply = outcome.reply.map(|reply| reply.for_request(key));
+            return outcome;
+        }
         if let ClientRequest::Send {
             delegate: Some(_),
             ref thread,
@@ -2513,6 +2553,7 @@ impl Service {
             };
             let effort_changed = desired_effort.is_some() && !matches!(origin, SendOrigin::Launch { .. });
             return Ok(SendPlan::New(Box::new(SendTarget {
+                recovery: None,
                 thread_id: tid,
                 instance_id,
                 harness_name: inst.name,
@@ -3078,6 +3119,7 @@ impl Service {
         };
 
         Ok(SendTarget {
+            recovery: None,
             thread_id,
             instance_id,
             harness_name: inst.name,
@@ -3526,9 +3568,9 @@ impl Service {
     }
 
     pub(super) fn ready_for_folder_check(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
-        self.turns
-            .working_turns()
-            .filter(|(_, active)| matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck))
+        self.turns.working_turns().filter(|(_, active)| {
+            matches!(active.dispatch, TurnDispatch::ReadyForFolderCheck) && !self.recovery_parent_starting(active)
+        })
     }
 
     pub(super) fn check_prompt_folders(&mut self, log: &mut Log) -> Vec<Broadcast> {
@@ -3582,6 +3624,10 @@ impl Service {
             };
             let check = self.start_project_check(None, project);
             if let Some(reply) = check.reply {
+                if self.recovery_parent_instance(&child, turn).is_some() {
+                    events.extend(self.interrupt_recovery_prompt(&child, turn, log));
+                    continue;
+                }
                 events.extend(self.fail_turn(
                     &child,
                     turn,
@@ -3663,7 +3709,7 @@ impl Service {
             return changed();
         };
         match self.verified_review_session(child, active, folders, result) {
-            Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
+            Ok(Some(id)) if id == *session_id => self.send_client_message(client, request, None, None, log),
             Ok(_) => changed(),
             Err(outcome) => outcome,
         }
@@ -3675,7 +3721,7 @@ impl Service {
         active: &WorkingTurn,
         folders: &ReviewFolders,
         result: &ProjectResult,
-    ) -> Result<String, RequestOutcome> {
+    ) -> Result<Option<String>, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
         let Some((instance, session, false)) = self.review_slot(child) else {
             return Err(refused("The child’s harness changed before the message was sent."));
@@ -3700,7 +3746,7 @@ impl Service {
                 "The live session does not match the requested read-only settings.",
             ));
         }
-        self.review_prompt_allowed(child, instance, session, folders, result)?;
+        let ready = self.review_prompt_ready(child, active, instance, session, folders, result)?;
         let Some(folder) = result.folder() else {
             return Err(refused("The task folder could not be checked."));
         };
@@ -3712,7 +3758,7 @@ impl Service {
         {
             return Err(refused("The task’s folder changed before the message was sent."));
         }
-        Ok(sid.to_owned())
+        Ok(ready.then(|| sid.to_owned()))
     }
 
     pub(super) fn checked_review_prompt(
@@ -3730,8 +3776,18 @@ impl Service {
         }) else {
             return Vec::new();
         };
+        if self.recovery_parent_starting(active) {
+            if let Some(active) = self.turns.working_turn_mut(child) {
+                active.dispatch = TurnDispatch::ReadyForFolderCheck;
+            }
+            return Vec::new();
+        }
         let session_id = match self.verified_review_session(child, active, folders, result) {
-            Ok(sid) => sid,
+            Ok(Some(sid)) => sid,
+            Ok(None) => return self.interrupt_recovery_prompt(child, turn, log),
+            Err(_) if self.recovery_verification_incomplete(child, active, result) => {
+                return self.interrupt_recovery_prompt(child, turn, log);
+            }
             Err(outcome) => {
                 let why = outcome
                     .reply
@@ -3836,13 +3892,13 @@ impl Service {
 
     pub(super) fn launch_review(
         &mut self,
-        request: &ReviewGroup,
+        peer: u64,
+        mut check: AssignmentCheck,
         requester: ReviewRequester,
-        folders: &ReviewFolders,
         result: &ProjectResult,
         log: &mut Log,
     ) -> RequestOutcome {
-        let parent = match self.admit_review(request) {
+        let parent = match self.admit_review(&check.request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
@@ -3852,10 +3908,12 @@ impl Service {
                 "Check the task folders. The parent needs a real folder without links.",
             );
         };
-        let (plans, catalog_folder) = match self.plan_reviews(request, requester, &parent, folders, result, folder) {
-            Ok(plans) => plans,
+        let (plans, catalog_folder) = match self.plan_reviews(&mut check, requester, &parent, result, folder) {
+            Ok(ReviewPlans::CheckBindings) => return self.check_project_folders(peer, ProjectCheck::Assign(check)),
+            Ok(ReviewPlans::Ready(plans, catalog)) => (plans, catalog),
             Err(outcome) => return outcome,
         };
+        let request = &check.request;
         let mut launches = Vec::new();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
             let (child, name, existing_session_id) = match plan {
@@ -3899,11 +3957,78 @@ impl Service {
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
         for ((target, message), turn) in launches.into_iter().zip(turns) {
-            let recorded = RecordedTurn::read_only(SendOrigin::Review(request), &message, target, turn, started_at);
+            let origin = request.origin();
+            let recorded = RecordedTurn::read_only(SendOrigin::Review(&origin), &message, target, turn, started_at);
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
             reply: Some(request.accepted(receipt).into()),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    pub(super) fn launch_recovery(
+        &mut self,
+        request: &crowbar_protocol::lever::RecoverTasks,
+        parent: &ThreadMeta,
+        folders: &ReviewFolders,
+        result: &ProjectResult,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let Some(folder) = result.folder() else {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Check the parent’s folder before resuming assignments.",
+            );
+        };
+        let checked = match self.plan_recovery(request, parent, folders, result, folder) {
+            Ok(checked) => checked,
+            Err(outcome) => return outcome,
+        };
+        let plan = checked.plan;
+        let mut launches = Vec::new();
+        for (saved, name) in plan.turns.iter().zip(checked.names) {
+            let mut message = match SendRequest::to_thread(&saved.child.thread, &saved.message) {
+                Ok(message) => message,
+                Err(outcome) => return outcome,
+            };
+            message.model = Some(saved.model.clone());
+            message.catalog_folder = checked.catalog;
+            let target = SendTarget {
+                recovery: Some(Box::new(RecoveryBinding {
+                    thread: request.thread.clone(),
+                    saved: parent.clone(),
+                    child_key: saved.continuation_key.clone(),
+                })),
+                existing_session_id: saved.session.clone().filter(|_| !saved.session_empty),
+                effort_required: true,
+                ..SendTarget::read_only(
+                    saved.child.thread.clone(),
+                    &saved.instance,
+                    name,
+                    &folder.cwd,
+                    &saved.model,
+                    &saved.effort,
+                )
+            };
+            launches.push((target, message, &saved.origin));
+        }
+        let now = unix_now();
+        let turns = match self.record().begin_recovery(request, folder, &plan, now) {
+            Ok(turns) => turns,
+            Err(err) => return turn_write_failed(Vec::new(), &err, log),
+        };
+        let mut broadcasts = self.recorded().recovery_changes(log);
+        if plan.turns.is_empty() {
+            self.record().keep_return(plan.target, false);
+        }
+        for ((target, message, origin), turn) in launches.into_iter().zip(turns) {
+            let recorded = RecordedTurn::read_only(SendOrigin::Review(origin), &message, target, turn, now);
+            broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+        }
+        RequestOutcome {
+            reply: Some(WireReply::Ok.into()),
             subscribe: None,
             broadcasts,
         }
@@ -3936,7 +4061,7 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 origin: match origin {
-                    SendOrigin::Review(request) => Some(request.origin()),
+                    SendOrigin::Review(origin) => Some(origin.clone()),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
                     _ => None,
@@ -4061,6 +4186,7 @@ impl Service {
                 turn,
                 message: request.text.clone(),
                 from_person: origin.is_person_message(),
+                recovery: target.recovery,
                 delivery: match origin {
                     SendOrigin::Action { permit, peer } => Some(Box::new(ThreadDelivery {
                         permit: permit.clone(),

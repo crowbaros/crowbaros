@@ -1,3 +1,5 @@
+mod deleted_repeat;
+
 use super::*;
 
 fn claims(db: &rusqlite::Connection) -> i64 {
@@ -631,4 +633,159 @@ fn cancelling_an_upgraded_move_waits_for_personal_access_before_sending_the_queu
         expect_delivery(&db, "held");
         assert!(!other.0.join("parent-prompts").exists());
     }
+}
+
+#[test]
+fn a_handoff_keeps_failed_repeat_evidence_apart_from_private_and_subsequent_work() {
+    handoff_after_unsent_repeats("failed");
+}
+
+#[test]
+fn a_handoff_keeps_stopped_repeat_evidence_apart_from_private_and_subsequent_work() {
+    handoff_after_unsent_repeats("stopped");
+}
+
+fn end_before_dispatch(dir: &Path, peer: &mut UnixStream, parent: &str, index: usize, outcome: &str) {
+    use super::super::recovery::{decision, tasks};
+
+    let held = &tasks(peer, parent)[index];
+    let repeat = decision(parent, held, json!({"kind":"send-again","task":held["id"]}));
+    let marker = dir.join(if outcome == "failed" {
+        "tools-error"
+    } else {
+        "hold-review"
+    });
+    std::fs::write(&marker, "").unwrap();
+    assert_eq!(call(peer, repeat)["reply"], "ok");
+    if outcome == "stopped" {
+        wait_until("checking the repeated assignment", || {
+            dir.join("checking-review").exists()
+        });
+        std::fs::remove_file(dir.join("checking-review")).unwrap();
+        let stop = json!({"op":"stop","thread":held["child"]["thread"]});
+        assert_eq!(call(peer, stop)["reply"], "ok");
+        std::fs::remove_file(&marker).unwrap();
+    }
+    wait_until("the repeat to end before dispatch", || {
+        tasks(peer, parent)[index]["state"] == outcome
+    });
+    if outcome == "failed" {
+        std::fs::remove_file(marker).unwrap();
+    }
+}
+
+fn handoff_after_unsent_repeats(outcome: &str) {
+    use super::super::recovery::{decision, tasks};
+
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    let (_, receipt) = group(&mut peer, &dir.0, &parent, &["long command", "Which change?", "wait"]);
+    let first = receipt["tasks"][0]["child"].as_str().unwrap();
+    let last = receipt["tasks"][2]["child"].as_str().unwrap();
+    wait_until("the command, private question and partial answer", || {
+        let live = tasks(&mut peer, &parent);
+        live[0]["activity"].as_str().is_some_and(|a| a.contains("cargo test"))
+            && live[1]["waiting"] == true
+            && resume(&mut peer, last)["turns"][0]["answer"] == "waiting"
+    });
+    lever.kill_and_wait();
+    let (lever, mut peer) = reopen(&dir.0, &other.0);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let repeat = |task: &Value| decision(&parent, task, json!({"kind":"send-again","task":task["id"]}));
+    for index in [0, 1] {
+        end_before_dispatch(&dir.0, &mut peer, &parent, index, outcome);
+        expect_delivery(&store(&lever), "held");
+    }
+    let follow = call(&mut peer, json!({"op":"send","thread":first,"text":"Private review"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    assert_eq!(text_of(&turn_events(&mut peer, first, 3)), "Independent answer");
+    let held = tasks(&mut peer, &parent);
+    let again = repeat(&held[2]);
+    assert_eq!(call(&mut peer, again.clone())["reply"], "ok");
+    wait_until("the one dispatched repeat", || {
+        resume(&mut peer, last)["turns"][1]["answer"] == "waiting"
+    });
+    let turn = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, turn)), "answered");
+    let context = &prompts(&other.0)[0];
+    let snapshot: Vec<Value> =
+        serde_json::from_str(context.lines().find(|line| line.starts_with("[{")).unwrap()).unwrap();
+    assert_eq!(snapshot.len(), 3);
+    for task in &snapshot[..2] {
+        assert_eq!(task["state"], outcome, "{task}");
+        assert_eq!(task["child"]["turn"], 2);
+        assert_eq!(task["prompt_may_have_been_sent"], true);
+        assert_eq!(task["decisions"], json!([]));
+    }
+    assert_eq!(snapshot[0]["progress_turn"], 1);
+    assert!(snapshot[0]["partial"].as_str().unwrap().contains("cargo test"));
+    assert!(snapshot[1].get("partial").is_none() && snapshot[1].get("progress_turn").is_none());
+    assert_eq!(snapshot[2]["progress"], "waiting");
+    assert!(snapshot[2].get("progress_turn").is_none() && snapshot[2].get("partial").is_none());
+    for private in [
+        "Which change",
+        "Codex has a question",
+        "Private review",
+        "Independent answer",
+    ] {
+        assert!(!context.contains(private), "{private}");
+    }
+    assert!(context.contains("Do not repeat an uncertain action."));
+    assert!(!context.contains("person chose to return"));
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    assert_eq!(call(&mut peer, again)["code"], "refused");
+    wait_until("the stopped repeat", || {
+        tasks(&mut peer, &parent)[2]["state"] == "stopped"
+    });
+    let stopped = tasks(&mut peer, &parent);
+    assert!(stopped[2].get("progress_turn").is_none() && stopped[2].get("prompt_may_have_been_sent").is_none());
+    expect_delivery(&store(&lever), "suppressed");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap().lines().count(),
+        5
+    );
+}
+
+#[test]
+fn recovery_waits_for_the_person_to_finish_the_move_and_returns_only_to_the_new_parent_session() {
+    use super::super::recovery::{decision, tasks};
+
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0, &other.0);
+    std::fs::write(dir.0.join("hold-review"), "").unwrap();
+    let accepted = call(&mut peer, review(&parent, "one", "Private review"));
+    wait_until("the original final check", || dir.0.join("checking-review").exists());
+    lever.kill_and_wait();
+    std::fs::remove_file(dir.0.join("hold-review")).unwrap();
+    let (lever, mut peer) = reopen(&dir.0, &other.0);
+    call(&mut peer, json!({"op":"models","instance":"other","cwd":"/tmp"}));
+    let held = tasks(&mut peer, &parent);
+    let action = json!({"kind":"resume","task":accepted["task"]});
+    let before = decision(&parent, &held[0], action.clone());
+    select(&mut peer, &parent, "other", "fixture");
+    assert_eq!(call(&mut peer, before.clone())["code"], "refused");
+    assert!(!dir.0.join("reviews").exists());
+    let n = open(&mut peer, &parent);
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    let current = tasks(&mut peer, &parent);
+    assert_eq!(call(&mut peer, before)["code"], "refused");
+    let resume = decision(&parent, &current[0], action);
+    let mut drawer = handshake(&lever.surface);
+    crate::common::resume(&mut drawer, &parent);
+    let result = call(&mut peer, resume);
+    assert_eq!(result["reply"], "ok", "{result}");
+    let results = report(&mut drawer, &parent, n);
+    assert_eq!(results[0]["answer"], "Independent answer");
+    assert_eq!(results[0]["id"], accepted["task"]);
+    assert_eq!(results[0]["child"]["thread"], accepted["child"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    let received = prompts(&other.0);
+    assert_eq!(received.len(), 2);
+    assert!(received[1].contains("Independent answer") && !received[1].contains("Private review"));
 }

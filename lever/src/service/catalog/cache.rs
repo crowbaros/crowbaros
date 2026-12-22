@@ -387,16 +387,25 @@ impl Service {
         self.catalog.checking.push((client, request));
     }
 
-    pub(in super::super) fn cancel_saved_starts(&mut self) {
+    pub(in super::super) fn cancel_saved_starts(&mut self, thread: Option<&str>, group: Option<&str>) {
         let mut stopped = Vec::new();
         self.catalog.checking.retain_mut(|(client, request)| {
-            let ClientRequest::Send { draft_key, .. } = request else {
-                return true;
+            let message = match request {
+                ClientRequest::Send { draft_key, .. } if thread.is_none() => {
+                    super::error_reply(ErrorCode::Refused, "The new thread was stopped before it began.")
+                        .for_draft(draft_key.take())
+                }
+                ClientRequest::RecoverTasks(recovery)
+                    if thread.is_none_or(|id| id == recovery.thread) && group.is_none_or(|id| id == recovery.group) =>
+                {
+                    super::error_reply(ErrorCode::Refused, "The assignments were stopped before recovery.")
+                        .for_request(recovery.group.clone())
+                }
+                _ => return true,
             };
-            let refusal = super::error_reply(ErrorCode::Refused, "The new thread was stopped before it began.");
             stopped.push(super::PeerReply {
                 peer_id: client.peer_id,
-                message: refusal.for_draft(draft_key.take()),
+                message,
                 subscribe: None,
             });
             false
