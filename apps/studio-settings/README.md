@@ -872,6 +872,20 @@ time it starts. In a small window, look for this status beside **Refresh**.
 | --- | --- |
 | ![English (UK) has focus while the check mark stays on English (US)](docs/assets/keyboard-layouts.webp) | ![Screen lock set to Never in One Light](docs/assets/power-timers.webp) |
 
+## Date & Time
+
+**Time zone** shows the city whose time every clock on this machine shows,
+and the time there. Choose it to search by city, country or region. The list
+gives each city's time now. Use the arrow keys, then Enter, or click a city.
+Escape closes the list and changes nothing. The new zone takes effect at once
+and needs no password. **Time Zone** in the launcher opens the same list.
+
+**Clock sync** says whether the clock follows a time server, and when it last
+synced. The page reads it again every 15 seconds while it is open.
+
+A zone set by a name outside the list, as `crowbar time-zone set
+Asia/Calcutta` does, shows by its city.
+
 ## Default Apps
 
 Choose which apps open web links, folders, text files, images, PDFs,

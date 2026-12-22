@@ -444,7 +444,15 @@ fn the_sidebar_reaches_output_volume_and_mute_in_order(cx: &mut TestAppContext) 
     devices.update(1, |ep| ep.volume = 0.65);
     devices.sync(&view, cx);
     focused(cx, Role::Tab, "Sound");
-    for page in ["Bluetooth", "Input", "Power", "Default Apps", "About", "Storage"] {
+    for page in [
+        "Bluetooth",
+        "Input",
+        "Power",
+        "Date & Time",
+        "Default Apps",
+        "About",
+        "Storage",
+    ] {
         keypress(cx, "tab");
         focused(cx, Role::Tab, page);
     }

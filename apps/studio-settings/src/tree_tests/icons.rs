@@ -320,6 +320,7 @@ fn both_page_lists_pair_every_label_with_its_symbol_at_large_type() {
             ("Bluetooth", "Button icon: bluetooth"),
             ("Input", "Button icon: keyboard"),
             ("Power", "Button icon: power"),
+            ("Date & Time", "Button icon: clock"),
             ("Default Apps", "Button icon: apps"),
             ("About", "Button icon: info"),
             ("Storage", "Button icon: drive"),

@@ -894,18 +894,24 @@ impl Render for Settings {
             )
             .child(scroll::bar(handle, content_palette));
 
+        let roomy = Layout::sidebar_has_room(PageId::ALL.len(), p, window);
         let mut nav = sidebar(layout.sidebar(p.text_size()), p)
             .border_r_0()
             .gap_1()
+            .when(!roomy, |d| d.py(px(8.)).gap(px(1.)))
             .id("settings-sidebar")
             .role(Role::TabList)
             .aria_label("Settings pages")
-            .children(PageId::ALL.map(|page| self.page_tab(page, p, window, cx).h(p.grow(34.)).rounded(px(7.))));
+            .children(PageId::ALL.map(|page| {
+                self.page_tab(page, p, window, cx)
+                    .h(p.grow(Layout::TAB))
+                    .rounded(px(7.))
+            }));
         let wide_full = window.is_fullscreen();
         nav = nav
             .child(div().flex_1())
             .when(wide_full, |d| d.child(self.screen_button(p, window, cx)))
-            .when(!wide_full, |d| {
+            .when(!wide_full && roomy, |d| {
                 d.child(
                     div()
                         .text_size(p.interface.px(12.))

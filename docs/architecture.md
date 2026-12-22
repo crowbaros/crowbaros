@@ -14,7 +14,7 @@ The shape, in the terms the rest of this guide uses:
   call the same one.
 - **A root helper apart from everything else.** One program acts as root. It
   links none of the desktop's other contracts, and on the desktop it acts only
-  on Fulcrum's word.
+  on Fulcrum's word, but for the person's own change of time zone.
 - **Ports at the edges, and nowhere else.** A port is an interface one crate
   defines and another implements. The vendor-app installer and theme
   archive reader implement ports in `crowbar-actions`. Lever's harness
@@ -62,6 +62,7 @@ in `PROGRAMS`.
 | The unlock helper, `crowbar-unlock` | runit (`unlock-run`), and zzz's suspend hook to lock | root |
 | `crowbar-ctrl-alt-del` | runit (`ctrl-alt-del-run`) | root |
 | PipeWire | runit (`pipewire-run`) | The person's account |
+| chrony, `chronyd` | runit, with Void's own service and its default pool | root, then its own account, `chrony` |
 | The service report | runit (`monitor-status-run`), which writes `sv status` to a file every five seconds | root |
 | The apps' output, `crowbar-apps` | runit (`apps-run`), which links `/run/crowbar-apps-output` to its own output, the pipe runsv keeps for its svlogd, and then waits | The person's account |
 
@@ -585,6 +586,15 @@ that takes no other program's word for who is asking.
   the act only when Fulcrum answers yes with the same act, every word byte
   for byte. A no, a dropped
   connection, or a mismatch runs nothing. Lever's word is never enough.
+- **The person's own change of time zone needs no word.** `time-zone set`
+  from a program of the person's account on the desktop, outside Lever's
+  control groups, runs with no ask and no password. The root helper decides
+  that itself, from the control group and login the kernel reports. The act
+  can only point `/etc/localtime` at a zone the system ships, harms nothing
+  and is undone the same way, so an ask would guard nothing. It also means any
+  program the person runs could change the zone. A thread's change raises
+  Fulcrum's ask as every act as root does, and one from a console or over SSH
+  takes the password. No other act is exempt, and neither is a list of acts.
 - **Fulcrum draws every ask itself**, with text it shapes from system fonts
   root owns, and answers no at once when it has none.
   A yes counts only from the person's own keyboard or pointer, after the ask

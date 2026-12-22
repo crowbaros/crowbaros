@@ -75,13 +75,14 @@ directory to return to it later.
 
 | Part | What it is |
 | --- | --- |
-| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `starship`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv` for playback, `ffmpeg6` for Viewer’s frame and stream readers, `vips` with `libvips-heif` and `libvips-jxl` for large photos, `poppler` and `qpdf` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
+| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `chrony`, `iproute2`, `ripgrep`, `starship`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv` for playback, `ffmpeg6` for Viewer’s frame and stream readers, `vips` with `libvips-heif` and `libvips-jxl` for large photos, `poppler` and `qpdf` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
 | Desktop | Fulcrum (`compositor/`), the shell, Files, Editor, Monitor, Viewer, Studio Settings, Lever (`lever/`), the desktop's helpers ([`helpers/`](helpers/README.md)), the launcher ([`launcher/`](launcher/README.md)), the library those two share for the person's account and the apps' environment ([`person/`](person/README.md)), the portal's appearance backend ([`portal/`](portal/README.md)), the person's notification service ([`notify/`](notify/README.md)), and the `crowbar` command ([`crowbar-actions/cli`](../libs/crowbar-actions/cli/README.md)), which links the vendor-app installer ([`crowbar-vendor-apps`](../libs/crowbar-vendor-apps/README.md)) and installs from [`crowbar-actions`](../libs/crowbar-actions/README.md)'s recipes in `/usr/share/crowbaros/recipes`, built in a Void build root of their own so they link Void's libraries, with Rust's own release of Rust 1.100.1, pinned by SHA-256 in `config.json` (`rust_url`, `rust_sha256`), since Void's `rust` package can trail the Rust our copy of GPUI needs, plus the pinned official OpenCode 2.x binary (`opencode`, verified by SHA-256), in `/usr/local/bin`. Base also installs `/etc/gitconfig` (`system/gitconfig`, wiring GitHub and Gist HTTPS credentials to `gh auth git-credential` while leaving `user.name`/`user.email` unset) and read-only OS skills in `/usr/share/crowbaros/skills/` ([`crowbaros`](desktop/skills/crowbaros/SKILL.md) and [`council`](desktop/skills/council/SKILL.md), linked into `~/.agents/skills/` when the person has no entry of that name). Their runit services are in [`desktop/`](desktop/) |
 | Disk | GPT. An ESP holds a standalone GRUB at `\EFI\BOOT\BOOTX64.EFI`, the path any UEFI firmware boots without a boot entry. The root is Btrfs, labelled `crowbaros-root` |
 | Boot | GRUB finds Btrfs by label and reads `/boot/grub/crowbar-system.cfg` in the selected system root, keeping the single-entry menu hidden unless Esc or F4 is pressed during a 1 s timeout. The kernel and initramfs are the ones xbps built. The kernel's command line adds `nvidia-drm.modeset=1 nvidia-drm.fbdev=1`, and `efi_pstore.pstore_disable=0` ([When something fails](#when-something-fails)) |
 | Locale | The one Void's `/etc/locale.conf` sets, `en_US.UTF-8`, uncommented in `/etc/default/libc-locales` and generated by `glibc-locales`, so glibc has it. Every app the launcher starts gets it as `LANG` |
+| Time zone | `/etc/localtime`, a link to `/usr/share/zoneinfo/UTC` until the person chooses another ([Clock and time zone](#clock-and-time-zone)) |
 | Machine ID | None in the image. Each machine writes a random one to `/etc/machine-id` on its first boot, before services start, and `/var/lib/dbus/machine-id` links to it ([`system/05-crowbar-machine-id.sh`](system/05-crowbar-machine-id.sh), a runit core service) |
-| Services | runit, with gettys on the consoles and the serial port, `dhcpcd`, `sshd`, `dbus`, `iwd`, `bluetoothd`, `seatd`, the system's log (`socklog` and `nanoklogd`, kept in `/var/log/socklog`), and the desktop's nine: the compositor on virtual terminal 2, the shell, the launcher, the unlock helper, the root helper, Lever, the service report's publisher, PipeWire (which spawns WirePlumber and `pipewire-pulse` as the person), and the service that reboots for Ctrl+Alt+Del, each with a log service that keeps its output in `/var/log/crowbar-<service>` ([When something fails](#when-something-fails)). Root logs in over SSH with a key made for the lab, and has no password; the person's account takes the same key. SSH takes keys only |
+| Services | runit, with gettys on the consoles and the serial port, `dhcpcd`, `chronyd`, `sshd`, `dbus`, `iwd`, `bluetoothd`, `seatd`, the system's log (`socklog` and `nanoklogd`, kept in `/var/log/socklog`), and the desktop's nine: the compositor on virtual terminal 2, the shell, the launcher, the unlock helper, the root helper, Lever, the service report's publisher, PipeWire (which spawns WirePlumber and `pipewire-pulse` as the person), and the service that reboots for Ctrl+Alt+Del, each with a log service that keeps its output in `/var/log/crowbar-<service>` ([When something fails](#when-something-fails)). Root logs in over SSH with a key made for the lab, and has no password; the person's account takes the same key. SSH takes keys only |
 
 ### Murmuration idle art
 
@@ -320,8 +321,9 @@ whole, so a build that stops leaves the last whole image there, or none.
 serial console and for SSH, and then checks in the guest: that it is Void, that
 the running kernel is the one in the boot menu, that the boot menu stays hidden
 unless asked for, that the root is the Btrfs volume and writable, that it booted
-under UEFI, the hostname, that runit is PID 1, that `sshd`, `dhcpcd`, and the
-serial getty run, that SSH takes keys and
+under UEFI, the hostname, that runit is PID 1, that `sshd`, `dhcpcd`, `chronyd`, and the
+serial getty run, that chrony answers the person and `/etc/localtime` links to a
+zone the system has, that SSH takes keys and
 no passwords, that `dbus`, `iwd`, and `bluetoothd` run, that a service's message and a
 kernel message both reach the system's log, that the root has grown to fill a
 disk larger than the image, that swap is one zram device of the smaller of
@@ -706,7 +708,8 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   (`snapshots create`, `snapshots restore`), and service (`services start`,
   `services stop`, `services restart`) acts, `diagnostics core`, which
   copies a core to the person, and a thread's explicit commands, run only on
-  the person's yes at Fulcrum's ask. Its `services stop`
+  the person's yes at Fulcrum's ask, as `time-zone set` does for a thread.
+  The person's own `time-zone set` on the desktop needs none. Its `services stop`
   and `services restart` refuse a service Base keeps up: the desktop's own and
   what they stand on, listed in
   [its README](helpers/README.md#the-services-base-keeps-up). The person's own
@@ -902,6 +905,30 @@ Each socket has 32 places of its own, and 16 programs can follow the recorder
 through each. A caller has two seconds to send its
 request. A thread is refused before it sends one and takes no place, so nothing
 on the person's socket keeps the shell from stopping a recording.
+
+## Clock and time zone
+
+[chrony](https://chrony-project.org/) keeps the clock right. It is Void's
+package and runit service (`chronyd`) with its default configuration, so it
+asks the servers of `pool.ntp.org`. It sets a clock that is more than a second
+off in its first three updates after it starts, and after that corrects it
+gradually. After a suspend [`zzz-clock`](desktop/zzz-clock) starts it again, so
+a clock that went wrong while the machine slept is set as at boot. The hook
+does not wait for it. The hardware clock stays on UTC.
+
+The time zone is the link at `/etc/localtime`. The image ships it at UTC. The
+person changes it in Studio Settings under **Date & Time**, with **Time Zone**
+in the launcher, or with `crowbar time-zone set Europe/Paris`. Only the
+[root helper](helpers/README.md) writes the link. An open program follows a
+new zone the next time it draws a time. A program that reads the zone once,
+at its start, shows the old one until it is started again.
+
+The link is part of the system, so going back to a snapshot brings back the
+zone of that time.
+
+`crowbar clock status` says whether the clock follows a time server and when
+one last set or confirmed it. `crowbar time-zone get` and `crowbar time-zone
+list` read the zone and the ones to choose from.
 
 ## Vendor-app updates
 
@@ -1167,7 +1194,7 @@ base/crowbar_dev.py list                   # list programs, projects, and syncab
   rewrites `/boot/grub/grub.cfg`, which the boot does not read: the GRUB
   image carries its own.
 - The initramfs is dracut's generic one, about 200 MB.
-- No time zone, and no installer.
+- No installer.
 
 ## The service report
 

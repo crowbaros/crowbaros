@@ -220,7 +220,11 @@ const COVERED_SURFACES: &[ParityRule] = &[
         actions: &["TimeZoneGet", "TimeZoneList", "TimeZoneSet", "ClockStatus"],
         required_calls: &[(
             "apps/studio-settings/src/date_time.rs",
-            &["TimeZonePaths::system", "time_zone::clock_status", "time_zone::set("],
+            &[
+                "crowbar_actions::time_zone::TimeZonePaths::system",
+                "crowbar_actions::time_zone::clock_status",
+                "crowbar_actions::time_zone::set",
+            ],
         )],
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,
