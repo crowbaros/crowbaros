@@ -1203,7 +1203,8 @@ mod tests {
             for (step, seconds) in [5, 10].into_iter().enumerate() {
                 work.record_inconclusive(&session, path & (1 << step) != 0, now);
                 let due = now + Duration::from_secs(seconds);
-                for at in [now, now + Duration::from_secs(1), due - Duration::from_nanos(1)] {
+                let just_before = due.checked_sub(Duration::from_nanos(1)).unwrap();
+                for at in [now, now + Duration::from_secs(1), just_before] {
                     known.writes.idle = Some(at);
                     known.listing_fingerprint += 1;
                     work.retain_listed(std::slice::from_ref(&session), &known);
