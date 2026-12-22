@@ -385,8 +385,8 @@ impl AppearancePage {
     }
 
     pub(crate) fn prepare_gallery(&mut self, palette: Palette, window: &mut Window, cx: &mut Context<Settings>) {
-        if self.browsing_profiles() {
-            self.prepare_profiles(palette, window, cx);
+        if let Some(profiles) = &mut self.profiles {
+            profiles.prepare(&self.state, &mut self.inspector.choices, palette, window, cx);
             return;
         }
         if let Some(history) = &mut self.history {
@@ -712,7 +712,7 @@ impl AppearancePage {
                 )
             })
             .when(themes && !small, |d| d.child(div().flex_1()))
-            .when(themes, |d| d.child(self.profiles_link(&tools)))
+            .when(themes, |d| d.child(super::profiles::link(self, &tools)))
             .when(!themes, |d| {
                 d.child(
                     self.wallpaper

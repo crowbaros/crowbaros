@@ -160,6 +160,12 @@ fn theme_renames_missing_assets_and_stale_reviews_are_visible_before_a_retry(cx:
     assert_eq!(store.display_appearance().unwrap(), baseline);
     fs::write(&picture, original).unwrap();
     keypress(cx, "f5");
+    assert!(
+        !assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|item| item.name.contains("is missing"))
+    );
     visible(cx, Role::Status, "Renamed from Harbor");
     click_control(cx, Role::Button, "Apply Harbor lights");
     assert_eq!(store.display_appearance().unwrap().theme_id(), "harbor");

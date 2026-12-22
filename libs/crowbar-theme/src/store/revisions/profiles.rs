@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    AppearanceLock, CatalogBackground, ChangeSource, Design, MAX_JSON_BYTES, SavedAppearance, ThemeStore, files,
-    invalid,
-};
+use super::{CatalogBackground, ChangeSource, Design, MAX_JSON_BYTES, SavedAppearance, ThemeStore, files, invalid};
 use crate::{
     Appearance, Theme,
     cursor::{Choices, Cursor},
@@ -215,16 +212,15 @@ impl ThemeStore {
     }
 }
 
-impl AppearanceLock {
-    /// Capture one committed choice without publishing a new desktop revision.
-    pub fn save_profile(&self, name: &str) -> io::Result<AppearanceProfile> {
+impl AppearanceProfile {
+    pub(super) fn save(store: &ThemeStore, current: &SavedAppearance, name: &str) -> io::Result<Self> {
         if !AppearanceProfile::valid_name(name) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Choose a name of 1 to 64 characters without a leading dash, outer spaces or control characters.",
             ));
         }
-        let mut profiles = self.store.appearance_profiles()?;
+        let mut profiles = store.appearance_profiles()?;
         let key = name.to_lowercase();
         if profiles.iter().any(|item| item.name.to_lowercase() == key) {
             return Err(io::Error::new(
@@ -238,7 +234,7 @@ impl AppearanceLock {
                 "The profile library is full.",
             ));
         }
-        let profile = AppearanceProfile::capture(name.to_owned(), self.current());
+        let profile = Self::capture(name.to_owned(), current);
         profile.validate()?;
         profiles.push(profile.clone());
         let bytes = serde_json::to_vec(&Profiles {
@@ -251,16 +247,21 @@ impl AppearanceLock {
                 "The profile library is full.",
             ));
         }
-        files::replace(&self.store.config_dir().join(FILE), &bytes)?;
+        files::replace(&store.config_dir().join(FILE), &bytes)?;
         Ok(profile)
     }
+}
 
-    /// Publish a reviewed combination once, with its theme picture or the current personal pin.
-    pub fn apply_profile(&mut self, plan: ProfilePlan, pixels: Option<&[u8]>) -> io::Result<()> {
-        self.staged = None;
-        if self.current.revision() != plan.next.revision()
-            || !self.store.appearance_profiles()?.contains(&plan.profile)
-            || plan.profile.plan(&self.store, &self.current)? != plan
+impl ProfilePlan {
+    pub(super) fn checked_choice(
+        self,
+        store: &ThemeStore,
+        current: &SavedAppearance,
+        pixels: Option<&[u8]>,
+    ) -> io::Result<SavedAppearance> {
+        if current.revision() != self.next.revision()
+            || !store.appearance_profiles()?.contains(&self.profile)
+            || self.profile.plan(store, current)? != self
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -271,8 +272,8 @@ impl AppearanceLock {
             profile,
             theme,
             mut next,
-        } = plan;
-        if pixels.is_some() != (profile.background.is_some() && !self.current.wallpaper_pinned()) {
+        } = self;
+        if pixels.is_some() != (profile.background.is_some() && !current.wallpaper_pinned()) {
             return Err(invalid("The selected profile and its wallpaper do not match."));
         }
         if let Some(bytes) = pixels {
@@ -287,6 +288,6 @@ impl AppearanceLock {
             }
             next.background.revision = Some(info.revision);
         }
-        self.save(next, ChangeSource::Profile, pixels)
+        Ok(next)
     }
 }

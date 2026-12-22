@@ -666,6 +666,18 @@ impl AppearanceLock {
         &self.current
     }
 
+    /// Capture one committed choice without publishing a new desktop revision.
+    pub fn save_profile(&self, name: &str) -> io::Result<AppearanceProfile> {
+        AppearanceProfile::save(&self.store, &self.current, name)
+    }
+
+    /// Publish a reviewed combination once, with its theme picture or the current personal pin.
+    pub fn apply_profile(&mut self, plan: ProfilePlan, pixels: Option<&[u8]>) -> io::Result<()> {
+        self.staged = None;
+        let next = plan.checked_choice(&self.store, &self.current, pixels)?;
+        self.save(next, ChangeSource::Profile, pixels)
+    }
+
     pub(super) fn is_committed(&self) -> bool {
         matches!(self.verify_current(), Ok(Some(_)))
     }

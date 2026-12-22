@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::super::{Hint, Tools, status};
-use super::{AppearancePage, Browser, Comparison, Palette, ProfileCompareArgs};
+use super::{AppearancePage, Browser, Command, Comparison, Palette, ProfileCompareArgs};
 use crate::{
     ApplyProfile, Settings,
     pages::{
@@ -17,35 +17,33 @@ use crowbar_ui::{
 };
 use gpui::{Context, Div, Focusable, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
-impl AppearancePage {
-    pub(in crate::pages::appearance) fn profiles_link(&self, tools: &Tools<'_, '_>) -> Stateful<Div> {
-        let p = tools.palette;
-        let icon = tools.width() < p.text_size().grow(336.);
-        let label = if icon {
-            ButtonLabel::icon(Icon::Palette, "Profiles")
-        } else {
-            "Profiles".into()
-        };
-        tools
-            .link(
-                "appearance-profiles",
-                &self.profile_focus,
-                label,
-                !self.state.in_flight() && !self.state.load_error,
-                |this, w, cx| {
-                    if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                        this.pages.appearance.toggle_profiles(w, cx);
-                    }
-                },
-            )
-            .aria_description("Save and compare appearance profiles. Ctrl P")
-            .aria_keyshortcuts("Control+P")
-            .when(icon, |d| d.w(p.grow(28.)).px_0())
-            .when(tools.width() >= p.text_size().grow(620.), |b| {
-                b.gap_2().child(keycap("Ctrl+P", p))
-            })
-            .tooltip(move |_, cx| cx.new(|_| Hint("Profiles · Ctrl+P".into(), p)).into())
-    }
+pub(in crate::pages::appearance) fn link(page: &AppearancePage, tools: &Tools<'_, '_>) -> Stateful<Div> {
+    let p = tools.palette;
+    let icon = tools.width() < p.text_size().grow(336.);
+    let label = if icon {
+        ButtonLabel::icon(Icon::Palette, "Profiles")
+    } else {
+        "Profiles".into()
+    };
+    tools
+        .link(
+            "appearance-profiles",
+            &page.profile_focus,
+            label,
+            !page.state.in_flight() && !page.state.load_error,
+            |this, w, cx| {
+                if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                    this.pages.appearance.toggle_profiles(w, cx);
+                }
+            },
+        )
+        .aria_description("Save and compare appearance profiles. Ctrl P")
+        .aria_keyshortcuts("Control+P")
+        .when(icon, |d| d.w(p.grow(28.)).px_0())
+        .when(tools.width() >= p.text_size().grow(620.), |b| {
+            b.gap_2().child(keycap("Ctrl+P", p))
+        })
+        .tooltip(move |_, cx| cx.new(|_| Hint("Profiles · Ctrl+P".into(), p)).into())
 }
 
 fn profile_name(name: &str) -> String {
@@ -296,7 +294,7 @@ impl Browser {
                     },
                     window,
                     cx,
-                    |this, w, cx| apply(this, w, cx),
+                    apply,
                 )
                 .aria_label(label)
                 .aria_keyshortcuts("Control+Enter")
@@ -353,7 +351,7 @@ impl Browser {
             cx,
             |this, w, cx| {
                 if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-                    this.pages.appearance.save_named(w, cx);
+                    this.pages.appearance.profile_command(Command::Save, w, cx);
                 }
             },
         )
@@ -446,6 +444,6 @@ impl Browser {
 
 fn apply(this: &mut Settings, w: &mut Window, cx: &mut Context<Settings>) {
     if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
-        this.pages.appearance.apply_selected(w, cx);
+        this.pages.appearance.profile_command(Command::Apply, w, cx);
     }
 }

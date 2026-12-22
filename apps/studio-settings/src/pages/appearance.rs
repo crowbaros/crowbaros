@@ -1180,6 +1180,62 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn browsing_profiles(&self) -> bool {
+        self.profiles.is_some()
+    }
+
+    pub(crate) fn toggle_profiles(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() || self.browsing_history() {
+            return;
+        }
+        if self.browsing_profiles() {
+            self.leave_library(cx);
+            window.focus(&self.profile_focus, cx);
+            log::info!("STUDIO event=profiles-closed");
+        } else if self.state.has_unsaved_edits() || self.state.trial.is_some() {
+            self.state.status = "Save or undo your draft before opening profiles.".into();
+        } else if !self.state.load_error {
+            self.inspector.choices.hide();
+            self.pause_preview();
+            self.scroll.set_offset(Default::default());
+            self.profiles = Some(profiles::Browser::open(self.state.paths.clone(), window, cx));
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn undo_profile(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        self.profile_command(profiles::Command::Undo, window, cx);
+    }
+
+    fn profile_command(&mut self, command: profiles::Command, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() || self.close_choices(window, cx) {
+            return;
+        }
+        let Some(edit) = self.profiles.as_ref().and_then(|browser| browser.request(command, cx)) else {
+            return;
+        };
+        self.state.busy = true;
+        let paths = self.state.paths.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = edit.write(&paths);
+            (result, AppearanceState::load(paths))
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, loaded) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                page.adopt_after_write(loaded);
+                if let Some(browser) = &mut page.profiles {
+                    browser.finished(result, page.state.paths.clone(), cx);
+                }
+                page.check_store(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(crate) fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         if self.state.in_flight() || self.browsing_profiles() {
             return;
