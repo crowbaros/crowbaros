@@ -157,8 +157,9 @@ impl AppearanceProfile {
         let keeps_catalog_origin = current.wallpaper_pinned()
             && !switched
             && self.background.is_some()
-            && current.background.is_bundled()
-            && self.background.as_deref() == current.background();
+            && current
+                .profile_wallpaper()
+                .is_some_and(|(_, file)| file == self.background.as_deref());
         if (self.wallpaper.is_some() || switched) && !keeps_catalog_origin {
             next.background = CatalogBackground {
                 filename: self.background.clone().or_else(|| {

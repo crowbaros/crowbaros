@@ -934,3 +934,56 @@ fn applying_the_current_design_with_the_same_picture_does_not_add_an_undo_step()
         assert_eq!(files(&fx.root), before);
     }
 }
+
+#[test]
+fn applying_a_profile_under_a_pin_does_not_record_an_unchanged_catalog_wallpaper() {
+    let fx = fixture("profile-pin-history");
+    apply_theme(&fx.paths, "fixture", None).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[11, 22, 33, 255]).unwrap();
+    save(&fx, "Work");
+    run_json(
+        "appearance",
+        "set",
+        json!({"visuals":{"density":"compact"}}),
+        &fx.paths,
+    )
+    .unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44, 55, 66, 255]).unwrap();
+    let pinned = revision(&fx);
+
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Work".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(comparison.differences.iter().map(|d| d.label.as_str()).collect::<Vec<_>>(), ["Density"]);
+    let applied = profiles::apply(
+        &fx.paths,
+        &ProfileApplyArgs {
+            name: "Work".into(),
+            review: comparison.to.review,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        fx.paths.theme_store().appearance_history().unwrap()[0].fields,
+        [AppearanceField::Visual(crowbar_theme::style::StyleField::Density)]
+    );
+
+    let undone = run_json(
+        "theme",
+        "undo",
+        json!({
+            "revision": pinned.choice().revision(),
+            "expected_revision": applied.appearance.revision
+        }),
+        &fx.paths,
+    )
+    .unwrap()
+    .1;
+    assert_eq!(undone["status"], "applied");
+    assert_eq!(wallpaper_pixels(&fx), Some(vec![11, 22, 33, 255]));
+}
