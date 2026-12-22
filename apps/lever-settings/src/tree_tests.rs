@@ -295,6 +295,8 @@ fn provider_watch_preserves_edits_and_clears_the_key_when_locked(cx: &mut TestAp
     snapshot.image_generation.providers[0].key_status = crowbar_protocol::lever::ProviderKeyStatus::Locked;
     send(snapshot);
     window.run_until_parked();
+    assert_window_tree(window).assert_visible(Role::Status, "Unlock the keyring to edit this key.");
+    crowbar_ui::assert_window_omits(window, "sample");
     view.read_with(window, |v, cx| {
         assert!(v.provider_secret_input.read(cx).is_empty());
         assert!(v.provider_name_input.read(cx).text().contains("draft"));
@@ -759,6 +761,49 @@ fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_i
 }
 
 #[gpui::test]
+fn sensitive_variable_actions_identify_each_name_without_its_value(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("sensitive-set", cx);
+    window.simulate_resize(size(px(1040.), px(980.)));
+    click(window, Role::Tab, "Environment");
+    for action in ["Replace", "Set"] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let target = snapshot
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.config.id == "opencode-work")
+                    .unwrap();
+                target.sensitive_env_set = if action == "Replace" {
+                    target.config.sensitive_env.clone()
+                } else {
+                    Vec::new()
+                };
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        for key in ["OPENAI_API_KEY", "ANTHROPIC_API_KEY"] {
+            let name = format!("{action} {key}");
+            let tree = assert_window_tree(window);
+            assert!(tree.find(Role::Button, action).is_none());
+            tree.assert_visible(Role::Button, &name).click(window);
+            let editing = assert_window_tree(window);
+            assert!(editing.assert_visible(Role::PasswordInput, "New secret value").focused);
+            window.simulate_input("example-entry");
+            crowbar_ui::assert_window_omits(window, "example-entry");
+            let cancel = format!("Cancel editing {key}");
+            assert_window_tree(window)
+                .assert_visible(Role::Button, &cancel)
+                .click(window);
+            assert_eq!(focus_name(window), name);
+            view.read_with(window, |v, cx| assert!(v.edit_secret_input.read(cx).is_empty()));
+        }
+    }
+}
+
+#[gpui::test]
 fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestAppContext) {
     let (_, window) = open("sensitive-locked", cx);
     click(window, Role::Tab, "Environment");
@@ -773,7 +818,9 @@ fn the_locked_keyring_keeps_variable_names_and_disables_removal(cx: &mut TestApp
             .any(|c| c.role == Role::Status && c.name.contains("Unlock the desktop"))
     );
     assert!(tree.find(Role::Button, "Account sign-in").is_some());
-    assert!(tree.find(Role::Button, "Replace").is_none());
+    for action in ["Replace OPENAI_API_KEY", "Set OPENAI_API_KEY"] {
+        assert!(tree.find(Role::Button, action).is_none());
+    }
     assert!(tree.find(Role::PasswordInput, "New secret value").is_none());
 }
 
@@ -1895,7 +1942,7 @@ fn model_entry_groups_its_actions_and_returns_to_the_add_button(cx: &mut TestApp
 fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext) {
     for (scene, tab, start, submit) in [
         ("harnesses", "Models", "Add Model", "Add"),
-        ("sensitive-set", "Environment", "Replace", "Save secret"),
+        ("sensitive-set", "Environment", "Replace OPENAI_API_KEY", "Save secret"),
         ("harnesses", "Environment", "Add variable", "Add variable"),
         ("project-limits", "", "Manage", "Add limit"),
         ("add-step-3", "", "", "Add variable"),
@@ -1909,7 +1956,7 @@ fn required_fields_control_their_buttons_as_text_changes(cx: &mut TestAppContext
         }
         let field = view.read_with(window, |v, _| match start {
             "Add Model" => v.new_model_id_input.clone(),
-            "Replace" => v.edit_secret_input.clone(),
+            "Replace OPENAI_API_KEY" => v.edit_secret_input.clone(),
             "Add variable" => v.new_env_key_input.clone(),
             "Manage" => v.project_folder_input.clone(),
             _ => v.wiz_new_env_key_input.clone(),
@@ -1960,15 +2007,18 @@ fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
 
     let (_, window) = open("sensitive-set", cx);
     click(window, Role::Tab, "Environment");
-    click(window, Role::Button, "Replace");
+    click(window, Role::Button, "Replace OPENAI_API_KEY");
     let editing = assert_window_tree(window);
-    let cancel = editing.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let cancel = editing
+        .assert_visible(Role::Button, "Cancel editing OPENAI_API_KEY")
+        .bounds
+        .unwrap();
     let save = editing.find(Role::Button, "Save secret").unwrap().bounds.unwrap();
     assert!(cancel.x1 < save.x0 && cancel.y0 >= save.y0 && cancel.y1 <= save.y1);
     let remove = "Remove sensitive variable OPENAI_API_KEY";
     assert!(editing.find(Role::Button, remove).is_none());
-    click(window, Role::Button, "Cancel");
-    assert_eq!(focus_name(window), "Replace");
+    click(window, Role::Button, "Cancel editing OPENAI_API_KEY");
+    assert_eq!(focus_name(window), "Replace OPENAI_API_KEY");
     assert!(assert_window_tree(window).find(Role::Button, remove).is_some());
 }
 
@@ -1977,7 +2027,7 @@ fn replacing_a_secret_stops_when_the_keyring_locks_lever_stops_or_the_target_cha
     for scene in ["sensitive-locked", "stopped", "changed-program"] {
         let (view, window) = open("sensitive-set", cx);
         click(window, Role::Tab, "Environment");
-        click(window, Role::Button, "Replace");
+        click(window, Role::Button, "Replace OPENAI_API_KEY");
         assert!(
             assert_window_tree(window)
                 .find(Role::Button, "Save secret")
