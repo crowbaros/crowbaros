@@ -24,8 +24,8 @@ use crate::{
     model::{
         ids::{ClientId, SurfaceId},
         layer::{
-            CAPTURE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement, ScreenshotOutput,
-            floats_over_fullscreen,
+            CAPTURE_NAMESPACE, CAPTURE_NOTICE_NAMESPACE, CAPTURE_PINS_NAMESPACE, LayerSurface, Placement,
+            ScreenshotOutput, floats_over_fullscreen,
         },
         surface::{Role, ShownState},
     },
@@ -34,7 +34,6 @@ use crate::{
 /// The `zwlr_layer_shell_v1` version Fulcrum offers.
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
-const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
 const CAPTURE_STATUS_NAMESPACE: &str = "crowbaros-capture-status";
 
 use zwlr_layer_surface_v1::anchor as edge;

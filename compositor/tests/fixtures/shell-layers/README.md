@@ -9,8 +9,10 @@ what it may cover, what the lock leaves drawn, and what a recording leaves
 out all follow from the name.
 
 A recording of a display does not hold `recording_mark`,
-`recording_floating_mark`, `recording_countdown` or `notifications`, or
-their popups. Fulcrum draws `mark` and `recording_floating_mark`, and gives
+`recording_floating_mark`, `recording_countdown`, `notifications`, `capture`
+or `capture_notice`, or their popups. The last two show a picture of the
+display with the others in it. `capture_pins` and `capture_status` stay in a
+recording. Fulcrum draws `mark` and `recording_floating_mark`, and gives
 them the pointer, only while their display shows a fullscreen window.
 `recording_mark` is an ordinary layer in the top band.
 

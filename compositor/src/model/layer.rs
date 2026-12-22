@@ -12,6 +12,7 @@ use crate::{
 };
 
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
+pub(crate) const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
 pub(crate) const CAPTURE_PINS_NAMESPACE: &str = "crowbaros-capture-pins";
 pub(crate) const LAUNCHER_NAMESPACE: &str = "crowbaros-launcher";
 pub(crate) const NOTIFICATIONS_NAMESPACE: &str = "crowbaros-notifications";
@@ -21,13 +22,17 @@ pub(crate) const RECORDING_MARK_NAMESPACE: &str = "crowbaros-recording-mark";
 
 /// Whether a recording leaves out the layer of this name, and its popups:
 /// the marks and countdown of the recording itself, notification cards, the
-/// lock screen, and any ask.
+/// lock screen, any ask, and the screenshot picker, its editor, and its result
+/// card, whose picture of the display holds whatever the others show. A pinned
+/// picture stays: the person put it on the desktop.
 pub(crate) fn kept_out_of_recordings(namespace: &str) -> bool {
     [
         RECORDING_MARK_NAMESPACE,
         RECORDING_FLOATING_MARK_NAMESPACE,
         RECORDING_COUNTDOWN_NAMESPACE,
         NOTIFICATIONS_NAMESPACE,
+        CAPTURE_NAMESPACE,
+        CAPTURE_NOTICE_NAMESPACE,
         LOCK_NAMESPACE,
         ASK_NAMESPACE,
     ]

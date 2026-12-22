@@ -26,7 +26,7 @@ pub enum Identity {
     Person,
     /// The person's screen recorder on the recorder's socket, offered capture
     /// of displays, regions, and windows, and nothing it could act with. No
-    /// thread's process is accepted there.
+    /// process in Lever's control group is accepted there.
     Recorder,
 }
 

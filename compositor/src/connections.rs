@@ -7,7 +7,7 @@
 //!   `WAYLAND_DISPLAY` names it.
 //! - **The recorder's socket.** The person's screen recorder connects here, as
 //!   the person's account. It takes one connection at a time, and refuses a
-//!   process in a thread's control group.
+//!   process anywhere in Lever's control group.
 //!
 //! On each, the compositor checks the peer's user ID as the kernel reports
 //! it, and refuses any other.
@@ -140,11 +140,11 @@ impl State {
         )
     }
 
-    /// Whether the process `pid` may be the recorder: no thread's process
+    /// Whether the process `pid` may be the recorder: none on the Agent's side
     /// may, nor may a second one while the first is still connected.
     fn admit_recorder(&mut self, pid: Option<u32>) -> Result<(), String> {
-        if let Some(thread) = self.thread_of_process(pid) {
-            return Err(format!("the process is in the control group of thread {thread}"));
+        if self.is_agents_process(pid) {
+            return Err("the process is in Lever's control group, or its group cannot be told".into());
         }
         let connected = self
             .clients

@@ -47,14 +47,15 @@ required:
   --recorder-socket PATH Where the person's screen recorder connects, from
                          the person's user ID (--apps-uid), to capture
                          displays, regions, and windows. It takes one
-                         connection at a time, and none from a thread's
+                         connection at a time, and none from Lever's
                          control group. Without it there is none.
 
   --thread-cgroups PATH  The control group of Lever's threads, as
                          /proc/PID/cgroup names it. A caller on the person's
                          actions socket in a thread's group under it acts for
-                         that thread, and one on the recorder's socket is
-                         refused. Without it, every caller there is the
+                         that thread. The recorder's socket refuses a
+                         caller anywhere in the group this one is in, which
+                         is Lever's. Without it, every caller there is the
                          person.
 
   --lock-after SECONDS   Locks the session after this long without input,

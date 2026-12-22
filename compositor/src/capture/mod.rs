@@ -36,6 +36,10 @@ pub(crate) const CAPTURE_SOURCE_MANAGER_VERSION: u32 = 1;
 pub(crate) const COPY_CAPTURE_MANAGER_VERSION: u32 = 1;
 /// Default pacing interval (60 Hz) when a source has no known display refresh.
 const DEFAULT_CAPTURE_PACE: Duration = Duration::from_micros(16_667);
+/// The least time from the end of one capture of a recording to the next: far
+/// below a refresh, so that a recording misses none, and enough that a client
+/// that asks at every commit leaves the loop its time.
+const RECORDER_CAPTURE_FLOOR: Duration = Duration::from_millis(4);
 /// How long a parked frame after frame 1 must wait for a source change before
 /// the session counts as a live stream. Keeps Lever's synchronous unchanged
 /// probe (`capture` + `wl_display.sync` + `destroy`) from triggering a stream.

@@ -64,6 +64,8 @@ const RECORDING_MARK: &str = "crowbaros-recording-mark";
 const RECORDING_FLOATING_MARK: &str = "crowbaros-recording-floating-mark";
 const RECORDING_COUNTDOWN: &str = "crowbaros-recording-countdown";
 const NOTIFICATIONS: &str = "crowbaros-notifications";
+const PICKER: &str = "crowbaros-capture";
+const RESULT_CARD: &str = "crowbaros-capture-notice";
 
 const WALLPAPER: u32 = 0xff30_6090;
 const APP: u32 = 0xff20_8040;
@@ -230,7 +232,7 @@ fn capture_both(recorder: &mut RecorderWayland) -> [CapturedFrame; 2] {
 }
 
 #[test]
-fn the_recorders_socket_takes_the_person_once_and_no_thread() {
+fn the_recorders_socket_takes_the_person_once_and_nothing_of_levers() {
     let compositor = Compositor::start();
     let first = compositor.recorder();
     assert!(
@@ -247,17 +249,24 @@ fn the_recorders_socket_takes_the_person_once_and_no_thread() {
         "a peer without the person's user ID was taken for the recorder"
     );
 
-    let Some((parent, _)) = own_cgroup() else {
+    let Some((parent, last)) = own_cgroup() else {
         fulcrum_sys::skip::skipped("this process sits at the top of its control group tree");
         return;
     };
-    compositor.with(move |state| state.set_thread_cgroups(Some(parent)));
-    assert!(
-        RecorderWayland::connect(&compositor.recorder_socket()).is_err(),
-        "a thread's process was taken for the recorder"
-    );
-    compositor.with(|state| state.set_thread_cgroups(Some("/some-other/threads".into())));
-    compositor.recorder();
+    for (threads, refused) in [
+        (format!("{parent}/{last}/threads"), true),
+        (format!("{parent}/threads"), true),
+        (format!("{parent}/{last}-other/threads"), false),
+        ("/some-other/threads".into(), false),
+    ] {
+        let group = threads.clone();
+        compositor.with(move |state| state.set_thread_cgroups(Some(group)));
+        assert_eq!(
+            RecorderWayland::connect(&compositor.recorder_socket()).is_err(),
+            refused,
+            "beside {threads}"
+        );
+    }
 }
 
 #[test]
@@ -285,8 +294,11 @@ fn a_recording_holds_the_display_less_each_layer_left_out_by_name_and_its_popups
     compositor.pointer(OUTPUT_SIZE.0 - 2, OUTPUT_SIZE.1 - 2);
     fullscreen(&mut app, &window, true);
     let mut recorder = compositor.recorder();
+    let mut control = Control::connect(&compositor);
 
     for (namespace, kind) in [
+        (PICKER, layer::OVERLAY),
+        (RESULT_CARD, layer::OVERLAY),
         (RECORDING_FLOATING_MARK, layer::OVERLAY),
         (RECORDING_COUNTDOWN, layer::OVERLAY),
         (NOTIFICATIONS, layer::OVERLAY),
@@ -297,6 +309,9 @@ fn a_recording_holds_the_display_less_each_layer_left_out_by_name_and_its_popups
     ] {
         if kind == layer::TOP {
             fullscreen(&mut app, &window, false);
+        }
+        if namespace == PICKER {
+            super::ask::control_reply(&mut control, r#"{"op":"prepare_screenshot"}"#);
         }
         let before = capture_both(&mut recorder);
         let left_out = layer(&mut shell, namespace, kind, 0, (300, 120), LEFT_OUT);
@@ -324,13 +339,23 @@ fn a_recording_holds_the_display_less_each_layer_left_out_by_name_and_its_popups
         assert!(holds(frame, WALLPAPER), "the wallpaper is missing from a recording");
     }
 
-    let kept = layer(&mut shell, "crowbaros-bar", layer::TOP, 0, (300, 120), LEFT_OUT);
-    layer_popup(&mut shell, kept, (80, 60), POPUP);
-    for frame in &capture_both(&mut recorder) {
-        assert!(
-            holds(frame, LEFT_OUT) && holds(frame, POPUP),
-            "an ordinary layer is left out"
-        );
+    for (namespace, kind) in [
+        ("crowbaros-capture-pins", layer::OVERLAY),
+        ("crowbaros-capture-status", layer::OVERLAY),
+        ("crowbaros-bar", layer::TOP),
+    ] {
+        let kept = layer(&mut shell, namespace, kind, 0, (300, 120), LEFT_OUT);
+        let popup = layer_popup(&mut shell, kept, (80, 60), POPUP);
+        for frame in &capture_both(&mut recorder) {
+            assert!(
+                holds(frame, LEFT_OUT) && holds(frame, POPUP),
+                "{namespace} is left out of a recording"
+            );
+        }
+        shell.request(popup[0], xdg_popup::Request::Destroy).unwrap();
+        shell.request(popup[1], xdg_surface::Request::Destroy).unwrap();
+        shell.request(popup[2], wl_surface::Request::Destroy).unwrap();
+        hide(&mut shell, kept);
     }
 
     let screen = compositor.screen(0);
@@ -822,8 +847,34 @@ fn a_recording_has_a_change_as_soon_as_it_shows_whatever_the_last_frame_took() {
             changed.elapsed()
         );
         recorder.done_with(&waiting).unwrap();
-        waiting = recorder.ask_for_frame(&mut session).unwrap();
+        waiting = recorder.ask_for_frame(&session).unwrap();
     }
+}
+
+#[test]
+fn frames_asked_for_at_every_commit_stay_a_floor_apart() {
+    const FRAMES: u32 = 40;
+    const FLOOR: Duration = Duration::from_millis(4);
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let window = app.open_toplevel("app", "test.app", (20, 20), APP).unwrap();
+    app.roundtrip().unwrap();
+    let mut recorder = compositor.recorder();
+    let mut session = recorder.open_region(DISPLAY, (48, 48, 20, 20), 0).unwrap();
+    let mut taken = Vec::new();
+    for frame in 0..FRAMES {
+        let colour = if frame % 2 == 0 { COVER } else { APP };
+        app.redraw(&window, (20, 20), colour).unwrap();
+        app.roundtrip().unwrap();
+        let picture = recorder.wayland.take_frame(&mut session).unwrap();
+        assert!(holds(&picture, colour), "frame {frame} misses the commit before it");
+        taken.push(Duration::new(picture.tv_sec, picture.tv_nsec));
+    }
+    let across = taken[taken.len() - 1].saturating_sub(taken[0]);
+    assert!(
+        across >= FLOOR * (FRAMES - 3),
+        "{FRAMES} frames, one for each commit, were taken in {across:?}"
+    );
 }
 
 #[test]

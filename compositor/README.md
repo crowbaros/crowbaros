@@ -816,8 +816,11 @@ or library is needed. The existing `rustix` dependency enables its pipe API.
 Where `--recorder-socket` is given (`/run/crowbar-trusted/recorder/wayland` in
 Base), the person's screen recorder captures there. The socket takes
 `--apps-uid` alone, one connection at a time: a second is refused while the
-first is open. Where `--thread-cgroups` is given, a peer in a thread's control
-group, or one whose group cannot be read, is refused. It is offered buffers
+first is open. Where `--thread-cgroups` is given, a peer anywhere in Lever's
+control group, the one that holds the threads' (`/crowbar-lever` in Base), is
+refused, and so is one whose group cannot be read or understood. Lever's
+groups belong to the person's account, so a thread's process can move between
+them. It is offered buffers
 (`wl_shm`, `zwp_linux_dmabuf_v1`), the displays (`wl_output`,
 `zxdg_output_manager_v1`), `ext_foreign_toplevel_list_v1`, the
 `ext_image_copy_capture_v1` family, and
@@ -829,7 +832,10 @@ which no other client is offered. It has no surfaces, input, or window actions.
   screen, and the layers `kept_out_of_recordings` in `src/model/layer.rs`
   names, each with its popups: `crowbaros-recording-mark`,
   `crowbaros-recording-floating-mark`, `crowbaros-recording-countdown`,
-  `crowbaros-notifications`, and the shell's ask layers. A region is given in
+  `crowbaros-notifications`, the screenshot picker and editor
+  (`crowbaros-capture`) and result card (`crowbaros-capture-notice`), which
+  show a picture of the whole display, and the shell's ask layers. Pinned
+  pictures and the standalone capture status stay in. A region is given in
   the display's logical units and captured at its native pixels. Fulcrum cuts
   it to the display. A change of mode or scale is a new source size. A change
   outside the region draws no frame.
@@ -849,7 +855,9 @@ A recording needs and spends no share, draws no outline, and is in neither
 `share_take` nor `active_streams`. An open session holds off the idle art, not
 the lock. Fulcrum waits for the GPU before it sends `ready`, so a dma-buf's
 pixels are complete for a reader in another process on a driver without
-implicit sync too.
+implicit sync too. A session's next frame comes no sooner than 4 ms after the
+last was drawn, so a client that asks at every commit does not hold the loop,
+and a recording misses no refresh.
 
 ### The unlock authority's socket
 

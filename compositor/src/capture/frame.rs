@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 
 use fulcrum_wire::protocol::{ext_image_copy_capture_v1::ext_image_copy_capture_frame_v1, wayland::wl_output};
 
-use super::{CaptureSessionId, DEFAULT_CAPTURE_PACE, STREAM_IDLE_TIMEOUT, STREAM_PARK_GRACE, monotonic_timestamp};
+use super::{
+    CaptureSessionId, DEFAULT_CAPTURE_PACE, RECORDER_CAPTURE_FLOOR, STREAM_IDLE_TIMEOUT, STREAM_PARK_GRACE,
+    monotonic_timestamp,
+};
 use crate::{
     State,
     damage::simplify,
@@ -23,12 +26,13 @@ use crate::{
 
 impl State {
     /// When a session may take its next frame. A thread's waits one refresh of
-    /// the display. The recorder keeps its own time, so its frame waits for
-    /// nothing but a change, and a video misses no refresh.
-    fn capture_due(&self, owner: CaptureOwner, source: CaptureSourceKind, last: Instant) -> Option<Instant> {
-        match owner {
-            CaptureOwner::Thread(_) => Some(last + self.capture_pacing_interval(source)),
-            CaptureOwner::Recorder => None,
+    /// the display. The recorder keeps its own time, so its frame waits only
+    /// for a change and [`RECORDER_CAPTURE_FLOOR`], and a video misses no
+    /// refresh.
+    fn capture_due(&self, owner: CaptureOwner, source: CaptureSourceKind, last: Instant) -> Instant {
+        last + match owner {
+            CaptureOwner::Thread(_) => self.capture_pacing_interval(source),
+            CaptureOwner::Recorder => RECORDER_CAPTURE_FLOOR,
         }
     }
 
@@ -225,11 +229,11 @@ impl State {
             return;
         }
 
-        // Pace frames after the first until the source changes and one output refresh elapses.
+        // Pace frames after the first until the source changes and the session's next frame is due.
         if has_captured_first {
             let changed = self.capture_changed(session_id, source, &scene);
             let now = Instant::now();
-            let due = last_capture_at.and_then(|last| self.capture_due(owner, source, last));
+            let due = last_capture_at.map(|last| self.capture_due(owner, source, last));
             if !changed || due.is_some_and(|d| now < d) {
                 let arm_deadline = if changed { due } else { None };
                 let plan = self
