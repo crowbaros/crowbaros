@@ -129,13 +129,20 @@ mark's menu pauses, turns the microphone on or off, and discards. A pause
 leaves no trace in the video and lets go of the microphone. Recording changes
 no device and no other program's sound.
 
+The person can be in the video too, in a round bubble that they move and
+resize on the desktop while they record. The camera starts off every time and
+stays inside what is recorded. It is open only while the person sees
+themselves or is about to, and the mark says so. A pause, a lock, the switch
+and the end each let go of it. A camera that goes away takes the bubble along,
+and the recording goes on.
+
 Fulcrum decides what a recording can show. Asks, the lock screen,
 notification cards, Screenshot's controls and the recording's own are
 never in it.
-Locking the desktop ends a recording and saves it, and the microphone is let go
-of before the lock screen appears. A recording is the
+Locking the desktop ends a recording and saves it, and the microphone and the
+camera are let go of before the lock screen appears. A recording is the
 person's to start: the Agent has no tool for one, and the recorder refuses
-a thread.
+a thread. The camera is never the Agent's, whoever starts a recording.
 
 ## The time zone
 

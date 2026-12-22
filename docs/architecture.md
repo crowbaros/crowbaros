@@ -301,7 +301,8 @@ clears when the recorder goes away.
 Fulcrum decides what a recording holds. Its scene is what the display
 shows, less the asks and the layers that the
 [layer names](../compositor/tests/fixtures/shell-layers/README.md) call the
-recording mark, the floating mark, its menu, the countdown, notifications, the
+recording mark, the floating mark, its menu, the countdown, the preview of the
+camera, notifications, the
 capture and its notice. Screenshot's overlay is left out because the frozen
 picture it shows can hold a notification card. A pinned screenshot stays in.
 The bar's mark is a layer of its own over a space the bar leaves free, since
@@ -326,11 +327,55 @@ frames left out take their own sound along. Each source is read by when its
 samples arrive and stretched by at most 0.4% to keep step, because a sound
 card's clock drifts from the machine's.
 
+The person's camera is the recorder's too. It reads it through an `ffmpeg` of
+its own, started and ended as `pw-record` is, and draws the bubble into each
+frame of the video itself. Fulcrum never sees the camera. To show the person
+themselves, the recorder sends small pictures to the shell, and the shell shows
+them in a layer:
+
+```text
+camera ─► ffmpeg ─► recorder ─┬─► the bubble in the video, in the GPU's memory or in ordinary memory
+                              │
+                              └─► pictures of the bubble's size ─► shell ─► a layer Fulcrum
+                                  ◄── where the bubble is ────────         leaves out of the video
+```
+
+- **One connection on the shell's socket holds the camera.** The pictures go
+  one way on it and the bubble's place the other. The camera is open only as
+  long as the connection is, so a shell that goes, or takes no picture for two
+  seconds, closes it. The recorder hangs up once the camera is let go of, so
+  the end of the connection says that it is. Nobody but the shell can ask for
+  one, and a recording that anyone else starts begins without a camera.
+- **The shell draws the preview, and the recorder draws nothing on the desktop.**
+  A surface of the recorder's own would need layers and input on Fulcrum's
+  recorder socket, which offers it nothing to act with. It would hide nothing
+  from the shell's account, which can take a picture of the display.
+- **The pictures are copied, not shared.** Shared memory would need `unsafe`
+  code in the shell to spare a copy of a few megabytes a second.
+- **A place counts from what is recorded.** The recorder takes it through the
+  same fit as the picture, so it holds for a region, for a window that takes
+  another size, and for a video smaller than the display. The shell keeps the
+  bubble inside. For a window it asks Fulcrum to `follow_window`, which tells
+  where the window is as it moves.
+- **Before a recording the camera waits with a session.** The recorder opens the
+  recording's capture session as the countdown begins, and the recording takes
+  it over. A lock in the countdown is therefore answered as one in a recording.
+- **Only the recorder can open a camera.** Camera nodes belong to the group
+  `video`, which no login has. `recorder-run` gives it to the service, and no app
+  of the person's gains a camera by it. The group also opens the display cards'
+  own nodes. The programs the recorder starts inherit it, since only root can
+  take a group from a process.
+
+The camera's picture is as late as the camera makes it, which is not evened
+out. Its frames are drawn as they come, and one that comes late or broken holds
+up neither the picture nor the sound. One that gives nothing for three seconds
+is lost.
+
 When the desktop locks, Fulcrum stops the recorder's sessions and leaves the
 displays blank until the recorder has ended them, or for 300 ms. The recorder
-lets go of the microphone first, so a lock screen that shows says that
-nothing listens, unless the recorder was stuck for those 300 ms. A stuck
-recorder does not keep a person from the lock screen.
+lets go of the microphone and the camera first, so a lock screen that shows says
+that nothing listens or watches, unless the recorder was stuck for those 300 ms.
+A stuck recorder does not keep a person from the lock screen.
 
 The recorder allocates the buffers Fulcrum draws into. It uses the first of
 these routes that starts:
@@ -772,6 +817,9 @@ that takes no other program's word for who is asking.
   `record` actions in `person_only`, and Lever makes no tool of them. A
   recording spends no share and draws no outline. The shell's mark shows for
   as long as the recorder makes one.
+- **The camera is the shell's to turn on.** The recorder takes a request for it
+  on the shell's socket alone, and lets go of it before a recording begins that
+  someone else asked for.
 - **Only the recorder reaches Fulcrum's recorder socket.** Its folder is open
   to a group that runit's script gives that service and no login has, so a
   program of the person's gains no way to capture a covered window or to
