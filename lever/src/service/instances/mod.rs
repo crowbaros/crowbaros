@@ -6,7 +6,7 @@ mod ops;
 mod projects;
 mod providers;
 #[cfg(any(test, feature = "test-support"))]
-mod test_stores;
+pub(super) mod test_stores;
 
 use providers::{Capabilities, ProviderKeys};
 
