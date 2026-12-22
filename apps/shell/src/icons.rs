@@ -89,7 +89,7 @@ impl WindowIcons {
         let images = clients
             .iter()
             .filter_map(|client| {
-                let entry = apps.iter().find(|app| app.matches_class(&client.class))?;
+                let entry = catalog::icon_entry(apps, &client.class)?;
                 if entry.builtin_icon().is_some() {
                     return None;
                 }

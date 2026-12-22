@@ -108,6 +108,17 @@ impl Recipe {
             }
         }
 
+        if let Some(start) = &self.start {
+            out.push_str("\n[start]\n");
+            let _ = writeln!(out, "with = {}", toml_str(&start.with));
+            for action in &start.actions {
+                out.push_str("\n[[start.actions]]\n");
+                let _ = writeln!(out, "id = {}", toml_str(&action.id));
+                let _ = writeln!(out, "name = {}", toml_str(&action.name));
+                let _ = writeln!(out, "argument = {}", toml_str(&action.argument));
+            }
+        }
+
         if let Some(removal) = &self.remove {
             out.push_str("\n[remove]\n");
             if !removal.before.is_empty() {

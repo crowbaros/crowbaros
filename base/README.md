@@ -583,6 +583,61 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   `~/.local/state/crowbaros/threads/<thread>` when the thread is deleted, and
   keeps it when the thread is archived. The person's own Chromium starts with
   neither. The compositor check and the desktop check hold both.
+- Google Chrome is a vendor app, and its recipe's `[start]` names
+  [`/usr/local/lib/crowbaros/start/google-chrome`](desktop/google-chrome-start).
+  The `google-chrome` command and the launcher entry both run it. The
+  person's Chrome starts with the arguments given and nothing more. A
+  thread's gets the flags a thread's Chromium does and a profile of its own,
+  `~/.local/state/crowbaros/threads/<thread>/google-chrome`, so it is a
+  separate process whichever starts first. The person can sign in there, and
+  that sign-in lasts as long as the thread.
+  An installed Chrome gets this when it next updates or is installed again.
+- A thread may name another profile for either browser with
+  `--user-data-dir=FOLDER`. The start scripts refuse any other spelling, a
+  folder the browser could not write, and the person's own or the Agent's
+  saved one, by that name or through a link. They also refuse a thread's own
+  folder that is a link. Chrome answers most of those by
+  opening the person's profile
+  ([`desktop/thread-profile.sh`](desktop/thread-profile.sh)).
+- The Agent's Google Chrome windows, a thread's and the one below, have the
+  app ID `google-chrome-agent`. The shell names them Google Chrome for the
+  Agent, and a click on Google Chrome never goes to one. Their crash reports,
+  and those of a thread's Chromium, go beside their own profiles through
+  `BREAKPAD_DUMP_LOCATION`, since each browser writes those to the person's
+  folder whatever profile it runs. The person's own profile is never read,
+  copied or changed. Every Chrome in a home shares the certificate store in
+  `~/.local/share/pki/nssdb`, so a client certificate the person imported may
+  be offered in the Agent's too.
+- **Sign in for the Agent**, an action on Google Chrome's launcher entry,
+  opens a Chrome kept for the Agent in
+  `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person has
+  closed every window of it, its cookies and site storage are saved and a
+  notification says so. Any thread that opens Google Chrome for the first time
+  after that starts with a copy, so every thread can use those sign-ins.
+  Passwords, history, extensions and Chrome sync are not copied, and nothing
+  returns from a thread. Cookies that end with the browser session are not
+  kept, and a site may still ask a thread to sign in. The copy is limited to
+  512 MiB; past that, the one saved before stays.
+  Signing in again while it is being saved or cleared waits up to 90 seconds.
+  In that folder, `run.lock` is held from a sign-in's start until its save
+  ends, `work.lock` while something is saved, cleared or about to start, and
+  `lock` while the saved copy is read or replaced. A start holding `work.lock`
+  only tries `run.lock` and never waits for it, so a save can wait for
+  `work.lock` while it holds `run.lock`.
+  When Chrome restarts itself, the save waits for the new one to close. A new
+  one that takes more than two seconds to start can miss that save, and its
+  changes are saved after the next Sign in for the Agent.
+- **Clear the Agent's sign-ins** asks in a terminal window first, as Base's
+  notifications have no buttons. It then deletes the Agent's Chrome, bookmarks
+  and history included, and the saved copy. A thread that already copied the
+  sign-ins keeps them until it is deleted. A site's own list of signed-in
+  devices, where it has one, can end those sooner. Removing Google Chrome
+  leaves the saved sign-ins, and says where they are and how to delete them.
+- A thread is refused both actions, by its `CROWBAR_THREAD_ID` and its control
+  group. That guards the normal route and is not a boundary: a thread runs as
+  the person's account, so its processes can read and write those files.
+  That a copied cookie opens with a real keyring is not yet proven. It was
+  tested only with Chrome's own basic password store.
 - Base also installs a built-in Chromium/Chrome `Quote` extension
   ([`desktop/chromium-quote/`](desktop/chromium-quote/)) packed as a CRX3 by
   [`host/pack-crx3.py`](host/pack-crx3.py) into

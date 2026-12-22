@@ -214,6 +214,29 @@ fn vendor_app_save_input_schema() -> Value {
                         },
                         "additionalProperties": false
                     },
+                    "start": {
+                        "type": "object",
+                        "description": "Optional, for deb with desktop only: a program Base ships in /usr/local/lib/crowbaros/start that starts the app in place of its own program.",
+                        "properties": {
+                            "with": { "type": "string", "description": "The program's name in that folder." },
+                            "actions": {
+                                "type": "array",
+                                "description": "Actions added to the app's launcher entry.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "name": { "type": "string", "description": "What the launcher calls it." },
+                                        "argument": { "type": "string", "description": "The one option the action starts the program with." }
+                                    },
+                                    "required": ["id", "name", "argument"],
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "required": ["with"],
+                        "additionalProperties": false
+                    },
                     "remove": {
                         "type": "object",
                         "description": "Optional: what removing the app runs first, and what the app keeps of its own.",

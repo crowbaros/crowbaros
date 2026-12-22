@@ -109,7 +109,8 @@ On Base:
   service. Without it, such a wait is refused.
 - `--thread-files` is `$HOME/.local/state/crowbaros/threads`, where a
   thread's own files are kept, one directory a thread named by its ID. Base's
-  Chromium wrapper keeps a thread's Chromium profile there.
+  Chromium wrapper keeps a thread's Chromium profile there, and its Google
+  Chrome start program a thread's Chrome profile.
   Deleting a thread removes `<thread-files>/<thread>`, after the thread's
   processes have ended; archiving keeps it. Without the option, Lever removes
   nothing there.
