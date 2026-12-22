@@ -49,9 +49,9 @@ pub(crate) enum Encoder {
     Software(&'static str),
 }
 
-/// The encoders on this machine's GPUs, best first.
-pub(crate) fn hardware() -> Vec<Encoder> {
-    let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
+/// The encoders on the GPUs whose devices are in a folder, best first.
+pub(crate) fn hardware(devices: &Path) -> Vec<Encoder> {
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir(devices.join("dri"))
         .into_iter()
         .flatten()
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -62,7 +62,8 @@ pub(crate) fn hardware() -> Vec<Encoder> {
         })
         .collect();
     nodes.sort();
-    Path::new("/dev/nvidiactl")
+    devices
+        .join("nvidiactl")
         .exists()
         .then_some(Encoder::Nvenc)
         .into_iter()
@@ -96,6 +97,9 @@ pub(crate) fn start(
         .zip(hardware)
         .map(|(after, encoder)| (encoder, hardware.get(after..)));
     for (encoder, after) in on_gpus.chain([(&software, None)]) {
+        if Instant::now() >= by() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         match Encoding::begin(encoder.command(video), output, first, by) {
             Ok(encoding) => {
                 eprintln!("Recording {}x{} with {}.", video.width, video.height, encoder.name());
@@ -354,5 +358,15 @@ mod tests {
             "{:?}",
             began.elapsed()
         );
+    }
+    #[test]
+    fn no_encoder_is_started_once_the_time_is_over() {
+        let output = tempfile::tempfile().unwrap();
+        let video = Size { width: 2, height: 2 };
+        let over = Instant::now();
+        let Err(error) = start(video, &output, &[0; 6], &[Encoder::Nvenc], &|| over) else {
+            panic!("an encoder started");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }

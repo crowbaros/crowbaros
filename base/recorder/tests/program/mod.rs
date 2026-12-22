@@ -61,7 +61,8 @@ pub(crate) struct Recorder {
 }
 
 impl Recorder {
-    /// Starts the service with `script` as its FFmpeg, or with the real one.
+    /// Starts the service with `script` as its FFmpeg and devices that make it
+    /// try NVENC and VA-API, or with the real FFmpeg and devices.
     pub(crate) fn start(scene: Scene, script: Option<&str>) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let fulcrum = Fulcrum::start(folder.path(), scene);
@@ -71,6 +72,12 @@ impl Recorder {
             let ffmpeg = tools.join("ffmpeg");
             std::fs::write(&ffmpeg, format!("#!/bin/sh\n{script}")).unwrap();
             std::fs::set_permissions(&ffmpeg, PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        if script.is_some() {
+            let devices = folder.path().join("dev/dri");
+            std::fs::create_dir_all(&devices).unwrap();
+            std::fs::write(devices.join("renderD128"), "").unwrap();
+            std::fs::write(folder.path().join("dev/nvidiactl"), "").unwrap();
         }
         let child = Self::spawn(folder.path(), &fulcrum);
         Self { folder, fulcrum, child }
@@ -93,12 +100,15 @@ impl Recorder {
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
+        let devices = folder.join("dev");
         let child = Command::new(env!("CARGO_BIN_EXE_crowbar-recorder"))
             .arg("--surface-socket")
             .arg(folder.join("surface"))
             .args(["--shell-uid", &crowbar_ipc::current_euid().to_string()])
             .arg("--fulcrum-wayland-socket")
             .arg(&fulcrum.socket)
+            .arg("--devices")
+            .arg(if devices.exists() { &devices } else { Path::new("/dev") })
             .env("HOME", folder)
             .env("PATH", path)
             .env(SOCKET_ENV, folder.join("person/socket"))

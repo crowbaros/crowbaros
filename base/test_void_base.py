@@ -1944,7 +1944,8 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
         self.assertIn('install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder\n', run)
         self.assertIn("""exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" """, run)
-        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin \\\n'
+                      '  /usr/local/bin/crowbar-recorder \\\n', run)
         contract = (rootfs.ROOT / 'libs/crowbar-protocol/src/recorder.rs').read_text()
         surface = re.search(r'SURFACE_SOCKET: &str = "([^"]+)"', contract).group(1)
         self.assertIn(f'--surface-socket {surface} --shell-uid "$SHELL_UID"', run)
@@ -1976,13 +1977,15 @@ class DesktopServicesCheck(unittest.TestCase):
         passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)["only the recorder reaches Fulcrum's recorder socket"]
         good = ('person PermissionError\nrecorder reached\n'
                 'directory crowbar-compositor crowbar-recorder 2750\nsocket crowbar-compositor crowbar-recorder 660\n'
-                'members 0\nprocess has the group\n')
+                'members 0\nprocess has the group\npath /usr/local/bin:/usr/bin:/bin\nloads 0\n')
         self.assertTrue(passes(good))
         self.assertFalse(passes(''))
         for right, wrong in (('person PermissionError', 'person reached'), ('recorder reached', 'recorder PermissionError'),
                              ('crowbar-recorder 2750', 'crowbar-recorder 2755'), ('crowbar-recorder 2750', 'alex 2750'),
                              ('crowbar-recorder 660', 'alex 660'), ('members 0', 'members 1'),
-                             ('process has', 'process lacks')):
+                             ('process has', 'process lacks'), ('loads 0', 'loads 1'),
+                             ('path ', 'path /home/alex/.local/bin:'), ('path ', 'path :'), ('path ', 'path /usr/../tmp:'),
+                             ('path /usr/local/bin:/usr/bin:/bin\n', '')):
             self.assertFalse(passes(good.replace(right, wrong)), wrong)
 
     def test_the_vendor_app_check_runs_with_the_persons_account_and_desktop_environment(self):
@@ -4338,6 +4341,7 @@ class SuspendHook(unittest.TestCase):
             tools = Path(temporary)
             (tools / 'asked').write_text('')
             for name, body in {
+                'date': 'echo 0',
                 'crowbar-unlock': f'[ "$1" = lock ] || exit 9; {lock}',
                 'chpst': '[ "$1 $2" = "-u crowbar-shell:crowbar-shell" ] || exit 9; shift 2; exec "$@"',
                 'crowbar': f'[ "$*" = "record status --json" ] || exit 9\n'

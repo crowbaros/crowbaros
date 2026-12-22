@@ -176,20 +176,17 @@ impl Handover {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Have the encoder's side make buffers, and wait for them.
-    pub(crate) fn allocate(&self, offer: Offer) -> io::Result<Vec<Memory>> {
+    /// Have the encoder's side make buffers. [`Handover::memory`] gives them.
+    pub(crate) fn offer(&self, offer: Offer) {
         let mut inner = self.lock();
         inner.offer = Some(offer);
+        inner.memory = None;
         self.changed.notify_all();
-        loop {
-            if let Some(memory) = inner.memory.take() {
-                return memory;
-            }
-            if inner.failed {
-                return Err(io::Error::other("The encoder stopped."));
-            }
-            inner = self.changed.wait(inner).unwrap_or_else(PoisonError::into_inner);
-        }
+    }
+
+    /// The buffers made for the last offer, once they are there.
+    pub(crate) fn memory(&self) -> Option<io::Result<Vec<Memory>>> {
+        self.lock().memory.take()
     }
 
     /// A buffer to capture into.
@@ -240,16 +237,16 @@ impl Handover {
 
     /// When to give up on the frame being written.
     fn emit_by(&self, limits: Limits<'_>) -> Instant {
-        let (started, ended) = {
+        let (started, end) = {
             let inner = self.lock();
-            (inner.started, inner.end.is_some())
+            (inner.started, inner.end)
         };
-        let by = if ended {
-            (limits.emit)()
-        } else {
-            Instant::now() + UNLIMITED
-        };
-        if started { by } else { by.min(limits.start) }
+        match (started, end) {
+            (true, Some(_)) => (limits.emit)(),
+            (true, None) => Instant::now() + UNLIMITED,
+            (false, Some(end)) => end,
+            (false, None) => limits.start,
+        }
     }
 
     fn is_over(&self, limits: Limits<'_>) -> bool {
@@ -387,7 +384,9 @@ impl Handover {
                     let mut inner = self.lock();
                     inner.free = (0..memory.as_ref().map_or(0, Vec::len)).collect();
                     inner.shown = None;
-                    inner.memory = Some(memory);
+                    if inner.offer.is_none() {
+                        inner.memory = Some(memory);
+                    }
                     self.changed.notify_all();
                 }
                 Work::First(buffer) => {
@@ -508,6 +507,19 @@ mod tests {
         }
     }
 
+    fn allocate(handover: &Handover) -> io::Result<Vec<Memory>> {
+        handover.offer(OFFER);
+        loop {
+            if let Some(memory) = handover.memory() {
+                return memory;
+            }
+            if handover.failed() {
+                return Err(io::Error::other("the encoder stopped"));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn slow(millis: u64, fails_at: u64) -> (Box<Slow>, Arc<AtomicU64>) {
         let written = Arc::new(AtomicU64::new(0));
         let route = Slow {
@@ -532,7 +544,7 @@ mod tests {
             let start = Mutex::new(None);
             let (tally, end) = std::thread::scope(|scope| {
                 let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), patient()));
-                handover.allocate(OFFER).unwrap();
+                allocate(&handover).unwrap();
                 handover.filled(handover.take().unwrap());
                 while start.lock().unwrap().is_none() {
                     std::thread::sleep(Duration::from_millis(1));
@@ -540,7 +552,7 @@ mod tests {
                 for (index, gap) in gaps.iter().enumerate() {
                     std::thread::sleep(Duration::from_millis(*gap));
                     if resize && index == gaps.len() / 2 {
-                        handover.allocate(OFFER).unwrap();
+                        allocate(&handover).unwrap();
                     }
                     let buffer = handover.take().expect("a buffer is always free for the capture");
                     handover.filled(buffer);
@@ -565,12 +577,12 @@ mod tests {
         let handover = Handover::default();
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| handover.write(|| Ok(route), |_| {}, patient()));
-            handover.allocate(OFFER).unwrap();
+            allocate(&handover).unwrap();
             handover.filled(handover.take().unwrap());
             assert!(writer.join().unwrap().1.is_err());
         });
         assert!(handover.failed());
-        assert!(handover.allocate(OFFER).is_err());
+        assert!(allocate(&handover).is_err());
     }
 
     #[test]
@@ -590,14 +602,14 @@ mod tests {
         let (told, start) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             let writer = scope.spawn(|| handover.write(|| Ok(route), |at| told.send(at).unwrap(), patient()));
-            handover.allocate(OFFER).unwrap();
+            allocate(&handover).unwrap();
             let memory = {
                 let mut inner = handover.lock();
                 let buffer = inner.free.pop().unwrap();
                 inner.waiting = Some(buffer);
                 inner.captured = 1;
                 drop(inner);
-                handover.allocate(OFFER)
+                allocate(&handover)
             };
             assert_eq!(memory.unwrap().len(), BUFFERS);
             let started = start.recv_timeout(LONG).map(|_| handover.started());
@@ -626,7 +638,7 @@ mod tests {
         };
         let (tally, end, ended) = std::thread::scope(|scope| {
             let writer = scope.spawn(|| handover.write(|| Ok(route), |at| *start.lock().unwrap() = Some(at), limits));
-            handover.allocate(OFFER).unwrap();
+            allocate(&handover).unwrap();
             handover.filled(handover.take().unwrap());
             std::thread::sleep(recorded);
             let at = Instant::now();
@@ -673,7 +685,7 @@ mod tests {
             };
             std::thread::scope(|scope| {
                 let writer = scope.spawn(|| handover.write(|| Ok(route), |_| {}, limits));
-                handover.allocate(OFFER).unwrap();
+                allocate(&handover).unwrap();
                 handover.filled(handover.take().unwrap());
                 assert!(writer.join().unwrap().1.is_err());
             });

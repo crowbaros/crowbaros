@@ -37,8 +37,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-const USAGE: &str =
-    "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path>";
+const USAGE: &str = "Usage: crowbar-recorder [--surface-socket <path>] --shell-uid <uid> --fulcrum-wayland-socket <path> [--devices <folder>]";
 /// runit kills a service that has not ended after seven seconds.
 const LEAVE_TIMEOUT: Duration = Duration::from_millis(5500);
 const LAST_NOTICE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -47,16 +46,19 @@ struct Arguments {
     surface: PathBuf,
     shell_uid: u32,
     fulcrum: PathBuf,
+    devices: PathBuf,
 }
 
 impl Arguments {
     fn read(mut words: impl Iterator<Item = OsString>) -> Option<Self> {
         let mut surface = PathBuf::from(SURFACE_SOCKET);
+        let mut devices = PathBuf::from("/dev");
         let (mut shell_uid, mut fulcrum) = (None, None);
         while let Some(option) = words.next() {
             let value = words.next()?;
             match option.to_str()? {
                 "--surface-socket" => surface = value.into(),
+                "--devices" => devices = value.into(),
                 "--shell-uid" => shell_uid = Some(value.to_str()?.parse().ok()?),
                 "--fulcrum-wayland-socket" => fulcrum = Some(value.into()),
                 _ => return None,
@@ -66,6 +68,7 @@ impl Arguments {
             surface,
             shell_uid: shell_uid?,
             fulcrum: fulcrum?,
+            devices,
         })
     }
 }
@@ -116,7 +119,7 @@ fn run(arguments: Arguments) -> io::Result<()> {
         fulcrum,
         home,
         disk: footage::Disk::PERSONS,
-        hardware: ffmpeg::hardware,
+        devices: arguments.devices,
         routes: |plan, output| Box::new(graphics::Fitting::new(plan, output)),
         start_limit: START_LIMIT,
     };

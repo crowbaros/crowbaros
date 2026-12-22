@@ -245,7 +245,7 @@ mod tests {
     fn plan(attempt: Attempt) -> Plan {
         Plan {
             attempt,
-            hardware: ffmpeg::hardware(),
+            hardware: ffmpeg::hardware(std::path::Path::new("/dev")),
         }
     }
 

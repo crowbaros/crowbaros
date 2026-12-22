@@ -10,7 +10,7 @@ SHELL_UID=$(id -u crowbar-shell)
 install -d -o "$PERSON" -g "$PERSON" -m 0700 "/run/user/$PERSON_UID"
 install -d -o "$PERSON" -g crowbar-shell -m 2750 /run/crowbar-recorder
 exec chpst -u "$PERSON:$(id -Gn "$PERSON" | tr ' ' ':'):crowbar-recorder" \
-  /usr/local/bin/crowbar-launcher as-app \
+  /usr/local/bin/crowbar-launcher as-app /usr/bin/env PATH=/usr/local/bin:/usr/bin:/bin \
   /usr/local/bin/crowbar-recorder \
   --surface-socket /run/crowbar-recorder/surface --shell-uid "$SHELL_UID" \
   --fulcrum-wayland-socket /run/crowbar-trusted/recorder/wayland

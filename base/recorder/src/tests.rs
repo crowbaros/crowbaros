@@ -16,6 +16,7 @@ use crowbar_protocol::recorder::{Ending, Refusal, START_LIMIT, Target};
 use fulcrum::{DISPLAY, Do, Fulcrum, Refuses, Scene, Seen, WINDOW};
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -68,7 +69,7 @@ fn recorded_by(
         fulcrum: Arc::new(crate::capture::Fulcrum::new(fulcrum.socket.clone())),
         home: folder.path().to_owned(),
         disk,
-        hardware: Vec::new,
+        devices: folder.path().join("dev"),
         routes,
         start_limit: START_LIMIT,
     };
@@ -148,6 +149,8 @@ struct Wrong {
 enum How {
     /// The head of the video is written, and then the encoder is gone.
     AfterTheHead,
+    /// Something that plays is written, and then the file cannot be read.
+    Unreadable,
     /// It panics when it is to make buffers.
     PanicAtOnce,
     /// It panics two seconds in.
@@ -179,7 +182,11 @@ impl Route for Wrong {
         );
         match self.how {
             How::AfterTheHead if self.frames == 1 => self.output.write_all(b"\0\0\0\x08ftyp\0\0\0\x08moov"),
-            How::AfterTheHead => Err(io::Error::other("the encoder is gone")),
+            How::Unreadable if self.frames == 1 => {
+                self.output.write_all(b"\0\0\0\x08moov\0\0\0\x08moof\0\0\0\x08mdat")?;
+                self.output.set_permissions(PermissionsExt::from_mode(0o000))
+            }
+            How::AfterTheHead | How::Unreadable => Err(io::Error::other("the encoder is gone")),
             How::Hang => {
                 while Instant::now() < by() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -250,6 +257,17 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
 }
 
 #[test]
+fn a_file_that_cannot_be_read_is_kept_and_no_other_encoder_gets_it() {
+    let routes = |plan, output| wrong(plan, output, How::Unreadable);
+    let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
+    assert!(
+        matches!(&outcome, Outcome::Lost(message) if message.contains("It is kept")),
+        "{outcome:?}"
+    );
+    assert_eq!((files, seen.sessions), (1, 1));
+}
+
+#[test]
 fn a_panic_after_the_start_keeps_what_plays() {
     if !tools::installed(&["ffmpeg"]) {
         return;
@@ -268,12 +286,16 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
     let folder = tempfile::tempdir().unwrap();
     let fulcrum = Fulcrum::start(folder.path(), SCENE);
     let limit = Duration::from_millis(900);
+    let devices = folder.path().join("dev");
+    std::fs::create_dir_all(devices.join("dri")).unwrap();
+    File::create(devices.join("nvidiactl")).unwrap();
+    File::create(devices.join("dri/renderD128")).unwrap();
     for socket in [fulcrum.socket.clone(), folder.path().join("missing")] {
         let options = Options {
             fulcrum: Arc::new(crate::capture::Fulcrum::new(socket)),
             home: folder.path().to_owned(),
             disk: Disk::PERSONS,
-            hardware: || vec![Encoder::Nvenc, Encoder::Nvenc],
+            devices: devices.clone(),
             routes: |plan, output| wrong(plan, output, How::Hang),
             start_limit: limit,
         };

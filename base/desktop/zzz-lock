@@ -10,6 +10,7 @@ recorder_is_done() {
     *) return 1 ;;
   esac
 }
-deadline=$(($(date +%s) + 5))
-until recorder_is_done || [ "$(date +%s)" -ge "$deadline" ]; do sleep 0.1; done
+uptime() { read -r up _ < /proc/uptime; echo "${up%.*}"; }
+deadline=$(($(uptime) + 5))
+until recorder_is_done || [ "$(uptime)" -ge "$deadline" ]; do sleep 0.1; done
 exit 0

@@ -78,9 +78,8 @@ fn playable_len(file: &mut (impl Read + Seek), len: u64) -> io::Result<u64> {
 }
 
 /// Whether anything in a draft plays yet.
-pub(crate) fn plays(draft: &Draft) -> bool {
-    let playable = || playable_len(&mut draft.reader()?, draft.file().metadata()?.len());
-    playable().is_ok_and(|len| len > 0)
+pub(crate) fn plays(draft: &Draft) -> io::Result<bool> {
+    Ok(playable_len(&mut draft.reader()?, draft.file().metadata()?.len())? > 0)
 }
 
 /// Cut off what follows the last whole fragment. Returns whether anything

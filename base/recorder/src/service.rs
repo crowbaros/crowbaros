@@ -223,14 +223,23 @@ impl Service {
     }
 
     fn record(&self, target: Target, pointer: bool, stop: &Stop, first: &SyncSender<Reply>) {
-        let outcome = recording::record(&self.options, &target, pointer, stop, &|progress| match progress {
-            Progress::Started(at) => {
-                self.lock().enter(Phase::Recording(target.clone(), at));
-                let _ = first.try_send(Reply::Started);
-            }
-            Progress::Saving => self.lock().enter(Phase::Saving),
+        let outcome = recording::record(&self.options, &target, pointer, stop, &|progress| {
+            self.advance(&progress, &target, first);
         });
         self.settle(outcome, first);
+    }
+
+    fn advance(&self, progress: &Progress, target: &Target, first: &SyncSender<Reply>) {
+        let mut inner = self.lock();
+        match *progress {
+            Progress::Saving => inner.enter(Phase::Saving),
+            Progress::Started(at) => {
+                if !matches!(inner.phase, Phase::Saving) {
+                    inner.enter(Phase::Recording(target.clone(), at));
+                }
+                let _ = first.try_send(Reply::Started);
+            }
+        }
     }
 
     fn settle(&self, outcome: Outcome, first: &SyncSender<Reply>) {
@@ -435,19 +444,23 @@ mod tests {
         assert_eq!(admit(&ours, Door::Shell(uid), &group).unwrap(), None);
         assert_eq!(admit(&ours, Door::Person(uid), "/another-group").unwrap(), None);
     }
-    /// A service with both doors open, whose threads are in the control group
-    /// `lever`.
-    fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
+    /// A service whose threads are in the control group `lever`.
+    fn served(folder: &Path, lever: &str) -> Arc<Service> {
         let (words, _) = sync_channel(1);
         let options = Options {
             fulcrum: Arc::new(crate::capture::Fulcrum::new(folder.join("fulcrum"))),
             home: folder.to_owned(),
             disk: Disk::PERSONS,
-            hardware: Vec::new,
+            devices: folder.join("dev"),
             routes: |_, _| Box::new(Deaf(None)),
             start_limit: Duration::from_millis(500),
         };
-        let service = Service::new(options, words, lever.to_owned());
+        Service::new(options, words, lever.to_owned())
+    }
+
+    /// Such a service with both doors open.
+    fn both_doors(folder: &Path, lever: &str) -> (PathBuf, PathBuf) {
+        let service = served(folder, lever);
         let uid = crowbar_ipc::current_euid();
         let [person, shell] = ["person", "shell"].map(|name| folder.join(name));
         for (socket, door) in [(&person, Door::Person(uid)), (&shell, Door::Shell(uid))] {
@@ -600,6 +613,23 @@ mod tests {
             ),
             "{states:?}"
         );
+    }
+
+    #[test]
+    fn a_start_told_after_saving_began_is_answered_and_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let service = served(folder.path(), "/another-group");
+        let target = Target::Window { id: "0x2a".into() };
+        let (first, answer) = sync_channel(1);
+        for (progress, saving) in [
+            (Progress::Started(Instant::now()), false),
+            (Progress::Saving, true),
+            (Progress::Started(Instant::now()), true),
+        ] {
+            service.advance(&progress, &target, &first);
+            assert_eq!(service.lock().state() == State::Saving, saving);
+        }
+        assert_eq!(answer.recv(), Ok(Reply::Started));
     }
 
     #[test]

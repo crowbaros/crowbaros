@@ -802,7 +802,8 @@ refuses every caller in Lever's control group.
 Pictures come from Fulcrum's `/run/crowbar-trusted/recorder/wayland`, which
 serves the recorder alone. The folder belongs to the group `crowbar-recorder`,
 which has no member: `recorder-run` gives it to the service, so no other
-program of the person's can open the socket. A machine from an image without
+program of the person's can open the socket. FFmpeg inherits it, so the script
+also leaves the person's own folders out of the service's `PATH`. A machine from an image without
 the group gets it from `crowbar_dev.py apply`. Until then nothing can record
 and the rest of the desktop is unaffected. The video is H.264 High in BT.709 at a constant
 60 frames a second, at most 3840x2160, or 2160x3840 when it is taller than

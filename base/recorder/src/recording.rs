@@ -3,7 +3,7 @@
 
 use crate::capture::{Capture, Fulcrum, Happening, NoSession};
 use crate::encode::{Attempt, Handover, Limits, Plan, Route};
-use crate::ffmpeg::Encoder;
+use crate::ffmpeg;
 use crate::footage::{self, Disk};
 use crate::pace::{By, Tally};
 use crowbar_fs::capture::{Draft, Kind};
@@ -54,8 +54,8 @@ pub(crate) struct Options {
     /// The person's home directory.
     pub home: PathBuf,
     pub disk: Disk,
-    /// FFmpeg's encoders on this machine's GPUs, best first.
-    pub hardware: fn() -> Vec<Encoder>,
+    /// Where this machine's GPUs are found, as `/dev`.
+    pub devices: PathBuf,
     /// Makes the best route of a plan, which writes to a file.
     pub routes: fn(Plan, File) -> Box<dyn Route>,
     /// The longest a start goes without an answer.
@@ -178,9 +178,9 @@ pub(crate) fn record(
     let mut told = false;
     let mut plan = Plan {
         attempt: Attempt::Nvidia,
-        hardware: (options.hardware)(),
+        hardware: ffmpeg::hardware(&options.devices),
     };
-    let taken = loop {
+    let (taken, unread) = loop {
         let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
         let mut turn = match options.fulcrum.capture(target, pointer, open_by) {
@@ -195,17 +195,18 @@ pub(crate) fn record(
         };
         let mut taken = session.take(&mut turn.capture, &plan, begin_by, told);
         told |= taken.started;
-        let again = taken.ending == Ending::Failed && !footage::plays(&draft) && Instant::now() < begin_by;
+        let plays = footage::plays(&draft);
+        let again = taken.ending == Ending::Failed && matches!(plays, Ok(false)) && Instant::now() < begin_by;
         match taken.next.take() {
             Some(next) if again => {
                 let why = taken.error.unwrap_or_else(|| io::Error::other("it gave no reason"));
                 eprintln!("Trying another way to record: {why}");
                 plan = next;
             }
-            _ => break taken,
+            _ => break (taken, plays.is_err()),
         }
     };
-    if !told {
+    if !told && !unread {
         return match taken.ending {
             Ending::Locked => locked(),
             Ending::WindowClosed | Ending::DisplayRemoved => no_target(target),
@@ -279,7 +280,7 @@ impl Session<'_> {
         };
         let emit_by = || limit(|patience| patience.emit);
         let finish_by = || limit(|patience| patience.flush);
-        let playable = || footage::plays(draft);
+        let playable = || footage::plays(draft).unwrap_or(true);
         let limits = Limits {
             start: begin_by,
             emit: &emit_by,
@@ -383,6 +384,7 @@ fn pictures(
     let mut filled = false;
     let mut misses = 0;
     let mut ready = false;
+    let mut size = None;
     let mut ask_from = Instant::now();
     let mut disk_from = Instant::now();
     loop {
@@ -408,7 +410,16 @@ fn pictures(
             }
             disk_from = now + DISK_INTERVAL;
         }
+        if let Some(memory) = handover.memory()
+            && let Some(size) = size.take()
+        {
+            capture.attach(size, memory?)?;
+            ready = true;
+        }
         let mut until = now + WAIT_SLICE;
+        if size.is_some() {
+            until = now + Duration::from_millis(2);
+        }
         if ready && !capture.asked() {
             if filled && !handover.started() {
                 until = now + Duration::from_millis(2);
@@ -424,12 +435,11 @@ fn pictures(
         match capture.next(until)? {
             None => {}
             Some(Happening::Offer(offer)) => {
-                let size = offer.size;
                 misses = 0;
+                ready = false;
+                size = Some(offer.size);
                 capture.withdraw()?;
-                let memory = handover.allocate(offer)?;
-                capture.attach(size, memory)?;
-                ready = true;
+                handover.offer(offer);
             }
             Some(Happening::Filled(buffer)) => {
                 filled = true;

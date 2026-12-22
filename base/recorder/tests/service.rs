@@ -327,13 +327,37 @@ fn an_encoder_that_dies_leaves_what_it_wrote() {
 #[test]
 fn an_encoder_gone_after_the_head_of_the_file_gives_way_to_the_next() {
     let head = r"printf '\000\000\000\010ftyp\000\000\000\010moov'";
-    let gone = STUB.replace("echo tried >> \"$here/gpu\"; exit 1", &format!("{head}; exit 1"));
+    let gone = STUB.replace(
+        "echo tried >> \"$here/gpu\"; exit 1",
+        &format!("{head}; echo tried >> \"$here/gpu\"; exit 1"),
+    );
     let recorder = Recorder::start(SCENE, Some(&gone));
     assert_eq!(recorder.begin(display()), Reply::Started);
     std::thread::sleep(Duration::from_millis(1500));
     let file = saved(recorder.ask(&Request::Stop));
     assert_eq!(file.ending, Ending::Stopped);
     assert_eq!(recorder.files().len(), 1);
+    let tried = std::fs::read_to_string(recorder.folder.path().join("tools/gpu")).unwrap();
+    assert_eq!(tried.lines().count(), 2, "NVENC and VA-API: {tried}");
+}
+
+#[test]
+fn a_stop_before_the_first_frame_ends_the_encoder_and_starts_no_other() {
+    let silent = "echo \"$*\" >> \"$(dirname \"$0\")/tried\"\nexec sleep 60\n";
+    let recorder = Recorder::start(SCENE, Some(silent));
+    let tried = recorder.folder.path().join("tools/tried");
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| recorder.begin(display()));
+        while !tried.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let asked = Instant::now();
+        assert_eq!(refusal(recorder.ask(&Request::Stop)), Refusal::NotRecording);
+        assert_eq!(refusal(start.join().unwrap()), Refusal::Unavailable);
+        assert!(asked.elapsed() < Duration::from_secs(2), "{:?}", asked.elapsed());
+    });
+    assert_eq!(std::fs::read_to_string(tried).unwrap().lines().count(), 1);
+    assert!(recorder.files().is_empty());
 }
 
 #[test]
@@ -347,6 +371,8 @@ fn an_encoder_stuck_in_the_middle_of_a_frame_holds_up_neither_stop_nor_the_end_o
             let recorder = Recorder::start(scene, Some(STUCK));
             assert_eq!(recorder.begin(display()), Reply::Started);
             std::thread::sleep(Duration::from_millis(500));
+            recorder.fulcrum.tell(Do::Resize(640, 480));
+            std::thread::sleep(Duration::from_millis(200));
             let asked = Instant::now();
             saved(recorder.ask(&Request::Stop));
             assert!(asked.elapsed() < Duration::from_secs(10), "{:?}", asked.elapsed());
@@ -355,6 +381,8 @@ fn an_encoder_stuck_in_the_middle_of_a_frame_holds_up_neither_stop_nor_the_end_o
             let mut recorder = Recorder::start(scene, Some(STUCK));
             assert_eq!(recorder.begin(display()), Reply::Started);
             std::thread::sleep(Duration::from_millis(500));
+            recorder.fulcrum.tell(Do::Resize(640, 480));
+            std::thread::sleep(Duration::from_millis(200));
             recorder.signal(Signal::SIGTERM);
             let [name] = recorder.files().try_into().unwrap();
             assert!(!name.starts_with('.'), "{name}");

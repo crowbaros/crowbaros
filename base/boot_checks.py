@@ -311,14 +311,18 @@ def lever_status_ok(answer):
 def only_the_recorder_reaches_fulcrum(out):
     """Whether the folder of Fulcrum's recorder socket is open to the recorder's
     group alone, which has no member: the person's own groups are refused at
-    it, and the running recorder has the group and gets through."""
+    it, and the running recorder has the group and gets through. What that
+    process runs or loads comes from the system: its `PATH` has no folder
+    outside `/usr` and `/bin`, and no variable names code to load."""
     lines = labelled(out)
     return (only(lines, "person") == "PermissionError"
             and only(lines, "recorder") == "reached"
             and only(lines, "directory") == "crowbar-compositor crowbar-recorder 2750"
             and only(lines, "socket") == "crowbar-compositor crowbar-recorder 660"
             and only(lines, "members") == "0"
-            and only(lines, "process") == "has the group")
+            and only(lines, "process") == "has the group"
+            and only(lines, "loads") == "0"
+            and all(re.fullmatch(r"/usr(/[^/.][^/]*)*|/bin", folder) for folder in (only(lines, "path") or "").split(":")))
 
 
 def lever_answers_surface(out):
@@ -1931,7 +1935,12 @@ CHECKS = [
      "gid=$(getent group crowbar-recorder | cut -d: -f3); "
      "p=$(sv status /var/service/crowbar-recorder | sed -n 's|^run: [^ ]* (pid \\([0-9]*\\)).*|\\1|p'); "
      "grep '^Groups:' \"/proc/$p/status\" | grep -qw \"$gid\" && echo 'process has the group' "
-     "|| echo 'process lacks the group'",
+     "|| echo 'process lacks the group'; "
+     "tr '\\0' '\\n' < \"/proc/$p/environ\" > /tmp/recorder-environ; "
+     "sed -n 's/^PATH=/path /p' /tmp/recorder-environ; "
+     "echo \"loads $(grep -cE '^(LD_|LIBVA_|GBM_BACKENDS|GCONV_PATH|FFMPEG_DATADIR|FREI0R_PATH|LADSPA_PATH|OPENSSL_"
+     "|__EGL_(VENDOR_LIBRARY_DIRS|EXTERNAL_PLATFORM)|VK_(ADD_|INSTANCE_|LAYER|DRIVER|ICD))' /tmp/recorder-environ)\"; "
+     "rm -f /tmp/recorder-environ",
      lambda out: only_the_recorder_reaches_fulcrum(out)),
     ("Lever answers the person's account on its person socket, and no other",
      LEVER_PROBE + PERSON_IN_GUEST
