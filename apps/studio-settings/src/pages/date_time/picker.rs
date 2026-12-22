@@ -386,7 +386,8 @@ impl Row {
             }))
             .child(
                 div()
-                    .flex_none()
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .max_w(gpui::relative(0.6))
                     .truncate()
                     .font_weight(p.interface.emphasis())

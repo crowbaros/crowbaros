@@ -73,7 +73,10 @@ def thread_waits(session):
     waiting = session.run(f'cat {THREAD_CGROUP}/cgroup.procs').split()
     session.check("a thread's change of zone waits for the ask", bool(waiting) and zone(session) == was,
                   session.run('cat /tmp/thread-zone.log'))
-    session.run(f'kill {" ".join(waiting)}; sleep 1; rmdir {THREAD_CGROUP}')
+    if waiting:
+        session.run(f'kill {" ".join(waiting)}')
+        time.sleep(1)
+    session.run(f'rmdir {THREAD_CGROUP}')
     session.check('a stopped caller changed nothing', zone(session) == was)
 
 

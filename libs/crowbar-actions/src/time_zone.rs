@@ -248,7 +248,12 @@ pub fn clock_status() -> Result<ClockStatus, ActionError> {
         .map_err(|e| unavailable(e.to_string()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
-        return Err(unavailable(text.trim().to_owned()));
+        let said = [text.trim(), String::from_utf8_lossy(&output.stderr).trim()].join(" ");
+        return Err(unavailable(format!(
+            "chronyc ended with {}: {}",
+            output.status,
+            said.trim()
+        )));
     }
     let state = chrony::read_state(&text).ok_or_else(|| unavailable("chrony's answer is not one.".into()))?;
     Ok(ClockStatus {

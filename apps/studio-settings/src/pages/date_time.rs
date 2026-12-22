@@ -322,6 +322,9 @@ impl SettingsPage for DateTimePage {
         if self.open_when_ready && self.state.value().is_some() && self.state.can_refresh() {
             self.open_picker(window, cx);
         }
+        if self.zones.is_err() {
+            self.picker.close(window, cx);
+        }
         self.picker.prepare(p, window, cx);
     }
 

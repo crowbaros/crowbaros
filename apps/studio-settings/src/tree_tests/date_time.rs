@@ -6,7 +6,7 @@ use crowbar_actions::time_zone::{ClockStatus, CurrentZone, Zone};
 use crowbar_protocol::settings::{ControlRequest, TIME_ZONE_PICKER};
 use crowbar_ui::{assert_window_tree, bind_text_input_keys};
 use gpui::{Role, TestAppContext, VisualTestContext};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const NOON: i64 = 1_797_940_800;
@@ -17,6 +17,7 @@ pub(super) struct Clock {
     sync: Mutex<Result<ClockStatus, String>>,
     asked: Mutex<Vec<String>>,
     later: AtomicI64,
+    no_zones: AtomicBool,
 }
 
 impl Default for Clock {
@@ -30,6 +31,7 @@ impl Default for Clock {
             })),
             asked: Mutex::default(),
             later: AtomicI64::new(0),
+            no_zones: AtomicBool::new(false),
         }
     }
 }
@@ -77,6 +79,9 @@ impl ClockBackend for Clock {
     }
 
     fn zones(&self) -> Result<Vec<Zone>, String> {
+        if self.no_zones.load(Ordering::SeqCst) {
+            return Err("no table".into());
+        }
         let mut zones = places();
         if self.later.load(Ordering::SeqCst) > 0 {
             zones
@@ -321,9 +326,13 @@ fn the_zone_chosen_now_is_in_view_when_the_list_opens_in_any_window(cx: &mut Tes
     click_control(cx, Role::Tab, "Date & Time");
     for (width, height) in [(980., 720.), (800., 460.), (213., 133.)] {
         resize(cx, width, height);
-        click_control(cx, Role::Button, UTC);
-        visible(cx, Role::ListBoxOption, "UTC");
-        keypress(cx, "escape");
+        for _ in 0..2 {
+            click_control(cx, Role::Button, UTC);
+            visible(cx, Role::ListBoxOption, "UTC");
+            keypress(cx, "down");
+            keypress(cx, "end");
+            keypress(cx, "escape");
+        }
     }
 }
 
@@ -403,4 +412,18 @@ fn every_page_can_be_reached_in_a_short_window_with_large_text(cx: &mut TestAppC
         keypress(cx, "tab");
         visible(cx, Role::Tab, page.label());
     }
+}
+
+#[gpui::test]
+fn the_list_closes_when_the_zones_can_no_longer_be_read(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(Clock::default());
+    let (_, cx) = open(&clock, &dir, cx);
+    click_control(cx, Role::Tab, "Date & Time");
+    click_control(cx, Role::Button, UTC);
+    clock.no_zones.store(true, Ordering::SeqCst);
+    keypress(cx, "f5");
+    assert!(assert_window_tree(cx).find(Role::ListBox, "Time zones").is_none());
+    keypress(cx, "enter");
+    assert!(clock.asked.lock().unwrap().is_empty());
 }
