@@ -307,6 +307,7 @@ impl Handover {
         Timing {
             clock: inner.clock.clone(),
             cut: inner.cut,
+            frame: inner.frame,
             end: inner.end,
             failed: inner.failed,
         }
@@ -372,6 +373,7 @@ impl Handover {
         let mut inner = self.lock();
         loop {
             let started = inner.clock.started().is_some();
+            inner.frame = tally.next_frame();
             if !started && inner.end.is_none() {
                 let (last, passed) = inner.waiting.last();
                 inner.free.extend(passed);
@@ -382,8 +384,15 @@ impl Handover {
             if inner.end.is_none()
                 && let Some(offer) = inner.offer.take()
             {
-                let (last, _) = inner.waiting.last();
-                return Work::Allocate(offer, last);
+                let (picture, _) = if started {
+                    let frame = inner.frame;
+                    let due = inner.waiting.take(frame);
+                    inner.waiting = Waiting::default();
+                    due
+                } else {
+                    inner.waiting.last()
+                };
+                return Work::Allocate(offer, picture);
             }
             let wait = match (started, inner.end) {
                 (false, Some(_)) => return Work::Finish(None),
@@ -391,7 +400,6 @@ impl Handover {
                 (true, end) => {
                     let elapsed = inner.clock.elapsed(end.unwrap_or_else(Instant::now));
                     if tally.owed(elapsed) > 0 && (end.is_none() || Instant::now() < (limits.emit)()) {
-                        inner.frame = tally.next_frame();
                         let (picture, passed) = inner.waiting.take(tally.next_frame());
                         inner.free.extend(passed);
                         return Work::Frames(picture, elapsed);
@@ -554,7 +562,8 @@ impl Handover {
                 Work::Finish(owed) => {
                     if let Some(elapsed) = owed {
                         tally.cut_to(elapsed, 0);
-                        self.lock().cut = tally.cut;
+                        let mut inner = self.lock();
+                        (inner.cut, inner.frame) = (tally.cut, tally.next_frame());
                     }
                     return Ok(());
                 }
@@ -911,7 +920,12 @@ mod tests {
 
     /// How far each picture is in the file from when it was captured, in
     /// seconds, the last one captured included, and the frames cut.
-    fn displaced(per_frame: Duration, stall: (usize, Duration), length: Duration) -> (Vec<f64>, bool, u64) {
+    fn displaced(
+        per_frame: Duration,
+        stall: (usize, Duration),
+        length: Duration,
+        resizes: bool,
+    ) -> (Vec<f64>, bool, u64) {
         let (frames, holds) = (Arc::default(), Arc::default());
         let route = Told {
             shown: None,
@@ -945,6 +959,9 @@ mod tests {
             let began = Instant::now();
             while began.elapsed() < length {
                 std::thread::sleep(Duration::from_millis(9));
+                if resizes && came.len().is_multiple_of(40) {
+                    allocate(&handover).unwrap();
+                }
                 picture(&mut came);
             }
             std::thread::sleep(length);
@@ -966,13 +983,14 @@ mod tests {
     #[test]
     fn a_picture_is_in_the_file_where_it_was_captured_however_slow_the_encoder() {
         let quick = Duration::from_millis(1);
-        for (per_frame, stall) in [
-            (quick, (0, quick)),
-            (Duration::from_millis(12), (0, quick)),
-            (Duration::from_millis(20), (0, quick)),
-            (Duration::from_millis(5), (20, Duration::from_millis(900))),
+        for (per_frame, stall, resizes) in [
+            (quick, (0, quick), false),
+            (Duration::from_millis(12), (0, quick), false),
+            (Duration::from_millis(20), (0, quick), false),
+            (Duration::from_millis(5), (20, Duration::from_millis(900)), false),
+            (Duration::from_millis(20), (0, quick), true),
         ] {
-            let (places, ends_with_the_last, cut) = displaced(per_frame, stall, Duration::from_millis(1500));
+            let (places, ends_with_the_last, cut) = displaced(per_frame, stall, Duration::from_millis(1500), resizes);
             let case = format!("{per_frame:?} {stall:?}: {places:?}");
             assert_eq!(cut, 0, "{case}");
             assert!(places.len() > 5, "{case}");

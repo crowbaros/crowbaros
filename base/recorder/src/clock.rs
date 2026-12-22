@@ -58,6 +58,8 @@ pub(crate) struct Timing {
     pub clock: Clock,
     /// Frames left out of the picture so far.
     pub cut: u64,
+    /// The frame the picture is at, those left out included.
+    pub frame: u64,
     pub end: Option<Instant>,
     /// The encoder's side gave up.
     pub failed: bool,

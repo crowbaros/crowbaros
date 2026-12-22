@@ -878,7 +878,7 @@ with black around it.
 An encoder that falls behind loses pictures first. One that cannot write
 60 frames a second even so may be two seconds behind. It then shows fewer
 pictures, each still where it was captured, so that it keeps step with the
-sound. Past two seconds the older second is cut from the picture and the sound,
+sound. The sound waits with it. Past two seconds the older second is cut from both,
 which makes the video that much shorter. The log gives the pictures captured,
 repeated and dropped and the frames cut for each recording.
 

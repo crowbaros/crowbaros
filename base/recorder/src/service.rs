@@ -66,6 +66,8 @@ struct Inner {
     id: u64,
     controls: Arc<Controls>,
     sources: Sources,
+    /// Counts the requests for the microphone, so that the last one stands.
+    microphone_asks: u64,
     waiting: Vec<SyncSender<Finished>>,
     subscribers: Vec<Subscriber>,
     last_subscriber: u64,
@@ -400,10 +402,21 @@ impl Service {
     /// Turn the microphone on or off. Which one is settled here, before anything
     /// waits on it, and also while the recording is paused.
     fn turn_microphone(&self, id: Option<u64>, on: bool) -> Reply {
+        let (id, ask) = {
+            let mut inner = self.lock();
+            if !inner.is(id) {
+                return not_recording();
+            }
+            inner.microphone_asks += 1;
+            (Some(inner.id), inner.microphone_asks)
+        };
         let name = on.then(default_microphone).flatten();
         self.change(
             id,
             |inner| {
+                if inner.microphone_asks != ask {
+                    return;
+                }
                 let running = inner.sources.microphone == Source::On;
                 let turn = inner.sources.turn.map_or(1, |turn| turn.wrapping_add(1));
                 inner.controls.wish(|wishes| {

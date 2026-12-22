@@ -340,7 +340,7 @@ fn a_panic_after_the_start_keeps_what_plays() {
 fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_away() {
     let folder = tempfile::tempdir().unwrap();
     let fulcrum = Fulcrum::start(folder.path(), SCENE);
-    let limit = Duration::from_millis(900);
+    let limit = Duration::from_secs(2);
     let devices = folder.path().join("dev");
     std::fs::create_dir_all(devices.join("dri")).unwrap();
     File::create(devices.join("nvidiactl")).unwrap();

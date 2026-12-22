@@ -4,7 +4,7 @@
 use super::feed::{Feed, LEAD};
 use super::{Frame, RATE, Sound};
 use crate::clock::Timing;
-use crate::pace::RATE as PICTURE_RATE;
+use crate::pace::{RATE as PICTURE_RATE, due_at};
 use std::time::{Duration, Instant};
 
 /// How far the sound is written behind the clock, for the sources to deliver
@@ -13,6 +13,9 @@ use std::time::{Duration, Instant};
 /// 130 ms pictures are lost, and that is better than a gap in the sound.
 const LAG: Duration = Duration::from_millis(60);
 const MOST_LAG: Duration = Duration::from_millis(250);
+/// How far the sound may be ahead of the picture. When an encoder falls behind,
+/// the sound waits with it, so that frames left out take their own sound along.
+const MOST_AHEAD: Duration = Duration::from_millis(100);
 const BLOCK: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(5);
 /// Samples FFmpeg's AAC encoder puts before the first. A file that is written
@@ -62,6 +65,7 @@ pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound,
         let Timing {
             clock,
             cut,
+            frame,
             end,
             failed,
         } = timing();
@@ -69,7 +73,11 @@ pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound,
         let heard = heard_by(now, sound.reaches(now)).unwrap_or(started);
         let to = end.map_or(heard, |end| heard.min(end));
         while upto < to {
-            upto = (upto + BLOCK).min(to);
+            let next = (upto + BLOCK).min(to);
+            if clock.elapsed(next) > due_at(frame) + MOST_AHEAD {
+                break;
+            }
+            upto = next;
             let wanted = samples_by(clock.elapsed(upto).saturating_sub(length_of(cut)));
             let owed = usize::try_from(wanted.saturating_sub(written)).unwrap_or_default();
             frames.clear();
@@ -116,5 +124,71 @@ mod tests {
                 prop_assert_eq!(soft(a).to_bits(), a.to_bits());
             }
         }
+    }
+
+    /// Plays a source that counts the time, to a picture that is written up to
+    /// where `picture` says, in frames written and cut after each step of 50 ms.
+    /// Gives the moment heard in each sample of the file, in seconds.
+    fn played(steps: &[(u64, u64)]) -> Vec<f32> {
+        let origin = Instant::now();
+        let feed = Feed::default();
+        let plug = feed.plug().unwrap();
+        let state = std::sync::Mutex::new((0_u64, 0_u64, None));
+        let mut clock = crate::clock::Clock::default();
+        clock.start(origin);
+        let sound = Sound::counting(origin);
+        let bytes = std::thread::scope(|scope| {
+            let reads = scope.spawn(|| {
+                let mut bytes = Vec::new();
+                let mut file = std::fs::File::open(plug.name().trim_start_matches("file:")).unwrap();
+                std::io::Read::read_to_end(&mut file, &mut bytes).unwrap();
+                bytes
+            });
+            scope.spawn(|| {
+                let timing = || {
+                    let (frames, cut, end) = *state.lock().unwrap();
+                    Timing {
+                        clock: clock.clone(),
+                        cut,
+                        frame: frames + cut,
+                        end,
+                        failed: false,
+                    }
+                };
+                play(origin, timing, &sound, &feed);
+            });
+            for (frames, cut) in steps {
+                std::thread::sleep(Duration::from_millis(50));
+                (state.lock().unwrap().0, state.lock().unwrap().1) = (*frames, *cut);
+            }
+            state.lock().unwrap().2 = Some(Instant::now());
+            state.lock().unwrap().0 += 1000;
+            reads.join().unwrap()
+        });
+        bytes
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|&[a, b, c, d, ..]| f32::from_le_bytes([a, b, c, d]))
+            .collect()
+    }
+
+    #[test]
+    fn frames_left_out_of_the_picture_take_their_own_sound_along() {
+        let keeps_up = (1..=20).map(|step| (3 * step, 0));
+        let stuck = std::iter::repeat_n((60, 0), 24);
+        let goes_on = (1..=16).map(|step| (60 + 4 * step, 60));
+        let steps: Vec<_> = keeps_up.chain(stuck).chain(goes_on).collect();
+        let heard = played(&steps);
+        for (place, moment) in heard.iter().enumerate().skip(LEAD + PRIMING as usize).step_by(480) {
+            let place = (place as f32 + PRIMING as f32) / RATE as f32;
+            let moment = moment * 10.0;
+            if moment < 0.05 || (0.98..1.12).contains(&place) {
+                continue;
+            }
+            let wanted = if place < 1.0 { place } else { place + 1.0 };
+            assert!((moment - wanted).abs() < 0.03, "{moment} is heard at {place}");
+        }
+        assert!(heard.len() > 2 * RATE as usize, "{}", heard.len());
     }
 }

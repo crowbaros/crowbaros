@@ -574,10 +574,10 @@ impl Session<'_> {
     fn turn(&self, capture: &mut Capture, handover: &Handover, wishes: &Wishes) -> io::Result<()> {
         let clock = if wishes.paused {
             let clock = handover.pause(Instant::now());
+            self.hear(&wishes.sound, false);
             if let Some(buffer) = capture.recall(Instant::now() + RECALL_TIMEOUT)? {
                 handover.give_back(buffer);
             }
-            self.hear(&wishes.sound, false);
             clock
         } else {
             self.hear(&wishes.sound, true);

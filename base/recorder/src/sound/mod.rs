@@ -125,8 +125,8 @@ impl Sound {
     /// is still mixed.
     pub(crate) fn rest(&self) {
         let mut ears = self.lock();
-        ears.desktop.release();
         ears.microphone.release();
+        ears.desktop.release();
     }
 
     /// Hold the sources that are wanted while the recording `runs`, and say how
@@ -149,11 +149,11 @@ impl Sound {
             microphone.release();
             microphone.lost = false;
         }
-        if !runs || !wanted.desktop {
-            desktop.release();
-        }
         if !runs {
             microphone.release();
+        }
+        if !runs || !wanted.desktop {
+            desktop.release();
         }
         if runs && wanted.desktop {
             if desktop.listener.is_none() && desktop.retry_at.is_none_or(|at| now >= at) {
@@ -196,6 +196,15 @@ impl Sound {
             .into_iter()
             .filter_map(|ear| ear.listener.as_ref()?.reaches(now))
             .min()
+    }
+
+    /// A source that says of each sample how many tenths of a second after
+    /// `origin` it was heard.
+    #[cfg(test)]
+    fn counting(origin: Instant) -> Self {
+        let sound = Self::default();
+        sound.lock().desktop.tail = Some(Tail::counting(origin));
+        sound
     }
 
     /// Add to `out` what the sources heard in the time that ends at `upto`.

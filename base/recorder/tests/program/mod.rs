@@ -167,6 +167,14 @@ impl Recorder {
         std::fs::write(self.folder.path().join("tools/default"), name).unwrap();
     }
 
+    /// Has PipeWire take its time to say which microphone is the default.
+    pub(crate) fn is_slow_to_name_the_microphone(&self) {
+        let program = self.folder.path().join("tools/pw-metadata");
+        let script = std::fs::read_to_string(&program).unwrap();
+        let slow = script.replacen('\n', "\ntouch \"$(dirname \"$0\")/asked\"; sleep 0.4\n", 1);
+        std::fs::write(program, slow).unwrap();
+    }
+
     /// Takes a source away.
     pub(crate) fn loses(&self, source: &str) {
         let tools = self.folder.path().join("tools");

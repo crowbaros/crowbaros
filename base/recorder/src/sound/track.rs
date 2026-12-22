@@ -35,8 +35,9 @@ const MOST_OFF_AT_FIRST: f64 = 0.004 * HERTZ;
 const AT_FIRST: f64 = 2.0;
 /// Samples kept behind the reading, which the next one is drawn through.
 const BEHIND: u64 = 4;
-/// Two seconds of samples nobody read.
-const MOST_KEPT: usize = 2 * RATE as usize;
+/// Samples nobody read yet: more than the picture may be behind, since the
+/// sound waits for it.
+const MOST_KEPT: usize = 4 * RATE as usize;
 
 /// When samples were heard, by their place in the source.
 #[derive(Clone, Copy, Debug)]
@@ -70,8 +71,12 @@ impl Track {
         }
     }
 
+    /// Seconds from the track's beginning, which `at` may be before.
     fn seconds(&self, at: Instant) -> f64 {
-        at.saturating_duration_since(self.origin).as_secs_f64()
+        at.checked_duration_since(self.origin).map_or_else(
+            || -self.origin.saturating_duration_since(at).as_secs_f64(),
+            |since| since.as_secs_f64(),
+        )
     }
 
     fn end(&self) -> u64 {
@@ -276,5 +281,26 @@ mod tests {
             );
         }
         assert_eq!(track.frames.len(), MOST_KEPT);
+    }
+
+    #[test]
+    fn a_track_that_begins_later_than_the_mix_is_silent_until_then_and_plays_once() {
+        let mut track = Track::new();
+        track.origin += Duration::from_millis(500);
+        let origin = track.origin;
+        let counted = (1..=1024).map(|index| [index as f32, 0.0]);
+        track.push(counted, origin + Duration::from_millis(5));
+        let mut heard = Vec::new();
+        for block in 0..12_u64 {
+            let mut out = [[0.0; 2]; BLOCK];
+            let upto = origin.checked_sub(Duration::from_millis(100)).unwrap() + Duration::from_millis(10 * block);
+            track.mix_into(&mut out, upto);
+            heard.extend(out.map(|frame| frame[0]));
+        }
+        let most = heard.iter().copied().fold(0.0, f32::max);
+        assert!(most <= 1024.5);
+        let spoken: Vec<_> = heard.iter().copied().filter(|sample| *sample > 0.5).collect();
+        assert!(spoken.is_sorted(), "a sample is heard again");
+        assert!(spoken.len() <= 1030, "{}", spoken.len());
     }
 }

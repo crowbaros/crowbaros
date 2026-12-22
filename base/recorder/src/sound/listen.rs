@@ -93,6 +93,17 @@ pub(super) struct Heard {
 pub(super) struct Tail(Arc<Mutex<Heard>>);
 
 impl Tail {
+    #[cfg(test)]
+    pub(super) fn counting(origin: Instant) -> Self {
+        let mut track = Track::new();
+        for part in 1..=39_u32 {
+            let from = (part - 1) * RATE / 10;
+            let frames = (0..RATE / 10).map(|index| [(from + index) as f32 / RATE as f32 / 10.0; 2]);
+            track.push(frames, origin + Duration::from_millis(100) * part);
+        }
+        Self(Arc::new(Mutex::new(Heard { track, last: None })))
+    }
+
     pub(super) fn mix_into(&self, out: &mut [Frame], upto: Instant) {
         lock(&self.0).track.mix_into(out, upto);
     }

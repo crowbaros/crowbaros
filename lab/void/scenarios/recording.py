@@ -401,6 +401,10 @@ def sound(session, recordings):
     session.check('the pause is in neither', abs(found['picture'] - length) < 1 and abs(found['sound'] - found['picture']) < .1,
                   f"{found['picture']} and {found['sound']} of {length}")
     session.log('The microphone is missing at, for ms: ' + json.dumps(found['gaps']))
+    missing = [ms for at, ms in found['gaps'] if at > .5 and at + ms / 1000 < found['sound'] - .2]
+    session.check('the microphone is in the recording but for moments', sum(missing) < 1500, str(missing))
+    session.check('and not once it is lost', found['gaps'][-1][0] + found['gaps'][-1][1] / 1000 > found['sound'] - .1
+                  and found['gaps'][-1][1] > 500, str(found['gaps'][-1]))
     session.check('nothing clips', found['highest'] < 1, str(found['highest']))
     discard(session, recordings)
     session.run("pkill -x mpv; pkill -f '[n]ode.name=recording-' || true")

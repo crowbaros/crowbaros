@@ -398,9 +398,7 @@ fn a_slow_answer_about_the_microphone_holds_up_neither_a_lock_nor_a_stop() {
     };
     recorder.hears(&["microphone"]);
     let tools = recorder.folder.path().join("tools");
-    let slow = "#!/bin/sh\ntouch \"$(dirname \"$0\")/asked\"; sleep 0.4\n\
-        echo \"key:'default.audio.source' value:'{\\\"name\\\":\\\"first\\\"}' type:'x'\"\n";
-    std::fs::write(tools.join("pw-metadata"), slow).unwrap();
+    recorder.is_slow_to_name_the_microphone();
     assert_eq!(recorder.begin(display()), Reply::Started);
     std::thread::scope(|scope| {
         let turned = scope.spawn(|| recorder.ask(&Request::Microphone { id: None, on: true }));
@@ -437,4 +435,31 @@ fn an_encoder_that_dies_leaves_no_source_held_while_the_file_is_finished() {
     assert!(!recorder.listens_to("microphone") && !recorder.listens_to("desktop"));
     assert!(!recorder.fulcrum.seen().heard_to_the_end);
     recorder.until(|state| *state == State::Idle);
+}
+
+#[test]
+fn the_last_word_on_the_microphone_stands_though_an_earlier_one_is_slower() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    recorder.is_slow_to_name_the_microphone();
+    let tools = recorder.folder.path().join("tools");
+    assert_eq!(recorder.begin(display()), Reply::Started);
+    std::thread::scope(|scope| {
+        let on = scope.spawn(|| recorder.ask(&Request::Microphone { id: None, on: true }));
+        let until = Instant::now() + WAIT;
+        while !tools.join("asked").exists() {
+            assert!(Instant::now() < until, "nobody asks which microphone it is");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            recorder.ask(&Request::Microphone { id: None, on: false }),
+            Reply::Changed
+        );
+        assert_eq!(on.join().unwrap(), Reply::Changed);
+    });
+    assert_eq!(sources(&recorder.status()).1, Source::Off);
+    assert!(!tools.join("heard-microphone").exists());
+    saved(recorder.ask(&Request::Stop { id: None }));
 }
