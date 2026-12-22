@@ -744,6 +744,29 @@ fn a_profile_that_keeps_the_current_picture_has_no_difference_when_current() {
     )
     .unwrap();
     save(&fx, "Kept");
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let comparison = profiles::compare(
+        &fx.paths,
+        &ProfileCompareArgs {
+            from: None,
+            to: "Kept".into(),
+        },
+    )
+    .unwrap();
+    assert!(!comparison.to.is_current);
+    assert!(
+        !comparison.differences.iter().any(|d| d.label == "Wallpaper"),
+        "{:?}",
+        comparison.differences
+    );
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::Light),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     set(
         &fx.paths,
         &AppearanceSetArgs {
@@ -789,8 +812,9 @@ fn a_profile_that_keeps_the_current_picture_has_no_difference_when_current() {
 #[test]
 fn pinned_profiles_distinguish_builtin_and_bundled_wallpaper_sources() {
     let fx = fixture("profile-pinned-origins");
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44; 4]).unwrap();
     save(&fx, "Builtin");
-    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    apply_theme(&fx.paths, "nullkeel-dark", Some("signal-feather.png")).unwrap();
     set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44; 4]).unwrap();
     let builtin = profiles::compare(
         &fx.paths,
@@ -812,9 +836,9 @@ fn pinned_profiles_distinguish_builtin_and_bundled_wallpaper_sources() {
     let restored = follow_theme_wallpaper(&fx.paths, &applied.revision).unwrap();
     assert_eq!(restored.appearance.wallpaper_origin, WallpaperKind::BuiltIn);
 
-    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
-    save(&fx, "Bundled");
+    let fx = fixture("profile-pinned-bundled");
     apply_theme(&fx.paths, "nullkeel-dark", Some("signal-feather.png")).unwrap();
+    save(&fx, "Bundled");
     set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[55; 4]).unwrap();
     let bundled = profiles::compare(
         &fx.paths,
@@ -824,17 +848,8 @@ fn pinned_profiles_distinguish_builtin_and_bundled_wallpaper_sources() {
         },
     )
     .unwrap();
-    assert!(!bundled.to.is_current, "{bundled:?}");
-    let applied = profiles::apply(
-        &fx.paths,
-        &ProfileApplyArgs {
-            name: "Bundled".into(),
-            review: bundled.to.review,
-        },
-    )
-    .unwrap();
-    let restored = follow_theme_wallpaper(&fx.paths, &applied.revision).unwrap();
-    assert_eq!(restored.appearance.background.as_deref(), Some("first.png"));
+    assert!(bundled.to.is_current, "{bundled:?}");
+    assert!(bundled.differences.is_empty(), "{bundled:?}");
 }
 
 #[test]

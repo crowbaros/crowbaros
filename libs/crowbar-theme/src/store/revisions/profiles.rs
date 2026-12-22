@@ -153,7 +153,12 @@ impl AppearanceProfile {
                 None => wallpaper,
             };
         }
-        if self.wallpaper.is_some() || !next.same_design(current) {
+        let switched = !next.same_design(current);
+        let keeps_catalog_origin = current.wallpaper_pinned()
+            && !switched
+            && self.background.is_some()
+            && self.background.as_deref() == current.background();
+        if (self.wallpaper.is_some() || switched) && !keeps_catalog_origin {
             next.background = CatalogBackground {
                 filename: self.background.clone().or_else(|| {
                     next.matches_theme(&next.preferences().theme.builtin())

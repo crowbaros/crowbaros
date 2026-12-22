@@ -125,6 +125,8 @@ impl Side {
                 if profile.wallpaper.is_none() {
                     preview.wallpaper = wallpaper(choice_picture, choice.personal_theme(), current.wallpaper_pinned());
                     theme_picture = choice_picture.is_some_and(|(_, file)| file.is_some());
+                } else if current.wallpaper_pinned() {
+                    theme_picture = choice_picture.is_some_and(|(_, file)| file.is_some());
                 }
                 let theme = prepared.plan.theme();
                 if theme.name != profile.theme_name {
@@ -159,7 +161,12 @@ impl Side {
     fn picture_labels(&self, other: &Self) -> (String, String) {
         let a = &self.preview;
         let b = &other.preview;
-        if a.review.is_none() && b.is_current && b.wallpaper == "Current picture" {
+        let keep_picture = if a.wallpaper.starts_with("Pinned picture") {
+            b.wallpaper == "Pinned picture"
+        } else {
+            b.wallpaper == "Current picture"
+        };
+        if a.review.is_none() && a.unavailable.is_none() && b.review.is_some() && keep_picture {
             return (a.wallpaper.clone(), a.wallpaper.clone());
         }
         if a.wallpaper == b.wallpaper {
