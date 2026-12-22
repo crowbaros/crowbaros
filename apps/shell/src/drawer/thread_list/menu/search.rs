@@ -129,9 +129,7 @@ impl SearchFocus {
             return Self::Stop(target);
         }
         if let Some(focus) = view.decision_focus() {
-            if matches!(focus.shown.kind, agent::PendingAskKind::Question(_))
-                && view.input.focus_handle(cx).is_focused(w)
-            {
+            if matches!(focus.shown.kind, agent::PendingAskKind::Question(_)) && view.composer_focus(cx).is_focused(w) {
                 return Self::Answer(focus.shown.clone());
             }
             if focus.heading.is_focused(w) {
@@ -179,7 +177,7 @@ impl SearchFocus {
             Self::Answer(ask) => {
                 return waiting
                     .filter(|focus| focus.same_panel(ask))
-                    .map(|_| view.input.focus_handle(cx));
+                    .map(|_| view.composer_focus(cx));
             }
             Self::Private(ask, index) => {
                 return Some(current(ask)?.secret.as_ref()?.inputs.get(*index)?.focus_handle(cx));

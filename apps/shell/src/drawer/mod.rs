@@ -509,6 +509,10 @@ impl AgentSurface {
         self.scroll.decision.as_ref()
     }
 
+    fn composer_focus(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
+    }
+
     fn stop_focus(&self) -> &focus::StopFocus {
         &self.scroll.stops
     }
@@ -991,7 +995,7 @@ impl AgentSurface {
 
     pub(crate) fn focused_draft(&self, window: &Window, cx: &App) -> Option<(EntityId, String)> {
         let agent = &self.model.read(cx).agent;
-        (self.input.focus_handle(cx).is_focused(window)
+        (self.composer_focus(cx).is_focused(window)
             && agent.composer_visible()
             && !agent.project_form_open()
             && !agent.state().sending()
@@ -1039,7 +1043,7 @@ impl AgentSurface {
                 }
             }
         } else if self.model.read(cx).agent.composer_visible() && self.composer_mounted(window, cx) {
-            window.focus(&self.input.focus_handle(cx), cx);
+            window.focus(&self.composer_focus(cx), cx);
         } else {
             window.focus(&self.focus, cx);
         }
