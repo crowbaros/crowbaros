@@ -591,12 +591,10 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         let known_count = found.sessions.len();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         work.retain_listed(&unseen, known);
-        let repeated_write = known.listing_writes > 0
-            && work.listing_write.is_some_and(|(fingerprint, database, count)| {
-                count == known.listing_writes
-                    && fingerprint == known.listing_fingerprint
-                    && database_version(&self.config) == Some(database)
-            });
+        let repeated_write = work
+            .listing_write
+            .as_ref()
+            .is_some_and(|previous| previous.repeated(known, &self.config));
         if let Some(Confirmation::Unstamped(check)) = work.pending.as_mut().and_then(|held| held.confirmation.as_mut())
         {
             check.changed |= known.listing_writes > 0 && !repeated_write;
@@ -687,11 +685,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             .pending
             .as_ref()
             .is_some_and(|p| work.unstamped_quiet.contains_key(&p.id));
-        work.listing_write = if known.listing_writes > 0 {
-            database_version(&self.config).map(|database| (known.listing_fingerprint, database, known.listing_writes))
-        } else {
-            None
-        };
+        work.listing_write = ListingWrite::observe(known, &self.config);
         if found.sessions.len() > first {
             found.verification = Some(Verification {
                 since: known.listing_started.unwrap_or(started),
@@ -712,7 +706,52 @@ struct ExportWork {
     inconclusive: HashSet<String>,
     verifications: HashMap<String, ForegroundCheck>,
     stamped: HashMap<String, StampedExport>,
-    listing_write: Option<(u64, DatabaseVersion, u8)>,
+    listing_write: Option<ListingWrite>,
+}
+
+struct ListingWrite {
+    fingerprint: u64,
+    count: u8,
+    database: DatabaseVersion,
+    wal: Option<(u64, u64, u64)>,
+}
+
+impl ListingWrite {
+    fn observe(known: &KnownSessions, config: &HarnessConfig) -> Option<Self> {
+        if known.listing_writes == 0 {
+            return None;
+        }
+        let db = std::fs::canonicalize(database_path(&config.env)?).ok()?;
+        let database = file_version(&db)?;
+        let mut path = db.into_os_string();
+        path.push("-wal");
+        let wal = match std::fs::metadata(path) {
+            Ok(file) => Some((file.dev(), file.ino(), file.len())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        Some(Self {
+            fingerprint: known.listing_fingerprint,
+            count: known.listing_writes,
+            database,
+            wal,
+        })
+    }
+
+    fn repeated(&self, known: &KnownSessions, config: &HarnessConfig) -> bool {
+        if self.count != known.listing_writes || self.fingerprint != known.listing_fingerprint {
+            return false;
+        }
+        let Some(current) = Self::observe(known, config) else {
+            return false;
+        };
+        self.database == current.database
+            && match (self.wal, current.wal) {
+                (None, None) => true,
+                (Some((device, inode, size)), Some((dev, ino, len))) => device == dev && inode == ino && size <= len,
+                _ => false,
+            }
+    }
 }
 
 struct StampedExport {
@@ -952,7 +991,11 @@ impl ForegroundExport {
 }
 
 fn database_version(config: &HarnessConfig) -> Option<DatabaseVersion> {
-    let file = std::fs::metadata(database_path(&config.env)?).ok()?;
+    file_version(&database_path(&config.env)?)
+}
+
+fn file_version(path: &Path) -> Option<DatabaseVersion> {
+    let file = std::fs::metadata(path).ok()?;
     Some((file.dev(), file.ino(), file.ctime(), file.ctime_nsec()))
 }
 

@@ -964,6 +964,50 @@ fn listing_now() -> KnownSessions {
 }
 
 #[test]
+fn a_repeated_listing_cannot_explain_a_wal_that_disappeared_shrank_or_was_replaced() {
+    for size in [None, Some(0), Some(1), Some(2), Some(3)] {
+        for replace in [false, true] {
+            let fake = FakeOpenCode::new();
+            let data = fake.dir.join("data/opencode");
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::write(data.join("opencode.db"), b"data").unwrap();
+            let wal = data.join("opencode.db-wal");
+            std::fs::write(&wal, b"ab").unwrap();
+            fake.write("export-ses_active.json", r#"{"info":{},"messages":[{}]}"#);
+            let discoverer = fake.discoverer(Duration::from_secs(5));
+            let session = fake.session("ses_active", "2026-01-01T00:00:01Z");
+            let mut known = listing_now();
+            known.listing_writes = 2;
+            let mut found = discoverer.classify_sessions(vec![session.clone()], &known);
+            known
+                .unverified
+                .insert("ses_active".into(), found.sessions.pop().unwrap());
+            known.listing_started = Some(Instant::now());
+            let mut writes = crate::discovery::StoreWrites::default();
+            writes.previous[0] = Some(Instant::now());
+            if replace {
+                std::fs::rename(&wal, data.join("previous")).unwrap();
+            }
+            if let Some(size) = size {
+                std::fs::write(&wal, vec![0; size]).unwrap();
+            } else if !replace {
+                std::fs::remove_file(&wal).unwrap();
+            }
+            writes.latest = Some(Instant::now());
+            let repeated = discoverer.classify_sessions(vec![session], &known);
+            let check = repeated.verification.unwrap();
+            assert!(check.relisted);
+            assert_eq!(
+                check.needs_listing(writes),
+                replace || size.is_none_or(|len| len < 2),
+                "WAL size {size:?}, replaced {replace}"
+            );
+            assert_eq!(fake.calls(), ["export ses_active"]);
+        }
+    }
+}
+
+#[test]
 fn a_delayed_empty_export_without_a_stamp_clears_past_failures() {
     let fake = FakeOpenCode::new();
     let discoverer = fake.discoverer(Duration::from_secs(5));

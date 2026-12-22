@@ -1672,10 +1672,14 @@ ACP today:
     A listing can itself write to the store. When two successive listings
     show the same sessions, write on the same number of requests and
     leave the database file unchanged, Lever allows one such write per
-    request that wrote. This also applies when the listing reports
+    request that wrote. If the write-ahead log appears, disappears,
+    is replaced or shrinks between checks, Lever asks again. This
+    allowance also applies when the listing reports
     another thread between checks of an unstamped session. An extra
     observed write or a write during an export still calls for a fresh
-    listing. The watcher can report simultaneous writes together.
+    listing. The watcher can report simultaneous writes together. A
+    write that leaves the same log in place at the same size or longer
+    can then look like part of the listing.
 
     Lever always checks a background result against a listing it starts
     after the export finishes. If a listing drops the session, Lever
