@@ -640,10 +640,12 @@ def camera(session, recordings):
     before = recordings.files()
     session.key('ctrl', 'a')
     count = []
-    while len(count) < 12 and (not count or count[-1][1]):
+    counting = True
+    while len(count) < 12 and counting:
         name = f'recording-camera-count-{len(count)}'
         session.capture(name)
-        count.append((name, recordings.is_in('idle') and is_on(session)))
+        counting = recordings.is_in('idle')
+        count.append((name, counting and is_on(session)))
     session.check('the person sees themselves before the countdown is over', any(
         counts and Bubble(guest.png_pixels(session.work / f'{name}.png')[2]).is_one_disc() for name, counts in count), str(count))
     session.wait('the countdown runs out', lambda: recordings.is_in('recording'), 15)
