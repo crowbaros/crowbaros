@@ -21,6 +21,7 @@ const FIRST_WAIT: Duration = Duration::from_millis(200);
 const LONGEST_WAIT: Duration = Duration::from_secs(5);
 /// Longer than the recorder takes to do what it is asked of a recording, or to give up.
 const CHANGE: Duration = Duration::from_secs(10);
+const SAVED_FIRST: &str = "The recording was saved before it could be discarded.";
 const WRITE: Duration = Duration::from_secs(2);
 
 /// What the link tells the shell.
@@ -75,11 +76,10 @@ fn start(path: PathBuf, events: Sender<Event>) -> Client {
             std::thread::spawn(move || {
                 let answer = ask(&socket, &request);
                 follow_soon(&wake);
-                let discarded = matches!((&request, &answer), (Request::Discard { .. }, Ok(())));
-                let _ = told.send(if discarded {
-                    Event::Discarded
-                } else {
-                    Event::Answered(request, answer)
+                let _ = told.send(match answer {
+                    Ok(Came::Discarded) => Event::Discarded,
+                    Ok(Came::Done) => Event::Answered(request, Ok(())),
+                    Err(why) => Event::Answered(request, Err(why)),
                 });
             });
         }
@@ -93,10 +93,20 @@ fn follow_soon(wake: &SyncSender<()>) {
     let _ = wake.try_send(());
 }
 
-fn ask(path: &Path, request: &Request) -> Result<(), Option<(Refusal, String)>> {
+/// What came of a request that was not refused.
+enum Came {
+    Done,
+    Discarded,
+}
+
+fn ask(path: &Path, request: &Request) -> Result<Came, Option<(Refusal, String)>> {
     match exchange(path, request) {
         Ok(Reply::Refused { refusal, message }) => Err(Some((refusal, message))),
-        Ok(_) => Ok(()),
+        Ok(Reply::Discarded) => Ok(Came::Discarded),
+        Ok(Reply::Saved(_)) if matches!(request, Request::Discard { .. }) => {
+            Err(Some((Refusal::Unavailable, SAVED_FIRST.into())))
+        }
+        Ok(_) => Ok(Came::Done),
         Err(error) => {
             log::warn!("Recorder: {error}");
             Err(None)
@@ -344,6 +354,31 @@ mod tests {
                 Event::Lost => {}
                 other => {
                     assert_eq!(other, Event::Discarded);
+                    break;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_discard_answered_with_a_file_is_not_told_as_done() {
+        let recorder = Recorder::new();
+        let (events, heard) = crate::channel::channel();
+        let client = start(recorder.path.clone(), events);
+        let discard = Request::Discard { id: Some(1) };
+        assert!(client.send(discard.clone()));
+        let (_, mut stream) = recorder.accept_other_than_subscribe();
+        let saved = Saved {
+            path: "/a.mp4".into(),
+            ending: Ending::Locked,
+        };
+        tell(&mut stream, &Reply::Saved(saved));
+        loop {
+            match heard.recv_blocking().unwrap() {
+                Event::Lost => {}
+                other => {
+                    let why = Some((Refusal::Unavailable, SAVED_FIRST.to_owned()));
+                    assert_eq!(other, Event::Answered(discard, Err(why)));
                     break;
                 }
             }

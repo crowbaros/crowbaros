@@ -305,7 +305,7 @@ impl MarkView {
         };
         let sign = if paused {
             p.icon(Icon::Pause, ink, 10.).flex_none().into_any_element()
-        } else if run.is_some_and(Run::listens) {
+        } else if m.recording.flow.listens() {
             p.icon(Icon::Microphone, ink, 10.).flex_none().into_any_element()
         } else {
             div()

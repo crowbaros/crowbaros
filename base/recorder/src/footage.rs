@@ -109,13 +109,21 @@ fn rewritten(draft: &Draft, finish: Finish, by: By<'_>, disk: Disk) -> io::Resul
 }
 
 /// Move a recording to the person's Trash, or remove one that has nothing to
-/// play.
+/// play. After an error it is still on the disk.
 pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<()> {
-    if !trim(&draft)? {
-        return Ok(());
+    match trim(&draft) {
+        Ok(true) => {}
+        Ok(false) => return Ok(()),
+        Err(error) => {
+            draft.leave();
+            return Err(error);
+        }
     }
     let dir = draft.dir().to_owned();
-    let name = draft.publish().map_err(|Unpublished { error, .. }| error)?;
+    let name = draft.publish().map_err(|Unpublished { draft, error }| {
+        draft.leave();
+        error
+    })?;
     move_to_trash_in(&dir.join(&name), &home.join(".local/share/Trash"))
         .map_err(|error| io::Error::other(format!("{error} It is saved as {name}")))?;
     Ok(())
@@ -289,6 +297,44 @@ mod tests {
             assert_eq!(saved.path, free.to_str().unwrap());
             assert_eq!(std::fs::read(free).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1000);
+        }
+    }
+
+    #[test]
+    fn a_discard_that_fails_keeps_the_recording() {
+        const STAMP: &str = "20261221-120000";
+        let plays = [
+            block(b"moov", 4, false),
+            block(b"moof", 4, false),
+            block(b"mdat", 9, false),
+        ]
+        .concat();
+        for blocked in ["the name", "the Trash"] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = Kind::Recording.dir(home.path());
+            let mut draft = Kind::Recording.draft(home.path(), STAMP).unwrap();
+            draft.write_all(&plays).unwrap();
+            let taken = if blocked == "the name" {
+                std::fs::write(dir.join(format!("recording-{STAMP}.mp4")), b"taken").unwrap();
+                for n in 1..1000 {
+                    std::fs::write(dir.join(format!("recording-{STAMP}-{n}.mp4")), b"taken").unwrap();
+                }
+                1000
+            } else {
+                std::fs::create_dir_all(home.path().join(".local/share")).unwrap();
+                std::fs::write(home.path().join(".local/share/Trash"), b"in the way").unwrap();
+                0
+            };
+            discard(draft, home.path()).unwrap_err();
+            let left: Vec<_> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert_eq!(left.len(), taken + 1, "{blocked}");
+            assert!(
+                left.iter().any(|file| std::fs::read(file).unwrap() == plays),
+                "{blocked}"
+            );
         }
     }
 }

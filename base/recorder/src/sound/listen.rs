@@ -11,6 +11,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const PW_RECORD: &str = "pw-record";
+const PW_METADATA: &str = "pw-metadata";
+/// How long PipeWire has to say which microphone is the default.
+const NAME_TIMEOUT: Duration = Duration::from_millis(500);
 const FRAME_BYTES: usize = size_of::<Frame>();
 /// Samples PipeWire hands over at a time, which is what it does by itself.
 const CHUNK: &str = "1024";
@@ -20,38 +23,79 @@ const WAITED_FOR: Duration = Duration::from_secs(1);
 
 /// Where sound is heard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Place {
+pub(super) enum Place<'a> {
     /// What the default output plays, whichever output that becomes.
     Desktop,
-    /// The microphone that is the default now, and no other after it.
-    Microphone,
+    /// The microphone PipeWire calls by this name, and no other.
+    Microphone(&'a str),
 }
 
-impl fmt::Display for Place {
+/// The name in what `pw-metadata` prints of a default.
+fn named(said: &str) -> Option<String> {
+    let (_, value) = said.split_once("value:'")?;
+    let (value, _) = value.rsplit_once("' type:")?;
+    let value: serde_json::Value = serde_json::from_str(value).ok()?;
+    let name = value.get("name")?.as_str()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The name of the microphone that is the default now, if there is one.
+pub(super) fn default_microphone() -> Option<String> {
+    let mut child = Command::new(PW_METADATA)
+        .args(["-n", "default", "0", "default.audio.source"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let by = Instant::now() + NAME_TIMEOUT;
+    while matches!(child.try_wait(), Ok(None)) {
+        if Instant::now() >= by {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let mut said = String::new();
+    child.stdout.take()?.read_to_string(&mut said).ok()?;
+    named(&said)
+}
+
+impl fmt::Display for Place<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Desktop => "desktop sound",
-            Self::Microphone => "the microphone",
+            Self::Microphone(_) => "the microphone",
         })
     }
 }
 
-impl Place {
+impl Place<'_> {
     fn properties(self) -> &'static str {
         match self {
             Self::Desktop => {
                 r#"{ node.name = "crowbar-recorder-desktop", media.name = "Screen recording", stream.capture.sink = true }"#
             }
-            Self::Microphone => {
-                r#"{ node.name = "crowbar-recorder-microphone", media.name = "Screen recording", node.dont-reconnect = true }"#
+            Self::Microphone(_) => {
+                r#"{ node.name = "crowbar-recorder-microphone", media.name = "Screen recording", node.dont-reconnect = true, node.dont-fallback = true, node.dont-move = true }"#
             }
         }
     }
 }
 
-struct Heard {
+pub(super) struct Heard {
     track: Track,
     last: Option<Instant>,
+}
+
+/// What a source gave until it was let go of.
+pub(super) struct Tail(Arc<Mutex<Heard>>);
+
+impl Tail {
+    pub(super) fn mix_into(&self, out: &mut [Frame], upto: Instant) {
+        lock(&self.0).track.mix_into(out, upto);
+    }
 }
 
 /// A source that is being heard. It is let go of when this is dropped.
@@ -98,8 +142,12 @@ fn read(mut sound: ChildStdout, heard: &Mutex<Heard>) {
 
 impl Listener {
     /// Listen at `place`, passing on what the program says if `aloud`.
-    pub(super) fn start(place: Place, aloud: bool) -> io::Result<Self> {
-        let mut child = Command::new(PW_RECORD)
+    pub(super) fn start(place: Place<'_>, aloud: bool) -> io::Result<Self> {
+        let mut command = Command::new(PW_RECORD);
+        if let Place::Microphone(name) = place {
+            command.args(["--target", name]);
+        }
+        let mut child = command
             .args(["--raw", "--format", "f32", "--channels", "2"])
             .args(["--rate", &RATE.to_string(), "--latency", CHUNK])
             .args(["-P", place.properties(), "-"])
@@ -124,6 +172,12 @@ impl Listener {
             .spawn(move || read(sound, &heard))?;
         listener.reader = Some(reader);
         Ok(listener)
+    }
+
+    /// Let go of the source. It is not held once this returns. What it gave is
+    /// kept to be mixed.
+    pub(super) fn release(self) -> Tail {
+        Tail(Arc::clone(&self.heard))
     }
 
     pub(super) fn ended(&mut self) -> bool {
@@ -159,6 +213,40 @@ impl Drop for Listener {
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn the_default_is_read_whatever_it_is_called(name in "[ -~äß]{1,40}") {
+            let value = serde_json::json!({ "name": name });
+            let said = format!(
+                "Found \"default\" metadata 43\nupdate: id:0 key:'default.audio.source' value:'{value}' type:'Spa:String:JSON'\n"
+            );
+            prop_assert_eq!(named(&said), Some(name));
+        }
+
+        #[test]
+        fn anything_else_names_none(said in "[ -~]{0,80}") {
+            prop_assume!(!said.contains("value:'"));
+            prop_assert_eq!(named(&said), None);
+        }
+    }
+
+    #[test]
+    fn no_default_names_none() {
+        for said in [
+            "Found \"default\" metadata 39\n",
+            "value:'{\"name\":\"\"}' type:'x'",
+            "value:'null' type:'x'",
+        ] {
+            assert_eq!(named(said), None);
         }
     }
 }

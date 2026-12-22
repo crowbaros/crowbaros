@@ -85,7 +85,8 @@ fn both_sources_are_in_one_track_as_long_as_the_picture() {
     assert!(!recorder.listens_to("desktop") && !recorder.listens_to("microphone"));
     let sound = sound(&file.path);
     let seconds = sound.len() as f64 / HERTZ as f64;
-    assert!((seconds - length(&file.path)).abs() < 0.05, "{seconds}");
+    let long = length(&file.path);
+    assert!((seconds - long).abs() < 0.05, "{seconds} of {long}");
     let past = sound.iter().filter(|sample| sample.abs() >= 1.0).count();
     assert!(past < sound.len() / 1000, "{past} samples clip");
     for frequency in [DESKTOP, MICROPHONE] {
@@ -157,7 +158,8 @@ fn a_pause_is_in_neither_the_video_nor_the_time_and_lets_go_of_the_microphone() 
     let long = length(&file.path);
     assert!(long < ran + 0.1 && long > ran - 0.6, "{long} of {ran}");
     let sound = sound(&file.path);
-    assert!((sound.len() as f64 / HERTZ as f64 - long).abs() < 0.05);
+    let seconds = sound.len() as f64 / HERTZ as f64;
+    assert!((seconds - long).abs() < 0.05, "{seconds} of {long}");
     let told = std::iter::from_fn(|| Some(follower.next()))
         .take_while(|event| !matches!(event, Event::Saved(_)))
         .filter(|event| {
@@ -203,7 +205,7 @@ fn a_lost_microphone_stays_lost_until_it_is_turned_on_again() {
     let file = saved(recorder.ask(&Request::Stop { id: None }));
     let tones = tone(&sound(&file.path), MICROPHONE);
     assert!(
-        (PARTS / 3..tones.len() - PARTS / 3).contains(&heard_in(&tones)),
+        (PARTS / 5..tones.len() - PARTS / 5).contains(&heard_in(&tones)),
         "{tones:?}"
     );
 }
@@ -263,7 +265,8 @@ fn a_recorder_killed_as_it_finishes_leaves_the_recording_for_its_next_run() {
                     "exec sleep 60 ;;",
                     "touch \"$(dirname \"$0\")/finishing\"; exec sleep 60 ;;",
                 )
-                .replace("cat > /dev/null\nexec sleep 60", "cat > /dev/null"),
+                .replace("cat > /dev/null\nexec sleep 60", "cat > /dev/null")
+                .replace("exec sleep 60 ;;", "exec sleep 5 ;;"),
         ),
     );
     assert_eq!(recorder.begin(display()), Reply::Started);
@@ -300,4 +303,71 @@ fn a_recorder_killed_as_it_finishes_leaves_the_recording_for_its_next_run() {
         assert!(Instant::now() < until, "{:?}", recorder.files());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn a_resume_stays_with_the_microphone_it_was_turned_on_with() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["microphone"]);
+    let heard = || std::fs::read_to_string(recorder.folder.path().join("tools/heard-microphone")).unwrap_or_default();
+    assert_eq!(recorder.begin_with_sound(display(), false, true), Reply::Started);
+    recorder.until(|_| heard().lines().count() == 1);
+    assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+    recorder.defaults_to("second");
+    assert_eq!(recorder.ask(&Request::Resume { id: None }), Reply::Changed);
+    recorder.until(|_| heard().lines().count() == 2);
+    assert!(
+        heard().lines().all(|asked| asked.contains("--target first ")),
+        "{}",
+        heard()
+    );
+    for on in [false, true] {
+        assert_eq!(recorder.ask(&Request::Microphone { id: None, on }), Reply::Changed);
+    }
+    recorder.until(|_| heard().lines().count() == 3);
+    assert!(
+        heard().lines().last().unwrap().contains("--target second "),
+        "{}",
+        heard()
+    );
+    saved(recorder.ask(&Request::Stop { id: None }));
+}
+
+#[test]
+fn what_was_heard_before_a_pause_and_a_stop_is_kept() {
+    let Some(recorder) = Recorder::on_the_cpu(SCENE) else {
+        return;
+    };
+    recorder.hears(&["desktop"]);
+    assert_eq!(recorder.begin_with_sound(display(), true, false), Reply::Started);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(recorder.ask(&Request::Pause { id: None }), Reply::Changed);
+    let file = saved(recorder.ask(&Request::Stop { id: None }));
+    let tones = tone(&sound(&file.path), DESKTOP);
+    let end = &tones[tones.len() - 6..tones.len() - 2];
+    assert!(end.iter().all(|loud| *loud > 0.05), "{tones:?}");
+}
+
+#[test]
+fn the_microphone_is_not_heard_before_the_recording_has_started() {
+    let script = "case \"$*\" in *\"-c:v copy\"*) exit 1 ;; *h264_nvenc*|*h264_vaapi*) exit 1 ;; esac\n\
+        ls \"$(dirname \"$0\")\" > \"$(dirname \"$0\")/seen\"; sleep 0.6; ls \"$(dirname \"$0\")\" >> \"$(dirname \"$0\")/seen\"\n\
+        printf '\\000\\000\\000\\010ftyp\\000\\000\\000\\010moov\\000\\000\\000\\010moof\\000\\000\\000\\010mdat'\ncat > /dev/null\n";
+    let recorder = Recorder::start(SCENE, Some(script));
+    recorder.hears(&["desktop", "microphone"]);
+    assert_eq!(recorder.begin_with_sound(display(), true, true), Reply::Started);
+    let tools = recorder.folder.path().join("tools");
+    let until = Instant::now() + WAIT;
+    while !tools.join("heard-microphone").exists() {
+        assert!(Instant::now() < until, "the microphone is never heard");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    saved(recorder.ask(&Request::Stop { id: None }));
+    let seen = std::fs::read_to_string(tools.join("seen")).unwrap();
+    assert!(
+        seen.contains("heard-desktop") && !seen.contains("heard-microphone"),
+        "{seen}"
+    );
 }

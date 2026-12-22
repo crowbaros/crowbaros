@@ -177,6 +177,11 @@ impl Flow {
         }
     }
 
+    /// Whether the microphone hears the person, also while the recording ends.
+    pub(crate) fn listens(&self) -> bool {
+        matches!(self.phase, Phase::Recording { run, .. } if run.listens())
+    }
+
     pub(crate) fn is_locked(&self) -> bool {
         self.locked
     }
@@ -783,7 +788,13 @@ mod tests {
             let now = start + Duration::from_millis(later);
             prop_assert!(!flow.tick(now) && flow.next_second(now).is_none());
             prop_assert_eq!(flow.mark(), Some(Mark::Recording(elapsed / 1000)));
-            prop_assert!(!flow.run().unwrap().listens());
+            prop_assert!(!flow.listens());
+            let mut heard = Flow::default();
+            heard.step(told(elapsed, false, Source::On), start);
+            heard.step(Input::Stop, start);
+            prop_assert!(heard.listens(), "it hears until the recorder says otherwise");
+            heard.step(Input::Heard(State::Saving), start);
+            prop_assert!(!heard.listens());
             let asked = flow.step(Input::Pause(pause), now);
             let resume = vec![Effect::Send(Request::Resume { id: Some(1) })];
             prop_assert_eq!(asked, if pause { vec![] } else { resume });

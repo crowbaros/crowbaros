@@ -11,7 +11,7 @@ use crate::footage::Disk;
 use crate::gpu::Plane;
 use crate::graphics::Fitting;
 use crate::pace::By;
-use crate::recording::{Controls, Options, Outcome, Progress, record};
+use crate::recording::{Controls, Options, Outcome, Progress, record, wait_out_a_pause};
 use crate::sound::Feed;
 use crowbar_protocol::recorder::{Ending, Refusal, START_LIMIT, Target};
 use fulcrum::{DISPLAY, Do, Fulcrum, Refuses, Scene, Seen, WINDOW};
@@ -494,5 +494,41 @@ fn a_recording_is_made_in_the_memory_of_the_gpu_that_fulcrum_offers() {
         assert_eq!(files, 1);
         assert!(seen.in_gpu && seen.pictures > 10, "{seen:?}");
         assert_eq!(seen.sessions == 1, refuses == Refuses::Nothing, "{seen:?}");
+    }
+}
+
+#[test]
+fn an_encoder_that_fails_in_a_pause_is_followed_by_another_only_once_the_recording_goes_on() {
+    for (resumes, order, ending) in [
+        (true, None, None),
+        (false, None, Some(Ending::Stopped)),
+        (false, Some(Do::Lock), Some(Ending::Locked)),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let fulcrum = Fulcrum::start(
+            folder.path(),
+            Scene {
+                turned_away: 0,
+                ..SCENE
+            },
+        );
+        let socket = crate::capture::Fulcrum::new(fulcrum.socket.clone());
+        let controls = Controls::default();
+        assert_eq!(wait_out_a_pause(&socket, &controls), None);
+        controls.wish(|wishes| wishes.paused = true);
+        let began = Instant::now();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| wait_out_a_pause(&socket, &controls));
+            std::thread::sleep(Duration::from_millis(400));
+            assert!(!waits.is_finished());
+            match order {
+                Some(order) => fulcrum.tell(order),
+                None if resumes => controls.wish(|wishes| wishes.paused = false),
+                None => controls.ask(Ending::Stopped),
+            }
+            assert_eq!(waits.join().unwrap(), ending);
+        });
+        assert!(began.elapsed() < Duration::from_secs(4));
+        assert_eq!(fulcrum.seen().sessions, 0);
     }
 }

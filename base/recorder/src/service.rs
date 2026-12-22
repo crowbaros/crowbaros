@@ -130,6 +130,10 @@ fn refused(refusal: Refusal, message: impl Into<String>) -> Reply {
     }
 }
 
+fn saving() -> Reply {
+    refused(Refusal::Unavailable, "The recording is already being saved.")
+}
+
 fn not_recording() -> Reply {
     refused(Refusal::NotRecording, "Nothing is being recorded.")
 }
@@ -358,6 +362,11 @@ impl Service {
     }
 
     fn discard(&self, id: Option<u64>) -> Reply {
+        let inner = self.lock();
+        if inner.is(id) && matches!(inner.phase, Phase::Saving) {
+            return saving();
+        }
+        drop(inner);
         self.end(id, Controls::discard)
     }
 
@@ -370,7 +379,7 @@ impl Service {
                 return not_recording();
             }
             if !ask(&inner.controls) {
-                return refused(Refusal::NotRecording, "The recording is already being saved.");
+                return saving();
             }
             inner.waiting.push(finished);
         }

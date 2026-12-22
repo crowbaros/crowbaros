@@ -51,6 +51,8 @@ const PICTURE_INTERVAL: Duration = Duration::from_millis(12);
 const MISSES: u32 = 100;
 /// How long Fulcrum has to take back the picture asked for before a pause.
 const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often a paused recording with no encoder looks whether it goes on.
+const PAUSE_INTERVAL: Duration = Duration::from_millis(100);
 /// How often the sources of sound are looked after.
 const HEAR_INTERVAL: Duration = Duration::from_millis(50);
 /// How much of the time a start may take is for finding a way to record. The
@@ -234,6 +236,9 @@ pub(crate) fn record(
         hardware: ffmpeg::hardware(&options.devices),
     };
     let (taken, unread) = loop {
+        if told && let Some(ending) = wait_out_a_pause(&options.fulcrum, stop) {
+            return keep(draft, ending, options, finish(&sound), stop);
+        }
         let begin_by = if told { Instant::now() + begin_within } else { begin_by };
         let open_by = begin_by.min(Instant::now() + OPEN_TIMEOUT);
         let mut turn = match options.fulcrum.capture(target, pointer, open_by) {
@@ -312,6 +317,21 @@ pub(crate) fn record(
     keep(draft, ending, options, finish(&sound), stop)
 }
 
+/// Wait until a recording whose encoder failed is not paused, so that the next
+/// one begins with nothing of the pause. Gives what ended it meanwhile.
+pub(crate) fn wait_out_a_pause(fulcrum: &Fulcrum, stop: &Controls) -> Option<Ending> {
+    while stop.wishes().paused {
+        if let Some(asked) = stop.asked() {
+            return Some(asked.ending);
+        }
+        if !fulcrum.unlocked() {
+            return Some(Ending::Locked);
+        }
+        std::thread::sleep(PAUSE_INTERVAL);
+    }
+    None
+}
+
 fn finish(sound: &Sound) -> Finish {
     if sound.used() { Finish::Even } else { Finish::Silent }
 }
@@ -382,6 +402,7 @@ impl Session<'_> {
                     .unwrap_or_else(PoisonError::into_inner)
                     .get_or_insert(now);
                 handover.end(now);
+                sound.rest();
             });
             let writer = std::thread::Builder::new()
                 .name("recorder-writer".into())
@@ -415,12 +436,10 @@ impl Session<'_> {
                 }
             };
             let ended = self.follow(capture, &handover, begin_by);
-            if ended.ending == Ending::Locked {
-                sound.rest();
-            }
-            let _ = capture.close();
             *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             handover.end(ended.at);
+            sound.rest();
+            let _ = capture.close();
             if (told || handover.started()) && ended.ending != Ending::Failed {
                 progress(Progress::Saving);
             }
@@ -448,7 +467,9 @@ pub(crate) fn keep(draft: Draft, ending: Ending, options: &Options, finish: Fini
     if stop.discarded() {
         return match footage::discard(draft, &options.home) {
             Ok(()) => Outcome::Discarded,
-            Err(error) => Outcome::Lost(format!("The recording could not be moved to the Trash: {error}.")),
+            Err(error) => Outcome::Lost(format!(
+                "The recording could not be moved to the Trash: {error}. It is kept."
+            )),
         };
     }
     let from = Instant::now();
@@ -494,8 +515,8 @@ impl Session<'_> {
     }
 
     /// Hold the sources the person wants, and tell when one fares otherwise.
-    fn hear(&self, wanted: Wanted, paused: bool) {
-        let sources = self.sound.tend(wanted, paused, Instant::now());
+    fn hear(&self, wanted: Wanted, paused: bool, started: bool) {
+        let sources = self.sound.tend(wanted, paused, started, Instant::now());
         let before = std::mem::replace(
             &mut *self.sources.lock().unwrap_or_else(PoisonError::into_inner),
             sources,
@@ -513,10 +534,10 @@ impl Session<'_> {
             if let Some(buffer) = capture.recall(Instant::now() + RECALL_TIMEOUT)? {
                 handover.give_back(buffer);
             }
-            self.hear(wishes.sound, true);
+            self.hear(wishes.sound, true, true);
             clock
         } else {
-            self.hear(wishes.sound, false);
+            self.hear(wishes.sound, false, true);
             handover.resume(Instant::now())
         };
         (self.progress)(Progress::Turned(clock));
@@ -556,9 +577,10 @@ impl Session<'_> {
                 self.turn(capture, handover, wishes)?;
                 ask_from = now;
             }
-            if heard.is_none_or(|(at, wanted)| now >= at + HEAR_INTERVAL || wanted != wishes) {
-                self.hear(wishes.sound, wishes.paused);
-                heard = Some((now, wishes));
+            let started = handover.started();
+            if heard.is_none_or(|(at, before)| now >= at + HEAR_INTERVAL || before != (wishes, started)) {
+                self.hear(wishes.sound, wishes.paused, started);
+                heard = Some((now, (wishes, started)));
             }
             if !filled && now >= first_by {
                 return Err(io::Error::other("no picture came"));

@@ -50,7 +50,7 @@ fn length_of(frames: u64) -> Duration {
 }
 
 /// Write the sound of a recording that `started`, by the time `timing` tells,
-/// until it ends, and let go of the sources.
+/// until it ends.
 pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound, feed: &Feed) {
     let Some(mut writer) = feed.take() else {
         return;
@@ -89,7 +89,6 @@ pub(crate) fn play(started: Instant, timing: impl Fn() -> Timing, sound: &Sound,
         }
         std::thread::sleep(TICK);
     }
-    sound.rest();
     let _ = writer.finish();
 }
 

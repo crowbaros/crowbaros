@@ -71,6 +71,11 @@ PATH="${PATH#*:}" exec ffmpeg -v quiet -re -f lavfi -i "sine=frequency=$tone:sam
   -metadata title="$here/$name" -ac 2 -f f32le -
 "#;
 
+/// A stand-in that names the default microphone, which a file may change.
+const PW_METADATA: &str = r#"name=$(cat "$(dirname "$0")/default" 2>/dev/null || echo first)
+echo "update: id:0 key:'default.audio.source' value:'{\"name\":\"$name\"}' type:'Spa:String:JSON'"
+"#;
+
 impl Recorder {
     /// Starts the service with `script` as its FFmpeg and devices that make it
     /// try NVENC and VA-API, or with the real FFmpeg and devices.
@@ -148,9 +153,18 @@ impl Recorder {
         for source in sources {
             std::fs::write(tools.join(source), "").unwrap();
         }
-        let program = tools.join("pw-record");
-        std::fs::write(&program, format!("#!/bin/sh\n{PW_RECORD}")).unwrap();
-        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+        for (name, script) in [("pw-record", PW_RECORD), ("pw-metadata", PW_METADATA)] {
+            let program = tools.join(name);
+            if !program.exists() {
+                std::fs::write(&program, format!("#!/bin/sh\n{script}")).unwrap();
+                std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+            }
+        }
+    }
+
+    /// Makes another microphone the default.
+    pub(crate) fn defaults_to(&self, name: &str) {
+        std::fs::write(self.folder.path().join("tools/default"), name).unwrap();
     }
 
     /// Takes a source away.

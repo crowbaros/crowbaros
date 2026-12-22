@@ -474,6 +474,7 @@ impl Handover {
                 Work::Finish(owed) => {
                     if let Some(elapsed) = owed {
                         tally.cut_to(elapsed, 0);
+                        self.lock().cut = tally.cut;
                     }
                     return Ok(());
                 }

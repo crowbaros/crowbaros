@@ -213,6 +213,10 @@ fn change(request: &Request) -> Result<State, ActionError> {
 pub fn discard(_: &RecordDiscardArgs) -> Result<(), ActionError> {
     match ask(&Request::Discard { id: None }, STOP_TIMEOUT)? {
         Reply::Discarded => Ok(()),
+        Reply::Saved(saved) => Err(ActionError::conflict(format!(
+            "The recording was saved before it could be discarded: {}",
+            saved.path
+        ))),
         _ => Err(unexpected()),
     }
 }
