@@ -1774,12 +1774,17 @@ ACP today:
     without postponing it or letting two slow exports keep restarting
     each other. A write during that last recheck can give quiet sessions,
     including the one being checked, one more try within the foreground
-    budget. A single write as the next listing starts can be OpenCode
-    starting up. If the watcher sees two separate writes during that
-    pass, Lever gives quiet sessions one further foreground check,
-    even if the last export never wrote. After a quiet listing's
-    final check of every target, one change before the service picks
-    up the result is enough for a foreground check.
+    budget.
+
+    OpenCode can write once just by starting a listing. Two separate
+    writes can mean that an empty session got its first message while
+    the listing started. Lever checks again even if an older export
+    is still running or the last export never wrote. After the delayed
+    pass, Lever allows one such check within the foreground budget.
+    If the pass runs out of time, the next pass keeps that check.
+    After a quiet listing's final check of every target, one change
+    before the service picks up the result is enough for a foreground
+    check.
     A database replacement and a write to its log count separately,
     even if the watcher reads both at once. Creating a file
     and writing to it counts once. Further writes during an unchanged

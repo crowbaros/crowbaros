@@ -211,7 +211,7 @@ pub struct Classified {
     pub rechecking: bool,
     /// A write that may have invalidated a completed background recheck.
     pub reconcile: Option<Instant>,
-    /// The earliest background recheck with no later write known at listing time.
+    /// The earliest point when another write could invalidate a skipped quiet session.
     pub quiet_since: Option<Instant>,
 }
 
@@ -520,8 +520,12 @@ impl DiscoverySchedule {
     }
 
     pub(crate) fn observe_handoff(&mut self, found: &mut Classified) {
-        if let Some(since) = found.quiet_since {
-            self.check_extra_write(since);
+        if let Some(since) = found.reconcile.or(found.quiet_since) {
+            if matches!(self.reconciliation, Reconciliation::Done { .. }) {
+                self.check_extra_write(since);
+            } else {
+                found.changed_after |= self.busy_writes[1] > Some(since);
+            }
         }
         if let Some(check) = &found.final_check
             && self.missed >= Some(check.at)
@@ -1252,6 +1256,53 @@ mod tests {
                 assert_eq!(s.writes.background, Some(start));
             }
             assert_eq!(s.wait(now), None);
+        }
+    }
+
+    #[test]
+    fn an_extra_write_during_a_partial_listing_reaches_the_next_pass_once() {
+        for first in [0usize, 1, 2, usize::MAX] {
+            for second in [0usize, 1, 2] {
+                let (mut s, start) = schedule();
+                s.request(start);
+                assert!(s.take_due(start));
+                s.store_events(start, true, 2);
+                s.pass_finished(start, listed(1));
+                s.reconcile_write(start, start);
+                let delayed = start + RECONCILE_AFTER;
+                assert!(s.take_due(delayed));
+                let previous = delayed + Duration::from_millis(1);
+                s.store_changed(previous, true);
+                s.pass_finished(previous, listed(1));
+                let due = previous + Duration::from_millis(1);
+                s.request_followup(due);
+                assert!(s.take_due(due));
+                s.store_events(due, true, first);
+                let now = due + Duration::from_millis(1);
+                s.store_events(now, true, second);
+                let mut partial = Classified {
+                    more: true,
+                    reconcile: Some(previous),
+                    ..Classified::default()
+                };
+                s.observe_handoff(&mut partial);
+                s.continue_classification(now, 1, false);
+                assert!(s.take_due(now));
+                let extra = first.saturating_add(second) >= 2;
+                let last = if second > 0 { now } else { due };
+                assert_eq!(s.writes.foreground_only, extra.then_some(last));
+                assert_eq!(s.writes.background, Some(start));
+
+                let later = now + Duration::from_millis(1);
+                s.store_events(later, true, 2);
+                partial.reconcile = Some(now);
+                s.observe_handoff(&mut partial);
+                s.continue_classification(later, 1, false);
+                assert!(s.take_due(later));
+                assert_eq!(s.writes.foreground_only, Some(if extra { last } else { later }));
+                assert_eq!(s.writes.background, Some(start));
+                assert_eq!(s.wait(later), None);
+            }
         }
     }
 

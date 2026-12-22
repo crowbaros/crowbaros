@@ -1558,6 +1558,76 @@ fn an_unstamped_empty_session_can_gain_its_first_message_while_another_export_st
 }
 
 #[test]
+fn first_write_as_a_listing_starts_during_an_older_export() {
+    check_first_write_at_startup(false, true);
+}
+
+#[test]
+fn first_write_as_a_listing_starts_after_a_foreground_recheck() {
+    check_first_write_at_startup(true, true);
+}
+
+#[test]
+fn listing_startup_without_a_message_stops_while_an_older_export_stalls() {
+    for recheck in [false, true] {
+        check_first_write_at_startup(recheck, false);
+    }
+}
+
+fn check_first_write_at_startup(recheck: bool, message: bool) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let held = hold_export(&dir.0, "empty");
+    let stub = scripted_opencode(&dir.0, &db, Some(&wal));
+    let (lever, mut watcher, _older) = watch_stalled_with(&dir.0, &db, stub);
+    write_sessions_file(&db, &json!([session("old", 1), unstamped("empty")]));
+    let mut current = wait_for_attempt(&held, 2);
+    if recheck {
+        append_wal(&wal, b"write during export");
+        current.write_all(EMPTY).unwrap();
+        drop(current);
+        current = wait_for_attempt(&held, 3);
+    }
+    let script = dir.0.join("script.json");
+    let contents = fs::read(&script).unwrap();
+    replace_with_fifo(&script);
+    current.write_all(EMPTY).unwrap();
+    drop(current);
+
+    let mut startup = wait_for_reader(&script);
+    fs::remove_file(&script).unwrap();
+    fs::write(&script, &contents).unwrap();
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, if message { NONEMPTY } else { EMPTY }).unwrap();
+    let mut client = handshake(&lever.person);
+    let listings = dir.0.join("listings");
+    let before = count_lines(&listings);
+    if message {
+        append_wal(&wal, b"first message");
+    }
+    assert_eq!(ask_lever(&mut client, json!({"op":"status"}))["reply"], "status");
+    assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+    startup.write_all(&contents).unwrap();
+    drop(startup);
+    if message {
+        let id = expect_arrival(&mut watcher, "empty", None);
+        let listed = ask_lever(&mut client, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["threads"][0]["thread"], id);
+    } else {
+        wait_for_listing_pair(&listings, before);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+        assert_eq!(count_lines(&listings), before + 2);
+    }
+    assert_eq!(
+        count_lines(&dir.0.join("exports.log")),
+        2 + usize::from(recheck) + usize::from(message)
+    );
+}
+
+#[test]
 fn a_first_message_during_a_foreground_export_is_seen_before_a_stalled_export_ends() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");

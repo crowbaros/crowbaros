@@ -923,6 +923,12 @@ impl ExportWork {
             None => ExportPlan::Regular,
             Some(QuietExport::Checked(at)) if writes.latest >= Some(*at) => ExportPlan::Regular,
             Some(QuietExport::ForegroundRecheck(at)) if writes.foreground >= Some(*at) => ExportPlan::Regular,
+            Some(QuietExport::ForegroundRecheck(at)) if writes.foreground_only >= Some(*at) => {
+                ExportPlan::ForegroundOnly
+            }
+            Some(QuietExport::Checked(at) | QuietExport::ForegroundRecheck(at)) => {
+                ExportPlan::QuietSince(writes.latest.map_or(*at, |latest| latest.max(*at)))
+            }
             Some(QuietExport::BackgroundRecheck(started)) => {
                 if writes.background >= Some(*started) {
                     ExportPlan::Regular
@@ -934,7 +940,6 @@ impl ExportWork {
                     ExportPlan::QuietSince(*started)
                 }
             }
-            _ => ExportPlan::Quiet,
         }
     }
 
@@ -1262,6 +1267,32 @@ mod tests {
                 work.next_export(id, known.writes, known.writes.idle.unwrap()),
                 ExportPlan::Regular
             ));
+        }
+    }
+
+    #[test]
+    fn a_quiet_foreground_recheck_can_use_an_extra_write_only_within_the_short_budget() {
+        let start = Instant::now();
+        let recheck = start + Duration::from_secs(1);
+        let now = recheck + Duration::from_secs(1);
+        let mut work = ExportWork::default();
+        work.record_quiet("empty".into(), start, QuietExport::ForegroundRecheck);
+        work.record_quiet("empty".into(), recheck, QuietExport::ForegroundRecheck);
+        for latest in [start, recheck, now] {
+            let mut writes = StoreWrites {
+                latest: Some(latest),
+                foreground: Some(start),
+                ..StoreWrites::default()
+            };
+            let skipped = work.next_export("empty", writes, now);
+            assert!(matches!(skipped, ExportPlan::QuietSince(at) if at == latest.max(recheck)));
+            writes.foreground_only = Some(now);
+            assert!(matches!(
+                work.next_export("empty", writes, now),
+                ExportPlan::ForegroundOnly
+            ));
+            writes.foreground = Some(now);
+            assert!(matches!(work.next_export("empty", writes, now), ExportPlan::Regular));
         }
     }
 
