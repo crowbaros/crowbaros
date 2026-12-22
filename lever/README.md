@@ -1620,8 +1620,10 @@ ACP today:
     `opencode session export --standalone <id>`, without reading OpenCode's
     internal SQLite schema. Lever starts with the newest sessions. The
     first export gets up to 15 s. After 0.5 s it can finish in the
-    background so a store change can bring a fresh listing. Each instance
-    runs at most one such export and one other discovery command at a time.
+    background so a store change can bring a fresh listing. Each active
+    discovery runner allows one such export and one other command at a
+    time. When an instance changes or is disabled, its old runner can
+    still be finishing as a new one starts.
     Later exports share the pass's 2 s budget, including in new passes
     while the first export runs. With less than 0.5 s left, the rest wait
     for the next pass. An export cut short by that budget gets another
@@ -1658,10 +1660,15 @@ ACP today:
     recheck might itself have caused a write, Lever can check again on
     the one later pass after 5 s. Further writes can share that pass
     without postponing it or letting two slow exports keep restarting
-    each other. If a write arrives between passes while that last
-    recheck is running, Lever can check those quiet sessions again
-    within the foreground budget. A timeout on this extra check cannot
-    start another background export.
+    each other. A write between passes during that last recheck gives
+    quiet sessions, including the one being checked, one more try within
+    the foreground budget. A timeout here cannot start another background
+    export.
+
+    After the three follow-ups and the delayed pass, a write during an
+    unchanged listing can still look like the harness's own. In that
+    case, or if the extra check times out, an unstamped session's first
+    message may wait for the next store write.
 
     For a session OpenCode lists without an update time, Lever uses
     the discovery time when it creates the thread. A later listing can

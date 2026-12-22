@@ -310,7 +310,7 @@ impl OpenCodeSessionDiscoverer {
             found.changed_after |= check.changed;
         }
         let current = unseen.iter().position(|s| s.harness_session_id == held.id);
-        let Some((completed, export)) = known.listing_started.and_then(|at| held.take_before(at)) else {
+        let Some(export) = known.listing_started.and_then(|at| held.take_before(at)) else {
             held.removed |= current.is_none();
             if let Some(index) = current {
                 unseen.remove(index);
@@ -353,7 +353,7 @@ impl OpenCodeSessionDiscoverer {
                 _ => {
                     self.failures().remove(&held.id);
                     work.inconclusive.remove(&held.id);
-                    work.record_quiet(held.id, held.started, Some(completed));
+                    work.record_quiet(held.id, held.started, true);
                     return None;
                 }
             },
@@ -387,7 +387,7 @@ impl OpenCodeSessionDiscoverer {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
-                work.record_quiet(sid, started, None);
+                work.record_quiet(sid, started, false);
             }
         } else {
             session.created = summary.created_secs.or(session.created);
@@ -565,12 +565,15 @@ impl ExportWork {
             .retain(|id, _| listed.get(id).is_some_and(|s| s.stamp.is_none()));
     }
 
-    fn record_quiet(&mut self, id: String, started: Instant, completed_in_background: Option<Instant>) {
+    fn record_quiet(&mut self, id: String, started: Instant, background: bool) {
         self.unstamped_quiet
             .entry(id)
             .and_modify(|state| {
-                *state = if let Some(tried) = completed_in_background {
-                    QuietExport::BackgroundRecheck { started, tried }
+                *state = if background {
+                    QuietExport::BackgroundRecheck {
+                        started,
+                        tried: started,
+                    }
                 } else {
                     QuietExport::ForegroundRecheck(started)
                 }
@@ -648,18 +651,18 @@ struct PendingExport {
 }
 
 impl PendingExport {
-    fn take_before(&mut self, listing: Instant) -> Option<(Instant, Export)> {
+    fn take_before(&mut self, listing: Instant) -> Option<Export> {
         if self.completed.is_none() {
             self.completed = match self.result.try_recv() {
                 Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Disconnected) => return Some((Instant::now(), Err(ExportError::Failed))),
+                Err(mpsc::TryRecvError::Disconnected) => return Some(Err(ExportError::Failed)),
                 Err(mpsc::TryRecvError::Empty) => return None,
             };
         }
         if self.completed.as_ref()?.0 >= listing {
             return None;
         }
-        self.completed.take()
+        self.completed.take().map(|(_, export)| export)
     }
 }
 
@@ -778,4 +781,35 @@ pub(super) fn parse_cli_session_export(stdout: &str) -> Option<ExportSummary> {
         title,
         created_secs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_recheck_only_covers_writes_before_it_started() {
+        let before = Instant::now();
+        let started = before + Duration::from_secs(1);
+        let during = started + Duration::from_secs(1);
+        let finished = during + Duration::from_secs(1);
+        let after = finished + Duration::from_secs(1);
+        let mut work = ExportWork::default();
+        work.record_quiet("empty".into(), before, false);
+        work.record_quiet("empty".into(), started, true);
+        for at in [before, started, during, finished, after] {
+            let writes = StoreWrites {
+                latest: Some(at),
+                foreground: Some(at),
+                foreground_only: Some(at),
+                ..StoreWrites::default()
+            };
+            let plan = work.next_export("empty", writes);
+            if at < started {
+                assert!(matches!(plan, ExportPlan::Quiet));
+            } else {
+                assert!(matches!(plan, ExportPlan::ForegroundOnly));
+            }
+        }
+    }
 }

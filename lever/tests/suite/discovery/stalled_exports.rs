@@ -462,13 +462,17 @@ fn hold_until_interrupted(full: &Path, other: &Path, wal: &Path, n: usize) -> Fi
     let response = wait_for_attempt(full, n);
     std::thread::sleep(Duration::from_millis(700));
     fs::write(wal, b"write").unwrap();
-    let mut short = wait_for_attempt(other, n + 1);
+    wait_for_interruption(other, n + 1);
+    response
+}
+
+fn wait_for_interruption(fifo: &Path, attempt: usize) {
+    let mut short = wait_for_attempt(fifo, attempt);
     wait_until("the interrupted export to stop", || {
         short
             .write_all(b" ")
             .is_err_and(|err| err.kind() == std::io::ErrorKind::BrokenPipe)
     });
-    response
 }
 
 fn watch_interrupted_rechecks(dir: &Path, db: &Path) -> (RunningLever, UnixStream, PathBuf, PathBuf) {
@@ -524,13 +528,15 @@ fn an_idle_write_after_delayed_reconciliation_reveals_the_first_message_while_an
     delayed.write_all(EMPTY).unwrap();
     drop(delayed);
     let _slow = wait_for_attempt(&second, 10);
+    wait_for_interruption(&first, 11);
     std::thread::sleep(Duration::from_millis(800));
-    assert_eq!(count_lines(&dir.0.join("exports.log")), 10);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 11);
     fs::remove_file(&first).unwrap();
     fs::write(&first, NONEMPTY).unwrap();
     fs::write(&wal, b"first message").unwrap();
     watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     expect_arrival(&mut watcher, "first", None);
+    assert_eq!(count_lines(&dir.0.join("exports.log")), 12);
 }
 
 #[test]
@@ -852,7 +858,7 @@ fn first_message_during_export(write: StoreWrite) {
 }
 
 #[test]
-fn an_unstamped_export_that_writes_as_it_finishes_gets_one_recheck() {
+fn an_unstamped_session_can_gain_its_first_message_during_its_last_background_recheck() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
     let held = hold_export(&dir.0, "slow");
@@ -870,6 +876,30 @@ fn an_unstamped_export_that_writes_as_it_finishes_gets_one_recheck() {
     std::thread::sleep(Duration::from_millis(1000));
     assert_eq!(count_lines(&exports), 2);
     assert_eq!(ask_lever(&mut watcher, json!({"op":"list"}))["threads"], json!([]));
+
+    let mut stale = wait_for_attempt(&held, 3);
+    std::thread::sleep(Duration::from_millis(1000));
+    let listings = dir.0.join("listings");
+    let before = count_lines(&listings);
+    fs::remove_file(&held).unwrap();
+    fs::write(&held, NONEMPTY).unwrap();
+    fs::write(&wal, b"first message").unwrap();
+    wait_until("the first message to bring a listing", || {
+        count_lines(&listings) >= before + 2
+    });
+    stale.write_all(EMPTY).unwrap();
+    drop(stale);
+
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    expect_arrival(&mut watcher, "slow", None);
+    assert_eq!(
+        ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(count_lines(&exports), 4);
 }
 
 #[test]
