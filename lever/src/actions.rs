@@ -24,7 +24,6 @@ use std::os::fd::RawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
@@ -226,7 +225,33 @@ pub(crate) struct ActionRunContext<'a> {
     pub(crate) cgroup_dir: Option<&'a Path>,
     pub(crate) wayland_display: Option<&'a Path>,
     pub(crate) workspace: Option<DesktopWorkspace>,
-    pub(crate) cancel: Option<&'a AtomicBool>,
+    pub(crate) cancel: Option<&'a StartGate>,
+}
+
+const CANCELLED: &str = "The crowbar command was cancelled.";
+
+/// Whether an action may still start a program. Once `close` returns, none
+/// starts.
+#[derive(Default)]
+pub(crate) struct StartGate(std::sync::Mutex<bool>);
+
+impl StartGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn close(&self) {
+        *self.lock() = true;
+    }
+
+    fn closed(&self) -> bool {
+        *self.lock()
+    }
+
+    fn start<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
+        let closed = self.lock();
+        (!*closed).then(start)
+    }
 }
 
 /// (and removing Lever's own otherwise), and collecting bounded stdout and
@@ -259,9 +284,6 @@ fn run_bounded(
         let mut active_cgroup = ctx.cgroup_dir;
         loop {
             if let Some(workspace) = ctx.workspace {
-                if ctx.cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                    return Err("The desktop task was stopped.".into());
-                }
                 let current = ctx
                     .wayland_display
                     .zip(active_cgroup)
@@ -270,11 +292,17 @@ fn run_bounded(
                     return Err(unavailable.into());
                 }
             }
-            let spawned = active_cgroup
-                .map(cgroup::open_procs_for_exec)
-                .transpose()
-                .map_err(SpawnHarnessError::Cgroup)
-                .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs));
+            let start = || {
+                active_cgroup
+                    .map(cgroup::open_procs_for_exec)
+                    .transpose()
+                    .map_err(SpawnHarnessError::Cgroup)
+                    .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs))
+            };
+            let spawned = match ctx.cancel {
+                Some(gate) => gate.start(start).ok_or(CANCELLED)?,
+                None => start(),
+            };
             match spawned {
                 Ok(child) => break child,
                 Err(SpawnHarnessError::Cgroup(_)) if ctx.workspace.is_some() => return Err(unavailable.into()),
@@ -337,9 +365,9 @@ fn run_bounded(
                 break status;
             }
             Ok(None) => {
-                if ctx.cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+                if ctx.cancel.is_some_and(StartGate::closed) {
                     cleanup(worker, stdin_thread, out_thread, err_thread);
-                    return Err("The crowbar command was cancelled.".to_string());
+                    return Err(CANCELLED.to_string());
                 }
                 if Instant::now() >= deadline {
                     cleanup(worker, stdin_thread, out_thread, err_thread);
@@ -965,7 +993,8 @@ exit 1
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         let procs = dir.join("cgroup.procs");
         fs::write(&procs, "").unwrap();
-        let stopped = AtomicBool::new(true);
+        let stopped = StartGate::default();
+        stopped.close();
         let ctx = ActionRunContext {
             thread_id: Some("child"),
             cgroup_dir: Some(&dir),
@@ -1001,6 +1030,26 @@ exit 1
         assert!(run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(1), 10).is_err());
         assert!(!ran.exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn closing_the_gate_waits_for_a_start_under_way_and_lets_none_begin_after() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for _ in 0..200 {
+            let gate = StartGate::default();
+            let started = AtomicUsize::new(0);
+            std::thread::scope(|scope| {
+                let worker = scope.spawn(
+                    || {
+                        while gate.start(|| started.fetch_add(1, Ordering::SeqCst)).is_some() {}
+                    },
+                );
+                gate.close();
+                let at_close = started.load(Ordering::SeqCst);
+                worker.join().unwrap();
+                assert_eq!(started.load(Ordering::SeqCst), at_close);
+            });
+        }
     }
 
     #[test]

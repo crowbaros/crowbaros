@@ -45,7 +45,7 @@ impl Service {
             }
             if let Some(turn) = pending.turn()
                 && let Some(scope) = self.desktop_slot(pending.thread_id())
-                && (scope.turn != turn || !self.desktop_workspace_live(pending.thread_id()))
+                && (scope.turn != turn || !self.desktop_current(pending.thread_id()))
             {
                 self.finish_cancelled_capture(pending.kind, "This desktop task is no longer active.", &mut effects);
                 continue;

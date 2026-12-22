@@ -3844,12 +3844,7 @@ impl Service {
         if self.desktop_slot(child).is_some() {
             self.prime_turn_waits(child);
             if !self.watched_workspace(child) || !self.desktop_current(child) {
-                return self.fail_turn(
-                    child,
-                    turn,
-                    "The desktop task lost its workspace before it could start.",
-                    log,
-                );
+                return self.fail_turn(child, turn, crate::harness::review_failure::WORKSPACE, log);
             }
             self.turns.shares_mut().turn_reached_fulcrum(child);
         }

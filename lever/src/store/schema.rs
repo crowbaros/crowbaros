@@ -6,7 +6,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 50;
+pub(super) const SCHEMA_VERSION: u32 = 52;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -520,7 +520,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(&migration, "promotions", "child_turn", "INTEGER")?;
     ensure_column(&migration, "promotions", "folder_id", "TEXT")?;
     let upgrade_kind =
-        prev_schema_version.is_none_or(|v| v < 50) && table_has_column(&migration, "task_groups", "kind")?;
+        prev_schema_version.is_none_or(|v| v < 52) && table_has_column(&migration, "task_groups", "kind")?;
     if upgrade_kind {
         migration
             .execute_batch("ALTER TABLE task_groups RENAME COLUMN kind TO previous_kind;")

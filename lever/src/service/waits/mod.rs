@@ -651,12 +651,7 @@ impl Service {
         let mut effects = Effects::default();
 
         if !self.waits.active_draws.is_empty() || !self.waits.active.is_empty() {
-            let expired: Vec<_> = self
-                .active_desktop_tasks()
-                .filter(|(child, _)| !self.desktop_workspace_live(child))
-                .map(|(child, turn)| (child.clone(), turn))
-                .collect();
-            for (child, turn) in expired {
+            for (child, turn) in self.expired_desktop_tasks() {
                 effects.broadcasts.extend(self.cancel_waits(
                     |id, number, _| id == child && number == turn,
                     "The desktop task lost its workspace or access.",

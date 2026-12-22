@@ -5,6 +5,15 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 fn start_desktop(dir: &Path, calls: Value, locked: bool) -> (FakeFulcrum, RunningLever, UnixStream, String) {
+    start_desktop_with(dir, calls, locked, &[])
+}
+
+fn start_desktop_with(
+    dir: &Path,
+    calls: Value,
+    locked: bool,
+    options: &[&str],
+) -> (FakeFulcrum, RunningLever, UnixStream, String) {
     let fulcrum = FakeFulcrum::start(dir, vec![]);
     let root = dir.join("groups");
     fs::create_dir(&root).unwrap();
@@ -51,18 +60,20 @@ else:
         json!({"version":1,"instances":[instance],"new_thread":{}}).to_string(),
     )
     .unwrap();
+    let mut args = vec![
+        "--settings".into(),
+        file.display().to_string(),
+        "--cgroup-dir".into(),
+        root.display().to_string(),
+        "--fulcrum-wayland-socket".into(),
+        fulcrum.socket.display().to_string(),
+    ];
+    args.extend(options.iter().map(|&option| option.to_owned()));
     let lever = RunningLever::start_raw(
         dir,
         my_uid(),
         my_uid(),
-        &[
-            "--settings".into(),
-            file.display().to_string(),
-            "--cgroup-dir".into(),
-            root.display().to_string(),
-            "--fulcrum-wayland-socket".into(),
-            fulcrum.socket.display().to_string(),
-        ],
+        &args,
         &[("CROWBAR_BIN", bin.to_str().unwrap())],
     );
     let mut peer = handshake(&lever.person);
@@ -330,6 +341,39 @@ fn stopping_the_group_cancels_a_running_desktop_wait_and_revokes_further_input()
     assert_eq!(task["state"], "stopped", "{task}");
     assert_eq!(task["group_stopped"], true);
     assert!(fulcrum.state.lock().unwrap().input.is_empty());
+}
+
+#[test]
+fn a_message_that_wakes_an_idle_parent_leaves_the_childs_request_waiting() {
+    let dir = TempDir::new();
+    let (_fulcrum, lever, mut peer, parent) = start_desktop_with(
+        &dir.0,
+        json!([
+            {"name":"apps_start","arguments":{"id":"sample.desktop"}}
+        ]),
+        false,
+        &["--idle-timeout-ms", "150"],
+    );
+    let mut watcher = handshake(&lever.person);
+    watcher
+        .set_read_timeout(Some(std::time::Duration::from_secs(8)))
+        .unwrap();
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, assignment(&parent));
+    let child = receipt["child"].as_str().unwrap();
+    let answer = ask_to_start(&mut peer, child);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"text":"Another question"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "answered");
+    let record = resume(&mut peer, child);
+    assert_eq!(record["turns"][0]["requests"][0]["state"], "waiting", "{record}");
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    assert!(dir.0.join("launched").exists());
 }
 
 #[test]

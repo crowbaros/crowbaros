@@ -44,18 +44,23 @@ impl Service {
         child
             .recovery
             .as_ref()
-            .and_then(|owner| self.turns.working_turn(&owner.thread))
-            .is_some_and(|parent| {
-                parent.stop_asked.is_none()
-                    && matches!(
-                        parent.dispatch,
-                        TurnDispatch::WaitingForInit
-                            | TurnDispatch::WaitingForSession
-                            | TurnDispatch::WaitingForModel
-                            | TurnDispatch::WaitingForEffort
-                            | TurnDispatch::WaitingForMode
-                    )
-            })
+            .is_some_and(|owner| self.turn_starting(&owner.thread))
+    }
+
+    /// Whether a turn of `thread` waits for its session, so its access is not
+    /// known yet.
+    pub(super) fn turn_starting(&self, thread: &str) -> bool {
+        self.turns.working_turn(thread).is_some_and(|turn| {
+            turn.stop_asked.is_none()
+                && matches!(
+                    turn.dispatch,
+                    TurnDispatch::WaitingForInit
+                        | TurnDispatch::WaitingForSession
+                        | TurnDispatch::WaitingForModel
+                        | TurnDispatch::WaitingForEffort
+                        | TurnDispatch::WaitingForMode
+                )
+        })
     }
 
     pub(super) fn recovery_parent_status(

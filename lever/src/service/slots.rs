@@ -1696,11 +1696,11 @@ impl Service {
         let desktop = if let Some((parent, turn)) = desktop {
             let socket = wayland_display
                 .as_ref()
-                .ok_or("The desktop task could not open its own workspace.")?;
+                .ok_or(crate::harness::review_failure::WORKSPACE)?;
             let workspace = cgroup_dir
                 .as_deref()
                 .and_then(|group| crate::actions::DesktopWorkspace::at(socket, group))
-                .ok_or("The desktop task could not verify its socket and control group.")?;
+                .ok_or(crate::harness::review_failure::WORKSPACE)?;
             Some(DesktopAssignment {
                 parent,
                 turn,
@@ -1752,7 +1752,7 @@ impl Service {
                 }
                 if desktop.is_some() {
                     self.mcp.remove_harness(&key);
-                    return Err("The desktop task could not start in its own control group.".into());
+                    return Err(crate::harness::review_failure::WORKSPACE.into());
                 }
                 match self.harness_factory.spawn(
                     &cfg,

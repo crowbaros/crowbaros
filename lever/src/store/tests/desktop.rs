@@ -75,9 +75,8 @@ fn only_an_attached_live_desktop_assignment_owns_a_workspace() {
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn older_records_keep_their_kind_and_only_a_new_desktop_assignment_can_start_a_workspace() {
-    let store = store_in_temp("desktop-upgrade");
+fn a_store_takes_desktop_tasks_after_an_upgrade(from: u32) {
+    let store = store_in_temp(&format!("desktop-upgrade-{from}"));
     let path = store.path().to_owned();
     begin_thread(&store, "parent", "Check");
     for kind in ["review", "research"] {
@@ -99,7 +98,13 @@ fn older_records_keep_their_kind_and_only_a_new_desktop_assignment_can_start_a_w
             "ALTER TABLE task_groups DROP COLUMN kind;
          ALTER TABLE task_groups ADD COLUMN kind TEXT NOT NULL DEFAULT 'review' CHECK(kind IN ('review','research'));
          UPDATE task_groups SET kind=caller_key;
-         UPDATE meta SET value='49' WHERE key='schema_version';",
+",
+        )
+        .unwrap();
+    legacy
+        .execute(
+            "UPDATE meta SET value=?1 WHERE key='schema_version'",
+            [from.to_string()],
         )
         .unwrap();
     drop(legacy);
@@ -116,4 +121,11 @@ fn older_records_keep_their_kind_and_only_a_new_desktop_assignment_can_start_a_w
     assert_eq!(store.desktop_assignment("desktop").unwrap(), None);
     store.close().unwrap();
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn older_records_keep_their_kind_and_only_a_new_desktop_assignment_can_start_a_workspace() {
+    for from in [49, 50, 51] {
+        a_store_takes_desktop_tasks_after_an_upgrade(from);
+    }
 }

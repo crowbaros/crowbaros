@@ -577,9 +577,41 @@ impl Service {
                 .is_ok_and(|parent| self.desktop_eligible(&scope.parent, &parent, instance))
     }
 
+    /// Whether the parent of a live desktop task is starting its session, or
+    /// changing its Model or effort. The task can do nothing until the
+    /// parent's access is confirmed, and ends if it is not.
+    fn desktop_parent_starting(&self, child: &str) -> bool {
+        let Some(scope) = self.desktop_slot(child) else {
+            return false;
+        };
+        self.desktop_workspace_live(child)
+            && !self.machine_turns_stopped(child)
+            && !self.machine_turns_stopped(&scope.parent)
+            && (self.turn_starting(&scope.parent) || self.session_change_pending(&scope.parent))
+            && self.review_parent(&scope.parent).is_ok_and(|parent| {
+                !parent.has_pending_move()
+                    && parent
+                        .session_instance
+                        .as_deref()
+                        .and_then(|id| self.instance_config(id))
+                        .is_some_and(|inst| inst.enabled && access_covers_desktop(inst.kind, &parent.mode))
+            })
+    }
+
+    /// Stops the launches of desktop tasks that have lost their access, before
+    /// the change that took it is answered.
+    pub(super) fn cancel_expired_launches(&mut self) {
+        for (child, turn) in self.expired_desktop_tasks() {
+            let replies =
+                self.pending_actions
+                    .cancel_for_turn(&child, Some(turn), crate::harness::review_failure::WORKSPACE);
+            self.reply_later_all(replies);
+        }
+    }
+
     pub(super) fn expired_desktop_tasks(&self) -> Vec<(String, u64)> {
         self.active_desktop_tasks()
-            .filter(|(child, _)| !self.desktop_current(child))
+            .filter(|(child, _)| !self.desktop_current(child) && !self.desktop_parent_starting(child))
             .map(|(child, turn)| (child.clone(), turn))
             .collect()
     }
@@ -857,7 +889,10 @@ impl Service {
             }
             let selected_tools = selected
                 .as_ref()
-                .filter(|target| target.matches_assignment(&choice.instance, &choice.model, &choice.effort))
+                .filter(|target| {
+                    !matches!(request.assignment, AssignmentKind::Desktop)
+                        && target.matches_assignment(&choice.instance, &choice.model, &choice.effort)
+                })
                 .and_then(|target| target.tools);
             let required = choice.tools.or(selected_tools);
             let plan = match self

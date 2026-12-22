@@ -37,7 +37,7 @@ struct PendingActionEntry {
     req_id: u64,
     thread_id: String,
     turn: Option<u64>,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cancel: std::sync::Arc<crate::actions::StartGate>,
 }
 
 /// Coordinates background worker threads running non-root `crowbar` OS actions.
@@ -83,7 +83,7 @@ impl Default for PendingActions {
 impl Drop for PendingActions {
     fn drop(&mut self) {
         for entry in self.active.values() {
-            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            entry.cancel.close();
         }
     }
 }
@@ -166,11 +166,11 @@ impl PendingActions {
             workspace,
         } = req;
         if let Some(prev) = self.active.remove(&peer_id) {
-            prev.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            prev.cancel.close();
         }
         self.next_req_id = self.next_req_id.wrapping_add(1);
         let req_id = self.next_req_id;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = std::sync::Arc::<crate::actions::StartGate>::default();
         self.active.insert(
             peer_id,
             PendingActionEntry {
@@ -260,7 +260,7 @@ impl PendingActions {
             entry.cancel();
         }
         if let Some(entry) = self.active.remove(&peer_id) {
-            entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            entry.cancel.close();
         }
     }
 
@@ -281,7 +281,7 @@ impl PendingActions {
         let mut replies = self.capabilities.cancel_for_turn(thread_id, turn, why);
         for peer_id in matching {
             if let Some(entry) = self.active.remove(&peer_id) {
-                entry.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                entry.cancel.close();
                 replies.push(PeerReply {
                     peer_id,
                     message: mcp_result(false, why.to_string(), None),

@@ -176,7 +176,6 @@ impl Service {
         effects.broadcasts.extend(self.expire_secret_requests(log));
         let expired_shares = self.expire_waiting_shares();
         let expired_terminal = self.expire_terminal_reads();
-        let wait_effects = self.process_waits();
         for (child, turn) in self.expired_desktop_tasks() {
             effects
                 .broadcasts
@@ -185,6 +184,7 @@ impl Service {
                 .broadcasts
                 .extend(self.stop_turn_work(&child, Some(turn), false, false, log));
         }
+        let wait_effects = self.process_waits();
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         let recording_effects = self.process_recordings(log);
