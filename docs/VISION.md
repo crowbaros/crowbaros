@@ -126,7 +126,8 @@ Fulcrum decides what a recording can show. Asks, the lock screen,
 notification cards, Screenshot's controls and the recording's own are
 never in it.
 Locking the desktop ends a recording and saves it. A recording is the
-person's to start: a thread cannot make one.
+person's to start: the Agent has no tool for one, and the recorder refuses
+a thread.
 
 ## The Agent
 

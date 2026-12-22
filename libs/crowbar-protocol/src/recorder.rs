@@ -9,12 +9,18 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// The socket for the shell's account.
 pub const SURFACE_SOCKET: &str = "/run/crowbar-recorder/surface";
 pub const SOCKET_ENV: &str = "CROWBAR_RECORDER_SOCKET";
 const SOCKET_NAME: &str = "crowbar-recorder/socket";
 pub const MAX_LINE: usize = 16 * 1024;
+/// The longest the recorder looks for an encoder before it answers a start.
+pub const START_LIMIT: Duration = Duration::from_secs(30);
+/// How long a client waits for the answer to a start: longer than
+/// [`START_LIMIT`], so no recording begins after its client gave up.
+pub const START_ANSWER: Duration = Duration::from_secs(45);
 
 /// The socket for the person's account.
 pub fn socket_path(uid: u32) -> PathBuf {
