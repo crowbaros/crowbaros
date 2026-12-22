@@ -3,6 +3,7 @@
 
 use crowbar_actions::time_format::{self, TimeFormat, TimeFormatChoice, TimeFormatPaths};
 use crowbar_actions::time_zone::{self, ClockStatus, CurrentZone, TimeZonePaths, Zone};
+use crowbar_actions::zone_suggestions::{self, ZoneSuggestionsPaths, ZoneSuggestionsSetArgs};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the Date & Time page reads and changes.
@@ -14,6 +15,8 @@ pub(crate) trait ClockBackend: Send + Sync {
     fn sync(&self) -> Result<ClockStatus, String>;
     fn set_zone(&self, zone: &str) -> Result<(), String>;
     fn set_time_format(&self, format: TimeFormat) -> Result<(), String>;
+    fn suggestions(&self) -> Result<bool, String>;
+    fn set_suggestions(&self, enabled: bool) -> Result<(), String>;
 }
 
 pub(crate) struct SystemClockBackend(TimeZonePaths);
@@ -52,6 +55,20 @@ impl ClockBackend for SystemClockBackend {
     fn set_time_format(&self, format: TimeFormat) -> Result<(), String> {
         TimeFormatPaths::for_user()
             .and_then(|paths| time_format::set(&paths, &TimeFormatChoice { format }))
+            .map(drop)
+            .map_err(|e| e.message)
+    }
+
+    fn suggestions(&self) -> Result<bool, String> {
+        ZoneSuggestionsPaths::for_user()
+            .and_then(|paths| zone_suggestions::get(&paths))
+            .map(|saved| saved.enabled)
+            .map_err(|e| e.message)
+    }
+
+    fn set_suggestions(&self, enabled: bool) -> Result<(), String> {
+        ZoneSuggestionsPaths::for_user()
+            .and_then(|paths| zone_suggestions::set(&paths, &ZoneSuggestionsSetArgs { enabled }))
             .map(drop)
             .map_err(|e| e.message)
     }

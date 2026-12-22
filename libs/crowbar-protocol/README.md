@@ -157,10 +157,13 @@ links none of what is here (`xtask` checks it,
   either end wrote the number.
 - **`notifications`**: The versioned link from the person's notification
   service (`base/notify`) to the shell: `ToShell`, `ToService`, `CloseReason`,
-  `Urgency`, how long a card stays (`timeout_for`, `clamp_timeout`), and
+  `Urgency`, a card's buttons (`CardAction`, `card_actions`), how long a card stays (`timeout_for`, `clamp_timeout`), and
   `clean_text`, which both ends use to bound and clean what an app sent.
   `SOCKET_ENV` names the environment variable (`CROWBAR_NOTIFY_SOCKET`) that
-  says where the link's socket is.
+  says where the link's socket is. One image ships both ends, and they are
+  updated together. The version stays 1 for buttons: a card with none is
+  written as it was before there were any, and an end that knows none refuses
+  a card with one.
 - **`service_report`**: Base's service report, which root's
   `crowbar-monitor-status` (`base/desktop/monitor-status-run`) publishes and
   `crowbar-actions` and Lever read: where it is (`PATH`), the most the

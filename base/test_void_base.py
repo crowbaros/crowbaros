@@ -701,7 +701,7 @@ class Desktop(BuildFixture):
             'crowbaros-transfer', 'crowbaros-studio-settings', 'crowbaros-lever-settings', 'crowbar-helpers',
             'crowbar-launcher', 'crowbar-lever', 'crowbar-tree-driver', 'crowbar-agent', 'crowbar-portal',
             'crowbar-notify', 'crowbar', 'crowbar-transfer', 'crowbar-recorder',
-            'crowbar-vendor-updates'])
+            'crowbar-vendor-updates', 'crowbar-zone-suggestions'])
         self.assertEqual(args[1::2], image.workspace_programs())
 
     def test_fulcrums_programs_are_left_in_its_own_target_dir_and_the_rest_in_the_workspaces(self):
@@ -2002,6 +2002,32 @@ class DesktopServicesCheck(unittest.TestCase):
         self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-vendor-updates'))
         self.assertFalse(self.passes(self.status(crowbar_vendor_updates='down: {}: 12s')))
 
+    def test_the_zone_suggestions_run_with_the_persons_account_and_desktop_environment(self):
+        self.assertEqual(image.PROGRAMS['crowbar-zone-suggestions'], 'base/zone-suggestions')
+        run = (rootfs.HERE / 'desktop/zone-suggestions-run').read_text()
+        self.assertIn(f'PERSON_UID={image.PERSON_UID}\n', run)
+        self.assertIn('exec chpst -u "$PERSON:', run)
+        self.assertIn('/usr/local/bin/crowbar-launcher as-app', run)
+        self.assertTrue(run.rstrip().endswith('/usr/local/bin/crowbar-zone-suggestions'))
+        self.assertFalse(self.passes(self.status(crowbar_zone_suggestions='down: {}: 12s')))
+
+    def test_only_an_image_with_the_lab_account_turns_zone_suggestions_off(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('if [ -n "$PERSON_PASSWORD" ]; then\n'
+                      '  chroot --userspec="$PERSON_UID:$PERSON_UID" "$R" /usr/bin/env -i HOME="/home/$PERSON" \\\n'
+                      '    /usr/local/bin/crowbar zone-suggestions set off\n'
+                      'fi\n', script)
+        self.assertEqual(script.count('zone-suggestions'), 1)
+        self.assertTrue(image.LAB_ACCOUNT['password'])
+        passes = dict((name, ok) for name, _, ok, *_ in boot_checks.CHECKS)[
+            'the lab account ships with time zone suggestions off, and nothing was looked up']
+        good = 'setting {"enabled":false}\nprocess 1\nlookups 0\nnetworks 0\n'
+        self.assertTrue(passes(good))
+        self.assertFalse(passes(''))
+        for right, wrong in (('false', 'true'), ('process 1', 'process 0'), ('lookups 0', 'lookups 1'),
+                             ('networks 0', 'networks 1')):
+            self.assertFalse(passes(good.replace(right, wrong)), wrong)
+
     def test_packages_opens_on_vendor_apps_from_the_link_a_vendor_update_card_opens(self):
         entry = (rootfs.ROOT / 'apps/software/packaging/com.crowbaros.Software.desktop').read_text()
         self.assertIn('Exec=crowbaros-software %u', entry.splitlines())
@@ -2009,7 +2035,7 @@ class DesktopServicesCheck(unittest.TestCase):
     def test_the_check_asks_about_every_service_of_the_desktop(self):
         script = image_install_scripts()
         self.assertIn(
-            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates; do',
+            'for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do',
             script,
         )
         self.assertIn('ln -sfn /etc/sv/seatd "$SV/seatd"', script)
@@ -2018,7 +2044,7 @@ class DesktopServicesCheck(unittest.TestCase):
         for service in ('seatd', 'crowbar-compositor', 'crowbar-shell', 'crowbar-launcher',
                         'crowbar-unlock', 'crowbar-root-helper', 'crowbar-lever', 'crowbar-pipewire',
                         'crowbar-monitor-status', 'crowbar-apps', 'crowbar-transfer',
-                        'crowbar-recorder', 'crowbar-vendor-updates'):
+                        'crowbar-recorder', 'crowbar-vendor-updates', 'crowbar-zone-suggestions'):
             self.assertIn(f'/var/service/{service}', command)
 
     def test_stayed_up_and_lever_probe_frames_satisfy_protocol_invariants(self):

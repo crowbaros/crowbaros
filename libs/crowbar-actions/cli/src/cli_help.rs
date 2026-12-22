@@ -271,6 +271,13 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::ClockStatus => format!("Usage: crowbar clock status [--json]\n\n{}\n", desc.description),
+        ActionId::ZoneSuggestionsGet => {
+            format!("Usage: crowbar zone-suggestions get [--json]\n\n{}\n", desc.description)
+        }
+        ActionId::ZoneSuggestionsSet => format!(
+            "Usage: crowbar zone-suggestions set <on|off> [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::DisplaysList => format!("Usage: crowbar displays list [--json]\n\n{}\n", desc.description),
         ActionId::DisplaysConfigure => format!(
             "Usage: crowbar displays configure <name> [--mode <width>x<height>[@<hz>]] \\\n\

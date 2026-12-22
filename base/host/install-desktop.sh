@@ -85,7 +85,7 @@ GROW
 
 install_services() {
   install -d "$SV"
-  for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates; do
+  for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps transfer recorder vendor-updates zone-suggestions; do
     install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
     install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
     ln -sfn "/etc/sv/crowbar-$service" "$SV/crowbar-$service"

@@ -8,17 +8,20 @@
 //! it as a plain-text card at the top right, under the bar, and answers when
 //! the card goes away.
 //!
-//! A card is never an ask: it has no buttons and no actions, takes no
-//! keyboard, and a click only dismisses it. At most three are shown, and a
+//! A card is never an ask. It may have up to two buttons, and pressing one
+//! only tells the app which. It takes no keyboard, and a click anywhere else
+//! on it only dismisses it. At most three are shown, and a
 //! critical one stays until it is clicked. Nothing is shown while the
 //! desktop is locked, what arrives then is dropped, and nothing is kept.
 
 mod link;
 
+#[cfg(test)]
+pub(crate) use link::start;
 pub(crate) use link::{Event, Link, start_from_env};
 
 use crowbar_protocol::notifications::{
-    CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, clamp_timeout, clean_text,
+    CardAction, CloseReason, MAX_APP_NAME, MAX_BODY, MAX_SUMMARY, Urgency, card_actions, clamp_timeout, clean_text,
 };
 use std::time::Duration;
 
@@ -44,6 +47,7 @@ pub(crate) struct Card {
     pub(crate) urgency: Urgency,
     /// How long it stays, or `None` until it is clicked.
     pub(crate) timeout: Option<Duration>,
+    pub(crate) actions: Vec<CardAction>,
     /// Which showing of this card it is, so a timer from an earlier one
     /// closes nothing.
     pub(crate) seq: u64,
@@ -139,6 +143,7 @@ impl Cards {
             body: clean_text(body, MAX_BODY, true),
             urgency,
             timeout,
+            actions: Vec::new(),
             seq: self.seq,
         };
         let shown = Shown {
@@ -152,6 +157,12 @@ impl Cards {
             None => self.shown.insert(0, card),
         }
         Some(shown)
+    }
+
+    pub(crate) fn add_buttons(&mut self, seq: u64, actions: &[CardAction]) {
+        if let Some(card) = self.shown.iter_mut().find(|card| card.seq == seq) {
+            card.actions = card_actions(actions.iter().map(|a| (a.key.as_str(), a.label.as_str())));
+        }
     }
 
     fn remove(&mut self, id: u32, seq: Option<u64>) -> bool {
@@ -284,6 +295,24 @@ mod tests {
         assert_eq!(card.app.chars().count(), MAX_APP_NAME);
         assert_eq!(card.summary, "line one[2J");
         assert_eq!(card.body.chars().count(), MAX_BODY);
+    }
+
+    #[test]
+    fn a_replacement_has_only_the_buttons_it_was_given() {
+        let button = |label: &str| CardAction {
+            key: label.into(),
+            label: format!("{label}\u{202e}"),
+        };
+        let mut cards = Cards::default();
+        let first = show(&mut cards, 1, Urgency::Normal);
+        cards.add_buttons(first.seq, &["Switch", "Keep", "More"].map(button));
+        let labels: Vec<&str> = cards.shown()[0].actions.iter().map(|a| a.label.as_str()).collect();
+        assert_eq!(labels, ["Switch", "Keep"]);
+        let again = show(&mut cards, 1, Urgency::Normal);
+        assert!(cards.shown()[0].actions.is_empty());
+        cards.add_buttons(first.seq, &[button("Late")]);
+        assert!(cards.shown()[0].actions.is_empty(), "an earlier showing's buttons");
+        assert!(cards.remove_showing(1, again.seq));
     }
 
     #[test]

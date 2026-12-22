@@ -219,7 +219,7 @@ def clock_is_kept(out):
 DESKTOP_SERVICES = ("seatd", "crowbar-compositor", "crowbar-shell", "crowbar-launcher",
                     "crowbar-unlock", "crowbar-root-helper", "crowbar-lever", "crowbar-pipewire",
                     "crowbar-monitor-status", "crowbar-apps", "crowbar-transfer",
-                    "crowbar-recorder", "crowbar-vendor-updates")
+                    "crowbar-recorder", "crowbar-vendor-updates", "crowbar-zone-suggestions")
 STAYED_UP = 3
 assert isinstance(STAYED_UP, int) and 0 <= STAYED_UP <= 9
 # Service starts as crowbar-shell-connect while awaiting compositor sockets before exec'ing SHELL_PROGRAM.
@@ -1150,6 +1150,16 @@ def vendor_updates_offered(out):
             and only(lines, "done") == "")
 
 
+def zone_suggestions_off(out):
+    """Whether the lab account's time zone suggestions are off, their service
+    runs as the person, and it made no lookup and kept no network."""
+    lines = labelled(out)
+    return (only(lines, "setting") == '{"enabled":false}'
+            and only(lines, "process") == "1"
+            and only(lines, "lookups") == "0"
+            and only(lines, "networks") == "0")
+
+
 def vendor_apps_refuse_root(out):
     """Whether `crowbar vendor-apps install` and `crowbar vendor-apps list`,
     run as root, each refused as an act root may not do, and said why."""
@@ -1665,7 +1675,7 @@ def crowbaros_skill_installed(out):
 
 LOGGED_SERVICES = ("compositor", "shell", "launcher", "unlock", "ctrl-alt-del", "root-helper",
                    "lever", "pipewire", "monitor-status", "apps", "transfer", "recorder",
-                   "vendor-updates")
+                   "vendor-updates", "zone-suggestions")
 LOG_SIZE = "s4194304"
 LOG_FILES = "n10"
 LOG_FILES_ON_A_FULL_DISK = "N1"
@@ -2096,6 +2106,12 @@ CHECKS = [
     ("the vendor-app update check offers a stand-in tool's new release in a notification, installing nothing",
      VENDOR_UPDATES_CHECK,
      lambda out: vendor_updates_offered(out)),
+    ("the lab account ships with time zone suggestions off, and nothing was looked up",
+     "echo \"setting $(crowbar zone-suggestions get --json | tr -d ' \\n')\"; "
+     "echo \"process $(pgrep -u \"$(id -u)\" -x -f /usr/local/bin/crowbar-zone-suggestions | wc -l)\"; "
+     "echo \"lookups $(grep -c -e 'looked up' -e 'time zone was not found' /var/log/crowbar-zone-suggestions/current)\"; "
+     "echo \"networks $(find \"$HOME/.local/state/crowbaros\" -name zone-networks.json | wc -l)\"",
+     lambda out: zone_suggestions_off(out), "person"),
     ("crowbar vendor-apps refuses to install or list as root",
      "/usr/local/bin/crowbar vendor-apps install crowbar-check-tool </dev/null 2>&1; echo \"install-rc $?\"; "
      "/usr/local/bin/crowbar vendor-apps list </dev/null 2>&1; echo \"list-rc $?\"",

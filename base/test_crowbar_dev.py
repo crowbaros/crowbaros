@@ -191,7 +191,7 @@ class RestartPartitioningAndSnapshots(unittest.TestCase):
         self.assertIn("crowbar-apps", plan["staged"])
         self.assertIn("crowbar-compositor", plan["staged"])
         self.assertIn("crowbar-launcher", plan["staged"])
-        self.assertEqual(len(all_planned), 13)
+        self.assertEqual(len(all_planned), 14)
 
         forced = crowbar_dev.partition_restarts({}, ["services"], restart_now=True)
         self.assertIn("crowbar-pipewire", forced["immediate"])

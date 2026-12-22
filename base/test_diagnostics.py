@@ -435,6 +435,7 @@ class LogRun(unittest.TestCase):
         for service, readers in (('crowbar-shell', 'socklog'), ('crowbar-compositor', 'socklog'),
                                  ('crowbar-lever', 'jim'), ('crowbar-pipewire', 'jim'), ('crowbar-apps', 'jim'),
                                  ('crowbar-transfer', 'jim'), ('crowbar-recorder', 'jim'), ('crowbar-vendor-updates', 'jim'),
+                                 ('crowbar-zone-suggestions', 'jim'),
                                  ('crowbar-root-helper', 'root')):
             directory = self.logs / service
             self.assertEqual(self.start(service), [

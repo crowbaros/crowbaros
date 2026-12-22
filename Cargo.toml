@@ -20,6 +20,7 @@ members = [
     "base/recorder",
     "base/transfer",
     "base/vendor-updates",
+    "base/zone-suggestions",
     "lever",
     "lever/client",
     "libs/crowbar-actions",
