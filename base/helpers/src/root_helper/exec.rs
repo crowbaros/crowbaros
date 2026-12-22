@@ -3,8 +3,9 @@ use super::acts::{CoreAct, ResolvedAct, ResolvedPlan, SoftwareAct};
 use crate::sys;
 use crowbar_ipc::root_helper::{
     CoreCopy, OutputStream, PowerActResult, RootAction, RootErrorCode, RootReply, ServiceActResult, SoftwareResult,
-    SoftwareUpdateResult,
+    SoftwareUpdateResult, TimeZoneChange,
 };
+use crowbar_ipc::time_zone::ZONEINFO_DIR;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs::OpenOptions;
@@ -365,7 +366,7 @@ pub(super) fn ran_result(act: &ResolvedAct) -> Result<Value, (RootErrorCode, Str
             service: name.clone(),
             exit_code: 0,
         }),
-        ResolvedAct::Snapshots(_) | ResolvedAct::Core(_) => {
+        ResolvedAct::Snapshots(_) | ResolvedAct::Core(_) | ResolvedAct::TimeZone(_) => {
             Err((RootErrorCode::Internal, "This act runs no command.".into()))
         }
         ResolvedAct::Command { program, args, cwd } => Ok(
@@ -392,6 +393,34 @@ pub(super) fn with_boot_check(
             Err((code, format!("{message}{stop} {boot}")))
         }
     }
+}
+
+/// Points the link at `localtime` to `zone`. The new link is made beside it
+/// and renamed over it, so a program that reads the time zone meanwhile finds
+/// the old one or the new one.
+pub(super) fn set_time_zone(zone: &str, localtime: &Path) -> Result<Value, (RootErrorCode, String)> {
+    let failed = |e: io::Error| {
+        (
+            RootErrorCode::IoError,
+            format!("The time zone was not changed to '{zone}': {e}"),
+        )
+    };
+    let next = localtime.with_file_name(".localtime.crowbar-next");
+    match std::fs::remove_file(&next) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(e)),
+        _ => {}
+    }
+    std::os::unix::fs::symlink(Path::new(ZONEINFO_DIR).join(zone), &next).map_err(failed)?;
+    if let Err(e) = std::fs::rename(&next, localtime) {
+        let _ = std::fs::remove_file(&next);
+        return Err(failed(e));
+    }
+    if let Some(folder) = localtime.parent() {
+        std::fs::File::open(folder)
+            .and_then(|folder| folder.sync_all())
+            .map_err(failed)?;
+    }
+    result_value(&TimeZoneChange { zone: zone.to_string() })
 }
 
 /// Copies a core from `cores` to the person: root reads it, never through a

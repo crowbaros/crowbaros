@@ -216,6 +216,17 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Time zone and clock",
+        actions: &["TimeZoneGet", "TimeZoneList", "TimeZoneSet", "ClockStatus"],
+        required_calls: &[],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["/etc/localtime", "/usr/share/zoneinfo", "chronyc"],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Clone a Git repository",
         actions: &["GitClone"],
         required_calls: &[

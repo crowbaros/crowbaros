@@ -199,11 +199,13 @@ fn handle_request(
 }
 
 /// How the word for an act came: Fulcrum's answer, the person's password,
-/// or YOLO mode's record in place of the password.
+/// YOLO mode's record in place of the password, or the person's own choice of
+/// an act that needs none of them.
 enum Word {
     Fulcrum(AskOutcome),
     Password(Taking),
     Yolo,
+    Own,
 }
 
 /// Takes the person's password from the caller for `act`, checked against
@@ -224,9 +226,12 @@ fn take_password_word(act: &AskAct, backend: &dyn Backend, link: &mut CallerLink
 /// their password when they act from a login, a text console or SSH, and
 /// from Fulcrum's ask on the desktop, or from their password when Fulcrum is
 /// not there to ask. Where it would come from their password,
-/// it comes from YOLO mode instead while its record says it is on.
+/// it comes from YOLO mode instead while its record says it is on. An act
+/// that is `the_persons_to_make` takes no word from their program on the
+/// desktop, outside Lever's control groups.
 fn word_for(
     act: &AskAct,
+    the_persons_to_make: bool,
     op: &str,
     caller: &CallerIdentity,
     caller_closed: &dyn Fn() -> bool,
@@ -237,6 +242,9 @@ fn word_for(
     let person = matches!(caller, CallerIdentity::Person) && link.outside_lever;
     if person && link.off_desktop {
         return password_or_yolo(act, backend, link);
+    }
+    if person && the_persons_to_make {
+        return Word::Own;
     }
     let ask_once = || backend.ask_fulcrum(caller_closed, act, caller);
     let on_retry = |detail: &str| {
@@ -308,15 +316,25 @@ fn execute_plan_behind_ask(
             "error:act_too_long".to_string(),
         );
     }
-    let word = word_for(&act, &op, caller, caller_closed, backend, link);
+    let word = word_for(
+        &act,
+        plan.is_the_persons_to_make(),
+        &op,
+        caller,
+        caller_closed,
+        backend,
+        link,
+    );
     let taking = match &word {
         Word::Password(taking) => Some(*taking),
-        Word::Fulcrum(_) | Word::Yolo => None,
+        Word::Fulcrum(_) | Word::Yolo | Word::Own => None,
     };
     let yolo = matches!(word, Word::Yolo);
+    let own = matches!(word, Word::Own);
     let (code, message, outcome) = match word {
         Word::Fulcrum(AskOutcome::Approved)
         | Word::Yolo
+        | Word::Own
         | Word::Password(Taking {
             word: PasswordWord::Right,
             ..
@@ -328,6 +346,7 @@ fn execute_plan_behind_ask(
                 Some(taking) if taking.wrong > 0 => format!("{outcome}:password:wrong={}", taking.wrong),
                 Some(_) => format!("{outcome}:password"),
                 None if yolo => format!("{outcome}:yolo-mode"),
+                None if own => format!("{outcome}:no-ask"),
                 None => outcome,
             };
             return (reply, op, outcome);

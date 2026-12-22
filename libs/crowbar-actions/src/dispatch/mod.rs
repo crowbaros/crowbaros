@@ -42,6 +42,7 @@ use crate::software::{
 };
 use crate::spelling::{self, SpellingGetArgs, SpellingPaths, SpellingSetArgs, SpellingWordArgs};
 use crate::theme::{self, ThemeValidateArgs};
+use crate::time_zone::{self, ClockStatusArgs, TimeZoneGetArgs, TimeZoneListArgs, TimeZonePaths, TimeZoneSetArgs};
 use crate::transfer::{self, TransferDevicesArgs, TransferSendArgs, TransferSetArgs, TransferStatusArgs};
 use crate::vendor_apps::{
     VendorAppSaveArgs, VendorAppsCheckArgs, VendorAppsInstallArgs, VendorAppsListArgs, VendorAppsPort,
@@ -715,6 +716,30 @@ pub fn run_json_streaming_in(
             let parsed: ServiceNameArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for services show: {e}")))?;
             let result = services::show(&parsed.name)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneGet => {
+            let _: TimeZoneGetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone get: {e}")))?;
+            let result = TimeZonePaths::system().current();
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneList => {
+            let parsed: TimeZoneListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone list: {e}")))?;
+            let result = time_zone::list(&TimeZonePaths::system(), &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::TimeZoneSet => {
+            let parsed: TimeZoneSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for time-zone set: {e}")))?;
+            let result = time_zone::set_at(ctx.root_helper_socket, &parsed.zone)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ClockStatus => {
+            let _: ClockStatusArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for clock status: {e}")))?;
+            let result = time_zone::clock_status()?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::DiagnosticsCore => {

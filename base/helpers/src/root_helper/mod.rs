@@ -14,7 +14,7 @@
 //! For system-changing acts (`software install`, `software remove`,
 //! `software update`, `power restart`, `power off`, `power sleep`,
 //! `snapshots create`, `snapshots restore`, `services start`, `services stop`,
-//! `services restart`, `diagnostics core`, an explicit root command of
+//! `services restart`, `diagnostics core`, `time-zone set`, an explicit root command of
 //! `argv` and a working directory, and ordered lists of them), the helper
 //! builds the exact act in the words its ask shows, sends it to
 //! Fulcrum's root-only ask socket marked as the person's or as a thread's,
@@ -39,6 +39,11 @@
 //! ask socket and keeps Fulcrum and the record agreed ([`yolo_link`]). While
 //! the record says YOLO mode is on, the person's own act that would take
 //! their password takes none.
+//!
+//! One act takes no ask and no password: `time-zone set` from the person's own
+//! program on the desktop. From anything inside Lever's control groups it
+//! raises Fulcrum's ask, and from a login it takes the password, as any act
+//! does.
 
 mod acts;
 mod exec;
@@ -63,6 +68,7 @@ use crowbar_ipc::root_helper::{
     AskAct, CORES_DIR, CallerIdentity, DEFAULT_FULCRUM_ASK_SOCKET, DEFAULT_SOCKET_PATH, MAX_BATCH_ACTS, OutputStream,
     RootErrorCode, SERVICE_DIR, SnapshotInventory, core_program, is_valid_service_name,
 };
+use crowbar_ipc::time_zone;
 use fulcrum::{AskOutcome, ask_fulcrum_on_socket};
 use serde_json::Value;
 use std::io;
@@ -211,6 +217,8 @@ trait Backend: Send + Sync {
     /// The size of the core named `name` in [`CORES_DIR`], or `None` when
     /// there is no such core.
     fn core_bytes(&self, name: &str) -> Option<u64>;
+    /// Whether the system has a time zone named `name`.
+    fn time_zone_exists(&self, name: &str) -> bool;
     /// The person's home, where their copy of a core goes.
     fn person_home(&self) -> PathBuf;
     /// Consults Fulcrum's root-only ask socket once for `act`, marked as
@@ -306,6 +314,10 @@ impl Backend for SystemBackend {
             .map(|meta| meta.len())
     }
 
+    fn time_zone_exists(&self, name: &str) -> bool {
+        time_zone::read_zone(Path::new(time_zone::ZONEINFO_DIR), name).is_some()
+    }
+
     fn person_home(&self) -> PathBuf {
         self.person.dir.clone()
     }
@@ -328,6 +340,7 @@ impl Backend for SystemBackend {
             ResolvedAct::Core(core) => exec::copy_core(core, Path::new(CORES_DIR), &|command| {
                 sys::run_as_alone(command, &self.person)
             }),
+            ResolvedAct::TimeZone(zone) => exec::set_time_zone(zone, Path::new(time_zone::LOCALTIME)),
             ResolvedAct::Software(software) => {
                 let ran = exec::run_root_act(act, caller_gone, on_output);
                 let held_fails = matches!(software, SoftwareAct::Update);
