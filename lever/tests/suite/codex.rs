@@ -1,5 +1,5 @@
 mod antigravity;
-mod desktop;
+pub(crate) mod desktop;
 mod forks;
 mod groups;
 mod launch;

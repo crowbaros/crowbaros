@@ -199,6 +199,23 @@ pub(crate) fn resolve_crowbar_bin() -> Option<PathBuf> {
     Some(default)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DesktopWorkspace {
+    socket: (u64, u64),
+    procs: (u64, u64),
+}
+
+impl DesktopWorkspace {
+    pub(crate) fn at(display: &Path, group: &Path) -> Option<Self> {
+        let socket = display.symlink_metadata().ok()?;
+        let procs = group.join("cgroup.procs").symlink_metadata().ok()?;
+        (socket.file_type().is_socket() && procs.is_file()).then(|| Self {
+            socket: (socket.dev(), socket.ino()),
+            procs: (procs.dev(), procs.ino()),
+        })
+    }
+}
+
 /// Runs `program` with `args` and optional stdin via [`WorkerChild`] (so
 /// Lever's orphan reaper and harness process-tree tracking never interfere with
 /// it), setting [`ENV_THREAD_ID`] and placing the child in `cgroup_dir` when
@@ -208,7 +225,7 @@ pub(crate) struct ActionRunContext<'a> {
     pub(crate) thread_id: Option<&'a str>,
     pub(crate) cgroup_dir: Option<&'a Path>,
     pub(crate) wayland_display: Option<&'a Path>,
-    pub(crate) require_workspace: bool,
+    pub(crate) workspace: Option<DesktopWorkspace>,
     pub(crate) cancel: Option<&'a AtomicBool>,
 }
 
@@ -224,15 +241,6 @@ fn run_bounded(
     stdout_limit: usize,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let unavailable = "The app could not start in this task’s workspace.";
-    if ctx.require_workspace
-        && (ctx.thread_id.is_none()
-            || ctx.cgroup_dir.is_none()
-            || !ctx
-                .wayland_display
-                .is_some_and(|path| path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket())))
-    {
-        return Err(unavailable.into());
-    }
     let build_cmd = || {
         let mut cmd = Command::new(program);
         cmd.args(args);
@@ -250,8 +258,17 @@ fn run_bounded(
         let mut attempt = 0;
         let mut active_cgroup = ctx.cgroup_dir;
         loop {
-            if ctx.require_workspace && ctx.cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
-                return Err("The desktop task was stopped.".into());
+            if let Some(workspace) = ctx.workspace {
+                if ctx.cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+                    return Err("The desktop task was stopped.".into());
+                }
+                let current = ctx
+                    .wayland_display
+                    .zip(active_cgroup)
+                    .and_then(|(socket, group)| DesktopWorkspace::at(socket, group));
+                if ctx.thread_id.is_none() || current != Some(workspace) {
+                    return Err(unavailable.into());
+                }
             }
             let spawned = active_cgroup
                 .map(cgroup::open_procs_for_exec)
@@ -260,7 +277,7 @@ fn run_bounded(
                 .and_then(|cgroup_procs| WorkerChild::spawn_in_cgroup(build_cmd(), cgroup_procs));
             match spawned {
                 Ok(child) => break child,
-                Err(SpawnHarnessError::Cgroup(_)) if ctx.require_workspace => return Err(unavailable.into()),
+                Err(SpawnHarnessError::Cgroup(_)) if ctx.workspace.is_some() => return Err(unavailable.into()),
                 Err(SpawnHarnessError::Cgroup(err)) => {
                     if let (Some(log), Some(dir)) = (log.as_deref_mut(), active_cgroup) {
                         let who = ctx.thread_id.unwrap_or("unknown");
@@ -537,7 +554,7 @@ impl ActionCatalog {
                 thread_id: Some(thread_id),
                 cgroup_dir,
                 wayland_display,
-                require_workspace: false,
+                workspace: None,
                 cancel: None,
             },
             log,
@@ -946,16 +963,17 @@ exit 1
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         let socket = dir.join("wayland");
         let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let procs = dir.join("cgroup.procs");
+        fs::write(&procs, "").unwrap();
         let stopped = AtomicBool::new(true);
         let ctx = ActionRunContext {
             thread_id: Some("child"),
             cgroup_dir: Some(&dir),
             wayland_display: Some(&socket),
-            require_workspace: true,
+            workspace: Some(DesktopWorkspace::at(&socket, &dir).unwrap()),
             cancel: None,
         };
         for invalid in [
-            ctx,
             ActionRunContext { thread_id: None, ..ctx },
             ActionRunContext {
                 cgroup_dir: None,
@@ -977,6 +995,11 @@ exit 1
             assert!(run_bounded(&bin, &[], None, invalid, None, Duration::from_secs(1), 10).is_err());
             assert!(!ran.exists());
         }
+        fs::rename(&procs, dir.join("retired")).unwrap();
+        assert!(run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(1), 10).is_err());
+        fs::write(&procs, "").unwrap();
+        assert!(run_bounded(&bin, &[], None, ctx, None, Duration::from_secs(1), 10).is_err());
+        assert!(!ran.exists());
         fs::remove_dir_all(dir).unwrap();
     }
 

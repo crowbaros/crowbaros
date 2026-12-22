@@ -44,6 +44,7 @@ enum ForkDiscardCheck {
 }
 
 pub(super) struct DesktopAssignment {
+    pub(super) workspace: crate::actions::DesktopWorkspace,
     pub(super) parent: String,
     pub(super) turn: u64,
     pub(super) revision: u64,
@@ -1666,18 +1667,6 @@ impl Service {
         } else {
             None
         };
-        let desktop = match desktop {
-            Some((parent, turn)) => Some(DesktopAssignment {
-                parent,
-                turn,
-                revision: self.project_revision(),
-                socket: wayland_display
-                    .clone()
-                    .ok_or("The desktop task could not open its own workspace.")?,
-            }),
-            None => None,
-        };
-        let wayland_display = wayland_display.filter(|_| review.is_none());
         let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
@@ -1704,9 +1693,25 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        if desktop.is_some() && cgroup_dir.is_none() {
-            return Err("The desktop task could not start its own control group.".into());
-        }
+        let desktop = if let Some((parent, turn)) = desktop {
+            let socket = wayland_display
+                .as_ref()
+                .ok_or("The desktop task could not open its own workspace.")?;
+            let workspace = cgroup_dir
+                .as_deref()
+                .and_then(|group| crate::actions::DesktopWorkspace::at(socket, group))
+                .ok_or("The desktop task could not verify its socket and control group.")?;
+            Some(DesktopAssignment {
+                parent,
+                turn,
+                revision: self.project_revision(),
+                socket: socket.clone(),
+                workspace,
+            })
+        } else {
+            None
+        };
+        let wayland_display = wayland_display.filter(|_| review.is_none());
         let mcp_server = if desktop.is_some() {
             self.mcp.register_harness(&key, Vec::new());
             None

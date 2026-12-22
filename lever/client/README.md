@@ -55,6 +55,8 @@ crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL
 crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
               [--key KEY] [--context TEXT] [--reuse-child ID]
               [--done-when TEXT] [--stop-when TEXT] BRIEF
+crowbar-agent desktop THREAD TURN --harness ID --model MODEL --effort LEVEL
+              [--key KEY] [--done-when TEXT] [--stop-when TEXT] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -148,8 +150,9 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **[Make a thread independent](../README.md#promote).** Run
   `crowbar-agent promote CHILD` with the child ID from `tasks`. Check the
   source and type `yes` to confirm. Any other answer or Ctrl-D cancels.
-  The child and its attached work keep running with the same read-only
-  access. Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
+  Reviews and research keep running with read-only access. Making a desktop
+  task independent stops its active assignment. Later messages are read-only.
+  Use `--stop CHILD` to stop the branch. `--stop PARENT` can still
   prevent a pending return to that parent. It leaves the branch running.
   The original task keeps its answer. `tasks` shows the source and marks
   the child independent. `--list` marks it independent too.
@@ -180,7 +183,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
   The parent folder must be a real path without symbolic links.
 
-  For reviews and research, the brief alone is enough. Optionally give
+  For any assignment, the brief alone is enough. Optionally give
   [`--done-when`](../README.md#assignment-conditions) to describe the
   result you need or `--stop-when` to say where to stop. Each takes up
   to 4 KiB of text. The full message, including any selected text and
@@ -238,6 +241,24 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
   ```sh
   crowbar-agent research t-example 2 --harness work --model work/one --effort high --reuse-child t-child 'How many were there?'
   ```
+- **[Give a desktop task](../README.md#desktop).** Choose a parent with
+  confirmed Full access and an eligible Codex instance, Model and effort.
+  `reviewers` shows read-only choices. Lever checks desktop eligibility
+  separately when you give the task.
+
+  ```sh
+  crowbar-agent desktop t-example 1 --harness codex --model gpt-5.5 --effort high \
+    --done-when 'Report the result shown in Calculator.' 'Open Calculator and check 12 + 30.'
+  crowbar-agent tasks t-example
+  ```
+
+  Each assignment starts a fresh child. Use the printed `--resume`
+  command or open the child in the drawer to check the app and allow or
+  decline its launch. Only the assigned turn can use the child's own
+  windows and wait for its own processes. Commands stay read-only.
+  The child gets no parent shares or root allowances. The usual retry
+  key, active task limit and automatic return apply. Use `--stop CHILD`
+  to stop the assignment.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   checked in the current folder, and says when it has none. Like `models`,
   it can take `--harness ID`. `--resume ID --effort E` sets a thread's effort

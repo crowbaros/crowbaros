@@ -890,16 +890,20 @@ impl Service {
                 if !matches!(arguments, Value::Null | Value::Object(_)) {
                     return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name));
                 }
-                let (cgroup_dir, wayland_display) = if desktop {
+                let (cgroup_dir, wayland_display, workspace) = if desktop {
+                    let Some(scope) = self.desktop_slot(&thread_id) else {
+                        return mcp_error(desktop::UNAVAILABLE);
+                    };
                     (
                         self.cgroups.thread_dir(&thread_id),
-                        self.desktop_slot(&thread_id).map(|scope| scope.socket.clone()),
+                        Some(scope.socket.clone()),
+                        Some(scope.workspace),
                     )
                 } else {
                     let group = self.cgroups.prepare_thread_group(&thread_id, log);
                     let display = self.thread_wayland_socket(&thread_id, log);
                     self.sync_fulcrum_wayland_generation();
-                    (group, display)
+                    (group, display, None)
                 };
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
@@ -910,7 +914,7 @@ impl Service {
                     arguments: arguments.clone(),
                     cgroup_dir,
                     wayland_display,
-                    require_workspace: desktop,
+                    workspace,
                 });
                 RequestOutcome {
                     reply: None,

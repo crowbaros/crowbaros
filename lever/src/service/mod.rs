@@ -1309,7 +1309,8 @@ impl Service {
             && self
                 .cgroups
                 .thread_dir(child)
-                .is_some_and(|dir| dir.join("cgroup.procs").is_file())
+                .and_then(|dir| crate::actions::DesktopWorkspace::at(&scope.socket, &dir))
+                == Some(scope.workspace)
             && self.fulcrum.thread_socket_path(child).as_ref() == Some(&scope.socket)
             && self.review_settings_current(scope.revision)
             && !record.being_deleted(child)

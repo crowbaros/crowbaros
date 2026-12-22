@@ -918,6 +918,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "create-project-copy",
                 "fork-thread",
                 "delete",
+                "desktop",
                 "commands",
                 "efforts",
                 "launch-thread",
@@ -975,6 +976,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "default-mode",
                 "archived",
                 "deleted",
+                "desktop-accepted",
                 "draft-resolved",
                 "effort-set",
                 "efforts",
@@ -1437,6 +1439,9 @@ fn lever_speaks_every_message_documented_in_readme() {
     assert_eq!(removed["reply"], "deleted");
     record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
+    let request = blocks.iter().find(|b| b["op"] == "desktop").unwrap().clone();
+    let desktop = crate::codex::desktop::exercise_desktop_example(request);
+    record(desktop, &mut seen_replies, &mut seen_events);
     for (op, reply) in [("review", "review-accepted"), ("research", "research-accepted")] {
         let fixture = TempDir::new();
         let (_lever, mut peer, owner) = crate::codex::review_parent(&fixture.0);

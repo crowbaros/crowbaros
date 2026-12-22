@@ -592,9 +592,11 @@ for a thread, starts it on the thread's socket and in its control group, so
 the app is the thread's and ends with it. With `for: "person"`, it starts the
 person's app on the person's workspace instead, for the person to use. Either
 way, no window that comes of it takes the person's keyboard while they type
-([the actions' README](../libs/crowbar-actions/README.md#apps)). Lever has no
-code of its own for this: the tool and its description come from
-`crowbar describe`.
+([the actions' README](../libs/crowbar-actions/README.md#apps)). The tool
+comes from `crowbar describe`. A [desktop task](#desktop) gets a narrower
+version. It can only open an app by ID for its own thread, after the
+person confirms. If the thread's socket or control group is unavailable,
+the launch fails.
 
 ### Shipped OS skills
 
@@ -2501,10 +2503,11 @@ its own brief and full answer. Deleting the child removes all those links.
 Reading the child’s tasks gives the latest assignment’s link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. A [promoted child](#promote) keeps this link as
-its source. Give a [review](#review) or a [research task](#research).
+its source. Give a [review](#review), a [research task](#research) or a
+[desktop task](#desktop).
 
-For research, both the summary and the child’s `parent` link carry
-`"kind":"research"`. An omitted `kind` means `review`. While research is
+The summary and the child’s `parent` link carry `"kind":"research"`
+or `"kind":"desktop"`. An omitted `kind` means `review`. While research is
 active, the first `tasks` page for the parent carries `parent_activity`.
 The active child’s entry in `list` and thread list updates carries
 the same value in `parent.activity`. It is `working`, `waiting-for-person`
@@ -2777,7 +2780,9 @@ The parent receives neither the history nor an automatic answer.
 
 Open a child in the drawer and choose **Make independent…**, or run
 `crowbar-agent promote CHILD`. Read what will keep working and confirm.
-The thread and its attached work keep running. Stop the new branch from
+Reviews and research keep running. Making a [desktop task](#desktop)
+independent stops its active assignment and withdraws any pending app
+launch. Later messages have read-only access. Stop the new branch from
 that thread or with `crowbar-agent --stop CHILD`. Super+Escape still
 stops all work.
 
@@ -2809,7 +2814,7 @@ They stay in the independent thread.
 
 #### `review-parent`
 
-The drawer can read a review or research task’s parent without leaving the child. On the
+The drawer can read a task’s parent without leaving the child. On the
 surface socket, send `{"op":"review-parent","thread":"t-abcdef012345"}`
 with the **child** thread ID. Lever looks up the recorded assignment. The
 `review-parent` reply names that child in `thread` and gives the parent's
@@ -2928,9 +2933,53 @@ evidence for any work still needed under the person's latest instructions.
 The parent can use the fact directly and cite the assigned turn.
 [Tasks](#tasks) shows the work on both clients. No polling is needed.
 
+#### `desktop`
+
+Give a fresh child one task in [its own workspace](#the-agents-workspace).
+For example, use [the terminal](client/README.md#using-it) or send this
+on the person socket.
+
+```json
+{"op":"desktop","thread":"t-01a2b3c4d5e6","turn":1,"key":"sum","instance":"work","model":"work/one","effort":"high","brief":"Open Calculator and check 12 + 30.","done_when":"Report the result shown in Calculator."}
+```
+
+```json
+{"reply":"desktop-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"sum","group":"group-c","task":"task-c","child":"t-abcdef012347"}
+```
+
+The parent needs confirmed Full access in the same folder. A plain
+folder works. The usual [delegation limits](#review), account, Model,
+effort and project checks apply. The child must use Codex with verified
+read-only commands, disabled helpers and only Lever’s restricted Crowbar
+bridge. Lever checks the actual tools, thread socket, control group and
+window events before sending the brief. A receipt means the assignment
+was recorded. Check [tasks](#tasks) for its outcome. Retry an identical
+request with the same key. A new desktop task always gets a new child.
+
+Open the child to allow or decline each `apps_start` request. The child
+can give an installed app’s desktop entry ID. It cannot pass files or
+links or launch for the person. Lever runs the approved action on the
+child’s socket in its control group. The child receives no parent
+history, shares, root allowances or clipboard tools. It can list,
+inspect, capture and operate only windows Fulcrum attributes to that
+child. The person can take input at any time. A window keeps its owner
+when moved, and the child can still use its own windows while locked.
+
+`wait` can wait in this turn for one of the child’s windows to open,
+close or draw, or one of its processes to exit. The child cannot set a
+later wake, ask for a share or delegate more work. Stop, detachment or
+loss of the workspace or required access ends the assignment and
+withdraws pending requests. The bridge expires with the assigned turn.
+Personal text follow-ups stay read-only. The parent gets the assigned
+result under `Desktop results for turn 1` in this example.
+
+The read-only limit applies to commands. Apps run as the same user and
+can change files and settings through their own controls. Stopping the
+task cannot undo those effects. See the [trust model](../docs/architecture.md#what-is-not-separated).
+
 #### Assignment conditions
 
-A plain `brief` gives the child its goal. For a review or research task,
+A plain `brief` gives the child its goal. For any assignment,
 add `done_when` for an observable result or `stop_when` for a stopping
 point. Either can stand alone. For example, the person can send
 
@@ -2942,7 +2991,7 @@ Each condition takes up to 4 KiB of nonempty UTF-8 text. With conditions,
 Lever quotes the brief and conditions together as JSON. The whole message
 to the child, including selected context and formatting, must fit in 64 KiB.
 Retry with the same conditions. These words guide the child. Lever still
-enforces read-only access and checks required confirmations. Use Stop to
+enforces the assignment’s access and checks required confirmations. Use Stop to
 end work yourself.
 
 The assigned child turn keeps the brief, conditions and selected text.
@@ -3153,8 +3202,9 @@ and [checks with reused and independent children](../docs/development/lever-hand
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode, Codex or Claude Code session can ask for a review or
-[research](#research) while it works. Lever offers four tools on eligible
+A main OpenCode, Codex or Claude Code session can ask for a review,
+[research](#research) or a [desktop task](#desktop) while it works.
+Lever offers four tools on eligible
 parent threads. Native subagents and read-only children cannot use them. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
@@ -3186,7 +3236,8 @@ and report cannot authorize a review.
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
-   instance, Model and effort exactly as listed.
+   instance, Model and effort exactly as listed. For desktop work, use
+   `{"desktop":true}` to check only eligible desktop choices.
 
    If no choice is available, including after an instance filter, the
    bridge returns just an empty `targets` list and a `message` for the
@@ -3199,7 +3250,7 @@ and report cannot authorize a review.
    With an available choice the bridge includes `"capacity":{"limit":3,"active":1,"available":2}`
    when one of this parent’s three places is taken. Each attached child
    with an active assignment or a running or queued follow-up counts
-   once across all review and research groups. Filtering by `instance`
+   once across all task groups. Filtering by `instance`
    only narrows the list of targets. Finishing the work or making the
    child independent frees its place.
 
@@ -3232,7 +3283,21 @@ and report cannot authorize a review.
    to pass selected text. To continue an idle child with a new assignment,
    include its ID in `"research":{"reuse_child":"t-abcdef012346"}`.
    The reply is [`research-accepted`](#research).
-   Omit `research` entirely for independent reviews.
+
+   For one fresh [desktop task](#desktop), include `"desktop":{}` alongside
+   `key`. The reply is `desktop-accepted`. Omit `research`, selected context
+   and child IDs. Check `apps_list` in the parent and give the child the
+   desktop entry ID. An attached read-only delegation target still requires
+   confirmation to change the request to desktop work.
+
+   ```json
+   {"key":"sum","desktop":{},"assignments":[
+     {"instance":"work","model":"work/one","effort":"high",
+      "brief":"Open Calculator (com.crowbaros.Calc.desktop) and check 12 + 30."}
+   ]}
+   ```
+
+   Omit both `research` and `desktop` for independent reviews.
 
    One review gets the [single receipt](#review). A group gets
    `tasks` in request order. Each entry has a task ID, plus a child ID
@@ -5630,7 +5695,8 @@ which the examples below leave out:
   A turn a wait started carries `"origin":"wait"` and the wait's ID in
   `"wait"`, with the message Lever wrote for it.
 
-  An assigned child turn carries `"origin":"review"` or `"origin":"research"`.
+  An assigned child turn carries `"origin":"review"`, `"origin":"research"`
+  or `"origin":"desktop"`.
   A personal follow-up in the same child has no `origin`.
 
   A turn returning [review results](#review) carries `"origin":"task-result"`

@@ -1,4 +1,4 @@
-# Research, reviews and independent threads
+# Research, reviews, desktop tasks and independent threads
 
 Choose the relationship the person wants.
 
@@ -6,7 +6,7 @@ Choose the relationship the person wants.
   the turn ends.
 - In **Side** the person can ask a read-only question using the current
   conversation. Only what they choose comes back.
-- Give an attached research or review task with `delegate` for a separate
+- Give an attached research, review or desktop task with `delegate` for a separate
   record and an automatic result for this turn. No project is required.
 - Use `launch_thread` for a fresh conversation that can continue on its
   own. Return its link. There is no automatic result.
@@ -62,8 +62,18 @@ identical retry in the same turn.
   64 KiB. Start fresh unless the work needs this parent's earlier child
   conversation. To continue it, use the idle child's thread ID from the
   receipt, the same folder, instance, Model and effort, and a new key.
-- **Independent reviews.** Omit `research`. Send the assignments together
-  with the revision to examine. Each reviewer starts fresh.
+- **Desktop tasks.** When the work needs a separate thread to operate an
+  app, check `review_targets` with `{"desktop":true}`. The parent needs
+  confirmed Full access. Give one fresh assignment with `"desktop":{}`
+  alongside `key`. Omit `research`. Use `apps_list` in the parent to include
+  the app’s desktop entry ID in the brief. Say what to check and where
+  to stop. The child asks the person before opening an app. It
+  can use its own windows and wait for its own windows and processes
+  during the assigned turn. Commands stay read-only. If the work needs
+  a window the person already shared with you, keep it in this thread.
+- **Independent reviews.** Omit `research` and `desktop`. Send the
+  assignments together with the revision to examine. Each reviewer
+  starts fresh.
 - **One named delegation target on a message.** The person can type `@` in the
   composer (or pass `--delegate` in `crowbar-agent`) to attach one delegation
   target from `review_targets` to a message, separate from `@"/path"` file
@@ -81,7 +91,7 @@ identical retry in the same turn.
     reviewers, or only inserts `@"/path"` file references with no delegation
     target. Leave which Model reviews best to Hone.
 
-Neither kind inherits the parent conversation, clipboard or desktop shares.
+Children receive no parent conversation, clipboard, desktop shares or root allowances.
 Match task IDs and refusals to the assignments in request order. Keep each
 task ID. Acceptance records the work. A launch can still fail.
 
@@ -105,7 +115,7 @@ give `cancel_task` its `task` ID. To stop a whole group, give it only the
 return. Keep completed answers and let other groups continue.
 Both tools require the original parent and folder. If the person makes
 the child independent, the parent can still read its assigned result but
-cannot stop or reuse it.
+cannot stop or reuse it. Making a desktop task independent ends its desktop access.
 
 Keep existing assignments when the parent moves to another harness.
 Lever checks the receiving session before sharing progress, answers

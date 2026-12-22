@@ -85,6 +85,20 @@ fn assignment(parent: &str) -> Value {
     request
 }
 
+pub(crate) fn exercise_desktop_example(mut request: Value) -> Value {
+    let dir = TempDir::new();
+    let (_fulcrum, lever, mut peer, parent) = start_desktop(&dir.0, json!([]), false);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    request["thread"] = json!(parent);
+    request["instance"] = json!("fixture");
+    request["model"] = json!("fixture");
+    let receipt = call(&mut peer, request);
+    assert_eq!(receipt["reply"], "desktop-accepted", "{receipt}");
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "done");
+    receipt
+}
+
 #[test]
 fn a_review_brief_cannot_turn_on_desktop_access() {
     let dir = TempDir::new();
@@ -122,14 +136,13 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
             {"name":"wait","arguments":{"on":"file_changed","path":"example"}},
             {"name":"delegate","arguments":{}}
         ]),
-        true,
+        false,
     );
-    fulcrum
-        .state
-        .lock()
-        .unwrap()
-        .window_owners
-        .insert("0x1".into(), parent.clone());
+    {
+        let mut state = fulcrum.state.lock().unwrap();
+        state.thread_allowances = Some(true);
+        state.window_owners.insert("0x1".into(), parent.clone());
+    }
     fulcrum.open_window("0x1", "sample", "Parent window", 0);
     fulcrum.open_window("0x2", "sample", "Person window", 1);
     let mut watcher = handshake(&lever.person);
@@ -162,9 +175,16 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
             .all(|name| name != "delegate" && name != "run_as_root")
     );
     let replies = result["replies"].as_array().unwrap();
-    assert_eq!(replies[0]["locked"], true, "{replies:?}");
+    assert_eq!(replies[0]["locked"], false, "{replies:?}");
     assert_eq!(replies[0]["windows"], json!([]));
     assert_eq!(replies.len(), 10);
+    for reply in &replies[5..7] {
+        assert!(
+            reply["error"].as_str().unwrap().contains("outside the assignment"),
+            "{reply}"
+        );
+    }
+    assert!(fulcrum.state.lock().unwrap().input.is_empty());
     assert!(
         replies[1..].iter().all(|reply| reply["error"].is_string()),
         "{replies:?}"
@@ -178,6 +198,11 @@ fn a_desktop_child_has_only_its_own_bridge_and_cannot_borrow_the_parent_or_a_sha
                 .is_some_and(|s| s.starts_with("Desktop results for turn 1."))
     }));
     fs::remove_file(dir.0.join("desktop-calls")).unwrap();
+    let mut continuation = review(&parent, "again", "Check the sample.");
+    continuation["op"] = json!("research");
+    continuation["reuse_child"] = json!(child);
+    let reuse = call(&mut peer, continuation);
+    assert_eq!(reuse["code"], "refused", "{reuse}");
     let follow = call(
         &mut peer,
         json!({"op":"send","thread":child,"text":"What did you see?"}),
@@ -270,8 +295,56 @@ fn the_childs_app_wait_pointer_and_keyboard_stay_on_its_socket_and_yield_to_the_
 }
 
 #[test]
+fn stopping_the_group_cancels_a_running_desktop_wait_and_revokes_further_input() {
+    let dir = TempDir::new();
+    let (fulcrum, lever, mut peer, parent) = start_desktop(
+        &dir.0,
+        json!([
+            {"name":"apps_start","arguments":{"id":"sample.desktop"}},
+            {"name":"wait","arguments":{"on":"window_drawn","id":"0x5","timeout_ms":5000}},
+            {"name":"key","arguments":{"id":"0x5","key":"Return"}}
+        ]),
+        false,
+    );
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, assignment(&parent));
+    let child = receipt["child"].as_str().unwrap();
+    let answer = ask_to_start(&mut peer, child);
+    fulcrum
+        .state
+        .lock()
+        .unwrap()
+        .window_owners
+        .insert("0x5".into(), child.into());
+    fulcrum.open_window("0x5", "sample", "Mine", 0);
+    fulcrum.wait_manager_told();
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    fulcrum.wait_draw_waits_started(1);
+    let stop = json!({"op":"stop-group","thread":parent,"group":receipt["group"]});
+    assert_eq!(call(&mut peer, stop)["reply"], "ok");
+    wait_until("the assigned draw wait to be cancelled", || {
+        fulcrum.draw_waits_destroyed() == 1
+    });
+    let task = review_ended(&mut watcher, &receipt);
+    assert_eq!(task["state"], "stopped", "{task}");
+    assert_eq!(task["group_stopped"], true);
+    assert!(fulcrum.state.lock().unwrap().input.is_empty());
+}
+
+#[test]
 fn stop_or_lost_authority_withdraws_the_launch_without_running_it() {
-    for reason in ["stop", "workspace", "policy", "promotion", "parent"] {
+    for reason in [
+        "stop",
+        "workspace",
+        "policy",
+        "promotion",
+        "parent",
+        "access",
+        "socket",
+        "replacement",
+        "group",
+    ] {
         let dir = TempDir::new();
         let (fulcrum, lever, mut peer, parent) = start_desktop(
             &dir.0,
@@ -289,8 +362,28 @@ fn stop_or_lost_authority_withdraws_the_launch_without_running_it() {
         assert_eq!(receipt["reply"], "desktop-accepted", "{receipt}");
         let child = receipt["child"].as_str().unwrap();
         let answer = ask_to_start(&mut peer, child);
+        let _replacement;
         if reason == "workspace" {
             fulcrum.state.lock().unwrap().disconnect_thread = Some(child.into());
+        } else if reason == "socket" {
+            fs::remove_file(fulcrum.thread_socket_path(child)).unwrap();
+        } else if reason == "replacement" {
+            let socket = fulcrum.thread_socket_path(child);
+            fs::rename(&socket, dir.0.join("retired")).unwrap();
+            _replacement = std::os::unix::net::UnixListener::bind(socket).unwrap();
+        } else if reason == "group" {
+            let group = dir.0.join("groups/threads").join(child).join("cgroup.procs");
+            fs::rename(&group, dir.0.join("retired")).unwrap();
+            fs::write(group, "").unwrap();
+        } else if reason == "access" {
+            let tightened = call(&mut peer, json!({"op":"send","thread":parent,"text":"tighten"}));
+            assert_eq!(tightened["reply"], "sent", "{tightened}");
+            assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "after settings");
+            assert_eq!(resume(&mut peer, &parent)["mode"], "read-only");
+            let mut fresh = assignment(&parent);
+            fresh["key"] = json!("after");
+            let denied = call(&mut peer, fresh);
+            assert_eq!(denied["code"], "refused", "{denied}");
         } else {
             let revoke = match reason {
                 "policy" => json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}}),
