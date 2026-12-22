@@ -1533,6 +1533,9 @@ class PortalScenario(unittest.TestCase):
     def test_only_text_size_runs_the_text_size_scenario_alone(self):
         self.assertIs(desktop_check.ONLY['text-size'], desktop_check.run_text_size)
 
+    def test_only_time_format_runs_the_time_format_scenario_alone(self):
+        self.assertIs(desktop_check.ONLY['time-format'], desktop_check.run_time_format)
+
     @staticmethod
     def window(width, height, text):
         """A dark window's RGB bytes with a light bar `text` pixels wide in its middle row."""
