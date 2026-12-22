@@ -102,6 +102,9 @@ pub(crate) fn only_meta_session_key(key: &str) -> (String, String) {
 const SUPPORTED_MCP_PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
+const VISIBLE_WORK: &str = "When you create or change visible output, inspect the rendered result against the request unless the person opts out. \
+Keep required tests. Fix and recheck defects within scope. Report what remains visually unverified.";
+
 /// Read/write timeout for a single bridge call to Lever's local Unix socket.
 const BRIDGE_SOCKET_TIMEOUT: Duration = Duration::from_secs(30);
 /// Upper bound for share-gated, wait, root, and dynamic OS action bridge calls.
@@ -802,7 +805,7 @@ pub fn tool_definitions() -> Value {
         },
         {
             "name": TOOL_CAPTURE_WINDOW,
-            "description": "Alias for capture. The person's windows need a capture or use share. This thread's own windows need none.",
+            "description": format!("Capture a window. The person's windows need a capture or use share. This thread's own windows need none. {VISIBLE_WORK}"),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1576,7 +1579,7 @@ fn serve_input(
                         "capabilities": {
                             "tools": {}
                         },
-                        "instructions": "CrowbarOS actions for the desktop, apps, settings, software, services and threads. The crowbar describe command gives full OS action details and schemas.",
+                        "instructions": format!("CrowbarOS actions for the desktop, apps, settings, software, services and threads. The crowbar describe command gives full OS action details and schemas. {VISIBLE_WORK} See the crowbaros skill's System guide."),
                         "serverInfo": {
                             "name": MCP_SERVER_NAME,
                             "version": LEVER_VERSION
@@ -2019,6 +2022,16 @@ mod tests {
         assert_eq!(lines[2]["result"]["tools"][3]["annotations"]["readOnlyHint"], true);
         assert_eq!(lines[2]["result"]["tools"][4]["name"], "capture_window");
         assert_eq!(lines[2]["result"]["tools"][4]["annotations"]["readOnlyHint"], true);
+        let instructions = lines[1]["result"]["instructions"].as_str().unwrap();
+        let capture = lines[2]["result"]["tools"][4]["description"].as_str().unwrap();
+        for guidance in [instructions, capture] {
+            assert!(guidance.contains("create or change visible output"));
+            assert!(guidance.contains("against the request unless the person opts out"));
+            assert!(guidance.contains("recheck defects within scope"));
+            assert!(guidance.contains("visually unverified"));
+        }
+        assert!(capture.contains("capture or use share"));
+        assert!(instructions.contains("required tests"));
         assert_eq!(lines[2]["result"]["tools"][5]["name"], "capture_display");
         assert_eq!(lines[2]["result"]["tools"][5]["annotations"]["readOnlyHint"], true);
         let read_terminal = lines[2]["result"]["tools"]
