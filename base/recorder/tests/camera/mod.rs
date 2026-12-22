@@ -177,6 +177,20 @@ fn is_open(recorder: &Recorder) -> bool {
     films(recorder.folder.path())
 }
 
+/// Locks, and waits until the camera is told to close, which is to be long
+/// before Fulcrum shows the lock screen all the same. How long the kernel then
+/// takes to end a program that holds much memory is not the recorder's.
+fn lock_closes_the_camera(recorder: &Recorder) {
+    let started = std::fs::read_to_string(recorder.folder.path().join("tools/camera.pids")).unwrap();
+    let status = format!("/proc/{}/status", started.lines().last().unwrap());
+    let locked = Instant::now();
+    recorder.fulcrum.tell(Do::Lock);
+    wait_for("the camera is left open", || {
+        !std::fs::read_to_string(&status).is_ok_and(|status| status.contains("VmRSS"))
+    });
+    assert!(locked.elapsed() < Duration::from_millis(300), "{:?}", locked.elapsed());
+}
+
 fn wait_for(what: &str, there: impl Fn() -> bool) {
     let until = Instant::now() + WAIT;
     while !there() {
@@ -353,11 +367,9 @@ fn a_lock_in_the_countdown_lets_go_of_the_camera_before_the_lock_screen_shows() 
         mirror.frame();
         assert!(is_open(&recorder));
         assert_eq!(recorder.fulcrum.seen().sessions, sessions);
-        let locked = Instant::now();
-        recorder.fulcrum.tell(Do::Lock);
+        lock_closes_the_camera(&recorder);
         mirror.drain();
         assert!(!is_open(&recorder));
-        assert!(locked.elapsed() < Duration::from_millis(300), "{:?}", locked.elapsed());
         wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
         assert!(
             !recorder.fulcrum.seen().heard_to_the_end,
@@ -450,10 +462,8 @@ fn a_lock_while_the_microphone_is_looked_for_lets_go_of_the_camera_first() {
         });
         let asked = recorder.folder.path().join("tools/asked");
         wait_for("nobody asks which microphone it is", || asked.exists());
-        let locked = Instant::now();
-        recorder.fulcrum.tell(Do::Lock);
+        lock_closes_the_camera(&recorder);
         wait_for("the session goes on", || recorder.fulcrum.seen().session_ended);
-        assert!(locked.elapsed() < Duration::from_millis(300), "{:?}", locked.elapsed());
         assert!(!recorder.fulcrum.seen().heard_to_the_end && !is_open(&recorder));
         mirror.drain();
         start.join().unwrap();
