@@ -1646,8 +1646,20 @@ ACP today:
     fresh listing, including when another export is still running in the
     background. A matching session ID and update stamp let it use the
     result with the fresh listing's title and folder. A changed or missing
-    stamp calls for a new export. Lever keeps each session's place while
-    it checks the others.
+    stamp calls for another export.
+
+    Other sessions can keep writing during every check. Lever can use
+    a stamped result once two successive listings taken after the export
+    show that session with the same stamp. If the stamp keeps changing,
+    Lever needs two exports that agree about the parent, messages and
+    archive state, with a fresh listing after each. It checks each
+    session separately, so confirming one cannot confirm its neighbors.
+    A missing session or a conflicting export breaks the sequence.
+
+    These checks establish what the harness reported. A store write
+    alone does not say which session changed. If an archive or removal
+    is too late to appear in those replies, Lever can still record
+    the thread.
 
     A listing can itself write to the store. When two successive listings
     show the same sessions, write on the same number of requests and

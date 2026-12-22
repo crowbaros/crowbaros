@@ -365,7 +365,7 @@ impl OpenCodeSessionDiscoverer {
             _ if changed => return None,
             other => other,
         };
-        self.finish_export(unseen.remove(i), export, held.started, found, work);
+        self.finish_export(unseen.remove(i), export, held.started, known, found, work);
         None
     }
 
@@ -374,11 +374,12 @@ impl OpenCodeSessionDiscoverer {
         mut session: ExternalSession,
         export: Export,
         started: Instant,
+        known: &KnownSessions,
         found: &mut Classified,
         work: &mut ExportWork,
     ) {
         let sid = session.harness_session_id.clone();
-        let Ok(summary) = export else {
+        let Ok(mut summary) = export else {
             let retry = self.failed(&session);
             found.retry_at = Some(found.retry_at.map_or(retry, |at| at.min(retry)));
             return;
@@ -386,25 +387,34 @@ impl OpenCodeSessionDiscoverer {
         self.failures().remove(&sid);
         work.inconclusive.remove(&sid);
         work.verifications.remove(&sid);
-        if summary.positive() {
-            work.unstamped_quiet.remove(&sid);
-        }
         if summary.has_parent {
             session.is_subagent = true;
-            found.sessions.push(session);
         } else if summary.archived || !summary.has_messages {
             if let Some(stamp) = session.stamp {
                 found.quiet.push((sid, stamp));
             } else {
                 work.record_quiet(sid, started, QuietExport::ForegroundRecheck);
             }
+            return;
         } else {
             session.created = summary.created_secs.or(session.created);
-            if session.title.is_none() {
-                session.title = summary.title;
-            }
-            found.sessions.push(session);
+            session.title = session.title.or(summary.title.take());
         }
+        work.unstamped_quiet.remove(&sid);
+        if let Some(stamp) = &session.stamp {
+            let check = match work.stamped.get(&sid) {
+                Some((before, StampedCheck::Exported(last)))
+                    if before != stamp && last.same_classification(&summary) =>
+                {
+                    StampedCheck::Matched {
+                        listing_wrote: known.listing_writes > 0,
+                    }
+                }
+                _ => StampedCheck::Exported(summary),
+            };
+            work.stamped.insert(sid, (stamp.clone(), check));
+        }
+        found.sessions.push(session);
     }
 
     fn plan_exports(
@@ -413,10 +423,11 @@ impl OpenCodeSessionDiscoverer {
         known: &KnownSessions,
         work: &mut ExportWork,
         found: &mut Classified,
+        ready: &mut Vec<ExternalSession>,
     ) -> Vec<ExternalSession> {
         let mut foreground_checks = Vec::new();
         unseen.retain(|session| {
-            if self.resolve_held_result(session, known, work, found) {
+            if self.resolve_held_result(session, known, work, found, ready) {
                 return false;
             }
             if let Some(retry) = self.backing_off(session) {
@@ -440,16 +451,31 @@ impl OpenCodeSessionDiscoverer {
         known: &KnownSessions,
         work: &mut ExportWork,
         found: &mut Classified,
+        ready: &mut Vec<ExternalSession>,
     ) -> bool {
-        let Some(held) = known
-            .unverified
-            .get(&session.harness_session_id)
-            .filter(|s| s.stamp == session.stamp)
-        else {
+        let id = &session.harness_session_id;
+        let Some(held) = known.unverified.get(id) else {
             return false;
         };
-        if session.stamp.is_none() {
-            let id = &session.harness_session_id;
+        let mut verified = session.clone();
+        verified.created = held.created.or(verified.created);
+        verified.title = verified.title.or_else(|| held.title.clone());
+        verified.is_subagent = held.is_subagent;
+        if let Some(stamp) = &session.stamp {
+            let previous = work.stamped.get(id).map(|(_, check)| check);
+            if held.stamp != session.stamp && !matches!(previous, Some(StampedCheck::Matched { .. })) {
+                return false;
+            }
+            if matches!(previous, Some(StampedCheck::Relisted))
+                || known.listing_writes > 0 && matches!(previous, Some(StampedCheck::Matched { listing_wrote: true }))
+            {
+                ready.push(verified);
+                return true;
+            }
+            work.stamped.insert(id.clone(), (stamp.clone(), StampedCheck::Relisted));
+        } else if held.stamp.is_some() {
+            return false;
+        } else {
             let check = work
                 .verifications
                 .entry(id.clone())
@@ -472,10 +498,6 @@ impl OpenCodeSessionDiscoverer {
             }
             work.verifications.remove(id);
         }
-        let mut verified = session.clone();
-        verified.created = held.created.or(verified.created);
-        verified.title = verified.title.or_else(|| held.title.clone());
-        verified.is_subagent = held.is_subagent;
         found.sessions.push(verified);
         true
     }
@@ -550,7 +572,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         found.sessions = seen.into_iter().filter(|s| !known.is_quiet(s)).collect();
         let known_count = found.sessions.len();
         let mut work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        work.retain_listed(&unseen);
+        work.retain_listed(&unseen, known);
         let repeated_write = known.listing_writes > 0
             && work.listing_write.is_some_and(|(fingerprint, database, count)| {
                 count == known.listing_writes
@@ -561,7 +583,10 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             check.changed |= known.listing_writes > 0 && !repeated_write;
         }
         let mut confirm = self.collect_pending(&mut work, &mut unseen, known, &mut found);
-        let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found);
+        let mut ready = Vec::new();
+        let mut foreground_checks = self.plan_exports(&mut unseen, known, &mut work, &mut found, &mut ready);
+        let first = known_count + ready.len();
+        found.sessions.splice(known_count..known_count, ready);
         let relisted = found.sessions.len() > known_count;
         if relisted && confirm.is_none() {
             found.more = !unseen.is_empty() || !foreground_checks.is_empty();
@@ -621,7 +646,7 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
             let check = check
                 .filter(|_| positive)
                 .map(|check| (session.harness_session_id.clone(), check));
-            self.finish_export(session, export, export_started, &mut found, &mut work);
+            self.finish_export(session, export, export_started, known, &mut found, &mut work);
             if let Some((id, check)) = check {
                 work.verifications.insert(id, ForegroundCheck::Exported(check));
                 found.more |= index + 1 < total;
@@ -639,11 +664,11 @@ impl SessionDiscoverer for OpenCodeSessionDiscoverer {
         } else {
             None
         };
-        if found.sessions.len() > known_count {
+        if found.sessions.len() > first {
             found.verification = Some(Verification {
                 since: known.listing_started.unwrap_or(started),
                 listing_writes: repeated_write.then_some((started, known.listing_writes)),
-                first: known_count,
+                first,
                 relisted,
             });
         }
@@ -658,7 +683,14 @@ struct ExportWork {
     unstamped_quiet: HashMap<String, QuietExport>,
     inconclusive: HashSet<String>,
     verifications: HashMap<String, ForegroundCheck>,
+    stamped: HashMap<String, (String, StampedCheck)>,
     listing_write: Option<(u64, DatabaseVersion, u8)>,
+}
+
+enum StampedCheck {
+    Exported(ExportSummary),
+    Matched { listing_wrote: bool },
+    Relisted,
 }
 
 enum QuietExport {
@@ -675,7 +707,13 @@ enum ExportPlan {
 }
 
 impl ExportWork {
-    fn retain_listed(&mut self, unseen: &[ExternalSession]) {
+    fn retain_listed(&mut self, unseen: &[ExternalSession], known: &KnownSessions) {
+        self.stamped.retain(|id, (stamp, _)| {
+            known
+                .unverified
+                .get(id)
+                .is_some_and(|s| s.stamp.as_ref() == Some(stamp))
+        });
         if self.inconclusive.is_empty() && self.unstamped_quiet.is_empty() && self.verifications.is_empty() {
             return;
         }

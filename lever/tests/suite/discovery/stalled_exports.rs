@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 const EMPTY: &[u8] = br#"{"info":{},"messages":[]}"#;
 const NONEMPTY: &[u8] = br#"{"info":{},"messages":[{}]}"#;
 const ARCHIVED: &[u8] = br#"{"info":{"time":{"archived":4000}},"messages":[{}]}"#;
+const CHILD: &[u8] = br#"{"info":{"parentID":"ses_new"},"messages":[{}]}"#;
 
 fn opencode(dir: &Path, db: &Path) -> Stub {
     scripted_opencode(dir, db, None)
@@ -499,6 +500,82 @@ fn finishing_an_older_export_does_not_report_an_unchanged_unstamped_session_agai
 }
 
 #[test]
+fn a_session_that_keeps_updating_appears_while_an_older_export_is_stalled() {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let held = hold_export(&dir.0, "live");
+    let (lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+    let written = Instant::now();
+    write_sessions_file(&db, &json!([session("old", 1), session("live", 2)]));
+    for n in 2..=3 {
+        let mut out = wait_for_attempt(&held, n);
+        std::thread::sleep(Duration::from_millis(300));
+        let mut live = session("live", n + 1);
+        live["title"] = json!(format!("edit {n}"));
+        write_sessions_file(&db, &json!([session("old", 1), live]));
+        serde_json::to_writer(
+            &mut out,
+            &json!({"info":{"title":format!("edit {}", n-1)},"messages":[{}]}),
+        )
+        .unwrap();
+    }
+    let id = expect_arrival(&mut watcher, "edit 3", None);
+    assert!(written.elapsed() < Duration::from_secs(3));
+    let mut client = handshake(&lever.person);
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["threads"][0]["thread"], id);
+    assert_eq!(listed["threads"][0]["title"], "edit 3");
+    assert_eq!(listed["threads"][0]["updated"], 1_775_815_440);
+    older.write_all(NONEMPTY).unwrap();
+    drop(older);
+    expect_arrival(&mut watcher, "old", None);
+    assert_eq!(
+        ask_lever(&mut watcher, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        fs::read_to_string(dir.0.join("exports.log")).unwrap(),
+        "ses_old\nses_live\nses_live\n"
+    );
+}
+
+#[test]
+fn a_conflicting_second_export_or_a_missing_session_cannot_confirm_an_active_thread() {
+    for current in [Some(CHILD), Some(EMPTY), Some(ARCHIVED), None] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let held = hold_export(&dir.0, "edited");
+        let (_lever, mut watcher, mut older) = watch_stalled_session(&dir.0, &db);
+        write_sessions_file(&db, &json!([session("old", 1), session("edited", 2)]));
+        let mut first = wait_for_reader(&held);
+        replace_with_fifo(&held);
+        write_sessions_file(&db, &json!([session("old", 1), session("edited", 3)]));
+        first.write_all(NONEMPTY).unwrap();
+        drop(first);
+        let mut second = wait_for_reader(&held);
+        let mut latest = vec![session("old", 1), session("new", 5)];
+        if current.is_some() {
+            latest.push(session("edited", 4));
+        }
+        fs::remove_file(&held).unwrap();
+        fs::write(&held, current.unwrap_or(NONEMPTY)).unwrap();
+        write_sessions_file(&db, &json!(latest));
+        second.write_all(current.unwrap_or(NONEMPTY)).unwrap();
+        drop(second);
+        expect_arrival(&mut watcher, "new", None);
+        older.write_all(NONEMPTY).unwrap();
+        drop(older);
+        expect_arrival(&mut watcher, "old", None);
+        let listed = ask_lever(&mut watcher, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    }
+}
+
+#[test]
 fn a_session_that_keeps_updating_can_be_confirmed_while_it_is_active() {
     let dir = TempDir::new();
     let db = dir.0.join("opencode.db");
@@ -569,7 +646,7 @@ fn a_live_list_excludes_non_threads_and_retries_a_failed_export_without_blocking
     let held = hold_export(&dir.0, "old");
     for (name, export) in [
         ("new", NONEMPTY),
-        ("child", br#"{"info":{"parentID":"ses_new"},"messages":[{}]}"#),
+        ("child", CHILD),
         ("empty", EMPTY),
         ("archived", ARCHIVED),
         ("owned", NONEMPTY),
@@ -717,6 +794,136 @@ fn hold_listing_reply(data: &Path, snapshot: &Value) -> File {
     let mut second = wait_for_reader(data);
     serde_json::to_writer(&mut second, snapshot).unwrap();
     second
+}
+
+fn write_during_request(wal: &Path, client: &mut UnixStream) {
+    for n in 0..4 {
+        fs::write(wal, [n]).unwrap();
+        assert_eq!(ask_lever(client, json!({"op":"status"}))["reply"], "status");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn confirm_during_other_writes(stalled: bool, updating: bool) {
+    let dir = TempDir::new();
+    let db = dir.0.join("opencode.db");
+    let wal = dir.0.join("opencode.db-wal");
+    let data = dir.0.join("sessions");
+    let held = hold_export(&dir.0, "edited");
+    let mut snapshot = vec![session("edited", 2)];
+    fs::write(&db, b"data").unwrap();
+    let stub = opencode(&dir.0, &data).env("OPENCODE_DB", db.to_str().unwrap());
+    let (lever, mut watcher, _older) = if stalled {
+        let (lever, watcher, older) = watch_stalled_with(&dir.0, &data, stub);
+        snapshot.push(session("old", 1));
+        (lever, watcher, Some(older))
+    } else {
+        write_sessions_file(&data, &json!([]));
+        let lever = stub.start(&dir.0, my_uid());
+        let watcher = watch_empty(&lever);
+        (lever, watcher, None)
+    };
+    let mut client = handshake(&lever.person);
+    let written = Instant::now();
+    let mut snapshot = json!(snapshot);
+    write_sessions_file(&data, &snapshot);
+    fs::write(&wal, b"new session").unwrap();
+    let mut out = wait_for_reader(&held);
+    replace_with_fifo(&data);
+    write_during_request(&wal, &mut client);
+    out.write_all(NONEMPTY).unwrap();
+    drop(out);
+    for minute in 3..=4 {
+        if updating {
+            snapshot[0] = session("edited", minute);
+        }
+        let reply = hold_listing_reply(&data, &snapshot);
+        replace_with_fifo(&data);
+        write_during_request(&wal, &mut client);
+        assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+        drop(reply);
+        if updating && minute == 3 {
+            let mut again = wait_for_reader(&held);
+            write_during_request(&wal, &mut client);
+            again.write_all(NONEMPTY).unwrap();
+        }
+    }
+    watcher.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let id = expect_arrival(&mut watcher, "edited", None);
+    assert!(written.elapsed() < Duration::from_secs(3));
+    let listed = ask_lever(&mut client, json!({"op":"list"}));
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["threads"][0]["thread"], id);
+    assert_eq!(
+        count_lines(&dir.0.join("exports.log")),
+        1 + usize::from(stalled) + usize::from(updating)
+    );
+}
+
+#[test]
+fn recurring_writes_during_fresh_listings_cannot_hide_a_stamped_session() {
+    confirm_during_other_writes(false, false);
+}
+
+#[test]
+fn recurring_writes_during_fresh_listings_cannot_hide_a_stamped_session_behind_a_stalled_export() {
+    confirm_during_other_writes(true, false);
+}
+
+#[test]
+fn a_session_can_keep_updating_during_both_exports_and_their_fresh_listings() {
+    confirm_during_other_writes(true, true);
+}
+
+#[test]
+fn the_second_fresh_listing_can_invalidate_one_result_while_confirming_another() {
+    for current in [Some(CHILD), Some(EMPTY), Some(ARCHIVED), None] {
+        let dir = TempDir::new();
+        let db = dir.0.join("opencode.db");
+        let wal = dir.0.join("opencode.db-wal");
+        let data = dir.0.join("sessions");
+        let held = hold_export(&dir.0, "edited");
+        fs::write(&db, b"data").unwrap();
+        let stub = opencode(&dir.0, &data).env("OPENCODE_DB", db.to_str().unwrap());
+        let (lever, mut watcher, mut older) = watch_stalled_with(&dir.0, &data, stub);
+        let mut client = handshake(&lever.person);
+        let snapshot = json!([session("old", 1), session("edited", 2), session("new", 5)]);
+        write_sessions_file(&data, &snapshot);
+        fs::write(&wal, b"new sessions").unwrap();
+        let mut stale = wait_for_reader(&held);
+        replace_with_fifo(&data);
+        fs::write(&wal, b"other session").unwrap();
+        stale.write_all(NONEMPTY).unwrap();
+        drop(stale);
+        let first = hold_listing_reply(&data, &snapshot);
+        replace_with_fifo(&data);
+        write_during_request(&wal, &mut client);
+        drop(first);
+        let mut latest = vec![session("old", 1), session("new", 5)];
+        if current.is_some() {
+            latest.push(session("edited", 4));
+        }
+        fs::remove_file(&held).unwrap();
+        fs::write(&held, current.unwrap_or(NONEMPTY)).unwrap();
+        let second = hold_listing_reply(&data, &json!(latest));
+        write_sessions_file(&data, &json!(latest));
+        write_during_request(&wal, &mut client);
+        assert_eq!(ask_lever(&mut client, json!({"op":"list"}))["threads"], json!([]));
+        drop(second);
+        expect_arrival(&mut watcher, "new", None);
+        assert_eq!(
+            ask_lever(&mut client, json!({"op":"list"}))["threads"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        older.write_all(NONEMPTY).unwrap();
+        drop(older);
+        expect_arrival(&mut watcher, "old", None);
+        let listed = ask_lever(&mut client, json!({"op":"list"}));
+        assert_eq!(listed["threads"].as_array().unwrap().len(), 2, "{listed}");
+    }
 }
 
 #[test]

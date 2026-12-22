@@ -144,7 +144,7 @@ impl KnownSessions {
 /// New classifications that need a fresh listing if the store changed.
 #[derive(Debug)]
 pub struct Verification {
-    /// The first new classification in the result, after already known sessions.
+    /// The first result a concurrent write can invalidate, after known and confirmed sessions.
     pub first: usize,
     /// The earliest time a further write could invalidate these results.
     pub since: Instant,
