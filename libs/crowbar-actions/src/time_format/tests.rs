@@ -133,3 +133,20 @@ fn a_subscriber_hears_the_first_save_each_change_and_a_recovery() {
     fs::remove_file(&file).unwrap();
     assert_eq!(next(), Ok(TimeFormat::TwelveHour));
 }
+
+#[test]
+fn a_subscriber_hears_the_file_renamed_away_and_back() {
+    let home = tempfile::tempdir().unwrap();
+    let paths = TimeFormatPaths::in_dir(home.path().join("settings"));
+    set(&paths, &choice(TimeFormat::TwentyFourHour)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let _watch = TimeFormatWatcher::spawn_with(paths.clone(), move |next| tx.send(next).is_ok()).unwrap();
+    let next = || rx.recv_timeout(Duration::from_secs(4)).unwrap();
+    assert_eq!(next(), Ok(TimeFormat::TwentyFourHour));
+    let file = paths.dir.join(FILE_NAME);
+    let kept = paths.dir.join("kept.json");
+    fs::rename(&file, &kept).unwrap();
+    assert_eq!(next(), Ok(TimeFormat::TwelveHour));
+    fs::rename(&kept, &file).unwrap();
+    assert_eq!(next(), Ok(TimeFormat::TwentyFourHour));
+}
