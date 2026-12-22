@@ -11,12 +11,16 @@ fn resize_layer(win: &mut VisualTestContext) {
 
 fn hover(win: &mut VisualTestContext, waiting: bool) -> Point<Pixels> {
     let point = mark(win, waiting);
+    hover_at(win, point);
+    point
+}
+
+fn hover_at(win: &mut VisualTestContext, point: Point<Pixels>) {
     win.simulate_mouse_move(point, None, Default::default());
     show_tip(win);
     resize_layer(win);
     win.simulate_mouse_move(point, None, Default::default());
     win.run_until_parked();
-    point
 }
 
 fn open_launcher(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
@@ -149,20 +153,72 @@ fn a_withdrawal_while_previewing_cannot_redirect_a_choice_to_the_other_project(c
     }
 }
 
+fn right_edge(win: &mut VisualTestContext) -> Point<Pixels> {
+    let center = mark(win, false);
+    let scale = win.update(|w, _| w.scale_factor());
+    let tree = crowbar_ui::assert_window_tree(win);
+    let bounds = tree.find(Role::Button, "Open working threads").unwrap().bounds.unwrap();
+    let half = px((bounds.x1 - bounds.x0) as f32 / scale / 2.);
+    gpui::point(center.x + half - px(3.), center.y)
+}
+
 #[gpui::test]
-fn the_summary_leaves_with_the_pointer_after_the_last_work_finishes_under_it(cx: &mut TestAppContext) {
+fn the_summary_leaves_when_the_last_work_finishes_even_if_the_pointer_stays(cx: &mut TestAppContext) {
     for overlay in [false, true] {
-        let (model, mut win) = desktop(cx, overlay, 0);
-        let strip = win.update(|w, _| w.viewport_size());
-        let point = hover(&mut win, false);
-        assert!(has(&mut win, Role::Status, "1 working"));
-        finish_work(&model, cx, "done", false);
-        resize_layer(&mut win);
-        win.simulate_mouse_move(gpui::point(px(1.), px(1.)), None, Default::default());
-        resize_layer(&mut win);
-        assert!(!has(&mut win, Role::Status, "Activity changed"), "{overlay} {point:?}");
-        assert_eq!(win.update(|w, _| w.viewport_size()), strip);
+        for edge in [false, true] {
+            let (model, mut win) = desktop(cx, overlay, 0);
+            let strip = win.update(|w, _| w.viewport_size());
+            let point = if edge {
+                right_edge(&mut win)
+            } else {
+                mark(&mut win, false)
+            };
+            hover_at(&mut win, point);
+            assert!(has(&mut win, Role::Status, "1 working"));
+            finish_work(&model, cx, "done", false);
+            resize_layer(&mut win);
+            for label in ["Activity changed", "1 working"] {
+                assert!(!has(&mut win, Role::Status, label), "{overlay} {edge} {label}");
+            }
+            assert_eq!(win.update(|w, _| w.viewport_size()), strip);
+            assert!(model.read_with(cx, |m, _| m.agent_window.is_none()));
+        }
     }
+}
+
+#[gpui::test]
+fn work_that_changes_during_a_press_refreshes_the_summary_and_the_next_click_opens(cx: &mut TestAppContext) {
+    let (model, mut bar) = desktop(cx, false, 2);
+    let point = hover(&mut bar, true);
+    bar.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    desktop_update(
+        &model,
+        cx,
+        json!({"event":"activity","working":["other"],"waiting":["second"]}),
+    );
+    bar.run_until_parked();
+    assert_eq!(hint(&mut bar), "Click to refresh");
+    bar.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    bar.run_until_parked();
+    assert_draft_parked(&model, cx);
+    assert_eq!(hint(&mut bar), "Super+Space · Agent Activity");
+    bar.simulate_click(point, Default::default());
+    bar.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.agent_window.is_some()));
+}
+
+#[gpui::test]
+fn a_stale_activity_row_says_that_the_activity_changed(cx: &mut TestAppContext) {
+    let (model, _bar) = desktop(cx, false, 2);
+    let mut launcher = open_launcher(&model, cx);
+    model.update(cx, |m, _| {
+        let update = json!({"event":"activity","working":["other"],"waiting":["second"]});
+        m.agent.handle_event(parse_agent_event(&update).unwrap());
+    });
+    launcher.simulate_keystrokes("enter");
+    launcher.run_until_parked();
+    assert!(has(&mut launcher, Role::Alert, "Activity changed. Choose it again."));
+    assert_draft_parked(&model, cx);
 }
 
 #[gpui::test]

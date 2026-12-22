@@ -210,6 +210,11 @@ impl Launcher {
         }
         match command {
             Command::AgentActivity(revision) => {
+                if model.agent.mark_revision() != revision {
+                    self.error = Some("Activity changed. Choose it again.".into());
+                    cx.notify();
+                    return;
+                }
                 let opened = crate::drawer::open_activity_from_launcher(&self.model, revision, window, cx);
                 self.finish_agent_action(opened, None, window, cx);
             }
