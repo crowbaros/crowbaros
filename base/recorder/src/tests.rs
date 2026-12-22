@@ -11,7 +11,8 @@ use crate::footage::Disk;
 use crate::gpu::Plane;
 use crate::graphics::Fitting;
 use crate::pace::By;
-use crate::recording::{Options, Outcome, Progress, Stop, record};
+use crate::recording::{Controls, Options, Outcome, Progress, record};
+use crate::sound::Feed;
 use crowbar_protocol::recorder::{Ending, Refusal, START_LIMIT, Target};
 use fulcrum::{DISPLAY, Do, Fulcrum, Refuses, Scene, Seen, WINDOW};
 use std::fs::File;
@@ -42,8 +43,8 @@ pub(crate) const SCENE: Scene = Scene {
     refuses: Refuses::Nothing,
 };
 
-pub(crate) fn fitting(plan: Plan, output: File) -> Box<dyn Route> {
-    Box::new(Fitting::new(plan, output))
+pub(crate) fn fitting(plan: Plan, output: File, feed: Arc<Feed>) -> Box<dyn Route> {
+    Box::new(Fitting::new(plan, output, feed))
 }
 
 fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync) -> (Outcome, usize) {
@@ -57,7 +58,7 @@ fn recorded(target: &Target, disk: Disk, once_started: impl Fn(&Fulcrum) + Sync)
 }
 
 fn recorded_by(
-    routes: fn(Plan, File) -> Box<dyn Route>,
+    routes: fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
     scene: Scene,
     target: &Target,
     disk: Disk,
@@ -74,7 +75,7 @@ fn recorded_by(
         start_limit: START_LIMIT,
     };
     let outcome = std::thread::scope(|scope| {
-        record(&options, target, true, &Stop::default(), &|progress| {
+        record(&options, target, true, &Controls::default(), &|progress| {
             if matches!(progress, Progress::Started(_)) {
                 scope.spawn(|| once_started(&fulcrum));
             }
@@ -125,14 +126,14 @@ impl Route for Broken {
 
 const OFFERED: (u64, u32, u64) = (0, 1, 2);
 
-fn broken(plan: Plan, _: File) -> Box<dyn Route> {
+fn broken(plan: Plan, _: File, _: Arc<Feed>) -> Box<dyn Route> {
     Box::new(Broken(plan))
 }
 
-fn broken_gpu(plan: Plan, output: File) -> Box<dyn Route> {
+fn broken_gpu(plan: Plan, output: File, feed: Arc<Feed>) -> Box<dyn Route> {
     match plan.attempt {
-        Attempt::Memory => fitting(plan, output),
-        _ => broken(plan, output),
+        Attempt::Memory => fitting(plan, output, feed),
+        _ => broken(plan, output, feed),
     }
 }
 
@@ -220,13 +221,13 @@ impl Drop for Going {
     }
 }
 
-fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+fn wrong(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> {
     let memory = Plan {
         attempt: Attempt::Memory,
         hardware: Vec::new(),
     };
     Box::new(Wrong {
-        inner: fitting(memory, output.try_clone().unwrap()),
+        inner: fitting(memory, output.try_clone().unwrap(), feed),
         plan,
         output,
         frames: 0,
@@ -237,11 +238,11 @@ fn wrong(plan: Plan, output: File, how: How) -> Box<dyn Route> {
     })
 }
 
-fn all_but_the_last(plan: Plan, output: File, how: How) -> Box<dyn Route> {
+fn all_but_the_last(plan: Plan, output: File, feed: Arc<Feed>, how: How) -> Box<dyn Route> {
     if plan.attempt == Attempt::Memory && plan.hardware.is_empty() {
-        fitting(plan, output)
+        fitting(plan, output, feed)
     } else {
-        wrong(plan, output, how)
+        wrong(plan, output, feed, how)
     }
 }
 
@@ -257,11 +258,16 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
     }
     for (routes, sessions, starts) in [
         (
-            (|plan, output| all_but_the_last(plan, output, How::AfterTheHead)) as fn(Plan, File) -> Box<dyn Route>,
+            (|plan, output, feed| all_but_the_last(plan, output, feed, How::AfterTheHead))
+                as fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
             3,
             3,
         ),
-        (|plan, output| all_but_the_last(plan, output, How::PanicAtOnce), 3, 1),
+        (
+            |plan, output, feed| all_but_the_last(plan, output, feed, How::PanicAtOnce),
+            3,
+            1,
+        ),
     ] {
         let started = AtomicU64::new(0);
         let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
@@ -280,7 +286,7 @@ fn an_encoder_gone_after_the_head_of_the_file_gives_way_and_the_recording_goes_o
 #[test]
 fn what_ends_a_recording_while_a_failed_encoder_goes_is_not_missed() {
     for order in [Do::Lock, Do::RemoveDisplay] {
-        let routes = |plan, output| all_but_the_last(plan, output, How::SlowToGo);
+        let routes = |plan, output, feed| all_but_the_last(plan, output, feed, How::SlowToGo);
         let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |fulcrum| {
             std::thread::sleep(Duration::from_millis(300));
             fulcrum.tell(order);
@@ -307,7 +313,7 @@ fn windows_that_come_and_go_leave_nothing_in_fulcrum() {
 
 #[test]
 fn a_file_that_cannot_be_read_is_kept_and_no_other_encoder_gets_it() {
-    let routes = |plan, output| wrong(plan, output, How::Unreadable);
+    let routes = |plan, output, feed| wrong(plan, output, feed, How::Unreadable);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
         matches!(&outcome, Outcome::Lost(message) if message.contains("It is kept")),
@@ -321,7 +327,7 @@ fn a_panic_after_the_start_keeps_what_plays() {
     if !tools::installed(&["ffmpeg"]) {
         return;
     }
-    let routes = |plan, output| wrong(plan, output, How::PanicLater);
+    let routes = |plan, output, feed| wrong(plan, output, feed, How::PanicLater);
     let (outcome, files, seen) = recorded_by(routes, SCENE, &display(), Disk::PERSONS, |_| {});
     assert!(
         matches!(&outcome, Outcome::Saved(saved) if saved.ending == Ending::Failed),
@@ -345,11 +351,13 @@ fn a_start_is_answered_within_its_limit_though_nothing_encodes_or_fulcrum_is_awa
             home: folder.path().to_owned(),
             disk: Disk::PERSONS,
             devices: devices.clone(),
-            routes: |plan, output| wrong(plan, output, How::Hang),
+            routes: |plan, output, feed| wrong(plan, output, feed, How::Hang),
             start_limit: limit,
         };
         let asked = Instant::now();
-        let outcome = record(&options, &display(), true, &Stop::default(), &|_| panic!("it started"));
+        let outcome = record(&options, &display(), true, &Controls::default(), &|_| {
+            panic!("it started")
+        });
         assert!(
             matches!(outcome, Outcome::Refused(Refusal::Unavailable, _)),
             "{outcome:?}"

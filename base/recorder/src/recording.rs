@@ -2,10 +2,12 @@
 //! One recording, from its first picture to its file.
 
 use crate::capture::{Capture, Fulcrum, Happening, NoSession};
+use crate::clock::Clock;
 use crate::encode::{Attempt, Handover, Limits, Plan, Route};
-use crate::ffmpeg;
+use crate::ffmpeg::{self, Finish};
 use crate::footage::{self, Disk};
 use crate::pace::{By, Tally};
+use crate::sound::{self, Feed, Sound, Sources, Wanted};
 use crowbar_fs::capture::{Draft, Kind};
 use crowbar_protocol::recorder::{Ending, Refusal, Saved, Target};
 use std::fs::File;
@@ -47,6 +49,10 @@ const DISK_INTERVAL: Duration = Duration::from_secs(1);
 /// captured in vain.
 const PICTURE_INTERVAL: Duration = Duration::from_millis(12);
 const MISSES: u32 = 100;
+/// How long Fulcrum has to take back the picture asked for before a pause.
+const RECALL_TIMEOUT: Duration = Duration::from_secs(1);
+/// How often the sources of sound are looked after.
+const HEAR_INTERVAL: Duration = Duration::from_millis(50);
 /// How much of the time a start may take is for finding a way to record. The
 /// rest is for ending the last attempt.
 const BEGIN_SHARE: f32 = 0.9;
@@ -59,7 +65,7 @@ pub(crate) struct Options {
     /// Where this machine's GPUs are found, as `/dev`.
     pub devices: PathBuf,
     /// Makes the best route of a plan, which writes to a file.
-    pub routes: fn(Plan, File) -> Box<dyn Route>,
+    pub routes: fn(Plan, File, Arc<Feed>) -> Box<dyn Route>,
     /// The longest a start goes without an answer.
     pub start_limit: Duration,
 }
@@ -68,37 +74,73 @@ pub(crate) struct Options {
 struct Asked {
     at: Instant,
     ending: Ending,
+    /// Its file goes to the Trash.
+    discard: bool,
     hurried: Option<Instant>,
 }
 
-/// A request to end a recording, from any thread.
-#[derive(Default)]
-pub(crate) struct Stop(Mutex<Option<Asked>>);
+/// What the person wants of a recording while it runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Wishes {
+    pub paused: bool,
+    pub sound: Wanted,
+}
 
-impl Stop {
-    /// End the recording now. The first request says why.
+/// What is asked of a recording, from any thread.
+#[derive(Default)]
+pub(crate) struct Controls {
+    end: Mutex<Option<Asked>>,
+    wishes: Mutex<Wishes>,
+}
+
+impl Controls {
+    /// End the recording now and save it. The first request says why.
     pub(crate) fn ask(&self, ending: Ending) {
-        self.0
+        self.end(ending, false);
+    }
+
+    /// End the recording now and move it to the Trash, unless something ended
+    /// it before. Returns whether nothing had.
+    pub(crate) fn discard(&self) -> bool {
+        self.end(Ending::Stopped, true)
+    }
+
+    fn end(&self, ending: Ending, discard: bool) -> bool {
+        self.end
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get_or_insert(Asked {
                 at: Instant::now(),
                 ending,
+                discard,
                 hurried: None,
-            });
+            })
+            .discard
+    }
+
+    pub(crate) fn wish(&self, wish: impl FnOnce(&mut Wishes)) {
+        wish(&mut self.wishes.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    pub(crate) fn wishes(&self) -> Wishes {
+        *self.wishes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn discarded(&self) -> bool {
+        self.asked().is_some_and(|asked| asked.discard)
     }
 
     /// Have the recording end, if nothing ended it yet, and leave out what
     /// takes long.
     pub(crate) fn hurry(&self) {
         self.ask(Ending::Interrupted);
-        if let Some(asked) = &mut *self.0.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(asked) = &mut *self.end.lock().unwrap_or_else(PoisonError::into_inner) {
             asked.hurried.get_or_insert_with(Instant::now);
         }
     }
 
     fn asked(&self) -> Option<Asked> {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.end.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn hurried(&self) -> Option<Instant> {
@@ -114,8 +156,12 @@ impl Stop {
 
 /// What a recording is doing, as it goes.
 pub(crate) enum Progress {
-    /// Its time counts from this moment.
-    Started(Instant),
+    /// Its time counts by this clock.
+    Started(Clock),
+    /// It was paused or goes on.
+    Turned(Clock),
+    /// Its sources of sound fare otherwise.
+    Sound(Sources),
     /// Capture is over.
     Saving,
 }
@@ -125,6 +171,8 @@ pub(crate) enum Outcome {
     /// It never started.
     Refused(Refusal, String),
     Saved(Saved),
+    /// It is in the Trash.
+    Discarded,
     /// It started and nothing of it plays.
     Lost(String),
 }
@@ -151,9 +199,10 @@ pub(crate) fn record(
     options: &Options,
     target: &Target,
     pointer: bool,
-    stop: &Stop,
+    stop: &Controls,
     progress: &(dyn Fn(Progress) + Sync),
 ) -> Outcome {
+    let sound = Sound::default();
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let draft = match Kind::Recording.draft(&options.home, &stamp) {
         Ok(draft) => draft,
@@ -174,6 +223,8 @@ pub(crate) fn record(
         draft: &draft,
         stop,
         progress,
+        sound: &sound,
+        sources: Mutex::default(),
     };
     let begin_within = options.start_limit.mul_f32(BEGIN_SHARE);
     let begin_by = Instant::now() + begin_within;
@@ -189,7 +240,7 @@ pub(crate) fn record(
             Ok(turn) => turn,
             Err(error) if told => {
                 eprintln!("The recording could not go on: {error:?}");
-                return keep(draft, Ending::Failed, options.disk, stop);
+                return keep(draft, Ending::Failed, options, finish(&sound), stop);
             }
             Err(NoSession::Locked) => return locked(),
             Err(NoSession::NoTarget) => return no_target(target),
@@ -258,15 +309,22 @@ pub(crate) fn record(
             ending = if full { Ending::LowDisk } else { Ending::Failed };
         }
     }
-    keep(draft, ending, options.disk, stop)
+    keep(draft, ending, options, finish(&sound), stop)
+}
+
+fn finish(sound: &Sound) -> Finish {
+    if sound.used() { Finish::Even } else { Finish::Silent }
 }
 
 /// What every capture session of one recording shares.
 struct Session<'a> {
     options: &'a Options,
     draft: &'a Draft,
-    stop: &'a Stop,
+    stop: &'a Controls,
     progress: &'a (dyn Fn(Progress) + Sync),
+    sound: &'a Sound,
+    /// How the sources fared when that was last told.
+    sources: Mutex<Sources>,
 }
 
 /// Does something when it goes, a panic included.
@@ -297,8 +355,11 @@ impl Session<'_> {
             draft,
             stop,
             progress,
+            sound,
+            ..
         } = *self;
         let handover = Handover::default();
+        let feed = Arc::new(Feed::default());
         let ended_at = Mutex::new(None);
         let limit = |step: fn(&Patience) -> Duration| {
             let ended = *ended_at.lock().unwrap_or_else(PoisonError::into_inner);
@@ -326,12 +387,18 @@ impl Session<'_> {
                 .name("recorder-writer".into())
                 .spawn_scoped(scope, || {
                     handover.write(
-                        || Ok((options.routes)(plan.clone(), draft.file().try_clone()?)),
-                        |at| progress(Progress::Started(at)),
+                        || {
+                            let output = draft.file().try_clone()?;
+                            Ok((options.routes)(plan.clone(), output, Arc::clone(&feed)))
+                        },
+                        |_| progress(Progress::Started(handover.timing().clock)),
                         limits,
                     )
                 });
-            let writer = match writer {
+            let player = std::thread::Builder::new()
+                .name("recorder-sound".into())
+                .spawn_scoped(scope, || sound::play(&handover, sound, &feed));
+            let writer = match writer.and_then(|writer| player.map(|_| writer)) {
                 Ok(writer) => writer,
                 Err(error) => {
                     return Taken {
@@ -343,7 +410,11 @@ impl Session<'_> {
                     };
                 }
             };
-            let ended = follow(capture, &handover, draft, options.disk, begin_by, stop);
+            let ended = self.follow(capture, &handover, begin_by);
+            if ended.ending == Ending::Locked {
+                sound.rest();
+            }
+            let _ = capture.close();
             *ended_at.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
             handover.end(ended.at);
             if (told || handover.started()) && ended.ending != Ending::Failed {
@@ -368,17 +439,23 @@ impl Session<'_> {
     }
 }
 
-/// Give a draft its name, and say what became of it.
-pub(crate) fn keep(draft: Draft, ending: Ending, disk: Disk, stop: &Stop) -> Outcome {
+/// Give a draft its name, or put it in the Trash, and say what became of it.
+pub(crate) fn keep(draft: Draft, ending: Ending, options: &Options, finish: Finish, stop: &Controls) -> Outcome {
+    if stop.discarded() {
+        return match footage::discard(draft, &options.home) {
+            Ok(()) => Outcome::Discarded,
+            Err(error) => Outcome::Lost(format!("The recording could not be moved to the Trash: {error}.")),
+        };
+    }
     let from = Instant::now();
     let by = || stop.limit(from, |patience| patience.rewrite);
     let small = draft.file().metadata().is_ok_and(|file| file.len() <= HURRIED_REWRITE);
-    let rewrite_by: Option<By<'_>> = if small || stop.hurried().is_none() {
-        Some(&by)
+    let rewrite: Option<(Finish, By<'_>)> = if small || stop.hurried().is_none() {
+        Some((finish, &by))
     } else {
         None
     };
-    match footage::save(draft, ending, rewrite_by, disk) {
+    match footage::save(draft, ending, rewrite, options.disk) {
         Ok(Some(saved)) => Outcome::Saved(saved),
         Ok(None) => Outcome::Lost("The recording failed before anything could be saved.".into()),
         Err(error) => Outcome::Lost(format!(
@@ -403,105 +480,139 @@ impl Ended {
     }
 }
 
-fn follow(
-    capture: &mut Capture,
-    handover: &Handover,
-    draft: &Draft,
-    disk: Disk,
-    begin_by: Instant,
-    stop: &Stop,
-) -> Ended {
-    match pictures(capture, handover, draft, disk, begin_by, stop) {
-        Ok(ended) => ended,
-        Err(error) => Ended {
-            error: Some(error),
-            ..Ended::new(Ending::Failed)
-        },
+impl Session<'_> {
+    fn follow(&self, capture: &mut Capture, handover: &Handover, begin_by: Instant) -> Ended {
+        self.pictures(capture, handover, begin_by)
+            .unwrap_or_else(|error| Ended {
+                error: Some(error),
+                ..Ended::new(Ending::Failed)
+            })
     }
-}
 
-fn pictures(
-    capture: &mut Capture,
-    handover: &Handover,
-    draft: &Draft,
-    disk: Disk,
-    begin_by: Instant,
-    stop: &Stop,
-) -> io::Result<Ended> {
-    let first_by = begin_by.min(Instant::now() + FIRST_PICTURE_TIMEOUT);
-    let mut filled = false;
-    let mut misses = 0;
-    let mut ready = false;
-    let mut size = None;
-    let mut ask_from = Instant::now();
-    let mut disk_from = Instant::now();
-    loop {
-        if let Some(asked) = stop.asked() {
-            return Ok(Ended {
-                at: asked.at,
-                ..Ended::new(asked.ending)
-            });
+    /// Hold the sources the person wants, and tell when one fares otherwise.
+    fn hear(&self, wanted: Wanted, paused: bool) {
+        let sources = self.sound.tend(wanted, paused, Instant::now());
+        let before = std::mem::replace(
+            &mut *self.sources.lock().unwrap_or_else(PoisonError::into_inner),
+            sources,
+        );
+        if before != sources {
+            (self.progress)(Progress::Sound(sources));
         }
-        let now = Instant::now();
-        if handover.failed() {
-            return Ok(Ended::new(Ending::Failed));
-        }
-        if !filled && now >= first_by {
-            return Err(io::Error::other("no picture came"));
-        }
-        if now >= begin_by && !handover.started() {
-            return Err(io::Error::other("no encoder began in time"));
-        }
-        if now >= disk_from {
-            if disk.free(draft.file())? < disk.stop {
-                return Ok(Ended::new(Ending::LowDisk));
-            }
-            disk_from = now + DISK_INTERVAL;
-        }
-        if let Some(memory) = handover.memory()
-            && let Some(size) = size.take()
-        {
-            capture.attach(size, memory?)?;
-            ready = true;
-        }
-        let mut until = now + WAIT_SLICE;
-        if size.is_some() {
-            until = now + Duration::from_millis(2);
-        }
-        if ready && !capture.asked() {
-            if filled && !handover.started() {
-                until = now + Duration::from_millis(2);
-            } else if now < ask_from {
-                until = until.min(ask_from);
-            } else if let Some(buffer) = handover.take() {
-                capture.ask(buffer)?;
-                ask_from = now + PICTURE_INTERVAL;
-            } else {
-                until = now + Duration::from_millis(1);
-            }
-        }
-        match capture.next(until)? {
-            None => {}
-            Some(Happening::Offer(offer)) => {
-                misses = 0;
-                ready = false;
-                size = Some(offer.size);
-                capture.withdraw()?;
-                handover.offer(offer);
-            }
-            Some(Happening::Filled(buffer)) => {
-                filled = true;
-                misses = 0;
-                handover.filled(buffer);
-            }
-            Some(Happening::Missed(buffer)) => {
-                misses += 1;
-                if misses > MISSES {
-                    return Err(io::Error::other("Fulcrum keeps failing to capture"));
-                }
+    }
+
+    /// Pause or go on, as the person wishes. Nothing more is captured or heard
+    /// once a pause is told.
+    fn turn(&self, capture: &mut Capture, handover: &Handover, wishes: Wishes) -> io::Result<()> {
+        let clock = if wishes.paused {
+            let clock = handover.pause(Instant::now());
+            if let Some(buffer) = capture.recall(Instant::now() + RECALL_TIMEOUT)? {
                 handover.give_back(buffer);
             }
-            Some(Happening::Over(ending)) => return Ok(Ended::new(ending)),
+            self.hear(wishes.sound, true);
+            clock
+        } else {
+            self.hear(wishes.sound, false);
+            handover.resume(Instant::now())
+        };
+        (self.progress)(Progress::Turned(clock));
+        Ok(())
+    }
+
+    fn pictures(&self, capture: &mut Capture, handover: &Handover, begin_by: Instant) -> io::Result<Ended> {
+        let Self {
+            options: &Options { disk, .. },
+            draft,
+            stop,
+            ..
+        } = *self;
+        let first_by = begin_by.min(Instant::now() + FIRST_PICTURE_TIMEOUT);
+        let mut filled = false;
+        let mut misses = 0;
+        let mut ready = false;
+        let mut size = None;
+        let mut ask_from = Instant::now();
+        let mut disk_from = Instant::now();
+        let mut paused = false;
+        let mut heard = None;
+        loop {
+            if let Some(asked) = stop.asked() {
+                return Ok(Ended {
+                    at: asked.at,
+                    ..Ended::new(asked.ending)
+                });
+            }
+            let now = Instant::now();
+            if handover.failed() {
+                return Ok(Ended::new(Ending::Failed));
+            }
+            let wishes = stop.wishes();
+            if handover.started() && wishes.paused != paused {
+                paused = wishes.paused;
+                self.turn(capture, handover, wishes)?;
+                ask_from = now;
+            }
+            if heard.is_none_or(|(at, wanted)| now >= at + HEAR_INTERVAL || wanted != wishes) {
+                self.hear(wishes.sound, wishes.paused);
+                heard = Some((now, wishes));
+            }
+            if !filled && now >= first_by {
+                return Err(io::Error::other("no picture came"));
+            }
+            if now >= begin_by && !handover.started() {
+                return Err(io::Error::other("no encoder began in time"));
+            }
+            if now >= disk_from {
+                if disk.free(draft.file())? < disk.stop {
+                    return Ok(Ended::new(Ending::LowDisk));
+                }
+                disk_from = now + DISK_INTERVAL;
+            }
+            if let Some(memory) = handover.memory()
+                && let Some(size) = size.take()
+            {
+                capture.attach(size, memory?)?;
+                ready = true;
+            }
+            let mut until = now + WAIT_SLICE;
+            if size.is_some() {
+                until = now + Duration::from_millis(2);
+            }
+            if ready && !paused && !capture.asked() {
+                if filled && !handover.started() {
+                    until = now + Duration::from_millis(2);
+                } else if now < ask_from {
+                    until = until.min(ask_from);
+                } else if let Some(buffer) = handover.take() {
+                    capture.ask(buffer)?;
+                    ask_from = now + PICTURE_INTERVAL;
+                } else {
+                    until = now + Duration::from_millis(1);
+                }
+            }
+            match capture.next(until)? {
+                None => {}
+                Some(Happening::Offer(offer)) => {
+                    misses = 0;
+                    ready = false;
+                    size = Some(offer.size);
+                    capture.withdraw()?;
+                    handover.offer(offer);
+                }
+                Some(Happening::Filled(buffer)) => {
+                    filled = true;
+                    misses = 0;
+                    handover.filled(buffer);
+                }
+                Some(Happening::Missed(buffer)) => {
+                    misses += 1;
+                    if misses > MISSES {
+                        return Err(io::Error::other("Fulcrum keeps failing to capture"));
+                    }
+                    handover.give_back(buffer);
+                }
+                Some(Happening::Over(ending)) => return Ok(Ended::new(ending)),
+            }
         }
     }
 }

@@ -6,16 +6,19 @@ use crate::encode::{BUFFERS, Memory, Offer, Plan, Route};
 use crate::ffmpeg::{self, Encoding};
 use crate::pace::By;
 use crate::picture::{Size, draw};
+use crate::sound::Feed;
 use fulcrum_wire::protocol::wayland::wl_shm::format;
 use rustix::fs::{MemfdFlags, ftruncate, memfd_create};
 use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
+use std::sync::Arc;
 
 pub(crate) struct Shm {
     /// What is left to try once this one fails.
     plan: Option<Plan>,
     output: File,
+    feed: Arc<Feed>,
     video: Option<Size>,
     picture: Size,
     buffers: Vec<File>,
@@ -24,11 +27,12 @@ pub(crate) struct Shm {
 }
 
 impl Shm {
-    /// A route that writes the recording to `output`.
-    pub(crate) fn new(plan: Plan, output: File) -> Self {
+    /// A route that writes the recording to `output`, with the sound of `feed`.
+    pub(crate) fn new(plan: Plan, output: File, feed: Arc<Feed>) -> Self {
         Self {
             plan: Some(plan),
             output,
+            feed,
             video: None,
             picture: Size { width: 0, height: 0 },
             buffers: Vec::new(),
@@ -88,7 +92,7 @@ impl Route for Shm {
         let (Some(video), Some(plan)) = (self.video, self.plan.take()) else {
             return Err(io::Error::other("There is no picture."));
         };
-        let (encoding, after) = ffmpeg::start(video, &self.output, &self.frame, &plan.hardware, by)?;
+        let (encoding, after) = ffmpeg::start(video, &self.output, &self.frame, &self.feed, &plan.hardware, by)?;
         self.encoding = Some(encoding);
         self.plan = plan.past(after);
         Ok(())

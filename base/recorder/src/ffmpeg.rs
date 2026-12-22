@@ -4,6 +4,7 @@
 
 use crate::pace::{By, RATE};
 use crate::picture::Size;
+use crate::sound::{self, Feed, Plug};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use std::fs::File;
@@ -22,6 +23,10 @@ const COMPLAINT_TIMEOUT: Duration = Duration::from_millis(700);
 const STALL_TIMEOUT: Duration = Duration::from_secs(10);
 const WAIT_SLICE: Duration = Duration::from_millis(50);
 const PIPE_BYTES: usize = 1 << 20;
+/// Evens out how loud a recording is, half a second at a time, and leaves room
+/// below full scale. Near silence is left as it is. Without `altboundary` a
+/// recording shorter than the seven seconds it looks across is left alone.
+const EVEN: &str = "dynaudnorm=framelen=500:gausssize=15:peak=0.8:maxgain=8:threshold=0.003:altboundary=1";
 const BT709: &str = "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
 /// A video that plays up to where it stops, whatever stops it.
 const FRAGMENTS: [&str; 9] = [
@@ -88,6 +93,7 @@ pub(crate) fn start(
     video: Size,
     output: &File,
     first: &[u8],
+    feed: &Feed,
     hardware: &[Encoder],
     by: By<'_>,
 ) -> io::Result<(Encoding, Option<Vec<Encoder>>)> {
@@ -100,7 +106,8 @@ pub(crate) fn start(
         if Instant::now() >= by() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        match Encoding::begin(encoder.command(video), output, first, by) {
+        let plug = feed.plug()?;
+        match Encoding::begin(encoder.command(video, &plug), output, first, feed, by) {
             Ok(encoding) => {
                 eprintln!("Recording {}x{} with {}.", video.width, video.height, encoder.name());
                 return Ok((encoding, after.map(<[Encoder]>::to_vec)));
@@ -109,6 +116,21 @@ pub(crate) fn start(
         }
     }
     Err(io::Error::other("No video encoder could start."))
+}
+
+/// Reads the mixed sound beside the picture, which is input zero. It is put
+/// later by what the encoder puts before it, or the picture would be.
+fn hear(command: &mut Command, plug: &Plug) {
+    command
+        .args(["-probesize", "32", "-analyzeduration", "0"])
+        .args(["-f", "f32le", "-ar", &sound::RATE.to_string(), "-ac", "2"])
+        .args(["-i", &plug.name(), "-map", "0:v", "-map", "1:a"])
+        .args(["-af", &format!("asetpts=PTS+{}", sound::PRIMING)]);
+    encode_sound(command);
+}
+
+fn encode_sound(command: &mut Command) {
+    command.args(["-c:a", "aac", "-b:a", "192k"]);
 }
 
 fn quiet() -> Command {
@@ -126,7 +148,7 @@ impl Encoder {
         }
     }
 
-    fn command(&self, video: Size) -> Command {
+    fn command(&self, video: Size, plug: &Plug) -> Command {
         let mut command = quiet();
         if let Self::Vaapi(node) = self {
             command.arg("-vaapi_device").arg(node);
@@ -136,6 +158,7 @@ impl Encoder {
             .args(["-f", "rawvideo", "-pixel_format", "nv12"])
             .args(["-video_size", &format!("{}x{}", video.width, video.height)])
             .args(["-framerate", &RATE.to_string(), "-i", "pipe:0"]);
+        hear(&mut command, plug);
         match self {
             Self::Nvenc => command
                 .args(["-vf", BT709, "-c:v", self.name()])
@@ -178,19 +201,25 @@ pub(crate) struct Encoding {
 impl Encoding {
     /// Put H.264 that is already encoded into `output`, which is emptied first,
     /// beginning with its first picture.
-    pub(crate) fn wrap(output: &File, first: &[u8], by: By<'_>) -> io::Result<Self> {
+    pub(crate) fn wrap(output: &File, first: &[u8], feed: &Feed, by: By<'_>) -> io::Result<Self> {
+        let plug = feed.plug()?;
         let mut command = quiet();
-        command
-            .args(["-probesize", "32", "-analyzeduration", "0"])
-            .args(["-f", "h264", "-framerate", &RATE.to_string(), "-i", "pipe:0"])
-            .args(["-c", "copy"])
-            .args(FRAGMENTS);
-        Self::begin(command, output, &[first, &PICTURE_END].concat(), by)
+        command.args(["-probesize", "32", "-analyzeduration", "0"]).args([
+            "-f",
+            "h264",
+            "-framerate",
+            &RATE.to_string(),
+            "-i",
+            "pipe:0",
+        ]);
+        hear(&mut command, &plug);
+        command.args(["-c:v", "copy"]).args(FRAGMENTS);
+        Self::begin(command, output, &[first, &PICTURE_END].concat(), feed, by)
     }
 
     /// Run `command`, which reads `first` and writes to `output`. It has begun
     /// once the head of the file is there.
-    fn begin(mut command: Command, mut output: &File, first: &[u8], by: By<'_>) -> io::Result<Self> {
+    fn begin(mut command: Command, mut output: &File, first: &[u8], feed: &Feed, by: By<'_>) -> io::Result<Self> {
         output.set_len(0)?;
         output.rewind()?;
         let begin_by = Instant::now() + START_TIMEOUT;
@@ -218,6 +247,7 @@ impl Encoding {
             if Instant::now() >= given_up() {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not begin"));
             }
+            feed.pump()?;
             std::thread::sleep(Duration::from_millis(5));
         }
         Ok(encoding)
@@ -306,11 +336,33 @@ fn wait(child: &mut Child, by: By<'_>) -> io::Result<()> {
     }
 }
 
-/// Copy a fragmented recording into an ordinary MP4 with its index first,
-/// encoding nothing again.
-pub(crate) fn rewrite(from: File, to: &File, by: By<'_>) -> io::Result<()> {
-    let mut child = quiet()
-        .args(["-i", "file:/proc/self/fd/0", "-map", "0", "-c", "copy"])
+/// What becomes of a recording's sound once it is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Finish {
+    /// It is made evenly loud, and never clips.
+    Even,
+    /// It is copied.
+    Keep,
+    /// Nothing was ever listened to, so there is none.
+    Silent,
+}
+
+/// Copy a fragmented recording into an ordinary MP4 with its index first. The
+/// picture is not encoded again.
+pub(crate) fn rewrite(from: File, to: &File, finish: Finish, by: By<'_>) -> io::Result<()> {
+    let mut command = quiet();
+    command.args(["-i", "file:/proc/self/fd/0", "-map", "0:v", "-c:v", "copy"]);
+    match finish {
+        Finish::Even => {
+            command.args(["-map", "0:a?", "-af", EVEN]);
+            encode_sound(&mut command);
+        }
+        Finish::Keep => {
+            command.args(["-map", "0:a?", "-c:a", "copy"]);
+        }
+        Finish::Silent => {}
+    }
+    let mut child = command
         .args(["-movflags", "+faststart", "-f", "mp4", "file:/proc/self/fd/1"])
         .stdin(from)
         .stdout(to.try_clone()?)
@@ -342,7 +394,7 @@ mod tests {
         let mut command = Command::new("sh");
         command.args(["-c", "printf head; head -c 3000000 > /dev/null; exec sleep 60"]);
         let far = Instant::now() + Duration::from_secs(60);
-        let mut encoding = Encoding::begin(command, &output, b"first", &|| far).unwrap();
+        let mut encoding = Encoding::begin(command, &output, b"first", &Feed::default(), &|| far).unwrap();
         let ended_from = Instant::now() + Duration::from_millis(300);
         let by = || {
             if Instant::now() < ended_from {
@@ -364,9 +416,70 @@ mod tests {
         let output = tempfile::tempfile().unwrap();
         let video = Size { width: 2, height: 2 };
         let over = Instant::now();
-        let Err(error) = start(video, &output, &[0; 6], &[Encoder::Nvenc], &|| over) else {
+        let Err(error) = start(video, &output, &[0; 6], &Feed::default(), &[Encoder::Nvenc], &|| over) else {
             panic!("an encoder started");
         };
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// The highest sample of a recording's sound from one second to another.
+    fn loudest(file: &std::path::Path, from: &str, to: &str) -> f32 {
+        let output = Command::new(FFMPEG)
+            .args(["-v", "error", "-ss", from, "-to", to, "-i"])
+            .arg(file)
+            .args(["-map", "0:a", "-f", "f32le", "-"])
+            .output()
+            .unwrap();
+        let samples = output.stdout.as_chunks::<4>().0.iter();
+        samples
+            .map(|sample| f32::from_le_bytes(*sample).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn a_finish_brings_quiet_and_loud_together_and_can_leave_or_drop_the_sound() {
+        if !crate::tests::tools::installed(&["ffmpeg"]) {
+            return;
+        }
+        let folder = tempfile::tempdir().unwrap();
+        let draft = folder.path().join("draft.mp4");
+        let made = Command::new(FFMPEG)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=64x64:rate=60:duration=16",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "aevalsrc=if(lt(t\\,8)\\,0.06\\,0.6)*sin(2100*t):s=48000:d=16",
+            ])
+            .args(["-c:a", "aac", "-movflags", "+empty_moov+default_base_moof"])
+            .arg(&draft)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let far = Instant::now() + Duration::from_secs(30);
+        let finished = |finish| {
+            let file = folder.path().join(format!("{finish:?}.mp4"));
+            let to = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .unwrap();
+            rewrite(File::open(&draft).unwrap(), &to, finish, &|| far).unwrap();
+            (loudest(&file, "1", "4"), loudest(&file, "12", "15"))
+        };
+        let (quiet, loud) = finished(Finish::Even);
+        assert!(quiet > 0.25 && (0.6..1.0).contains(&loud), "{quiet} {loud}");
+        let (quiet, loud) = finished(Finish::Keep);
+        assert!(quiet < 0.1 && loud < 0.7, "{quiet} {loud}");
+        let (quiet, loud) = finished(Finish::Silent);
+        assert!(quiet == 0.0 && loud == 0.0, "{quiet} {loud}");
     }
 }

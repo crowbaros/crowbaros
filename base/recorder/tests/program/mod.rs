@@ -26,7 +26,7 @@ pub(crate) const SCENE: Scene = Scene {
 /// An encoder that keeps what it is given beside it, and writes one fragment.
 pub(crate) const STUB: &str = r#"here=$(dirname "$0")
 case "$*" in
-*"-c copy"*) exit 1 ;;
+*"-c:v copy"*) exit 1 ;;
 *h264_nvenc*|*h264_vaapi*) echo tried >> "$here/gpu"; exit 1 ;;
 esac
 printf '\000\000\000\010ftyp\000\000\000\010moov'
@@ -36,7 +36,7 @@ printf '\000\000\000\010moof\000\000\000\010mdat'
 /// An encoder that writes a fragment, reads its first frame of 1280x960 and
 /// stops in the middle of the next.
 pub(crate) const STUCK: &str = r#"case "$*" in
-*"-c copy"*) exit 1 ;;
+*"-c:v copy"*) exit 1 ;;
 *h264_nvenc*|*h264_vaapi*) exit 1 ;;
 esac
 printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000\010mdat'
@@ -46,7 +46,7 @@ exec sleep 60
 /// An encoder that takes everything and never ends by itself, whether it
 /// encodes or rewrites.
 pub(crate) const ENDLESS: &str = r#"case "$*" in
-*"-c copy"*) exec sleep 60 ;;
+*"-c:v copy"*) exec sleep 60 ;;
 *h264_nvenc*|*h264_vaapi*) exit 1 ;;
 esac
 printf '\000\000\000\010ftyp\000\000\000\010moov\000\000\000\010moof\000\000\000\010mdat'
@@ -59,6 +59,17 @@ pub(crate) struct Recorder {
     pub(crate) fulcrum: Fulcrum,
     pub(crate) child: Child,
 }
+
+/// A stand-in for PipeWire's recorder, which plays a tone. It ends at once
+/// unless a file named for its source is there.
+const PW_RECORD: &str = r#"here=$(dirname "$0")
+case "$*" in *recorder-microphone*) name=microphone tone=2000 ;; *) name=desktop tone=500 ;; esac
+echo "$*" >> "$here/heard-$name"
+[ -e "$here/$name" ] || exit 1
+echo $$ > "$here/$name.pid"
+PATH="${PATH#*:}" exec ffmpeg -v quiet -re -f lavfi -i "sine=frequency=$tone:sample_rate=48000,volume=4" \
+  -metadata title="$here/$name" -ac 2 -f f32le -
+"#;
 
 impl Recorder {
     /// Starts the service with `script` as its FFmpeg and devices that make it
@@ -131,8 +142,71 @@ impl Recorder {
         line_exchange_with_timeouts(&socket, request, MAX_LINE, WAIT, WAIT).unwrap()
     }
 
+    /// Puts a stand-in for PipeWire's recorder in the way, with these sources.
+    pub(crate) fn hears(&self, sources: &[&str]) {
+        let tools = self.folder.path().join("tools");
+        for source in sources {
+            std::fs::write(tools.join(source), "").unwrap();
+        }
+        let program = tools.join("pw-record");
+        std::fs::write(&program, format!("#!/bin/sh\n{PW_RECORD}")).unwrap();
+        std::fs::set_permissions(&program, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    /// Takes a source away.
+    pub(crate) fn loses(&self, source: &str) {
+        let tools = self.folder.path().join("tools");
+        std::fs::remove_file(tools.join(source)).unwrap();
+        let listener = std::fs::read_to_string(tools.join(format!("{source}.pid"))).unwrap();
+        kill(Pid::from_raw(listener.trim().parse().unwrap()), Signal::SIGKILL).unwrap();
+    }
+
+    /// Whether a source is being listened to.
+    pub(crate) fn listens_to(&self, source: &str) -> bool {
+        let title = self.folder.path().join("tools").join(source);
+        let title = format!("title={}", title.display());
+        std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|words| words.split(|byte| *byte == 0).any(|word| word == title.as_bytes()))
+        })
+    }
+
+    pub(crate) fn begin_with_sound(&self, target: Target, desktop_sound: bool, microphone: bool) -> Reply {
+        self.ask(&Request::Start {
+            target,
+            pointer: true,
+            desktop_sound,
+            microphone,
+        })
+    }
+
+    pub(crate) fn status(&self) -> State {
+        match self.ask(&Request::Status) {
+            Reply::Status { status } => status,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until the recorder is in a state that `there` takes.
+    pub(crate) fn until(&self, there: impl Fn(&State) -> bool) -> State {
+        let until = Instant::now() + WAIT;
+        loop {
+            let state = self.status();
+            if there(&state) {
+                return state;
+            }
+            assert!(Instant::now() < until, "{state:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     pub(crate) fn begin(&self, target: Target) -> Reply {
-        self.ask(&Request::Start { target, pointer: true })
+        self.ask(&Request::Start {
+            target,
+            pointer: true,
+            desktop_sound: false,
+            microphone: false,
+        })
     }
 
     pub(crate) fn follow(&self) -> Follower {
@@ -254,7 +328,7 @@ pub(crate) fn starts_and_tries(instead: &str, length: Duration) -> (usize, usize
     let mut follower = recorder.follow();
     assert_eq!(recorder.begin(display()), Reply::Started);
     std::thread::sleep(length);
-    let file = saved(recorder.ask(&Request::Stop));
+    let file = saved(recorder.ask(&Request::Stop { id: None }));
     assert_eq!(file.ending, Ending::Stopped);
     assert_eq!(recorder.files().len(), 1);
     let mut starts = 0;

@@ -2,13 +2,15 @@
 //! A recording's file once its encoder is done: what of it plays, and giving
 //! it a name.
 
-use crate::ffmpeg;
+use crate::ffmpeg::{self, Finish};
 use crate::pace::By;
 use crowbar_fs::capture::{Draft, Unpublished};
+use crowbar_fs::trash::move_to_trash_in;
 use crowbar_protocol::recorder::{Ending, Saved};
 use rustix::fs::fstatvfs;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 
 const HEAD: u64 = 8;
 const LONG_HEAD: u64 = 16;
@@ -93,24 +95,43 @@ fn trim(draft: &Draft) -> io::Result<bool> {
     Ok(playable > 0)
 }
 
-fn rewritten(draft: &Draft, by: By<'_>, disk: Disk) -> io::Result<Draft> {
+fn rewritten(draft: &Draft, finish: Finish, by: By<'_>, disk: Disk) -> io::Result<Draft> {
     let len = draft.file().metadata()?.len();
     if disk.free(draft.file())? < len.saturating_add(disk.stop) {
         return Err(io::Error::other("there is no room for a second copy"));
     }
     let copy = draft.copy()?;
-    ffmpeg::rewrite(draft.reader()?, copy.file(), by)?;
+    ffmpeg::rewrite(draft.reader()?, copy.file(), finish, by)?;
     if copy.file().metadata()?.len() == 0 {
         return Err(io::Error::other("FFmpeg wrote nothing"));
     }
     Ok(copy)
 }
 
-/// Give a recording its name. With `rewrite_by` it is first copied into a file
-/// that seeks everywhere, if the disk has room for both, and it is saved as it
-/// is when that fails. `None` means nothing in it plays, and it is removed.
-/// After an error the draft is still on the disk, for a later run to save.
-pub(crate) fn save(draft: Draft, ending: Ending, rewrite_by: Option<By<'_>>, disk: Disk) -> io::Result<Option<Saved>> {
+/// Move a recording to the person's Trash, or remove one that has nothing to
+/// play.
+pub(crate) fn discard(draft: Draft, home: &Path) -> io::Result<()> {
+    if !trim(&draft)? {
+        return Ok(());
+    }
+    let dir = draft.dir().to_owned();
+    let name = draft.publish().map_err(|Unpublished { error, .. }| error)?;
+    move_to_trash_in(&dir.join(&name), &home.join(".local/share/Trash"))
+        .map_err(|error| io::Error::other(format!("{error} It is saved as {name}")))?;
+    Ok(())
+}
+
+/// Give a recording its name. With `rewrite` it is first copied into a file
+/// that seeks everywhere and is evenly loud, if the disk has room for both.
+/// When that fails its sound is copied too, and when that fails it is saved as
+/// it is. `None` means nothing in it plays, and it is removed. After an error
+/// the draft is still on the disk, for a later run to save.
+pub(crate) fn save(
+    draft: Draft,
+    ending: Ending,
+    rewrite: Option<(Finish, By<'_>)>,
+    disk: Disk,
+) -> io::Result<Option<Saved>> {
     match trim(&draft) {
         Ok(true) => {}
         Ok(false) => return Ok(None),
@@ -120,8 +141,15 @@ pub(crate) fn save(draft: Draft, ending: Ending, rewrite_by: Option<By<'_>>, dis
         }
     }
     let dir = draft.dir().to_owned();
-    let copied = rewrite_by.and_then(|by| {
-        rewritten(&draft, by, disk)
+    let copied = rewrite.and_then(|(finish, by)| {
+        rewritten(&draft, finish, by, disk)
+            .or_else(|error| {
+                if finish != Finish::Even || std::time::Instant::now() >= by() {
+                    return Err(error);
+                }
+                eprintln!("Leaving the sound as loud as it was: {error}");
+                rewritten(&draft, Finish::Keep, by, disk)
+            })
             .and_then(|copy| Ok(copy.publish()?))
             .inspect_err(|error| eprintln!("Saving the recording as it was written: {error}"))
             .ok()
@@ -233,7 +261,7 @@ mod tests {
         )];
         let by: By<'_> = &|| Instant::now() + Duration::from_secs(20);
         if installed(&["ffmpeg"]) {
-            cases.push((Some(by), fragmented()));
+            cases.push((Some((Finish::Keep, by)), fragmented()));
         }
         for (rewrite_by, bytes) in cases {
             let home = tempfile::tempdir().unwrap();

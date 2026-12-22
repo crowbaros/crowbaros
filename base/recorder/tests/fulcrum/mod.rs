@@ -76,6 +76,8 @@ pub(crate) struct Seen {
     pub(crate) in_gpu: bool,
     pub(crate) listed: bool,
     pub(crate) sessions: usize,
+    /// The recorder ended the last session itself.
+    pub(crate) session_ended: bool,
     pub(crate) windows_destroyed: usize,
 }
 
@@ -472,15 +474,16 @@ impl Client {
                     self.constraints();
                 }
             }
-            session::NAME => {
-                if let session::Request::CreateFrame { frame } = session::Request::decode(opcode, args).unwrap() {
+            session::NAME => match session::Request::decode(opcode, args).unwrap() {
+                session::Request::CreateFrame { frame } => {
                     assert!(
                         !self.objects.values().any(|kind| *kind == frame::NAME),
                         "one frame at a time"
                     );
                     self.objects.insert(frame.0, frame::NAME);
                 }
-            }
+                session::Request::Destroy => self.seen.lock().unwrap().session_ended = true,
+            },
             frame::NAME => match frame::Request::decode(opcode, args).unwrap() {
                 frame::Request::Destroy => {
                     self.objects.remove(&object);

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! The one recording, and everyone who asks about it.
 
+use crate::clock::Clock;
 use crate::desktop::{Notice, Word};
-use crate::recording::{self, Options, Outcome, Progress, Stop};
+use crate::ffmpeg::Finish;
+use crate::recording::{self, Controls, Options, Outcome, Progress};
+use crate::sound::{Sources, Wanted};
 use crowbar_fs::capture::{Abandoned, Claim, Kind};
 use crowbar_ipc::cgroup::{CgroupCaller, caller_for_peer_under};
 use crowbar_ipc::line::{read_buffered_bounded_bytes, write_json_line};
 use crowbar_ipc::peer_cred;
-use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, State, Target};
+use crowbar_protocol::recorder::{Ending, Event, MAX_LINE, Refusal, Reply, Request, Saved, Source, State, Target};
 use std::io::{self, BufReader, Read};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -25,6 +28,9 @@ const RECOVERY_INTERVAL: Duration = Duration::from_millis(250);
 /// How long an encoder left by a killed recorder has to finish its file.
 const RECOVERY_LIMIT: Duration = Duration::from_secs(60);
 
+/// How long a recording has to do what is asked of it while it runs.
+const CHANGE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Who a socket is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Door {
@@ -34,14 +40,15 @@ pub(crate) enum Door {
     Person(u32),
 }
 
-type Finished = Result<Saved, (Refusal, String)>;
+/// What became of a recording: its file, or nothing when it is in the Trash.
+type Finished = Result<Option<Saved>, (Refusal, String)>;
 
 #[derive(Default)]
 enum Phase {
     #[default]
     Idle,
     Starting(Target),
-    Recording(Target, Instant),
+    Recording(Target, Clock),
     Saving,
 }
 
@@ -55,7 +62,10 @@ struct Subscriber {
 #[derive(Default)]
 struct Inner {
     phase: Phase,
-    stop: Arc<Stop>,
+    /// Which recording this is, counted from the recorder's start.
+    id: u64,
+    controls: Arc<Controls>,
+    sources: Sources,
     waiting: Vec<SyncSender<Finished>>,
     subscribers: Vec<Subscriber>,
     last_subscriber: u64,
@@ -66,10 +76,17 @@ impl Inner {
     fn state(&self) -> State {
         match &self.phase {
             Phase::Idle => State::Idle,
-            Phase::Starting(target) => State::Starting { target: target.clone() },
-            Phase::Recording(target, since) => State::Recording {
+            Phase::Starting(target) => State::Starting {
+                id: self.id,
                 target: target.clone(),
-                elapsed_ms: u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX),
+            },
+            Phase::Recording(target, clock) => State::Recording {
+                id: self.id,
+                target: target.clone(),
+                elapsed_ms: u64::try_from(clock.elapsed(Instant::now()).as_millis()).unwrap_or(u64::MAX),
+                paused: clock.is_paused(),
+                desktop_sound: self.sources.desktop,
+                microphone: self.sources.microphone,
             },
             Phase::Saving => State::Saving,
         }
@@ -82,6 +99,15 @@ impl Inner {
 
     fn enter(&mut self, phase: Phase) {
         self.phase = phase;
+        self.tell_state();
+    }
+
+    /// Whether `id` names the recording there is, as no ID does.
+    fn is(&self, id: Option<u64>) -> bool {
+        !matches!(self.phase, Phase::Idle) && id.is_none_or(|id| id == self.id)
+    }
+
+    fn tell_state(&mut self) {
         let status = self.state();
         self.tell(&Event::State { status });
     }
@@ -90,7 +116,8 @@ impl Inner {
 pub(crate) struct Service {
     options: Options,
     inner: Mutex<Inner>,
-    idle: Condvar,
+    /// Told when a recording ends, and when one changes as it runs.
+    changed: Condvar,
     /// The control group of every thread.
     lever: String,
     words: SyncSender<Word>,
@@ -101,6 +128,10 @@ fn refused(refusal: Refusal, message: impl Into<String>) -> Reply {
         refusal,
         message: message.into(),
     }
+}
+
+fn not_recording() -> Reply {
+    refused(Refusal::NotRecording, "Nothing is being recorded.")
 }
 
 fn thread_refused() -> Reply {
@@ -126,7 +157,7 @@ impl Service {
         Arc::new(Self {
             options,
             inner: Mutex::default(),
-            idle: Condvar::new(),
+            changed: Condvar::new(),
             lever,
             words,
         })
@@ -182,8 +213,23 @@ impl Service {
             return write_json_line(&mut stream, &reply).map_err(io::Error::other);
         };
         let reply = match request {
-            Request::Start { target, pointer } => self.start(target, pointer),
-            Request::Stop => self.stop(),
+            Request::Start {
+                target,
+                pointer,
+                desktop_sound,
+                microphone,
+            } => {
+                let sound = Wanted {
+                    desktop: desktop_sound,
+                    microphone: microphone.then_some(0),
+                };
+                self.start(target, pointer, sound)
+            }
+            Request::Stop { id } => self.stop(id),
+            Request::Discard { id } => self.discard(id),
+            Request::Pause { id } => self.pause(id, true),
+            Request::Resume { id } => self.pause(id, false),
+            Request::Microphone { id, on } => self.turn_microphone(id, on),
             Request::Status => Reply::Status {
                 status: self.lock().state(),
             },
@@ -192,7 +238,7 @@ impl Service {
         write_json_line(&mut stream, &reply).map_err(io::Error::other)
     }
 
-    fn start(self: &Arc<Self>, target: Target, pointer: bool) -> Reply {
+    fn start(self: &Arc<Self>, target: Target, pointer: bool, sound: Wanted) -> Reply {
         let (first, answer) = sync_channel(1);
         let started_by;
         {
@@ -203,14 +249,17 @@ impl Service {
             if !matches!(inner.phase, Phase::Idle) {
                 return refused(Refusal::AlreadyRecording, "A recording is already running.");
             }
-            inner.stop = Arc::default();
-            let stop = Arc::clone(&inner.stop);
-            started_by = Arc::clone(&inner.stop);
+            inner.id += 1;
+            inner.sources = Sources::default();
+            inner.controls = Arc::default();
+            inner.controls.wish(|wishes| wishes.sound = sound);
+            let controls = Arc::clone(&inner.controls);
+            started_by = Arc::clone(&inner.controls);
             inner.enter(Phase::Starting(target.clone()));
             let service = Arc::clone(self);
             let spawned = thread::Builder::new()
                 .name("recorder-recording".into())
-                .spawn(move || service.record(target, pointer, &stop, &first));
+                .spawn(move || service.record(target, pointer, &controls, &first));
             if let Err(error) = spawned {
                 inner.enter(Phase::Idle);
                 return refused(Refusal::Unavailable, format!("Recording could not start: {error}"));
@@ -223,37 +272,53 @@ impl Service {
     }
 
     /// Record, and leave no trace of it in the state, however that ends.
-    fn record(&self, target: Target, pointer: bool, stop: &Stop, first: &SyncSender<Reply>) {
+    fn record(&self, target: Target, pointer: bool, controls: &Controls, first: &SyncSender<Reply>) {
         let unsettled = Unsettled(self);
-        let outcome = recording::record(&self.options, &target, pointer, stop, &|progress| {
-            self.advance(&progress, &target, first);
+        let outcome = recording::record(&self.options, &target, pointer, controls, &|progress| {
+            self.advance(progress, &target, first);
         });
         self.settle(outcome, first);
         std::mem::forget(unsettled);
     }
 
-    fn advance(&self, progress: &Progress, target: &Target, first: &SyncSender<Reply>) {
+    fn advance(&self, progress: Progress, target: &Target, first: &SyncSender<Reply>) {
         let mut inner = self.lock();
-        match *progress {
+        match progress {
             Progress::Saving => inner.enter(Phase::Saving),
-            Progress::Started(at) => {
+            Progress::Started(clock) => {
                 if !matches!(inner.phase, Phase::Saving) {
-                    inner.enter(Phase::Recording(target.clone(), at));
+                    inner.enter(Phase::Recording(target.clone(), clock));
                 }
                 let _ = first.try_send(Reply::Started);
             }
+            Progress::Turned(clock) => {
+                if matches!(inner.phase, Phase::Recording(..)) {
+                    inner.enter(Phase::Recording(target.clone(), clock));
+                }
+            }
+            Progress::Sound(sources) => {
+                let before = std::mem::replace(&mut inner.sources, sources);
+                if matches!(inner.phase, Phase::Recording(..)) {
+                    inner.tell_state();
+                }
+                for notice in Notice::of_sources(before, sources) {
+                    let _ = self.words.try_send(Word::Notice(notice));
+                }
+            }
         }
+        self.changed.notify_all();
     }
 
     fn settle(&self, outcome: Outcome, first: &SyncSender<Reply>) {
         let refusal = match &outcome {
             Outcome::Refused(refusal, message) => Some(refused(*refusal, message)),
             Outcome::Lost(message) => Some(refused(Refusal::Unavailable, message)),
-            Outcome::Saved(_) => None,
+            Outcome::Saved(_) | Outcome::Discarded => None,
         };
         let finished = match &outcome {
             Outcome::Refused(..) => Err((Refusal::NotRecording, "The recording had not begun.".to_owned())),
-            Outcome::Saved(saved) => Ok(saved.clone()),
+            Outcome::Saved(saved) => Ok(Some(saved.clone())),
+            Outcome::Discarded => Ok(None),
             Outcome::Lost(message) => Err((Refusal::Unavailable, message.clone())),
         };
         self.announce(outcome);
@@ -270,12 +335,12 @@ impl Service {
         for waiter in inner.waiting.drain(..) {
             let _ = waiter.try_send(finished.clone());
         }
-        self.idle.notify_all();
+        self.changed.notify_all();
     }
 
     fn announce(&self, outcome: Outcome) {
         let event = match outcome {
-            Outcome::Refused(..) => return,
+            Outcome::Refused(..) | Outcome::Discarded => return,
             Outcome::Saved(saved) => Event::Saved(saved),
             Outcome::Lost(message) => Event::Lost { message },
         };
@@ -285,20 +350,86 @@ impl Service {
         self.lock().tell(&event);
     }
 
-    fn stop(&self) -> Reply {
+    fn stop(&self, id: Option<u64>) -> Reply {
+        self.end(id, |controls| {
+            controls.ask(Ending::Stopped);
+            true
+        })
+    }
+
+    fn discard(&self, id: Option<u64>) -> Reply {
+        self.end(id, Controls::discard)
+    }
+
+    /// End the recording as `ask` does, and answer with what became of it.
+    fn end(&self, id: Option<u64>, ask: impl FnOnce(&Controls) -> bool) -> Reply {
         let (finished, answer) = sync_channel(1);
         {
             let mut inner = self.lock();
-            if matches!(inner.phase, Phase::Idle) {
-                return refused(Refusal::NotRecording, "Nothing is being recorded.");
+            if !inner.is(id) {
+                return not_recording();
             }
-            inner.stop.ask(Ending::Stopped);
+            if !ask(&inner.controls) {
+                return refused(Refusal::NotRecording, "The recording is already being saved.");
+            }
             inner.waiting.push(finished);
         }
         match answer.recv() {
-            Ok(Ok(saved)) => Reply::Saved(saved),
+            Ok(Ok(Some(saved))) => Reply::Saved(saved),
+            Ok(Ok(None)) => Reply::Discarded,
             Ok(Err((refusal, message))) => refused(refusal, message),
             Err(_) => refused(Refusal::Unavailable, "The recorder is shutting down."),
+        }
+    }
+
+    fn pause(&self, id: Option<u64>, pause: bool) -> Reply {
+        self.change(
+            id,
+            |inner| inner.controls.wish(|wishes| wishes.paused = pause),
+            |inner| matches!(&inner.phase, Phase::Recording(_, clock) if clock.is_paused() == pause),
+        )
+    }
+
+    fn turn_microphone(&self, id: Option<u64>, on: bool) -> Reply {
+        self.change(
+            id,
+            |inner| {
+                let next = inner.sources.turn.map_or(1, |turn| turn.wrapping_add(1));
+                let kept = inner.sources.turn.filter(|_| inner.sources.microphone == Source::On);
+                inner
+                    .controls
+                    .wish(|wishes| wishes.sound.microphone = on.then(|| kept.unwrap_or(next)));
+            },
+            |inner| inner.sources.turn == inner.controls.wishes().sound.microphone,
+        )
+    }
+
+    /// Ask something of the recording that runs, and answer once it is `done`.
+    fn change(&self, id: Option<u64>, ask: impl FnOnce(&Inner), done: impl Fn(&Inner) -> bool) -> Reply {
+        let inner = self.lock();
+        if !inner.is(id) {
+            return not_recording();
+        }
+        if !matches!(inner.phase, Phase::Recording(..)) {
+            return refused(
+                Refusal::NotRecording,
+                "The recording is not running yet, or is being saved.",
+            );
+        }
+        let id = Some(inner.id);
+        ask(&inner);
+        let runs = |inner: &Inner| inner.is(id) && matches!(inner.phase, Phase::Recording(..));
+        let (inner, _) = self
+            .changed
+            .wait_timeout_while(inner, CHANGE_TIMEOUT, |inner| runs(inner) && !done(inner))
+            .unwrap_or_else(PoisonError::into_inner);
+        if !runs(&inner) {
+            return refused(Refusal::NotRecording, "The recording ended first.");
+        }
+        if done(&inner) {
+            Reply::Changed
+        } else {
+            refused(Refusal::Unavailable, "The recorder did not do that in time.")
         }
     }
 
@@ -360,7 +491,13 @@ impl Service {
         loop {
             left.retain(|abandoned| match abandoned.claim() {
                 Ok(Claim::Draft(draft)) => {
-                    match recording::keep(draft, Ending::Interrupted, self.options.disk, &Stop::default()) {
+                    match recording::keep(
+                        draft,
+                        Ending::Interrupted,
+                        &self.options,
+                        Finish::Even,
+                        &Controls::default(),
+                    ) {
                         Outcome::Lost(message) => eprintln!("An interrupted recording was not kept: {message}"),
                         outcome => self.announce(outcome),
                     }
@@ -389,9 +526,9 @@ impl Service {
     pub(crate) fn leave(&self, most: Duration) {
         let mut inner = self.lock();
         inner.leaving = true;
-        inner.stop.hurry();
+        inner.controls.hurry();
         let _saved = self
-            .idle
+            .changed
             .wait_timeout_while(inner, most, |inner| !matches!(inner.phase, Phase::Idle))
             .unwrap_or_else(PoisonError::into_inner);
     }
@@ -473,7 +610,7 @@ mod tests {
             home: folder.to_owned(),
             disk,
             devices: folder.join("dev"),
-            routes: |_, _| Box::new(Deaf(None)),
+            routes: |_, _, _| Box::new(Deaf(None)),
             start_limit: Duration::from_millis(500),
         };
         Service::new(options, words, lever.to_owned())
@@ -503,8 +640,14 @@ mod tests {
             .collect();
         let mut stream = UnixStream::connect(&shell).unwrap();
         let asked = Instant::now();
-        let reply: Reply =
-            line_exchange_stream(&mut stream, &Request::Stop, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
+        let reply: Reply = line_exchange_stream(
+            &mut stream,
+            &Request::Stop { id: None },
+            MAX_LINE,
+            CLIENT_TIMEOUT,
+            CLIENT_TIMEOUT,
+        )
+        .unwrap();
         assert!(
             matches!(
                 reply,
@@ -560,7 +703,7 @@ mod tests {
                 attempt: Attempt::Memory,
                 hardware: Vec::new(),
             };
-            let shm = crate::shm::Shm::new(plan, tempfile::tempfile()?);
+            let shm = crate::shm::Shm::new(plan, tempfile::tempfile()?, Arc::default());
             self.0.insert(shm).allocate(offer)
         }
 
@@ -603,7 +746,12 @@ mod tests {
         let (follower, _) = follow(&shell);
         let mut stream = UnixStream::connect(&shell).unwrap();
         let target = Target::Display { output: DISPLAY.into() };
-        let start = Request::Start { target, pointer: true };
+        let start = Request::Start {
+            target,
+            pointer: true,
+            desktop_sound: false,
+            microphone: false,
+        };
         let asked = Instant::now();
         let reply: Reply = line_exchange_stream(&mut stream, &start, MAX_LINE, CLIENT_TIMEOUT, CLIENT_TIMEOUT).unwrap();
         assert!(
@@ -643,11 +791,12 @@ mod tests {
         let target = Target::Window { id: "0x2a".into() };
         let (first, answer) = sync_channel(1);
         for (progress, saving) in [
-            (Progress::Started(Instant::now()), false),
+            (Progress::Started(Clock::default()), false),
             (Progress::Saving, true),
-            (Progress::Started(Instant::now()), true),
+            (Progress::Started(Clock::default()), true),
+            (Progress::Turned(Clock::default()), true),
         ] {
-            service.advance(&progress, &target, &first);
+            service.advance(progress, &target, &first);
             assert_eq!(service.lock().state() == State::Saving, saving);
         }
         assert_eq!(answer.recv(), Ok(Reply::Started));
@@ -690,7 +839,7 @@ mod tests {
         let service = served(folder.path(), "/another-group", disk);
         let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
         thread::scope(|scope| {
-            let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true));
+            let start = scope.spawn(|| service.start(Target::Window { id: "0x2a".into() }, true, Wanted::default()));
             while service.lock().state() == State::Idle {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -720,7 +869,7 @@ mod tests {
         };
         let service = served(folder.path(), "/another-group", disk);
         let (_, _, events) = service.subscribe(Door::Person(0)).unwrap();
-        service.start(Target::Display { output: DISPLAY.into() }, true);
+        service.start(Target::Display { output: DISPLAY.into() }, true, Wanted::default());
         let lost = std::iter::from_fn(|| events.recv_timeout(CLIENT_TIMEOUT).ok())
             .any(|event| matches!(event, Event::Lost { .. }));
         assert!(lost);
