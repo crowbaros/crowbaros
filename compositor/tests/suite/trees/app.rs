@@ -208,6 +208,56 @@ fn an_app_takes_over_a_watched_window_once_and_late_bus_replies_do_nothing() {
 }
 
 #[test]
+fn a_resize_off_the_shared_display_ends_the_read_before_the_new_tree() {
+    const SUPER: u32 = 125;
+    const LEFT: u32 = 0x110;
+    const RIGHT: u32 = 0x111;
+    let mut w = world();
+    let boundary = crate::common::OUTPUT_SIZE.0;
+    let desk = &w.compositor;
+    desk.with(|state| state.add_output("TEST-2", crate::common::OUTPUT_SIZE, 60_000));
+    let start = desk.with(|state| state.window_rects()[0]);
+    desk.pointer(start.x + 20, start.y + 20);
+    desk.key(SUPER, true);
+    desk.with(|state| state.pointer_button(LEFT, true, 1));
+    desk.pointer(boundary - 60, 460);
+    desk.with(|state| state.pointer_button(LEFT, false, 2));
+    desk.key(SUPER, false);
+    let spanning = desk.with(|state| state.window_rects()[0]);
+    assert!(spanning.x < boundary && spanning.x + spanning.width > boundary);
+
+    let surface = ObjectId(w.window.surface);
+    let tree = bind(&mut w.app);
+    stage(&mut w.app, tree, surface);
+    commit(&mut w.app, surface);
+    grant(desk, &mut w.control, "use_display", "TEST-1");
+    let read = w.reader.read(&w.id).unwrap();
+    assert_eq!(nodes(&w.reader.take(read, SHORT).unwrap()), small_tree());
+
+    desk.pointer(spanning.x + 10, spanning.y + 10);
+    desk.key(SUPER, true);
+    desk.with(|state| state.pointer_button(RIGHT, true, 3));
+    desk.pointer(boundary + 40, spanning.y + 10);
+    w.app.roundtrip().unwrap();
+    let mut button = small_tree()[1].clone();
+    button.name = "Save as".into();
+    w.app.queue(tree, node(surface, &button)).unwrap();
+    w.app.redraw(&w.window, (300, 200), 0xff44_5566).unwrap();
+    desk.with(|state| state.pointer_button(RIGHT, false, 4));
+    desk.key(SUPER, false);
+
+    assert!(desk.with(|state| state.window_rects()[0]).x >= boundary);
+    let events = w.reader.take(read, SHORT).unwrap();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [TreeEvent::Refused(crowbar_agent_tree_v1::reason::NOT_SHARED, _)]
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn after_input_waits_for_a_draw_the_next_read_has_that_frames_tree() {
     let mut w = world();
     let mut app = crate::common::connect(&w.socket).unwrap();
