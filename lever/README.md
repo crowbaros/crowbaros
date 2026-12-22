@@ -3146,8 +3146,11 @@ Each fresh child gets its own brief and conditions. To include text for
 all members, choose either `context` or `"inherit":true` inside `research`.
 Inheritance takes the person's message and the Agent's answer from up to
 eight earlier completed ordinary turns of this parent, within 16 KiB of
-JSON. It skips turns with requests, steers, shares, attachments or extra
-context. Tool records, reasoning, credentials and permissions stay out.
+escaped JSON. It skips turns with requests, steers, shares, attachments
+or extra context. Tool records, reasoning and permissions stay out.
+Lever refuses assignments and messages that include the sender's active
+private input filenames or values covered by [credential redaction](../docs/architecture.md#external-credentials).
+Keep credentials out of the text, including short codes.
 For a follow-up, use `reuse_child` with one assignment and the same
 collaboration setting. The [reuse checks](#research) apply. The child
 keeps its own conversation and joins only the new group.

@@ -279,15 +279,68 @@ fn inheritance_selects_only_completed_person_and_agent_text() {
                   ('parent',6,'selection','done',15,NULL,NULL,NULL,NULL,'data'),
                   ('parent',7,'interrupted','interrupted',16,NULL,NULL,NULL,NULL,NULL),
                   ('parent',8,'Another turn','done',17,NULL,NULL,NULL,NULL,NULL),
-                  ('parent',9,'current','working',18,NULL,NULL,NULL,NULL,NULL);",
+                  ('parent',9,'private input','done',18,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',10,'permission','done',19,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',11,'redirected','done',20,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',12,'<shared-clipboard>draft</shared-clipboard>','done',21,NULL,NULL,NULL,NULL,NULL),
+                  ('parent',13,'current','working',22,NULL,NULL,NULL,NULL,NULL);
+         INSERT INTO requests(id,thread_id,turn_number,kind,title,answers,state,answer,seq)
+           VALUES ('input','parent',9,'request_secret','Example','[]','answered','provided',1),
+                  ('access','parent',10,'permission','Example','[]','answered','once',1);
+         INSERT INTO steers(thread_id,turn_number,text,at,created_at) VALUES ('parent',11,'Follow this',1,21);",
         )
         .unwrap();
     assert_eq!(
-        store.research_history("parent", 9).unwrap(),
+        store.research_history("parent", 13).unwrap(),
         json!([
             {"turn":1,"person":"Read","agent":"A"},{"turn":8,"person":"Another turn","agent":""}
         ])
     );
+}
+
+#[test]
+fn inherited_turns_fit_the_prompt_after_json_escaping_and_keep_their_order() {
+    let store = group();
+    for turn in 2..=10 {
+        store.conn.execute(
+            "INSERT INTO turns(thread_id,turn_number,message,state,created_at) VALUES ('parent',?1,'Read','done',?1)",
+            [turn],
+        ).unwrap();
+    }
+    let history = || store.research_history("parent", 11).unwrap();
+    let recent = history();
+    let turns: Vec<_> = recent
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["turn"].as_u64().unwrap())
+        .collect();
+    assert_eq!(turns, (3..=10).collect::<Vec<_>>());
+    for count in 1..=8 {
+        let mut expected = json!(&recent.as_array().unwrap()[8 - count..]);
+        expected[count - 1]["person"] = json!("");
+        let room = 16 * 1024 - expected.to_string().len();
+        for (symbol, width) in [("a", 1), ("é", 2), ("@", 6), ("$", 6), ("<", 6), (">", 6)] {
+            let exact = symbol.repeat(room / width) + &"a".repeat(room % width);
+            expected[count - 1]["person"] = json!(exact);
+            for extra in ["", "a"] {
+                store
+                    .conn
+                    .execute(
+                        "UPDATE turns SET message=?1 WHERE thread_id='parent' AND turn_number=10",
+                        [exact.clone() + extra],
+                    )
+                    .unwrap();
+                let selected = history();
+                let size = crate::format::escape_prompt_json(&selected.to_string()).len();
+                assert!(size <= 16 * 1024, "{count} turns, {symbol}: {size}");
+                if extra.is_empty() {
+                    assert_eq!(size, 16 * 1024);
+                    assert!(selected == expected, "{count} turns, {symbol}");
+                }
+            }
+        }
+    }
 }
 
 #[test]

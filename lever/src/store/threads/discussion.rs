@@ -4,6 +4,7 @@ use rusqlite::{OptionalExtension, params};
 
 const MESSAGE_LIMIT: i64 = 12;
 const REPLY_LIMIT: i64 = 4;
+const HISTORY_BYTES: usize = 16 * 1024;
 const VISIBLE: &str = "(?2=?3 OR m.sender=?3 OR m.recipient IS NULL OR m.recipient=?3)";
 
 fn failed(e: rusqlite::Error) -> String {
@@ -238,15 +239,17 @@ impl Store {
                 "SELECT turn_number,message,answer FROM turns t
              WHERE thread_id=?1 AND turn_number<?2 AND state='done' AND NOT import_pending
                AND origin IS NULL AND context IS NULL AND shares IS NULL AND images IS NULL AND documents IS NULL
-               AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=16384
+               AND length(CAST(message AS BLOB))+length(CAST(answer AS BLOB))<=?3
                AND NOT EXISTS (SELECT 1 FROM requests q WHERE q.thread_id=t.thread_id AND q.turn_number=t.turn_number)
                AND NOT EXISTS (SELECT 1 FROM steers s WHERE s.thread_id=t.thread_id AND s.turn_number=t.turn_number)
              ORDER BY turn_number DESC LIMIT 8",
             )
             .map_err(failed)?;
         let mut history = Vec::new();
-        let mut remaining = 16 * 1024;
-        let mut rows = query.query(params![parent, before as i64]).map_err(failed)?;
+        let mut remaining = HISTORY_BYTES - "[]".len();
+        let mut rows = query
+            .query(params![parent, before as i64, HISTORY_BYTES as i64])
+            .map_err(failed)?;
         while let Some(row) = rows.next().map_err(failed)? {
             let message: String = row.get(1).map_err(failed)?;
             let answer: String = row.get(2).map_err(failed)?;
@@ -260,7 +263,7 @@ impl Store {
                 "person":message,
                 "agent":answer
             });
-            let size = entry.to_string().len();
+            let size = crate::format::escape_prompt_json(&entry.to_string()).len() + usize::from(!history.is_empty());
             if size > remaining {
                 break;
             }
