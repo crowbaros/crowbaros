@@ -97,17 +97,25 @@ pub(super) fn items(proj: &ProjectFormState, threads: &[ThreadSummary]) -> Vec<P
     }
 }
 
-fn count(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+fn count(n: usize, what: &str, names: &[String]) -> String {
+    let total = format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    if names.is_empty() {
+        return total;
+    }
+    let including = if names.len() < n { "including " } else { "" };
+    format!("{total} ({including}{})", names.join(", "))
 }
 
-fn pair(a: usize, first: &str, b: usize, second: &str) -> Option<String> {
-    match (a, b) {
-        (0, 0) => None,
-        (0, _) => Some(count(b, second)),
-        (_, 0) => Some(count(a, first)),
-        _ => Some(format!("{} and {}", count(a, first), count(b, second))),
-    }
+fn pair(a: (usize, &str, &[String]), b: (usize, &str, &[String])) -> Option<String> {
+    let mut parts = [a, b]
+        .into_iter()
+        .filter(|(n, ..)| *n != 0)
+        .map(|(n, what, names)| count(n, what, names));
+    let first = parts.next()?;
+    Some(match parts.next() {
+        Some(second) => format!("{first} and {second}"),
+        None => first,
+    })
 }
 
 fn review_lines(review: &ProjectArchivePreview, home: Option<&str>) -> Vec<String> {
@@ -116,23 +124,35 @@ fn review_lines(review: &ProjectArchivePreview, home: Option<&str>) -> Vec<Strin
         review.name,
         display_folder_path(&review.primary, home)
     )];
-    lines.push(format!("Archive {}.", count(review.threads, "thread")));
+    lines.push(format!("Archive {}.", count(review.threads, "thread", &[])));
     if review.attached != 0 {
         lines.push(format!(
-            "Stop {} outside this project.",
-            count(review.attached, "attached thread")
+            "Stop also applies to {} outside this project.",
+            count(review.attached, "attached thread", &review.attached_titles)
         ));
     }
-    if let Some(work) = pair(review.working, "working thread", review.actions, "running action") {
+    if let Some(work) = pair(
+        (review.working, "working thread", &review.working_titles),
+        (review.actions, "running action", &[]),
+    ) {
         lines.push(format!("Stop {work}."));
     }
     if review.requests != 0 {
-        lines.push(format!("Withdraw {}.", count(review.requests, "request")));
+        lines.push(format!(
+            "Withdraw {}.",
+            count(review.requests, "request", &review.request_titles)
+        ));
     }
-    if let Some(dropped) = pair(review.queued, "queued message", review.reports, "pending report") {
+    if let Some(dropped) = pair(
+        (review.queued, "queued message", &[]),
+        (review.reports, "pending report", &[]),
+    ) {
         lines.push(format!("Drop {dropped}."));
     }
-    if let Some(held) = pair(review.waits, "wait", review.schedules, "schedule") {
+    if let Some(held) = pair(
+        (review.waits, "wait", &review.wait_names),
+        (review.schedules, "schedule", &review.schedule_names),
+    ) {
         lines.push(format!("Hold {held} until you send another message in their thread."));
     }
     lines.push("Keep messages, drafts, notes, settings, files and copies. Shares and allowances end.".into());

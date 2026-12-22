@@ -17,6 +17,7 @@ pub(crate) struct ArchiveScope {
 #[derive(serde::Serialize, PartialEq, Eq)]
 pub(crate) struct ArchiveThread {
     pub id: String,
+    pub title: String,
     pub member: bool,
     pub turns: u64,
     pub working: bool,

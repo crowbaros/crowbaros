@@ -143,6 +143,12 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     assert_eq!(preview["queued"], 1);
     assert_eq!(h.preview(&id), preview);
     assert!(h.handle.take_calls().is_empty());
+    assert_eq!(preview["wait_names"], json!(["News"]));
+    assert_eq!(preview["schedule_names"], json!(["Hourly"]));
+    h.person(json!({"op":"rename","thread":thread,"title":"Review route"}));
+    assert_eq!(h.confirm_archive(&preview)["code"], "project-error");
+    let preview = h.preview(&id);
+    assert_eq!(preview["working_titles"], json!(["Review route"]));
     h.ask_on_target();
     let stale = h.confirm_archive(&preview);
     assert_eq!(stale["code"], "project-error", "{stale}");
@@ -150,6 +156,7 @@ fn project_archive_reviews_current_work_and_holds_schedules_across_restore_and_r
     assert_eq!(h.listed(&thread)["waiting"], true);
     let preview = h.preview(&id);
     assert_eq!(preview["requests"], 1);
+    assert_eq!(preview["request_titles"], json!(["Review the changes"]));
     assert_eq!(h.listed(&thread)["queued"], true);
     assert!(h.person(json!({"op":"waits","thread":thread}))["waits"][0]["held"].is_null());
     let archived = h.confirm_archive(&preview);
@@ -356,6 +363,35 @@ fn project_archive_cancels_permissions_and_holds_real_waits_until_a_person_sends
     assert!(moves::surface(&mut svc, &mut log, waits)["waits"][0]["held"].is_null());
     assert_eq!(fulcrum.revoked_threads(), std::slice::from_ref(&thread));
     svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn archive_reviews_count_all_waits_and_recheck_even_the_names_outside_the_summary() {
+    let mut h = History::start();
+    let id = h.project(json!({"op":"open-project","path":h.dir.0.join("Manual")}));
+    h.matched("project_id IS NOT NULL");
+    let long = "編".repeat(61);
+    for (index, name) in ["News", "News", "", &long, "Files\nDetails", "More"].iter().enumerate() {
+        h.db.execute(
+            "INSERT INTO waits(id,thread_id,kind,spec,what,repeat,created_at)
+             VALUES (?1,?2,'notification_arrived','{}',?3,1,1)",
+            rusqlite::params![format!("w-{index}"), h.target, name],
+        )
+        .unwrap();
+    }
+    let preview = h.preview(&id);
+    assert_eq!(preview["waits"], 6);
+    assert_eq!(
+        preview["wait_names"],
+        json!(["News", format!("{}…", "編".repeat(60)), "Files"])
+    );
+    h.db.execute("UPDATE waits SET what='Other' WHERE id='w-5'", [])
+        .unwrap();
+    let next = h.preview(&id);
+    assert_eq!(preview["wait_names"], next["wait_names"]);
+    assert_eq!(h.confirm_archive(&preview)["code"], "project-error");
+    assert_eq!(h.confirm_archive(&next)["reply"], "project-archived");
+    h.svc.shutdown(&mut h.log).unwrap();
 }
 
 #[test]

@@ -12,6 +12,20 @@ struct Review {
     preview: ProjectArchivePreview,
 }
 
+fn include_name(names: &mut Vec<String>, text: &str) {
+    if names.len() >= 3 {
+        return;
+    }
+    let mut chars = text.lines().next().unwrap_or_default().trim().chars();
+    let mut name: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() {
+        name.push('…');
+    }
+    if !name.is_empty() && !names.contains(&name) {
+        names.push(name);
+    }
+}
+
 fn failed(error: ProjectError, request: Option<&str>) -> RequestOutcome {
     let code = if matches!(error, ProjectError::Storage(_)) {
         ErrorCode::StorageError
@@ -73,11 +87,22 @@ impl Service {
             preview.requests += requests.len() + thread.asks.len();
             preview.queued += thread.queued.len();
             preview.reports += thread.reports.len();
+            if !thread.member {
+                include_name(&mut preview.attached_titles, &thread.title);
+            }
+            if working {
+                include_name(&mut preview.working_titles, &thread.title);
+            }
+            for request in &requests {
+                include_name(&mut preview.request_titles, &request.title);
+            }
             for wait in &thread.waits {
                 if wait.kind == "time" {
                     preview.schedules += 1;
+                    include_name(&mut preview.schedule_names, &wait.what);
                 } else {
                     preview.waits += 1;
+                    include_name(&mut preview.wait_names, &wait.what);
                 }
             }
             live.push((working, requests));

@@ -353,6 +353,16 @@ pub struct ProjectArchivePreview {
     pub schedules: usize,
     pub actions: usize,
     pub reports: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attached_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub working_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_titles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
 }

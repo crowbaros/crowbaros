@@ -38,10 +38,11 @@ impl Store {
         let mut query = self.conn.prepare_cached(&format!(
             "WITH RECURSIVE roots(id,turn) AS (SELECT id,NULL FROM threads WHERE project_id=?1 AND archived=0),
              {}, affected(id) AS (SELECT id FROM roots UNION SELECT child FROM branch JOIN threads ON child=id WHERE archived=0)
-             SELECT id, id IN (SELECT id FROM roots),
+             SELECT affected.id, affected.id IN (SELECT id FROM roots),
                     (SELECT COUNT(*) FROM turns WHERE thread_id=affected.id),
-                    EXISTS(SELECT 1 FROM turns WHERE thread_id=affected.id AND state='working')
-             FROM affected ORDER BY id", super::super::ATTACHED_BRANCH
+                    EXISTS(SELECT 1 FROM turns WHERE thread_id=affected.id AND state='working'),
+                    threads.title
+             FROM affected JOIN threads ON threads.id=affected.id ORDER BY affected.id", super::super::ATTACHED_BRANCH
         ))?;
         let mut rows = query.query([&project.id])?;
         let mut threads = Vec::new();
@@ -73,6 +74,7 @@ impl Store {
                 .collect();
             threads.push(ArchiveThread {
                 id,
+                title: row.get(4)?,
                 member: row.get(1)?,
                 turns: row.get::<_, i64>(2)? as u64,
                 working: row.get(3)?,

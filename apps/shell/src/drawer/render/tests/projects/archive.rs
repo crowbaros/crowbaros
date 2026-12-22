@@ -68,6 +68,11 @@ fn the_keyboard_opens_a_review_on_cancel_and_can_undo_only_the_confirmed_archive
                 schedules: 1,
                 reports: 1,
                 actions: 1,
+                attached_titles: vec!["Map indexes".into()],
+                working_titles: vec!["Read the ending".into()],
+                request_titles: vec!["Check the glossary".into()],
+                wait_names: vec!["Watch for edits".into()],
+                schedule_names: vec!["Hourly".into()],
                 request: Some(request),
             })),
         );
@@ -81,6 +86,11 @@ fn the_keyboard_opens_a_review_on_cancel_and_can_undo_only_the_confirmed_archive
             "1 pending report",
             "1 wait",
             "1 schedule",
+            "Map indexes",
+            "Read the ending",
+            "Check the glossary",
+            "Watch for edits",
+            "Hourly",
             "copies",
             "allowances",
         ] {
