@@ -592,14 +592,21 @@ Three accounts run the desktop. Nothing in the desktop runs as root to start an 
   separate process whichever starts first. The person can sign in there, and
   that sign-in lasts as long as the thread.
   An installed Chrome gets this when it next updates or is installed again.
+- A thread may name another profile for either browser with
+  `--user-data-dir=FOLDER`. The start scripts refuse any other spelling, a
+  folder the browser could not write, and the person's own or the Agent's
+  saved one, by that name or through a link. Chrome answers most of those by
+  opening the person's profile
+  ([`desktop/thread-profile.sh`](desktop/thread-profile.sh)).
 - The Agent's Google Chrome windows, a thread's and the one below, have the
   app ID `google-chrome-agent`. The shell names them Google Chrome for the
-  Agent, and a click on Google Chrome never goes to one. Their crash
-  reports go beside their own profiles through `BREAKPAD_DUMP_LOCATION`, since
-  Chrome writes those to the person's folder whatever profile it runs. The
-  person's own profile is never read, copied or changed. Every Chrome in a
-  home shares the certificate store in `~/.local/share/pki/nssdb`, so a client
-  certificate the person imported may be offered in the Agent's too.
+  Agent, and a click on Google Chrome never goes to one. Their crash reports,
+  and those of a thread's Chromium, go beside their own profiles through
+  `BREAKPAD_DUMP_LOCATION`, since each browser writes those to the person's
+  folder whatever profile it runs. The person's own profile is never read,
+  copied or changed. Every Chrome in a home shares the certificate store in
+  `~/.local/share/pki/nssdb`, so a client certificate the person imported may
+  be offered in the Agent's too.
 - **Sign in for the Agent**, an action on Google Chrome's launcher entry,
   opens a Chrome kept for the Agent in
   `~/.local/state/crowbaros/agent-browser/google-chrome`. When the person has

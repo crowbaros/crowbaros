@@ -27,8 +27,8 @@ is_linked() {
 }
 
 new_profile() {
-  rm -rf "${1:?}"
-  mkdir -p "$1/Default" &&
+  rm -rf "${1:?}" &&
+    mkdir -p "$1/Default" &&
     printf '%s\n' '{"browser":{"custom_chrome_frame":false}}' > "$1/Default/Preferences"
 }
 
@@ -119,14 +119,18 @@ join_open() {
   "$app" "$@" 6>&- 7>&-
   joined=$?
   flock -w "$work_wait" 6 || return 1
-  flock -n 7 || exit "$joined"
+  if ! flock -n 7; then
+    [ "$joined" -ne 0 ] || exit 0
+    exec 7>&- 6>&-
+    tell "Could not open another window of the Agent's Chrome" 'Use the one that is already open.'
+    exit 1
+  fi
   [ -d "$agent/open" ] || exit "$joined"
   flock -u 6
   [ "$joined" -eq 0 ] && save_once_closed
 }
 
 start_own() {
-  drop_leftovers
   [ -d "$agent/open" ] || new_profile "$agent/open" || return 1
   if is_open; then
     tell "The Agent's Chrome was already open" 'Its sign-ins are saved when you close all its windows.' 6>&- 7>&-
@@ -150,6 +154,11 @@ sign_in() {
   if is_linked "$agent/open"; then
     exec 7>&- 6>&-
     tell "Could not open the Agent's Chrome" "Its profile is a link to another folder. Clear the Agent's sign-ins to start again."
+    exit 1
+  fi
+  if [ "$taken" -eq 0 ] && ! drop_leftovers; then
+    exec 7>&- 6>&-
+    tell "Could not open the Agent's Chrome" "An old copy of its sign-ins could not be deleted from $agent."
     exit 1
   fi
   if [ "$taken" -eq 0 ]; then
@@ -261,15 +270,10 @@ case "${1:-}" in
   --crowbar-agent-clear) clear_sign_ins; exit ;;
 esac
 if [ -n "$thread" ]; then
-  export BREAKPAD_DUMP_LOCATION="$thread_dir/google-chrome-crashes"
-  own_profile=true
-  for arg do
-    case "$arg" in
-      --version|--product-version) exec "$app" "$@" ;;
-      --user-data-dir|--user-data-dir=*) own_profile=false ;;
-    esac
-  done
-  if "$own_profile"; then
+  case "$#:${1:-}" in
+    1:--version|1:--product-version) exec "$app" "$1" ;;
+  esac
+  if ! "$custom_profile"; then
     if ! thread_profile; then
       echo "google-chrome: could not make a profile for thread $thread" >&2
       exit 1

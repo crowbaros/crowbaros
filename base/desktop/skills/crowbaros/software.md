@@ -13,7 +13,10 @@ Inspect a recipe with `crowbar vendor-apps show <name>` and install with
 ## Browsers and sign-ins
 
 `chromium` and `google-chrome` started in a thread use that thread's own
-profiles, never the person's. A site that needs a sign-in can be signed in
+profiles, never the person's. A Google Chrome installed before CrowbarOS did
+this uses the person's until it is next updated or installed again: check
+that `readlink ~/.local/bin/google-chrome` ends in `crowbar-start`. To use
+another profile, pass `--user-data-dir=FOLDER` as one argument. A site that needs a sign-in can be signed in
 to by the person in the thread's window, and it lasts as long as the thread.
 For sign-ins that threads share, the person chooses Sign in for the Agent on
 Google Chrome in the launcher, then closes every window it opened. A thread

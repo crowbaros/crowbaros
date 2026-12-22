@@ -3,6 +3,7 @@ thread's a profile of its own, and copies the Agent's saved sign-ins one way."""
 import fcntl
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import stat
@@ -61,6 +62,42 @@ printf '%s\\n' "$REPLY" | "$@"
 '''
 NOTIFY = '#!/bin/sh\nprintf "%s\\n" "$@" >> "$ROOT/told"\n'
 QUICK = ('relaunch_wait=2', 'relaunch_wait=0')
+
+
+def refused_profiles(case):
+    """Every way to name a profile that ends in the person's, for either browser's test."""
+    file = case.root / 'file'
+    file.touch(0o755)
+    locked = case.root / 'locked'
+    locked.mkdir()
+    locked.chmod(0o500)
+    config = case.home / '.config'
+    state = case.home / '.local/state/crowbaros/agent-browser/google-chrome/open'
+    for name in ('google-chrome', 'chromium'):
+        (config / name / 'Default').mkdir(parents=True, exist_ok=True)
+    link = case.root / 'link'
+    link.symlink_to(config / 'google-chrome')
+    inside = case.root / 'inside'
+    inside.mkdir()
+    (inside / 'Default').symlink_to(config / 'chromium/Default')
+    good = f'--user-data-dir={case.root}/good'
+    for args in (
+        ['--user-data-dir', str(case.root / 'good')], ['--user-data-dir'], ['--user-data-dir='],
+        ['-user-data-dir='], [f'-user-data-dir={case.root}/good'], [' --user-data-dir='], ['--user-data-dir ='],
+        [good, '--user-data-dir='], [good, '--user-data-dir', '/x'], [f'{good} '],
+        [f'--user-data-dir={file}'], [f'--user-data-dir={file}/below'], [f'--user-data-dir={locked}'],
+        [f'--user-data-dir={locked}/below'], [f'--user-data-dir={config}/google-chrome'],
+        [f'--user-data-dir={config}/chromium/'], [f'--user-data-dir={config}/x/../google-chrome/Default'],
+        [f'--user-data-dir={link}'], [f'--user-data-dir={inside}'], [f'--user-data-dir={state}'],
+    ):
+        with case.subTest(args=args):
+            result = case.start(*args, 'https://example.org', thread=THREAD)
+            case.assertEqual((result.returncode, result.stdout), (64, ''))
+            case.assertIn('a thread cannot use this profile', result.stderr)
+            if args == ['--user-data-dir=']:
+                case.assertIn('it names no folder', result.stderr)
+    result = case.start('--user-data-dir=', 'https://example.org')
+    case.assertIn('--user-data-dir=', result.stdout.splitlines())
 
 
 class GoogleChromeStart(unittest.TestCase):
@@ -150,6 +187,11 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual((self.person / 'Default/Cookies').read_text(), 'the person')
         self.assertEqual([p.name for p in self.person.rglob('*')], ['Default', 'Cookies'])
 
+    def undeletable(self, folder):
+        (folder / 'Default/IndexedDB').mkdir(parents=True)
+        (folder / 'Default/IndexedDB/old').write_text('old')
+        (folder / 'Default/IndexedDB').chmod(0o500)
+
     def test_the_persons_chrome_starts_as_it_was_asked_to(self):
         for thread in (None, ''):
             result = self.start('--incognito', 'https://example.org/a b', thread=thread)
@@ -173,10 +215,25 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertNotIn(str(self.profile()), self.start(thread='t-other').stdout)
 
     def test_a_thread_may_name_its_own_profile_and_ask_the_version(self):
-        result = self.start('--user-data-dir=/tmp/custom', thread=THREAD)
-        self.assertEqual(result.stdout.count('--user-data-dir'), 1)
         self.assertEqual(self.start('--version', thread=THREAD).stdout, '--version\n')
+        spare = self.root / 'a spare/folder'
+        for folder in (spare, spare):
+            result = self.start(f'--user-data-dir={folder}', thread=THREAD)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([a for a in result.stdout.splitlines() if 'user-data' in a], [f'--user-data-dir={folder}'])
+        self.assertEqual(stat.S_IMODE(spare.stat().st_mode), 0o700)
         self.assertFalse(self.profile().exists())
+
+    def test_a_version_among_other_arguments_still_gets_the_threads_profile(self):
+        for args in (['--', '--version'], ['--version', 'https://example.org'], ['--', '--user-data-dir=']):
+            with self.subTest(args=args):
+                result = self.start(*args, thread=THREAD)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                shown = result.stdout.splitlines()
+                self.assertLess(shown.index(f'--user-data-dir={self.profile()}'), shown.index(args[0]))
+
+    def test_a_profile_option_chrome_would_answer_with_the_persons_is_refused(self):
+        refused_profiles(self)
 
     def test_saved_sign_ins_reach_new_threads_and_nothing_else_does(self):
         self.start(thread='t-before')
@@ -318,6 +375,44 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
         self.assertEqual(self.saved(), 'second')
 
+    def second_within_the_first_ones_copy(self):
+        hold = self.hold('hold')
+        pause = self.hold('pause-sync')
+        first = self.begin(SIGN_IN, SITE='first', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        second = self.begin(SIGN_IN, SITE='second', SLOW='1')
+        self.until(lambda: self.read('log').count('started') == 2)
+        hold.unlink()
+        self.until((self.root / 'paused-sync').exists)
+        self.until(lambda: (self.agent / 'open/Default/Cookies').read_text() == 'second')
+        self.until(lambda: not os.path.lexists(self.agent / 'open/SingletonLock'))
+        time.sleep(0.4)
+        pause.unlink()
+        self.assertEqual((first.wait(20), second.wait(20)), (0, 0))
+        self.assertEqual(self.saved(), 'second')
+
+    def test_a_second_sign_in_within_the_first_ones_copy_is_saved(self):
+        self.second_within_the_first_ones_copy()
+
+    def test_the_two_locks_open_in_the_order_a_second_sign_in_needs(self):
+        text = self.program.read_text()
+        slow = re.sub(r'exec (\d>&-) (\d>&-)', r'exec \1; sleep 0.4; exec \2', text)
+        self.assertNotEqual(slow, text)
+        self.program.write_text(slow)
+        self.second_within_the_first_ones_copy()
+
+    def test_a_second_window_that_cannot_open_is_said(self):
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='good', HOLD=str(hold))
+        self.until((self.agent / 'open/Local State').exists)
+        self.app.write_text('#!/bin/sh\nexit 7\n')
+        result = self.start(SIGN_IN)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Could not open another window', result.stderr)
+        self.assertNotIn('Could not save', result.stderr)
+        hold.unlink()
+        self.assertEqual(first.wait(20), 0)
+
     def test_a_save_that_cannot_take_its_lock_fails_and_says_so(self):
         (self.agent / 'lock').mkdir(parents=True)
         result = self.start(SIGN_IN, SITE='good')
@@ -420,6 +515,29 @@ class GoogleChromeStart(unittest.TestCase):
         self.assertEqual(self.cookie(), 'good')
         self.assertFalse(half.exists())
         self.assertFalse((self.profile() / 'Default/History').exists())
+
+    def test_a_half_made_profile_that_cannot_be_deleted_is_not_used(self):
+        self.undeletable(self.profile().with_name('google-chrome.new'))
+        result = self.start(thread=THREAD)
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertFalse(self.profile().exists())
+
+    def test_an_old_copy_that_cannot_be_deleted_is_neither_saved_nor_passed_over(self):
+        self.start(SIGN_IN, SITE='good')
+        hold = self.hold('hold')
+        first = self.begin(SIGN_IN, SITE='new', HOLD=str(hold))
+        self.until(lambda: (self.agent / 'open/Default/Cookies').read_text() == 'new')
+        self.undeletable(self.agent / 'saved.new')
+        hold.unlink()
+        self.assertEqual(first.wait(20), 1)
+        self.assertEqual(self.saved(), 'good')
+        self.assertFalse((self.agent / 'saved/Default/IndexedDB/old').exists())
+        starts = self.read('log').count('started')
+        self.assertEqual(self.start(SIGN_IN).returncode, 1)
+        self.assertEqual(self.read('log').count('started'), starts)
+        self.assertIn('could not be deleted', self.read('told'))
+        self.assertEqual(self.start(CLEAR, REPLY='yes').returncode, 1)
+        self.assertIn("Could not clear the Agent's sign-ins", self.read('told'))
 
     def test_threads_starting_at_once_each_get_a_whole_copy(self):
         self.start(SIGN_IN, SITE='good')
