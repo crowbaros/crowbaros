@@ -20,8 +20,8 @@ use crate::harness::{
 use crate::log::{Event, Log};
 use crate::store::{ActPatch, HandoffKind, SubagentActPatch};
 use crowbar_protocol::lever::{
-    ActState, CompactionState, ErrorCode, Event as WireEvent, FailureCause, Reply as WireReply, RequestState,
-    SubagentState, TurnState,
+    ActState, CompactionState, ErrorCode, Event as WireEvent, Reply as WireReply, RequestState, SubagentState,
+    TurnState,
 };
 
 impl Service {
@@ -400,10 +400,11 @@ impl Service {
                 }
                 if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {
                     if let Some(turn) = self.turns.working_turn_number(&tid) {
-                        let failure = Failure::new(err.as_str(), Some(FailureCause::HarnessMissing));
-                        effects.broadcasts.extend(self.fail_turn(&tid, turn, failure, log));
+                        effects.broadcasts.extend(self.fail_turn(&tid, turn, err.clone(), log));
                     }
-                    effects.replies.extend(self.fail_pending_peer_requests_for(&key, &err));
+                    effects
+                        .replies
+                        .extend(self.fail_pending_peer_requests_for(&key, &err.message));
                     continue;
                 }
             }

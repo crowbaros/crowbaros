@@ -686,17 +686,22 @@ impl AgentSurface {
                         .child(tracked(&self.frame, "picker".into(), false))
                         .map(|button| activate_button(button, Self::toggle_picker, cx)),
                 )
-                .when_some(state.active_needs_sign_in(), |row, harness| {
+                .when_some(state.offered_sign_in(), |row, harness| {
+                    let label = if state.active_needs_sign_in().is_some() {
+                        "Sign in".to_owned()
+                    } else {
+                        format!("Sign in to {}", harness.config.name)
+                    };
                     row.child(self.composer_link(
                         "sign-in",
                         "terminal",
-                        "Sign in",
+                        label,
                         ThreadAction::SignIn(Some(harness.config.id.clone())),
                         p,
                         cx,
                     ))
                 })
-                .when(show_settings && state.active_needs_sign_in().is_none(), |row| {
+                .when(show_settings && state.offered_sign_in().is_none(), |row| {
                     row.child(self.composer_link(
                         "composer-lever-settings",
                         "gear",

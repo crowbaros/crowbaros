@@ -1418,6 +1418,50 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
 }
 
 #[test]
+fn a_program_that_cannot_be_executed_fails_the_turn_as_missing() {
+    use super::*;
+    use crate::harness::{Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions};
+    use crowbar_protocol::lever::HarnessKind;
+
+    let cfg = HarnessConfig {
+        id: "claude".into(),
+        name: "Claude Code".into(),
+        program: "/dev/null".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::ClaudeCode,
+    };
+    let options = HarnessLaunchOptions {
+        session_continuation_key: None,
+        sensitive_env: Vec::new(),
+        thread_id: Some("t-gone".into()),
+        cgroup_dir: None,
+        mcp_server: None,
+        wayland_display: None,
+        free_hosted_models: false,
+        background_compaction: None,
+        prompt_suggestions: false,
+        desktop_assignment: false,
+        review: None,
+        review_home: None,
+        image_generation: None,
+        unsaved: false,
+    };
+    let mut h = ClaudeHarness::spawn_with_options(&cfg, options).unwrap();
+    h.ensure_session("t-gone", 1, "/", None, &[]);
+    let failure = match h.pending_events.pop_back() {
+        Some(HarnessEvent::SessionFailed { failure, .. }) => failure,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        failure.cause,
+        Some(crowbar_protocol::lever::FailureCause::HarnessMissing)
+    );
+    assert!(failure.message.starts_with("could not start harness"), "{failure:?}");
+}
+
+#[test]
 fn format_exit_plan_mode_normalizes_tracked_plan_path() {
     let tracked = HashMap::from([("/tmp/plans/p.md".to_string(), "Normalized plan body".to_string())]);
     let (_, body) = format_exit_plan_mode(

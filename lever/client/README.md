@@ -400,7 +400,7 @@ crowbar-agent generate-image [--reference PATH]... [--aspect-ratio R]
 - **A message without an answer.** When a turn fails or is interrupted, the
   client says why where Lever [knows the cause](../README.md#the-harness), with
   the harness's own words, and exits with status 1. If the harness needs a
-  sign-in, it gives the `login` command for that instance. `crowbar-agent
+  sign-in that Lever offers, it gives the `login` command for that instance. `crowbar-agent
   retry THREAD` then [sends the same message
   again](../README.md#sending-a-message-again). `--resume ID` shows the
   command too. In the line-at-a-time mode, type `/retry`. If the turn did

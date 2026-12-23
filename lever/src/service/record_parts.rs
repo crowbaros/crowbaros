@@ -222,6 +222,7 @@ mod tests {
             state,
             error: None,
             failure: None,
+            incomplete: false,
             mode: None,
             origin: None,
             started: 0,

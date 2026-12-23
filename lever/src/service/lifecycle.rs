@@ -697,7 +697,7 @@ impl Service {
                     broadcasts: Vec::new(),
                     replies: vec![PeerReply {
                         peer_id: pending.peer_id,
-                        message: refusal_about(error_reply(ErrorCode::HarnessError, &err), thread),
+                        message: refusal_about(error_reply(ErrorCode::HarnessError, &err.message), thread),
                         subscribe: None,
                     }],
                 };

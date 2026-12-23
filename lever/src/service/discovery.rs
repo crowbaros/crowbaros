@@ -1204,7 +1204,7 @@ impl Service {
         }
         let key = HarnessKey::Thread(thread_id.to_string());
         if let Err(err) = self.ensure_harness(key.clone(), instance_id, log) {
-            return Err((ErrorCode::HarnessError, err));
+            return Err((ErrorCode::HarnessError, err.message));
         }
         self.note_starting_session_folder(thread_id, folder);
         self.clear_idle_since(&key);

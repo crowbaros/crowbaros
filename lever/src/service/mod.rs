@@ -239,7 +239,7 @@ mod tests {
         drop(db);
         service
             .journal
-            .push_turn_ending("thread", 1, crowbar_protocol::lever::TurnState::Done, None);
+            .push_turn_ending("thread", 1, crowbar_protocol::lever::TurnState::Done, None, false);
         let mut log = Log::open(dir.join("lever.log")).unwrap();
         assert!(service.recover_recorded_thread("thread", &mut log).is_empty());
         let db = rusqlite::Connection::open(&db_path).unwrap();

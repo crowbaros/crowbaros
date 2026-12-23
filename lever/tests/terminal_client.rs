@@ -92,6 +92,7 @@ fn wait_for(what: &str, mut met: impl FnMut() -> bool) {
 /// A Lever process and its temporary state/socket directory. Everything stops
 /// and is removed when dropped.
 struct Lab {
+    kind: &'static str,
     directory: PathBuf,
     children: Vec<Child>,
 }
@@ -120,6 +121,7 @@ impl Lab {
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(directory.join("runtime")).expect("runtime directory");
         Lab {
+            kind: "opencode",
             directory,
             children: Vec::new(),
         }
@@ -172,8 +174,8 @@ impl Lab {
             json!({
                 "version": 1,
                 "instances": [{
-                    "id": "opencode",
-                    "kind": "opencode",
+                    "id": self.kind,
+                    "kind": self.kind,
                     "name": "Stub",
                     "accent": "#8a7a6a",
                     "enabled": true,
@@ -1035,6 +1037,37 @@ fn a_message_without_an_answer_says_why_and_retry_sends_it_again() {
     let twice = lab.run(&["retry", &thread], "");
     assert_eq!(twice.status, 1, "{twice:?}");
     assert!(twice.err.contains("There is no unanswered message"), "{twice:?}");
+}
+
+#[test]
+fn a_harness_with_no_sign_in_of_levers_gives_the_cause_and_no_command_that_fails() {
+    let mut lab = Lab::empty();
+    lab.kind = "acp";
+    lab.start_lever(
+        uid(),
+        Some(&json!({"turns":[{"steps":[],"error":{"code":-32000,"message":"Authentication required"}}]})),
+    );
+    let failed = lab.run(&["--harness", "acp", "Find the backup"], "");
+    assert_eq!(failed.status, 1, "{failed:?}");
+    let resumed = lab.run(&["--resume", &only_thread(&lab)], "");
+    for shown in [&failed, &resumed] {
+        assert!(
+            shown.err.contains("needs you to sign in. (Authentication required)"),
+            "{shown:?}"
+        );
+        assert!(!shown.err.contains("crowbar-agent login"), "{shown:?}");
+    }
+}
+
+#[test]
+fn a_harness_that_stops_is_named_when_the_thread_is_read_again() {
+    let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"Halfway"}],"crash":true}]}));
+    let ended = lab.run(&["Long job"], "");
+    assert_eq!(ended.status, 1, "{ended:?}");
+    assert!(ended.err.contains("Interrupted. "), "{ended:?}");
+    let resumed = lab.run(&["--resume", &only_thread(&lab)], "");
+    assert!(resumed.err.contains("(interrupted: "), "{resumed:?}");
+    assert!(resumed.err.contains("stopped before it finished.)"), "{resumed:?}");
 }
 
 #[test]

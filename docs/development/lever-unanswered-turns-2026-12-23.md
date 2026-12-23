@@ -80,10 +80,11 @@ kept the alias's Model too and failed the turn.
 ## A CLI that is missing or exits
 
 This does not depend on the CLI. Lever refuses a message for a program it
-cannot find before a turn begins. A program that will not start fails the turn
-as `harness-missing`. If Claude Code exits before it has a session, its adapter
-fails the turn and says so. Any other exit leaves the turn `interrupted`, as
-before, now with `harness-stopped`.
+cannot find before a turn begins. A program that is gone by then, or cannot be
+executed, fails the turn as `harness-missing`. Any other error on the way to a
+start keeps its own words and has no cause. If Claude Code exits before it has a
+session, its adapter fails the turn and says so. Any other exit leaves the turn
+`interrupted`, as before, now with `harness-stopped`.
 
 ## Through Lever
 

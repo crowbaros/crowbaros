@@ -16,8 +16,14 @@ impl Service {
         let meta = self.recorded().meta(thread).ok().flatten();
         let instance = meta.as_ref().and_then(|meta| self.resolve_thread_instance(meta));
         let recorded_name = meta.as_ref().and_then(|meta| meta.harness_name.as_deref());
+        let offers_sign_in = cause == FailureCause::NotSignedIn
+            && instance
+                .as_deref()
+                .and_then(|id| self.instance_config(id))
+                .is_some_and(|instance| instance.kind.offers_signin());
         let failure = TurnFailure {
             cause,
+            offers_sign_in,
             harness: self
                 .resolve_thread_harness_name(instance.as_deref(), recorded_name)
                 .unwrap_or_else(|| "The harness".into()),
@@ -110,7 +116,17 @@ fn ask_first(turn: &TurnRecord) -> Option<String> {
             1 => " and 1 more act".into(),
             n => format!(" and {n} more acts"),
         };
-        format!("This turn ran “{}”{more}. Retry may repeat that work.", named(first))
+        let missing = if turn.incomplete {
+            ", and maybe others that Lever could not save"
+        } else {
+            ""
+        };
+        format!(
+            "This turn ran “{}”{more}{missing}. Retry may repeat that work.",
+            named(first)
+        )
+    } else if turn.incomplete {
+        "Lever could not save all of this turn, so some of its work may have run. Retry may repeat it.".into()
     } else if !turn.answer.trim().is_empty() {
         "This turn had begun its reply. Retry starts it over.".into()
     } else if turn.state == TurnState::Interrupted {

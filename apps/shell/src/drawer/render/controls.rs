@@ -678,15 +678,16 @@ impl AgentSurface {
         &self,
         id: &'static str,
         glyph: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         action: ThreadAction,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(label)
+            .aria_label(label.clone())
             .relative()
             .tab_index(0)
             .h(p.grow(24.))

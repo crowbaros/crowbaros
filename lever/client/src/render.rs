@@ -880,6 +880,7 @@ mod tests {
             cause,
             instance: Some("work".into()),
             harness: "Codex".into(),
+            offers_sign_in: false,
         };
         let signed_out = failure(FailureCause::NotSignedIn);
         assert_eq!(

@@ -1085,6 +1085,7 @@ mod tests {
             state: "done".into(),
             error: None,
             failure: None,
+            incomplete: false,
             mode: None,
             origin: None,
             started: 1,

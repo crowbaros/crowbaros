@@ -1,5 +1,5 @@
 use super::*;
-use crowbar_lever::harness::Failure;
+use crowbar_lever::harness::{Failure, HarnessSpawnError};
 use crowbar_protocol::lever::FailureCause;
 use serde_json::Value;
 
@@ -431,4 +431,94 @@ fn presses_that_wait_on_the_same_folder_check_still_send_the_message_once() {
     let refused = replies.iter().filter(|reply| reply["code"] == "refused").count();
     assert_eq!((sent, refused), (1, 1), "{replies:?}");
     assert_eq!(rig.turns().len(), 2);
+}
+
+fn refuse_acts(dir: &TempDir) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON acts BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    db
+}
+
+#[test]
+fn a_turn_lever_could_not_save_asks_before_it_repeats_even_after_a_restart() {
+    let missing = "Lever could not save all of this turn, so some of its work may have run. Retry may repeat it.";
+    for (outcome, lost_end) in [
+        (TurnOutcome::Done, false),
+        (TurnOutcome::Failed(unreachable()), false),
+        (TurnOutcome::Failed(unreachable()), true),
+    ] {
+        let dir = TempDir::new();
+        let mut rig = Rig::new(&dir);
+        let db = refuse_acts(&dir);
+        rig.events([rig.act("make install")]);
+        db.execute_batch("DROP TRIGGER refuse;").unwrap();
+        if lost_end {
+            db.execute_batch("CREATE TRIGGER refuse BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT, 'full'); END;")
+                .unwrap();
+        }
+        let finished = HarnessEvent::PromptFinished {
+            thread_id: rig.thread.clone(),
+            turn: 1,
+            outcome,
+        };
+        let events = rig.events([finished]);
+        let failed = events.iter().find(|event| event["event"] == "failed").unwrap();
+        assert_eq!(failed["retry"], json!({"ask":missing}), "{failed}");
+        assert_eq!(rig.turns()[0]["retry"], json!({"ask":missing}));
+        assert_eq!(rig.retry(DRAWER, 1, false)["code"], "may-repeat");
+        if lost_end {
+            db.execute_batch("DROP TRIGGER refuse;").unwrap();
+            rig.svc.on_wake(&mut rig.log);
+        }
+        let thread = rig.thread.clone();
+        drop(rig);
+        let mut rig = Rig::reopen(&dir, &thread);
+        let turns = rig.turns();
+        assert_eq!(turns[0]["state"], "failed");
+        assert_eq!(turns[0]["retry"], json!({"ask":missing}));
+        assert_eq!(rig.retry(DRAWER, 1, false)["code"], "may-repeat");
+        assert_eq!(rig.retry(DRAWER, 1, true)["reply"], "sent");
+    }
+}
+
+#[test]
+fn a_message_another_agent_wrote_stays_its_own_when_the_person_retries_it() {
+    let dir = TempDir::new();
+    let mut rig = Rig::new(&dir);
+    rig.fail(1, unreachable());
+    let db = rusqlite::Connection::open(dir.0.join("lever.db")).unwrap();
+    db.execute("UPDATE turns SET origin='launch'", []).unwrap();
+    let request = json!({"op":"send","thread":rig.thread,"text":"","retry":{"turn":1}});
+    let sent = rig.svc.handle_request(PERSON, true, false, &request, &mut rig.log);
+    assert_eq!(sent.reply.unwrap()["reply"], "sent");
+    let said = sent.broadcasts.iter().map(|sent| &sent.message);
+    let origins: Vec<&Value> = said
+        .filter(|message| message["event"] == "message")
+        .map(|message| &message["origin"])
+        .collect();
+    assert_eq!(origins, ["launch"]);
+    let turns = rig.turns();
+    assert_eq!(turns[1]["message"], "Find the backup");
+    assert_eq!(turns[1]["origin"], "launch");
+}
+
+#[test]
+fn only_a_program_that_cannot_be_executed_counts_as_missing() {
+    for (error, cause) in [
+        (HarnessSpawnError::Missing("not there".into()), json!("harness-missing")),
+        (HarnessSpawnError::Harness("settings too long".into()), Value::Null),
+    ] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let words = error.to_string();
+        handle.fail_next_start(error);
+        let send = json!({"op":"send","text":"Find the backup"});
+        let outcome = svc.handle_request(PERSON, true, false, &send, &mut log);
+        let failed = outcome.broadcasts.iter().map(|sent| &sent.message);
+        let failed = failed.into_iter().find(|event| event["event"] == "failed").unwrap();
+        assert_eq!(failed["message"], words);
+        assert_eq!(failed["failure"]["cause"], cause, "{failed}");
+        assert_eq!(failed["retry"], json!({}));
+    }
 }

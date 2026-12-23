@@ -1054,8 +1054,10 @@ exercise the choices and verify which prompts reach the harness.
   **Lever Settings** link when fixable there, or replaces the picker with a
   compact **Open Lever Settings** button when no harness is on. Beside
   `Codex (Not signed in)` the link is **Sign in**, which opens that harness's
-  own sign-in in a terminal. When no harness that is on has a sign-in, a new
-  thread says **No harness is signed in**. The person can write the message
+  own sign-in in a terminal. When no harness that is on can answer and one of
+  them can be signed in to, a new thread says **No harness is signed in**. If
+  the chip names a different harness, the link says which one, as in
+  **Sign in to Codex**. The person can write the message
   first. The draft stays through the sign-in, and `crowbar-agent login` has
   Lever check again as it ends. The picker
   includes the effort levels of the thread's Model, the modes and **Lever
@@ -1548,7 +1550,8 @@ exercise the choices and verify which prompts reach the harness.
   `tail-live:<key>`, `waits`, `end-wait:<id>`, `stop-wait-child:<thread>`, `stop-wait-turn`, `thread-more`,
   `context:<turn>`, `newest`, `send`, `stop`,
   `close`, `minimize`, `maximize`, `pop-out` or `dock`, `resize`, the drawer's edge, `back` out of a form, and
-  `send-again:<turn>`, `filter`, the list's filter field, `copy:<block>` and
+  `retry:<turn>`, `confirm-retry:<turn>`, `continue-turn:<turn>`, `cancel-retry`, `sign-in`, `sign-in:<instance>`,
+  `filter`, the list's filter field, `copy:<block>` and
   `wrap:<block>` of a block of code, `picker` and `mode`, which bring up the
   picker, and in it `picker-harness:<instance>`, `picker-provider:<id>`,
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a

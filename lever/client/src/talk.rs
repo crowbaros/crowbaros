@@ -1060,7 +1060,10 @@ fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -
                     }
                     TurnState::Interrupted => {
                         answer.end()?;
-                        eprintln!("(interrupted)");
+                        match turn.failure.as_ref().and_then(TurnFailure::reason) {
+                            Some(reason) => eprintln!("(interrupted: {})", plain(&reason)),
+                            None => eprintln!("(interrupted)"),
+                        }
                     }
                     TurnState::Failed => {
                         answer.end()?;

@@ -141,6 +141,7 @@ struct Inner {
     wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     launch_options: Vec<(String, HarnessLaunchOptions)>,
     spawns: usize,
+    start_failure: Option<HarnessSpawnError>,
 }
 
 impl Inner {
@@ -365,6 +366,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().deferred_reads.insert(thread_id.to_owned());
     }
 
+    pub(crate) fn fail_next_start(&self, err: HarnessSpawnError) {
+        self.inner.lock().unwrap().start_failure = Some(err);
+    }
+
     pub(crate) fn close_input(&self, thread_id: &str) {
         self.inner.lock().unwrap().closed_inputs.insert(thread_id.to_owned());
     }
@@ -387,6 +392,9 @@ impl HarnessFactory for FakeHarnessFactory {
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let mut g = self.handle.inner.lock().unwrap();
         g.spawns += 1;
+        if let Some(err) = g.start_failure.take() {
+            return Err(err);
+        }
         g.launch_options.push((config.id.clone(), options.clone()));
         g.wayland_displays
             .push((options.thread_id.clone(), options.wayland_display.clone()));

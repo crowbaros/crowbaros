@@ -771,14 +771,16 @@ impl AgentState {
         self.turns.last().filter(|newest| newest.turn == turn)?.retry.as_ref()
     }
 
+    fn unusable(&self, instance: &HarnessInstanceStatus) -> Option<InstanceUnusable> {
+        InstanceUnusable::for_harness(instance, || {
+            self.offer_models(&instance.config.id)
+                .is_some_and(|models| !models.is_empty())
+        })
+    }
+
     fn signs_in(&self, instance: &HarnessInstanceStatus) -> bool {
-        matches!(
-            InstanceUnusable::for_harness(instance, || {
-                self.offer_models(&instance.config.id)
-                    .is_some_and(|models| !models.is_empty())
-            }),
-            Some(InstanceUnusable::NotSignedIn { .. })
-        ) && instance.config.kind.offers_signin()
+        matches!(self.unusable(instance), Some(InstanceUnusable::NotSignedIn { .. }))
+            && instance.config.kind.offers_signin()
     }
 
     pub(crate) fn active_needs_sign_in(&self) -> Option<&HarnessInstanceStatus> {
@@ -789,16 +791,23 @@ impl AgentState {
             .filter(|_| matches!(self.instance_unusable(), Some(InstanceUnusable::NotSignedIn { .. })))
     }
 
+    pub(crate) fn offered_sign_in(&self) -> Option<&HarnessInstanceStatus> {
+        self.active_needs_sign_in().or_else(|| {
+            self.no_harness_signed_in()
+                .filter(|_| self.connected && self.thread.is_none())
+        })
+    }
+
     pub(crate) fn no_harness_signed_in(&self) -> Option<&HarnessInstanceStatus> {
         let enabled = self.enabled_instances();
-        if enabled.is_empty() || !enabled.iter().all(|instance| self.signs_in(instance)) {
+        if enabled.iter().any(|instance| self.unusable(instance).is_none()) {
             return None;
         }
+        let signed_out = || enabled.iter().filter(|instance| self.signs_in(instance));
         let active = self.active_instance();
-        enabled
-            .iter()
+        signed_out()
             .find(|instance| Some(instance.config.id.as_str()) == active)
-            .or(enabled.first())
+            .or(signed_out().next())
             .copied()
     }
 

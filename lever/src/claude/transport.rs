@@ -3,7 +3,7 @@
 
 use crate::cgroup;
 use crate::harness::{Departing, HarnessSpawnError};
-use crate::harness_process::HarnessProcess;
+use crate::harness_process::{HarnessProcess, start_failure};
 use crate::mcp::{self, McpServerSpec};
 use crate::runtime_dir;
 use crate::sys::{self, SpawnHarnessError};
@@ -326,9 +326,7 @@ impl ClaudeTransport {
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(SpawnHarnessError::Spawn(err)) => {
-                    return Err(HarnessSpawnError::Harness(format!(
-                        "could not start harness {name}: {err}"
-                    )));
+                    return Err(start_failure(name, &err, cwd));
                 }
             }
         };

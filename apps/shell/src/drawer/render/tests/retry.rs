@@ -273,6 +273,7 @@ fn a_turn_refused_for_want_of_a_sign_in_offers_that_instance_even_after_a_move(c
     let mut turn = failed(1, cause("not-signed-in"), json!({}));
     turn["failure"]["instance"] = json!("claude");
     turn["failure"]["harness"] = json!("Claude Code");
+    turn["failure"]["offers_sign_in"] = json!(true);
     drawer.turn(&turn);
     drawer.type_draft("Keep this");
     assert!(drawer.shows("Not answered. Claude Code needs you to sign in."));
@@ -312,4 +313,32 @@ fn with_no_harness_signed_in_the_drawer_says_so_offers_it_and_keeps_the_draft(cx
     assert!(!drawer.shows("No harness is signed in"));
     assert!(!drawer.offers("Sign in"));
     assert_eq!(drawer.draft(), "Write this down");
+}
+
+#[gpui::test]
+fn a_harness_that_is_not_installed_does_not_hide_the_one_to_sign_in_to(cx: &mut TestAppContext) {
+    let mut drawer = Drawer::open(cx, 320.);
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code", "not-installed"),
+        ("codex", "codex", "Codex", "not-signed-in"),
+    ]));
+    drawer.model.update(drawer.win, |m, _| {
+        let _ = m
+            .agent
+            .handle_intent(AgentIntent::Action(crate::agent::ThreadAction::New));
+    });
+    drawer.type_draft("Write this down");
+    assert!(drawer.shows("No harness is signed in"), "{:?}", drawer.labels());
+    assert!(drawer.offers("Sign in to Codex"), "{:?}", drawer.labels());
+    drawer.click("sign-in");
+    drawer
+        .model
+        .read_with(drawer.win, |m, _| assert!(m.agent.state().sign_in_launched()));
+    assert_eq!(drawer.draft(), "Write this down");
+    drawer.hear(&instances(&[
+        ("work", "claude-code", "Claude Code", "not-installed"),
+        ("codex", "codex", "Codex", "signed-in"),
+    ]));
+    assert!(!drawer.shows("No harness is signed in"));
+    assert!(!drawer.offers("Sign in to Codex"));
 }

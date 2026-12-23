@@ -803,9 +803,10 @@ ACP today:
 - **Why a turn was not answered.** A failed or interrupted turn carries a
   `failure` when Lever knows the cause. Its `cause` is `unreachable`,
   `not-signed-in`, `usage-limit`, `model-unavailable`, `harness-missing` (the
-  program could not start) or `harness-stopped` (it exited with the message).
-  `instance` and `harness` name what the turn ran on, even after the thread
-  moves. Each adapter reads the cause from the harness's own error codes, or
+  program is not there or cannot be executed) or `harness-stopped` (it exited
+  with the message). `instance` and `harness` name what the turn ran on, even
+  after the thread moves. `offers_sign_in` is there when Lever has a way to
+  sign in to that instance. Each adapter reads the cause from the harness's own error codes, or
   from an exact message the harness is known to write. Anything else has no
   `failure`. The harness's words stay in `error` either way.
 - **A Model out of reach.** Harnesses try again by themselves, some without
@@ -5427,13 +5428,15 @@ never does it by itself.
 ```
 
 The reply is `sent` with a new turn. It holds the same message, attachments
-and requested delegate, and runs on the thread's harness, Model, effort and
+and requested delegate, and keeps its origin, so a message another Agent wrote
+stays that Agent's. It runs on the thread's harness, Model, effort and
 mode as they are now. The earlier turn keeps its place in the record with what
 it ran. Shares, desktop context and allowances for one use are not repeated.
 
 `"retry":{"ask":"..."}` says that work may happen twice: the turn ran
-something, had begun its reply, took later messages or was cut off. `ask` is a
-question for the person that names the first act. Without `"repeat":true`,
+something, had begun its reply, took later messages or was cut off, or Lever
+could not save all of it. `ask` is a question for the person that names the
+first act it has. Without `"repeat":true`,
 Lever refuses the request with `may-repeat` and the same question.
 
 Lever checks the turn again as it begins the new one, so a second request, from

@@ -798,7 +798,7 @@ impl Harness for ClaudeHarness {
             self.pending_events.push_back(HarnessEvent::SessionFailed {
                 thread_id: thread_id.to_string(),
                 turn,
-                failure: err.to_string().into(),
+                failure: err.into(),
                 no_models: false,
             });
         }

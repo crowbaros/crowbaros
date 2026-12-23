@@ -506,6 +506,7 @@ pub(super) fn trouble_thread() -> ResumedThread {
         cause: FailureCause::Unreachable,
         instance: Some("opencode".into()),
         harness: "OpenCode".into(),
+        offers_sign_in: false,
     });
     first.retry = Some(RetryOffer {
         ask: Some("This turn ran “sv status backup”. Retry may repeat that work.".into()),
@@ -1145,6 +1146,7 @@ pub(super) fn needs_sign_in(turn: &mut Turn) {
         cause: FailureCause::NotSignedIn,
         instance: Some("claude-code".into()),
         harness: "Claude Code".into(),
+        offers_sign_in: true,
     });
     turn.retry = Some(RetryOffer::default());
 }

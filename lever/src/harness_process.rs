@@ -108,17 +108,26 @@ pub(crate) fn launch_failure(err: &io::Error) -> String {
     }
 }
 
+pub(crate) fn start_failure(name: &str, err: &io::Error, folder: Option<&Path>) -> HarnessSpawnError {
+    let message = format!("could not start harness {name}: {}", launch_failure(err));
+    let refused = matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied);
+    if refused && folder.is_none_or(|folder| folder.join(".").is_dir()) {
+        HarnessSpawnError::Missing(message)
+    } else {
+        HarnessSpawnError::Harness(message)
+    }
+}
+
 impl HarnessProcess {
     pub(crate) fn launch(name: &str, cmd: Command, cgroup_dir: Option<&Path>) -> Result<Self, HarnessSpawnError> {
         let procs = cgroup_dir
             .map(cgroup::open_procs_for_exec)
             .transpose()
             .map_err(HarnessSpawnError::Cgroup)?;
+        let folder = cmd.get_current_dir().map(Path::to_path_buf);
         let child = sys::spawn_harness_command(cmd, procs).map_err(|e| match e {
             sys::SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
-            sys::SpawnHarnessError::Spawn(err) => {
-                HarnessSpawnError::Harness(format!("could not start harness {name}: {}", launch_failure(&err)))
-            }
+            sys::SpawnHarnessError::Spawn(err) => start_failure(name, &err, folder.as_deref()),
         })?;
         Self::from_child(name, child)
     }
@@ -390,6 +399,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         messages
+    }
+
+    #[test]
+    fn only_a_program_that_cannot_be_executed_is_missing() {
+        let launch = |mut cmd: Command, folder: Option<&str>| {
+            if let Some(folder) = folder {
+                cmd.current_dir(folder);
+            }
+            HarnessProcess::launch("test", cmd, None).err().unwrap()
+        };
+        let missing = "/nonexistent/program";
+        for (program, folder) in [(missing, None), (missing, Some("/")), ("/dev/null", None)] {
+            let err = launch(Command::new(program), folder);
+            assert!(matches!(err, HarnessSpawnError::Missing(_)), "{program}: {err}");
+        }
+        let err = launch(Command::new("true"), Some("/nonexistent"));
+        assert!(matches!(err, HarnessSpawnError::Harness(_)), "{err}");
+        let mut long = Command::new("true");
+        long.arg("x".repeat(4 << 20));
+        let err = launch(long, None);
+        assert!(matches!(err, HarnessSpawnError::Harness(_)), "{err}");
     }
 
     #[test]

@@ -240,6 +240,8 @@ pub struct HarnessLaunchOptions {
 #[derive(Debug)]
 pub enum HarnessSpawnError {
     Cgroup(std::io::Error),
+    /// The harness's program is not there, or cannot be executed.
+    Missing(String),
     Harness(String),
 }
 
@@ -247,7 +249,7 @@ impl std::fmt::Display for HarnessSpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Cgroup(err) => write!(f, "control group placement failed: {err}"),
-            Self::Harness(msg) => f.write_str(msg),
+            Self::Missing(msg) | Self::Harness(msg) => f.write_str(msg),
         }
     }
 }
@@ -407,6 +409,13 @@ impl Failure {
             message: message.into(),
             cause,
         }
+    }
+}
+
+impl From<HarnessSpawnError> for Failure {
+    fn from(err: HarnessSpawnError) -> Self {
+        let cause = matches!(err, HarnessSpawnError::Missing(_)).then_some(FailureCause::HarnessMissing);
+        Self::new(err.to_string(), cause)
     }
 }
 

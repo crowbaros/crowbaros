@@ -3353,9 +3353,13 @@ mod tests {
         service.turns.begin_working_turn("thread".into(), active);
         assert!(stopped(&service));
         service.turns.take_working_turn("thread");
-        service.journal.push_turn_ending("thread", 1, TurnState::Stopped, None);
+        service
+            .journal
+            .push_turn_ending("thread", 1, TurnState::Stopped, None, false);
         assert!(stopped(&service));
-        service.journal.push_turn_ending("thread", 1, TurnState::Done, None);
+        service
+            .journal
+            .push_turn_ending("thread", 1, TurnState::Done, None, false);
         assert!(!stopped(&service));
         db.execute("UPDATE subagents SET state='stopped'", []).unwrap();
         assert!(stopped(&service));

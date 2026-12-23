@@ -17,6 +17,10 @@ pub struct TurnFailure {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     pub harness: String,
+    /// Whether a sign-in Lever offers for the instance is what the turn waits
+    /// for. A harness can ask for one that only its own program handles.
+    #[serde(default, skip_serializing_if = "super::serde_helpers::is_false")]
+    pub offers_sign_in: bool,
 }
 
 impl TurnFailure {
@@ -37,9 +41,7 @@ impl TurnFailure {
 
     /// The instance to sign in to, when that is what the turn waits for.
     pub fn sign_in(&self) -> Option<&str> {
-        self.instance
-            .as_deref()
-            .filter(|_| self.cause == FailureCause::NotSignedIn)
+        self.instance.as_deref().filter(|_| self.offers_sign_in)
     }
 }
 

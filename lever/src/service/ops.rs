@@ -27,7 +27,7 @@ use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
-use crate::harness::{Failure, HarnessConfig, ModelCatalog, SessionHistory};
+use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::mcp::Delivery;
 use crate::project::{Folder, FolderFingerprint, ProjectError};
@@ -39,9 +39,9 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ClientRequest, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    FailureCause, HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply,
-    RequestLink, ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary,
-    TurnDelegate, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, RequestLink,
+    ResumedWire, SendDelegate, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnDelegate,
+    TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -1911,6 +1911,7 @@ impl Service {
                     recheck: None,
                     thread,
                     retry,
+                    origin: None,
                     project,
                     text,
                     cwd,
@@ -1976,6 +1977,7 @@ impl Service {
                     text: turn.message,
                     pre_saved_images: turn.images,
                     pre_saved_documents: turn.documents,
+                    origin: turn.origin,
                     ..request.clone()
                 };
                 &again
@@ -3590,6 +3592,7 @@ impl Service {
                     images: images_json.as_deref(),
                     documents: documents_json.as_deref(),
                     delegate: delegate_json.as_deref(),
+                    origin: request.origin.as_ref(),
                 },
                 prepared.started_at,
             ),
@@ -4182,7 +4185,7 @@ impl Service {
                     SendOrigin::Review(origin) => Some(origin.clone()),
                     SendOrigin::Launch { record, .. } if record.source.is_some() => Some(TurnOrigin::Launch),
                     SendOrigin::TaskResult(_) => Some(TurnOrigin::TaskResult),
-                    _ => None,
+                    _ => request.origin.clone(),
                 },
                 images: files.images.clone(),
                 documents: files.documents.clone(),
@@ -4345,8 +4348,7 @@ impl Service {
         );
 
         if let Err(err) = harness_start {
-            let failure = Failure::new(err, Some(FailureCause::HarnessMissing));
-            broadcasts.extend(self.fail_turn(&target.thread_id, turn, failure, log));
+            broadcasts.extend(self.fail_turn(&target.thread_id, turn, err, log));
         } else if self
             .thread_harness(&target.thread_id)
             .is_some_and(|h| h.is_initialized() && !h.has_background_archive())

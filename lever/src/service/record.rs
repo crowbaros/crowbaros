@@ -1565,6 +1565,7 @@ impl<'a> Recorder<'a> {
         store_failed(log, err);
         if let Some(active) = self.turns.working_turn_mut(thread_id) {
             active.unsaved = true;
+            self.journal.mark_incomplete(thread_id, active.turn);
         }
     }
 
@@ -1878,14 +1879,14 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Writes what the shares a turn's prompt carried were, without what
-    /// they held.
     pub(super) fn turn_failure(&mut self, thread_id: &str, turn: u64, failure: &TurnFailure, log: &mut Log) {
         if let Err(err) = self.store.set_turn_failure(thread_id, turn, failure) {
             store_failed(log, &err);
         }
     }
 
+    /// Writes what the shares a turn's prompt carried were, without what
+    /// they held.
     pub(super) fn turn_shares(&mut self, thread_id: &str, turn: u64, shares: &str, log: &mut Log) {
         if let Err(err) = self.store.set_turn_shares(thread_id, turn, shares) {
             self.could_not_save(thread_id, &err, log);
@@ -2593,7 +2594,10 @@ impl<'a> Recorder<'a> {
             let tail = redactor.flush(self.turns.secrets(), thread_id);
             if !tail.is_empty() {
                 match self.store.append_answer(thread_id, turn, &tail, unix_now()) {
-                    Err(err) => store_failed(log, &err),
+                    Err(err) => {
+                        store_failed(log, &err);
+                        self.journal.mark_incomplete(thread_id, turn);
+                    }
                     Ok(lead) => {
                         self.turns.keep_words_to_read(thread_id, turn, None);
                         broadcasts.push(Broadcast {
@@ -2651,9 +2655,13 @@ impl<'a> Recorder<'a> {
         {
             self.turns.want_drain(thread_id.to_string());
         }
-        if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
+        let incomplete = self.journal.take_incomplete(thread_id, turn);
+        if let Err(err) = self
+            .store
+            .end_turn(thread_id, turn, &state, error, incomplete, unix_now())
+        {
             store_failed(log, &err);
-            self.journal.push_turn_ending(thread_id, turn, state, error);
+            self.journal.push_turn_ending(thread_id, turn, state, error, incomplete);
         }
         match self.store.is_assigned_turn(thread_id, turn) {
             Ok(false) => {}

@@ -18,6 +18,7 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
         state,
         error: None,
         failure: None,
+        incomplete: false,
         mode: None,
         origin: None,
         started: 1,
@@ -62,19 +63,23 @@ fn turn(state: TurnState, answer: &str, titles: &[String], steers: usize) -> Tur
 
 proptest! {
     #[test]
-    fn retry_asks_first_exactly_when_the_turn_did_something_or_was_cut_off(
+    fn retry_asks_first_exactly_when_the_turn_did_something_or_may_have(
         interrupted in any::<bool>(),
         answer in "[ \n]{0,3}|[a-z ]{1,20}",
         titles in prop::collection::vec(any::<String>(), 0..4),
         steers in 0..3usize,
+        incomplete in any::<bool>(),
     ) {
         let state = if interrupted { TurnState::Interrupted } else { TurnState::Failed };
-        let asked = ask_first(&turn(state, &answer, &titles, steers));
+        let mut ended = turn(state, &answer, &titles, steers);
+        ended.incomplete = incomplete;
+        let asked = ask_first(&ended);
         let did_something = !titles.is_empty() || !answer.trim().is_empty() || steers > 0;
-        prop_assert_eq!(asked.is_some(), interrupted || did_something);
+        prop_assert_eq!(asked.is_some(), interrupted || incomplete || did_something);
         if let Some(question) = asked {
             prop_assert_eq!(question.lines().count(), 1);
-            prop_assert!(question.chars().count() <= 200, "{}", question);
+            prop_assert!(question.chars().count() <= 220, "{}", question);
+            prop_assert_eq!(incomplete, question.contains("Lever could not save"));
             if let Some(first) = titles.first() {
                 prop_assert!(question.contains(&named(first)));
             }

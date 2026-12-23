@@ -53,6 +53,7 @@ pub struct TurnAttachments<'a> {
     pub images: Option<&'a str>,
     pub documents: Option<&'a str>,
     pub delegate: Option<&'a str>,
+    pub origin: Option<&'a TurnOrigin>,
 }
 
 pub(crate) struct NewSteer<'a> {
@@ -206,7 +207,7 @@ impl Store {
         if let Some(mode) = mode {
             self.choose_turn_mode(thread_id, mode)?;
         }
-        let turn = self.create_turn(thread_id, message, None, None, now)?;
+        let turn = self.create_turn(thread_id, message, None, attachments.origin.cloned(), now)?;
         if let Some(key) = attachments.draft_key {
             self.conn
                 .execute(
@@ -505,17 +506,30 @@ impl Store {
         error: Option<&str>,
         now: i64,
     ) -> Result<(), String> {
+        self.end_turn(thread_id, turn_number, state, error, false, now)
+    }
+
+    pub(crate) fn end_turn(
+        &self,
+        thread_id: &str,
+        turn_number: u64,
+        state: &TurnState,
+        error: Option<&str>,
+        incomplete: bool,
+        now: i64,
+    ) -> Result<(), String> {
         let safe_error = error.map(|e| super::strip_base64_png_payloads(e).into_owned());
         self.conn
             .execute(
-                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3 \
+                "UPDATE turns SET state = ?1, error = ?2, ended_at = ?3, incomplete = ?6 \
                  WHERE thread_id = ?4 AND turn_number = ?5",
                 params![
                     state.as_str(),
                     safe_error.as_deref(),
                     now,
                     thread_id,
-                    turn_number as i64
+                    turn_number as i64,
+                    incomplete
                 ],
             )
             .map_err(|e| format!("could not finish turn: {e}"))?;

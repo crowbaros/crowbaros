@@ -3064,7 +3064,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT turn_number, message, context, shares, answer, state, error, mode, created_at, ended_at, origin, images, documents, delegate,
-                        c.file_count, c.incomplete, failure
+                        c.file_count, c.incomplete, failure, turns.incomplete
                  FROM turns LEFT JOIN turn_changes c ON c.turn_id=turns.id AND c.project=(
                      SELECT project_id FROM threads WHERE id=?1 AND archived=0 AND project_choices IS NULL
                      AND project_state IN ('matched','chosen')
@@ -3111,6 +3111,7 @@ impl Store {
                     failure: r
                         .get::<_, Option<String>>(16)?
                         .and_then(|failure| serde_json::from_str(&failure).ok()),
+                    incomplete: r.get(17)?,
                     mode: r.get(7)?,
                     started: r.get(8)?,
                     ended: r.get(9)?,

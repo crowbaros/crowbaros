@@ -173,7 +173,7 @@ impl ClaudeHarness {
             events.push(HarnessEvent::SessionFailed {
                 thread_id: spawn.thread_id,
                 turn: spawn.turn,
-                failure: err.to_string().into(),
+                failure: err.into(),
                 no_models: false,
             });
         }
