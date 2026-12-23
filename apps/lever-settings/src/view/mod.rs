@@ -21,8 +21,7 @@ use crate::state::instructions::joined;
 use crate::state::projects::{Field, Projects};
 use crate::state::{AddStep, LeverSettingsState, PageId, PendingConfirm, ProviderDestination};
 use crowbar_protocol::lever::{
-    CapabilityStatus, InstancesSnapshot, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS,
-    MAX_PROVIDER_SECRET_BYTES,
+    CapabilityStatus, MAX_BASE_URL_BYTES, MAX_MODEL_ID_CHARS, MAX_PROVIDER_NAME_CHARS, MAX_PROVIDER_SECRET_BYTES,
 };
 use crowbar_ui::{
     FONT_UI, FocusPool, SIDEBAR_WIDTH, TEXT_BODY, TextInput, TextInputEvent, UiPalette, sync_component_theme, titlebar,
@@ -135,13 +134,6 @@ pub(crate) struct LeverSettingsView {
     pub(crate) provider_secret_input: Entity<TextInput>,
     did_initial_probe: bool,
     _subscriptions: Vec<Subscription>,
-}
-
-fn harness_names(snapshot: &InstancesSnapshot) -> Vec<(&str, &str)> {
-    let enabled = snapshot.instances.iter().filter(|instance| instance.config.enabled);
-    enabled
-        .map(|instance| (instance.config.id.as_str(), instance.config.name.as_str()))
-        .collect()
 }
 
 impl LeverSettingsView {
@@ -381,9 +373,6 @@ impl LeverSettingsView {
                                 if this.state.snapshot() != snapshot.as_ref() {
                                     this.projects.invalidate();
                                 }
-                                if harness_names(this.state.snapshot()) != harness_names(&snapshot) {
-                                    this.instructions.update(cx, |page, _| page.recheck_sources());
-                                }
                                 let diff = this.state.apply_snapshot(*snapshot);
                                 if diff.selected_offer_stale && this.state.page != PageId::Projects {
                                     this.spawn_preload_selected_models(cx);
@@ -495,7 +484,9 @@ impl LeverSettingsView {
     fn follow_project(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.page == PageId::Projects && self.state.connected && self.projects.loaded {
             let project = self.projects.current();
-            self.instructions.update(cx, |page, cx| page.show(project, window, cx));
+            let harnesses = instructions::enabled_harnesses(self.state.snapshot());
+            self.instructions
+                .update(cx, |page, cx| page.show(project, harnesses, window, cx));
         }
     }
 

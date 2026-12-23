@@ -4273,3 +4273,119 @@ fn turning_a_harness_on_or_off_checks_what_else_applies_and_leaves_unsaved_text_
         assert_eq!(focus_name(window), INSTRUCTIONS);
     }
 }
+
+#[gpui::test]
+fn a_harness_changed_in_this_window_is_followed_when_the_person_returns_to_the_project(cx: &mut TestAppContext) {
+    use crate::backend::LiveEvent;
+    use crate::state::{AddHarnessWizard, LeverSettingsState, PendingConfirm};
+    use crowbar_protocol::lever::DefinitionPath;
+    cx.update(crate::bind_settings_keys);
+    let state = state_for_scene("project-instructions").unwrap();
+    let (backend, providers) = GalleryBackend::for_scene("project-instructions");
+    let (tx, rx) = async_channel::unbounded();
+    let (view, window) = cx.add_window_view(|w, cx| {
+        let view = LeverSettingsView::new(state, providers, Arc::new(backend), Some(rx), None, w, cx);
+        crate::gallery_view(view, w, cx)
+    });
+    window.simulate_resize(size(px(800.), px(640.)));
+    window.run_until_parked();
+    tab_to(window, INSTRUCTIONS);
+    window.simulate_input("Mine. ");
+    let mine = field_text(window, INSTRUCTIONS);
+
+    type Change = fn(&mut LeverSettingsState, &GalleryBackend) -> bool;
+    let changes: [(&str, Option<Change>); 6] = [
+        ("switched", None),
+        (
+            "renamed",
+            Some(|state, backend| {
+                state.select_instance_local("opencode-work");
+                state.draft.as_mut().unwrap().name = "Office".into();
+                state.save_draft(backend)
+            }),
+        ),
+        (
+            "reset",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::ResetInstance {
+                    id: "opencode".into(),
+                    name: "OpenCode".into(),
+                });
+                state.execute_confirm(backend)
+            }),
+        ),
+        (
+            "added",
+            Some(|state, backend| {
+                let mut wizard = AddHarnessWizard::new();
+                wizard.set_name("Second".into());
+                state.add_wizard = Some(wizard);
+                state.finish_add_wizard(backend)
+            }),
+        ),
+        (
+            "removed",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::RemoveInstance {
+                    id: "opencode-work".into(),
+                    name: "Office".into(),
+                });
+                state.execute_confirm(backend)
+            }),
+        ),
+        (
+            "replaced",
+            Some(|state, backend| {
+                state.confirm = Some(PendingConfirm::RemoveInstance {
+                    id: "second".into(),
+                    name: "Second".into(),
+                });
+                let mut wizard = AddHarnessWizard::new();
+                wizard.select_kind(crowbar_protocol::lever::HarnessKind::ALL[1]);
+                wizard.set_name("Second".into());
+                state.execute_confirm(backend) && {
+                    state.add_wizard = Some(wizard);
+                    state.finish_add_wizard(backend)
+                }
+            }),
+        ),
+    ];
+    let (gallery, _) = GalleryBackend::for_scene("project-instructions");
+    for (name, change) in changes {
+        let path = format!("global/instructions/{name}.md");
+        let row = format!("Open {path}");
+        view.read_with(window, |view, _| {
+            let edit = AgentHomeRequest::Edit {
+                path: DefinitionPath::try_from(path).unwrap(),
+                expected: None,
+                text: "Order.".into(),
+            };
+            view.backend.agent_home(edit).unwrap()
+        });
+        click(window, Role::Tab, "Harnesses");
+        click(window, Role::Tab, "Projects");
+        assert!(
+            assert_window_tree(window).find(Role::Button, &row).is_none(),
+            "{name}: unchanged harnesses need no new list"
+        );
+        click(window, Role::Tab, "Harnesses");
+        match change {
+            None => click(window, Role::Switch, "Enable OpenCode"),
+            Some(change) => view.update(window, |view, cx| {
+                assert!(change(&mut view.state, &gallery), "{name}");
+                cx.notify();
+            }),
+        }
+        let snapshot = view.read_with(window, |view, _| view.state.snapshot().clone());
+        tx.try_send(LiveEvent::Instances(Box::new(snapshot))).unwrap();
+        tx.try_send(LiveEvent::Projects(Ok(vec![crate::gallery::sample_project()])))
+            .unwrap();
+        window.run_until_parked();
+        click(window, Role::Tab, "Projects");
+        assert!(
+            assert_window_tree(window).find(Role::Button, &row).is_some(),
+            "{name}: the list was not read again"
+        );
+        assert_eq!(field_text(window, INSTRUCTIONS), mine);
+    }
+}

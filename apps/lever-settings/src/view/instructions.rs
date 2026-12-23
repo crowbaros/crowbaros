@@ -7,7 +7,9 @@ use crate::state::instructions::{
     Act, Answer, Ask, CHANGED_ELSEWHERE, Loaded, NEWER_SHOWN, Opens, Saved, Versions, project_file, scope_label,
     sources, when, withheld,
 };
-use crowbar_protocol::lever::{DefinitionChange, DefinitionPath, Guidance, MAX_DEFINITION_BYTES, ProjectSummary};
+use crowbar_protocol::lever::{
+    DefinitionChange, DefinitionPath, Guidance, HarnessKind, InstancesSnapshot, MAX_DEFINITION_BYTES, ProjectSummary,
+};
 use crowbar_ui::{FocusPool, RADIUS_CONTROL, TEXT_BODY, UiPalette};
 use gpui::{
     Context, Entity, FocusHandle, Focusable, IntoElement, Render, SharedString, Subscription, Window, actions, div,
@@ -29,6 +31,25 @@ struct Draft {
     conflict: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct EnabledHarness {
+    id: String,
+    name: String,
+    kind: HarnessKind,
+}
+
+pub(super) fn enabled_harnesses(snapshot: &InstancesSnapshot) -> Vec<EnabledHarness> {
+    let configs = snapshot.instances.iter().map(|instance| &instance.config);
+    configs
+        .filter(|config| config.enabled)
+        .map(|config| EnabledHarness {
+            id: config.id.clone(),
+            name: config.name.clone(),
+            kind: config.kind,
+        })
+        .collect()
+}
+
 pub(crate) struct Instructions {
     backend: Arc<dyn LeverBackend>,
     palette: UiPalette,
@@ -43,7 +64,7 @@ pub(crate) struct Instructions {
     history_open: bool,
     versions_shown: usize,
     stale: bool,
-    sources_stale: bool,
+    sources_for: Vec<EnabledHarness>,
     conflict: bool,
     busy: Option<&'static str>,
     error: Option<String>,
@@ -82,7 +103,7 @@ impl Instructions {
             history_open: false,
             versions_shown: VERSIONS_AT_ONCE,
             stale: false,
-            sources_stale: false,
+            sources_for: Vec::new(),
             conflict: false,
             busy: None,
             error: None,
@@ -111,7 +132,13 @@ impl Instructions {
         self.dirty(cx) || !self.drafts.is_empty()
     }
 
-    pub(super) fn show(&mut self, project: Option<&ProjectSummary>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show(
+        &mut self,
+        project: Option<&ProjectSummary>,
+        harnesses: Vec<EnabledHarness>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let same = match (&self.project, project) {
             (Some(shown), Some(next)) => shown.id == next.id && shown.primary == next.primary,
             (None, None) => true,
@@ -119,15 +146,18 @@ impl Instructions {
         };
         if same {
             if self.stale {
+                self.sources_for = harnesses;
                 self.keep_draft(cx);
                 self.reset(self.open.clone(), window, cx);
-            } else if self.sources_stale && self.guidance.is_some() {
+            } else if self.sources_for != harnesses && self.guidance.is_some() && self.busy.is_none() {
+                self.sources_for = harnesses;
                 self.read_sources(cx);
             }
             return;
         }
         self.keep_draft(cx);
         self.history_open = false;
+        self.sources_for = harnesses;
         self.project = project.cloned();
         let file = project.and_then(|project| project_file(&project.id));
         self.reset(file, window, cx);
@@ -137,24 +167,20 @@ impl Instructions {
         self.stale = true;
     }
 
-    pub(super) fn recheck_sources(&mut self) {
-        self.sources_stale = true;
-    }
-
     fn read_sources(&mut self, cx: &mut Context<Self>) {
-        self.sources_stale = false;
         let Some(project) = self.project.as_ref().map(|project| project.id.clone()) else {
             return;
         };
         let backend = Arc::clone(&self.backend);
         let generation = self.generation;
+        let sources_for = self.sources_for.clone();
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_executor()
                 .spawn(async move { backend.project_guidance(&project) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.generation == generation {
+                if this.generation == generation && this.sources_for == sources_for {
                     match read {
                         Ok(guidance) => this.guidance = Some(guidance),
                         Err(error) => this.error = Some(error.to_string()),
@@ -186,7 +212,6 @@ impl Instructions {
         self.versions = Versions::default();
         self.versions_shown = VERSIONS_AT_ONCE;
         self.stale = false;
-        self.sources_stale = false;
         self.conflict = false;
         self.busy = None;
         self.error = None;
