@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Text from outside, made safe to show.
 
-use crate::unseen::unseen;
+use crowbar_ipc::root_helper::unseen;
 
 /// Text someone else chose, such as a window's title or a network's name, as
 /// a terminal may show it. A control character in it (a newline, or an escape

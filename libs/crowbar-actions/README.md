@@ -86,6 +86,10 @@ conventions:
    - [Copies of the system](#copies-of-the-system) need no root.
      `system-copy create`, `system-copy run` and `system-copy discard`
      change only a copy. `system-copy list` and `system-copy changes` read.
+     [Bringing changes to the real system](#bring-changes-to-the-real-system)
+     does: `system-copy apply` and `system-copy undo` (`mutates: true`,
+     `needs_root: true`) go behind Fulcrum's ask. `system-copy applied`
+     (`mutates: false`, `needs_root: true`) lists what they did.
    - Input actions:
      - `input get` (`mutates: false`, `needs_root: false`) — reads keyboard
        layout, key repeat rate/delay, pointer speed, and natural scrolling live
@@ -629,7 +633,7 @@ The files root runs or loads are those a mistake in which could run a program
 as root or keep the machine from starting: `sv`, `rc.*`, `fstab`, `crypttab`,
 `udev`, `modprobe.d`, `dracut.conf`, `default`, `cron*`, `profile`,
 `environment`, `ld.so.*`, `sysctl.*` and
-[the others by name](src/system_copy/eligible.rs). `sysctl` is among them
+[the others by name](../crowbar-ipc/src/root_helper/system_copy.rs). `sysctl` is among them
 because `kernel.core_pattern` names a program the kernel runs as root. The
 settings of a program can be applied, such as `hosts`, `hostname`,
 `resolv.conf`, `locale.conf`, `chrony.conf` and `dhcpcd.conf`. A few of those
@@ -640,6 +644,39 @@ A folder that was added or removed stands for all it `holds`. The answer comes
 in pages. Pass `next` as `--from` for the following one. `digest` is the
 SHA-256 of every change that could be applied, on any page, so it changes when
 one of them does.
+
+### Bring changes to the real system
+
+```sh
+crowbar system-copy apply c-1a2B3c4D --digest 5f1c… -- /etc/motd /etc/issue
+crowbar system-copy applied
+crowbar system-copy undo a-0123abcz
+```
+
+`system-copy apply` takes the files you choose, 16 at most, and the digest that
+`system-copy changes` gave. It compares the copy again and refuses with
+`conflict`, before any ask, when the digest is another or a file cannot be
+applied. Then it sends both sides of each file to the root helper, which
+[checks everything itself](../../base/helpers/README.md#changed-files). The
+person sees every file first, then every line that goes or comes, and one yes
+covers all of it. If a real file is not what the copy began with, none of them
+changes.
+
+The answer names the files that `changed` and the `record`, which
+`system-copy undo` takes. An undo also asks, and lists under `left` the files
+something else changed since. It gives back files, not what a running program
+did with them.
+
+`system-copy applied` lists the last 32 acts, newest first. Each has a `state`
+and one for each file. `partial` means that the act was cut short, by an error,
+a crash or a power loss, after some files had changed. Read it when an answer
+never came, as the error says when the root helper went away during an act. An undo takes back the files that did change.
+
+The act as root holds text from the copy, which its arguments do not. The
+catalog names such an action in `prepared`. With `--prepare`, `crowbar` prints
+that act and asks for nothing. Lever does this and sends the act itself, so an
+ask that outlives the turn or a restart of Lever stays the same act. A second
+send of an act that was applied is a `conflict` and changes nothing.
 
 ## Spelling
 

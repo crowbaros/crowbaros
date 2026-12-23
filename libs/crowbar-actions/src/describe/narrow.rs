@@ -78,6 +78,7 @@ mod tests {
                 let name = format!("{} {}", id.thing(), id.act());
                 assert_eq!(one.person_only.contains(&name), full.person_only.contains(&name));
                 assert!(one.person_only.len() <= 1, "{names:?}");
+                assert_eq!(one.prepared.contains(&name), full.prepared.contains(&name));
             }
         }
     }

@@ -4,7 +4,7 @@ use super::super::run::{SystemCopyRunArgs, Tail, validate};
 use super::super::store::valid_id;
 use super::super::*;
 use crate::error::ErrorKind;
-use crate::unseen::unseen;
+use crowbar_ipc::root_helper::{AppliedFileRule, misleads};
 use proptest::prelude::*;
 use std::os::unix::ffi::OsStringExt;
 
@@ -23,9 +23,9 @@ fn path() -> impl Strategy<Value = PathBuf> {
 
 fn entry() -> impl Strategy<Value = Entry> {
     let fixed = prop::option::of(prop::sample::select(vec![
-        Reason::Owner,
-        Reason::Names,
-        Reason::Attributes,
+        AppliedFileRule::Owner,
+        AppliedFileRule::Names,
+        AppliedFileRule::Attributes,
     ]));
     let file = (
         any::<(u32, u64, u64, i64, i64)>(),
@@ -52,10 +52,6 @@ fn entry() -> impl Strategy<Value = Entry> {
 }
 
 use std::ffi::OsString;
-
-fn hidden(c: char) -> bool {
-    unseen(c) || c != ' ' && c.is_whitespace() || matches!(c, '\u{2800}' | '\u{fe00}'..='\u{fe0f}')
-}
 
 fn written() -> impl Strategy<Value = Vec<u8>> {
     let odd = prop::sample::select(vec![
@@ -96,7 +92,7 @@ proptest! {
             prop_assert!(!shown.to_lowercase().contains("crowbar"));
         }
         if !path.starts_with("etc") {
-            prop_assert_eq!(eligible::path(&path), Err(Reason::OutsideEtc));
+            prop_assert_eq!(eligible::path(&path), Err(Reason::Rule(AppliedFileRule::OutsideEtc)));
         }
     }
 
@@ -110,9 +106,9 @@ proptest! {
     fn text_is_given_whole_when_all_of_it_is_seen_and_refused_for_what_is_not(bytes in written()) {
         let other = |c: &char| !matches!(c, '\n' | '\t');
         let expected = match String::from_utf8(bytes.clone()) {
-            Err(_) => Err(Reason::NotText),
-            Ok(text) if text.chars().filter(other).any(char::is_control) => Err(Reason::NotText),
-            Ok(text) if text.chars().filter(other).any(hidden) => Err(Reason::Unseen),
+            Err(_) => Err(AppliedFileRule::NotText.into()),
+            Ok(text) if text.chars().filter(other).any(char::is_control) => Err(AppliedFileRule::NotText.into()),
+            Ok(text) if text.chars().filter(other).any(misleads) => Err(AppliedFileRule::Unseen.into()),
             Ok(text) => Ok(text),
         };
         prop_assert_eq!(eligible::text(bytes), expected);
@@ -151,121 +147,21 @@ proptest! {
 }
 
 #[test]
-fn accounts_sign_in_startup_and_crowbaros_files_are_protected() {
-    for protected in [
-        "passwd",
-        "passwd-",
-        "shadow",
-        "group.lock",
-        "gshadow-",
-        "subuid",
-        "sudoers",
-        "sudoers.d/extra",
-        "sudoers.dist",
-        "pam.d/login",
-        "ssh/sshd_config",
-        "ld.so.preload",
-        "runit/1",
-        "sv/sshd/run",
-        "sv/crowbar-lever/run",
-        "rc.local",
-        "rc.shutdown",
-        "rc.conf",
-        "fstab",
-        "crypttab",
-        "doas.conf",
-        "profile",
-        "profile.d/mine.sh",
-        "environment",
-        "bash/bashrc.d/mine.sh",
-        "crontab",
-        "cron.d/mine",
-        "cron.daily/mine",
-        "modprobe.d/mine.conf",
-        "modules-load.d/mine.conf",
-        "udev/rules.d/90-mine.rules",
-        "dracut.conf",
-        "dracut.conf.d/mine.conf",
-        "default/grub",
-        "grub.d/40_custom",
-        "kernel.d/post-install/50-mine",
-        "sysctl.conf",
-        "sysctl.d/90-mine.conf",
-        "ld.so.conf",
-        "ld.so.conf.d/mine.conf",
-        "nsswitch.conf",
-        "resolvconf.conf",
-        "dhcpcd.enter-hook",
-        "zzz.d/resume/mine",
-        "sysctl.d/30-crowbaros.conf",
-        "zzz.d/suspend/50-crowbar-lock",
-    ] {
-        let path = Path::new("etc").join(protected);
-        assert_eq!(eligible::path(&path), Err(Reason::Protected), "{protected}");
-    }
-    for open in [
-        "motd",
-        "hosts",
-        "hostname",
-        "locale.conf",
-        "resolv.conf",
-        "chrony.conf",
-        "dhcpcd.conf",
-        "iwd/main.conf",
-        "fonts/local.conf",
-        "xdg/user-dirs.conf",
-        "groups",
-    ] {
-        assert_eq!(eligible::path(&Path::new("etc").join(open)), Ok(()), "{open}");
-    }
-    assert_eq!(eligible::text(vec![b'a'; MAX_TEXT as usize + 1]), Err(Reason::Large));
-    assert!(eligible::text(vec![b'a'; MAX_TEXT as usize]).is_ok());
-}
-
-#[test]
-fn what_cannot_be_seen_as_it_is_cannot_be_applied() {
-    for hidden in [
-        '\u{7}',
-        '\u{1b}',
-        '\u{85}',
-        '\u{a0}',
-        '\u{ad}',
-        '\u{61c}',
-        '\u{180e}',
-        '\u{2003}',
-        '\u{200b}',
-        '\u{200d}',
-        '\u{200e}',
-        '\u{2028}',
-        '\u{2029}',
-        '\u{202e}',
-        '\u{202f}',
-        '\u{2060}',
-        '\u{2066}',
-        '\u{2069}',
-        '\u{2800}',
-        '\u{3000}',
-        '\u{3164}',
-        '\u{fe0f}',
-        '\u{feff}',
-        '\u{e0041}',
-        '\u{e0100}',
-    ] {
-        let named = format!("etc/mo{hidden}td");
-        assert_eq!(eligible::path(Path::new(&named)), Err(Reason::Name), "{hidden:?}");
-        assert_eq!(
-            eligible::text(format!("a{hidden}b\n").into_bytes()),
-            Err(if hidden.is_control() {
-                Reason::NotText
-            } else {
-                Reason::Unseen
-            }),
-            "{hidden:?}"
-        );
-    }
-    for seen in ["plain\ttext\n", "caf\u{e9} \u{65e5}\u{672c} \u{1f600} \u{2014}"] {
-        assert_eq!(eligible::text(seen.into()), Ok(seen.to_owned()));
-    }
+fn the_folder_itself_a_name_that_is_no_text_and_what_the_root_helper_refuses_are_told_apart() {
+    let rule = |rule| Err(Reason::Rule(rule));
+    assert_eq!(eligible::path(Path::new("etc")), Err(Reason::Folder));
+    let unreadable = PathBuf::from(OsString::from_vec(b"etc/\xff".to_vec()));
+    assert_eq!(eligible::path(&unreadable), rule(AppliedFileRule::Name));
+    assert_eq!(
+        eligible::path(Path::new("etc/sv/sshd/run")),
+        rule(AppliedFileRule::Protected)
+    );
+    assert_eq!(eligible::path(Path::new("etc/hosts")), Ok(()));
+    let text = |bytes: &[u8]| eligible::text(bytes.to_vec()).map(|_| ());
+    assert_eq!(text(b"\xff"), rule(AppliedFileRule::NotText));
+    assert_eq!(text("a\u{a0}b".as_bytes()), rule(AppliedFileRule::Unseen));
+    assert_eq!(text(&vec![b'a'; MAX_TEXT as usize + 1]), rule(AppliedFileRule::Large));
+    assert_eq!(text(&vec![b'a'; MAX_TEXT as usize]), Ok(()));
 }
 
 #[test]

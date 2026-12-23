@@ -405,6 +405,101 @@ fn a_command_in_a_system_copy_reaches_no_ask_and_is_never_run_again_after_a_rest
     assert!(root.requests().is_empty());
 }
 
+/// A `crowbar` whose catalog has `system-copy apply`, and which answers
+/// `--prepare` as `prepared` does, writing down each call.
+fn preparing_crowbar(dir: &Path, prepared: &str) -> std::path::PathBuf {
+    let bin = dir.join("crowbar");
+    let catalog = json!({ "schema_version": 1, "prepared": ["system-copy apply"], "actions": [{
+        "thing": "system-copy", "act": "apply", "summary": "Bring chosen changes to the real system.",
+        "mutates": true, "needs_root": true, "input_schema": { "type": "object" }
+    }] });
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = describe ]; then echo '{catalog}'; exit; fi\n\
+         echo \"$* $CROWBAR_THREAD_ID $(cat)\" >> '{}'\n{prepared}\n",
+        dir.join("runs").display()
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    bin
+}
+
+fn prepared_act() -> Value {
+    json!({ "kind": "action", "thing": "system-copy", "act": "apply", "args": { "changes": [
+        { "path": "/etc/motd", "after": { "mode": "0644", "text": "it's new\n" } }
+    ] } })
+}
+
+const APPLY: &str = r#"{"id":"c-00000000","paths":["/etc/motd"],"digest":"d"}"#;
+
+#[test]
+fn changes_from_a_system_copy_are_worked_out_once_and_asked_for_as_the_threads_act() {
+    let dir = TempDir::new();
+    let (_hold_tx, hold_rx) = mpsc::channel();
+    let mut hold = Some(hold_rx);
+    let root = FakeRootHelper::spawn(&dir.0.join("root.sock"), move |request| {
+        hold.take().map_or_else(|| Answer::Yes(echo(request)), Answer::Hold)
+    });
+    let quoted = prepared_act().to_string().replace('\'', "'\\''");
+    let bin = preparing_crowbar(&dir.0, &format!("echo '{quoted}'"));
+    let thread = {
+        let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+        svc.set_crowbar_bin_for_test(bin.clone());
+        svc.set_root_ask_in_turn_wait_for_test(Duration::from_millis(1500));
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        let arguments: Value = serde_json::from_str(APPLY).unwrap();
+        assert!(call(&mut svc, &mut log, &turn, "system_copy_apply", arguments).is_none());
+        let parked = answer_of_call(&mut svc, &mut log);
+        assert!(
+            parked["text"].as_str().unwrap().contains("still waits for the person"),
+            "{parked}"
+        );
+        turn.thread
+    };
+    root.wait_for_withdrawn(1);
+    let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+    svc.set_crowbar_bin_for_test(bin);
+    let message = next_turn_prompt(&mut svc, &handle, &mut log, &thread);
+    assert!(message.contains("The person said yes"), "{message}");
+    assert_eq!(kept_root_asks(&dir.0), 0);
+    let sent = root.requests();
+    assert_eq!(sent.len(), 2);
+    for request in sent {
+        assert_eq!((&request["op"], &request["act"]), (&json!("act"), &prepared_act()));
+        assert_eq!(request["thread_id"], thread);
+    }
+    let runs = std::fs::read_to_string(dir.0.join("runs")).unwrap();
+    let words = format!("system-copy apply --json --input - --prepare {thread} ");
+    assert_eq!(runs.lines().count(), 1, "{runs}");
+    assert_eq!(
+        serde_json::from_str::<Value>(runs.trim_end().strip_prefix(&words).unwrap()).unwrap(),
+        serde_json::from_str::<Value>(APPLY).unwrap()
+    );
+}
+
+#[test]
+fn nothing_is_asked_for_when_the_act_cannot_be_worked_out() {
+    let refused = r#"echo '{"error":{"kind":"conflict","message":"Read its changes again."}}' >&2; exit 3"#;
+    let another = r#"echo '{"kind":"command","argv":["rm","-rf","/etc"],"cwd":"/"}'"#;
+    for (prepared, said) in [
+        (refused, "Read its changes again."),
+        (another, "Nothing was asked for."),
+        ("echo done", "Nothing was asked for."),
+    ] {
+        let dir = TempDir::new();
+        let root = FakeRootHelper::always_yes(&dir.0.join("root.sock"));
+        let (mut svc, handle, mut log) = service(&dir.0, &root.path);
+        svc.set_crowbar_bin_for_test(preparing_crowbar(&dir.0, prepared));
+        let turn = working_turn(&mut svc, &handle, &mut log);
+        let arguments: Value = serde_json::from_str(APPLY).unwrap();
+        assert!(call(&mut svc, &mut log, &turn, "system_copy_apply", arguments).is_none());
+        let answer = answer_of_call(&mut svc, &mut log);
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert!(answer["text"].as_str().unwrap().contains(said), "{answer}");
+        assert!(root.requests().is_empty());
+        assert_eq!(kept_root_asks(&dir.0), 0);
+    }
+}
+
 #[test]
 fn a_parked_act_is_sent_again_when_lever_restarts() {
     let dir = TempDir::new();

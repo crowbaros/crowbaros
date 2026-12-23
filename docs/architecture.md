@@ -828,6 +828,36 @@ that takes no other program's word for who is asking.
 - **Nothing a vendor ships is installed as root.** The vendor-app installer
   runs as the person, and a recipe's root acts go to the root helper behind
   one ask. Only the programs that install link the installer.
+- **Changes from a copy of the system reach the real one as one act.**
+  `system-copy apply` and `system-copy undo` are the root helper's own typed
+  acts, held to these rules
+  ([what they check and record](../base/helpers/README.md#changed-files)):
+  - The request carries both sides of every file. The root helper never opens
+    the copy and takes nobody's word that a file may be changed. It takes plain
+    text files below `/etc` that everyone may read, and none that accounts,
+    sign-in, SSH, startup or CrowbarOS depend on or that root runs or loads.
+    `system-copy changes` reads the same rules from `crowbar-ipc`.
+  - Every real file has to be exactly what the change expects, before the ask
+    and again after the yes. One that is not leaves the whole system as it is.
+    The refusal is the same whatever the reason, so the act tells nobody about
+    a file they cannot read.
+  - The ask begins with every file and what happens to it, in an order the caller
+    does not choose. Then it shows every line that goes or comes, worked out from
+    the bytes that will be written. It never shortens them. More than 120 lines
+    are refused before any ask.
+  - A record that only root reads is on the disk before the first file changes.
+    If the act is cut short, each file is wholly what it was or what it becomes.
+    The root helper says which when it next starts, and neither goes on nor goes
+    back by itself.
+  - An undo is an act like any other, with the same checks and an ask of its
+    own.
+
+  A root allowance and YOLO mode mean here what they mean for every act: Fulcrum
+  answers yes without drawing, so the person sees none of these lines first. The
+  record is kept all the same. The files are not changed as one, so a stop
+  partway can leave some of each. An undo gives back files, not what a running
+  program did with them. Another program of root's could still change a file in
+  the moment between the last check and the write.
 - **Acting as root in a copy of the system is no act as root.** It needs no
   ask because it has no more authority than the person's account. The copy is
   a tree of files that account owns, and a command in it is user 0 only of a
@@ -863,12 +893,11 @@ that takes no other program's word for who is asking.
     filter is for x86_64, the only architecture Base has. On another, nothing
     runs.
   - It changes no file or setting of the real system. Bringing changes there is
-    an act as root like any other. One mark on the running kernel is known to
-    be left. As any program of the person's can, it can ask over route netlink
-    for a kind of traffic classifier, and the kernel then loads its own module
-    for it (`net-cls-*`), which stays until the machine restarts. Base's
-    Linux loads none for a program in a format it does not know. Linux before
-    6.14 did.
+    the act above. One mark on the running kernel is known to be left. As any
+    program of the person's can, it can ask over route netlink for a kind of
+    traffic classifier, and the kernel then loads its own module for it
+    (`net-cls-*`), which stays until the machine restarts. Base's Linux loads
+    none for a program in a format it does not know. Linux before 6.14 did.
 
   A copy does not hold what the account cannot read, such as password hashes
   and saved Wi-Fi networks, nor home folders, logs, `/boot` and what `/run`
@@ -1162,8 +1191,9 @@ A [copy of the system](#an-act-as-root) is separated from the real one, and
 only while a command runs in it. Its files, its record of the system it was
 made from and the name of the thread that made it belong to the person's
 account, so any program of theirs can change them from outside. What
-`system-copy changes` reports is therefore no proof for an act as root, which
-has to compare with the real files itself.
+`system-copy changes` reports is therefore no proof for an act as root. The
+root helper compares with the real files itself, and the ask shows what it is
+about to write, wherever that came from.
 
 PipeWire is another place where nothing is separated. It serves every program
 of the person's account, so a harness whose own sandbox leaves it open can
@@ -1196,7 +1226,9 @@ Three callers reach the same action:
 - **The Agent** gets each action as a tool. Lever links no action: it runs
   `crowbar describe` and makes a tool from each entry. It runs the `crowbar`
   command to carry out one that needs no root, as the thread that called it,
-  and sends one that needs root to the root helper, marked with the thread
+  and sends one that needs root to the root helper, marked with the thread.
+  For an action the catalog names in `prepared`, whose arguments do not hold
+  the act, `crowbar <thing> <act> --prepare` first prints the act to send
   ([`lever/src/actions.rs`](../lever/src/actions.rs),
   [`lever/src/service/root_asks.rs`](../lever/src/service/root_asks.rs)). A
   new action reaches every harness with no change to Lever.

@@ -29,6 +29,7 @@ pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 enum Confirmation {
     Secret(Box<secrets::PendingSecret>),
@@ -930,7 +931,7 @@ impl Service {
                     super::root_asks::parse_list(arguments)
                 };
                 match acts {
-                    Ok(acts) => self.begin_root_ask(peer_id, &thread_id, turn, acts, log),
+                    Ok(acts) => self.begin_root_ask(peer_id, &thread_id, turn, acts, Instant::now(), log),
                     Err(msg) => mcp_error(&msg),
                 }
             }
@@ -947,7 +948,7 @@ impl Service {
                         Err(msg) => return mcp_error(&msg),
                     };
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (#566).
-                if action.needs_root && action.mutates {
+                if action.needs_root && action.mutates && !action.prepared {
                     let args = match arguments {
                         Value::Null => json!({}),
                         Value::Object(_) => arguments.clone(),
@@ -958,7 +959,7 @@ impl Service {
                         act: action.act.clone(),
                         args,
                     };
-                    return self.begin_root_ask(peer_id, &thread_id, turn, vec![act], log);
+                    return self.begin_root_ask(peer_id, &thread_id, turn, vec![act], Instant::now(), log);
                 }
                 let Some(bin) = self.actions.binary().map(Path::to_path_buf) else {
                     return mcp_error("The crowbar command is not configured.");

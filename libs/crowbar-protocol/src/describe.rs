@@ -79,6 +79,11 @@ pub struct CatalogDescription {
     /// Lever makes no tool of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub person_only: Vec<String>,
+    /// Those of `actions` whose act as root is not their arguments, each by
+    /// its two words. `crowbar <thing> <act> --prepare` prints that act and
+    /// asks for nothing, and Lever sends it to the root helper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prepared: Vec<String>,
 }
 
 #[cfg(test)]
@@ -114,6 +119,7 @@ mod tests {
                     output_schema: Value::Null,
                 }],
                 person_only: Vec::new(),
+                prepared: Vec::new(),
             }
         );
     }

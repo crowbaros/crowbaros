@@ -185,11 +185,14 @@ pub enum ActionId {
     SystemCopyRun,
     SystemCopyChanges,
     SystemCopyDiscard,
+    SystemCopyApply,
+    SystemCopyUndo,
+    SystemCopyApplied,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 134;
+    pub const COUNT: usize = 137;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -327,6 +330,9 @@ impl ActionId {
         Self::SystemCopyRun,
         Self::SystemCopyChanges,
         Self::SystemCopyDiscard,
+        Self::SystemCopyApply,
+        Self::SystemCopyUndo,
+        Self::SystemCopyApplied,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -466,7 +472,16 @@ impl ActionId {
             Self::SystemCopyRun => 131,
             Self::SystemCopyChanges => 132,
             Self::SystemCopyDiscard => 133,
+            Self::SystemCopyApply => 134,
+            Self::SystemCopyUndo => 135,
+            Self::SystemCopyApplied => 136,
         }
+    }
+
+    /// Whether the act as root this action asks for is not its arguments, so
+    /// that [`crate::dispatch::prepare_json`] has to work it out first.
+    pub fn is_prepared(self) -> bool {
+        matches!(self, Self::SystemCopyApply)
     }
 
     /// Whether a thread is always refused this action.
@@ -506,7 +521,10 @@ impl ActionId {
             | Self::SystemCopyList
             | Self::SystemCopyRun
             | Self::SystemCopyChanges
-            | Self::SystemCopyDiscard => "system-copy",
+            | Self::SystemCopyDiscard
+            | Self::SystemCopyApply
+            | Self::SystemCopyUndo
+            | Self::SystemCopyApplied => "system-copy",
             Self::InputGet | Self::InputSet => "input",
             Self::SoundGet | Self::SoundSet => "sound",
             Self::BluetoothGet
@@ -647,13 +665,13 @@ impl ActionId {
             Self::ThemeValidate => "validate",
             Self::AppearanceSync => "sync",
             Self::AppearanceReset => "reset",
-            Self::ThemeApply | Self::ProfileApply => "apply",
+            Self::ThemeApply | Self::ProfileApply | Self::SystemCopyApply => "apply",
             Self::WallpaperNext => "next",
             Self::AppearanceHistory => "history",
             Self::AppearancePin | Self::WallpaperPin => "pin",
             Self::WallpaperFollow => "follow",
             Self::ThemeFavorite => "favorite",
-            Self::ThemeUndo => "undo",
+            Self::ThemeUndo | Self::SystemCopyUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
             Self::TransferStatus | Self::RecordStatus | Self::ClockStatus => "status",
@@ -662,6 +680,7 @@ impl ActionId {
             Self::RecordDiscard | Self::SystemCopyDiscard => "discard",
             Self::SystemCopyRun => "run",
             Self::SystemCopyChanges => "changes",
+            Self::SystemCopyApplied => "applied",
             Self::TransferSet | Self::TimeZoneSet | Self::ZoneSuggestionsSet => "set",
             Self::TimeZoneGet | Self::ZoneSuggestionsGet | Self::SoundGet | Self::BluetoothGet | Self::NetworkGet => {
                 "get"
@@ -794,6 +813,9 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::SystemCopyRun => system_copy::describe(id, system_copy::Action::Run),
         ActionId::SystemCopyChanges => system_copy::describe(id, system_copy::Action::Changes),
         ActionId::SystemCopyDiscard => system_copy::describe(id, system_copy::Action::Discard),
+        ActionId::SystemCopyApply => system_copy::describe(id, system_copy::Action::Apply),
+        ActionId::SystemCopyUndo => system_copy::describe(id, system_copy::Action::Undo),
+        ActionId::SystemCopyApplied => system_copy::describe(id, system_copy::Action::Applied),
         ActionId::TimeZoneGet => time_zone::describe(id, time_zone::Action::Get),
         ActionId::TimeZoneList => time_zone::describe(id, time_zone::Action::List),
         ActionId::TimeZoneSet => time_zone::describe(id, time_zone::Action::Set),
@@ -888,13 +910,16 @@ pub fn describe() -> CatalogDescription {
 }
 
 fn catalog_of(ids: &[ActionId]) -> CatalogDescription {
+    let named = |wanted: fn(&ActionId) -> bool| {
+        ids.iter()
+            .filter(|id| wanted(id))
+            .map(|id| format!("{} {}", id.thing(), id.act()))
+            .collect()
+    };
     CatalogDescription {
         schema_version: DESCRIPTION_SCHEMA_VERSION,
         actions: ids.iter().copied().map(descriptor_for).collect(),
-        person_only: ids
-            .iter()
-            .filter(|id| id.is_the_persons_alone())
-            .map(|id| format!("{} {}", id.thing(), id.act()))
-            .collect(),
+        person_only: named(|id| id.is_the_persons_alone()),
+        prepared: named(|id| id.is_prepared()),
     }
 }

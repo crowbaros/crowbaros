@@ -120,6 +120,9 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::SystemCopyRun => args_type::<crate::system_copy::SystemCopyRunArgs>(),
         ActionId::SystemCopyChanges => args_type::<crate::system_copy::SystemCopyChangesArgs>(),
         ActionId::SystemCopyDiscard => args_type::<crate::system_copy::SystemCopyDiscardArgs>(),
+        ActionId::SystemCopyApply => args_type::<crate::system_copy::SystemCopyApplyArgs>(),
+        ActionId::SystemCopyUndo => args_type::<crate::system_copy::SystemCopyUndoArgs>(),
+        ActionId::SystemCopyApplied => args_type::<crate::system_copy::SystemCopyAppliedArgs>(),
         ActionId::TimeZoneGet => args_type::<crate::time_zone::TimeZoneGetArgs>(),
         ActionId::TimeZoneList => args_type::<crate::time_zone::TimeZoneListArgs>(),
         ActionId::TimeZoneSet => args_type::<crate::time_zone::TimeZoneSetArgs>(),
@@ -799,4 +802,13 @@ fn the_catalog_keeps_recording_for_the_person() {
             "record discard"
         ]
     );
+}
+
+#[test]
+fn an_action_whose_act_is_not_its_arguments_changes_the_system_as_root() {
+    assert_eq!(super::describe().prepared, ["system-copy apply"]);
+    for id in ActionId::ALL.iter().filter(|id| id.is_prepared()) {
+        let action = super::descriptor_for(*id);
+        assert!(action.mutates && action.needs_root, "{id:?}");
+    }
 }

@@ -4,6 +4,7 @@ use super::super::index::{Entry, FileEntry, Identity, Index};
 use super::super::*;
 use super::fixture::{Fixture, fingerprint, put, set_mode};
 use crate::error::ErrorKind;
+use crowbar_ipc::root_helper::AppliedFileRule;
 use proptest::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -289,23 +290,24 @@ fn each_change_in_a_real_copy_is_given_whole_or_with_its_reason() {
     put(&root, "var/log/messages", "a new log\n");
     let found = fixture.changes(&id);
     let because = |reason: Reason| Some(reason.text());
+    let rule = |rule: AppliedFileRule| Some(rule.text());
     assert_eq!(
         reasons(&found),
         [
-            ("/etc/cache.bin", Changed, because(Reason::NotText), None),
+            ("/etc/cache.bin", Changed, rule(AppliedFileRule::NotText), None),
             ("/etc/conf.d/limits", Changed, None, None),
             ("/etc/fresh", Added, because(Reason::Folder), Some(1)),
             ("/etc/issue", Added, None, None),
-            ("/etc/large", Added, because(Reason::Large), None),
+            ("/etc/large", Added, rule(AppliedFileRule::Large), None),
             ("/etc/link", Changed, because(Reason::Link), None),
             ("/etc/locked", Added, because(Reason::LeftOut), None),
             ("/etc/motd", Changed, None, None),
             ("/etc/old", Removed, because(Reason::Folder), Some(1)),
-            ("/etc/open", Added, because(Reason::Mode), None),
-            ("/etc/passwd", Changed, because(Reason::Protected), None),
-            ("/etc/two", Changed, because(Reason::Names), None),
-            ("/usr/share/doc", Changed, because(Reason::OutsideEtc), None),
-            ("/var/log/messages", Added, because(Reason::OutsideEtc), None),
+            ("/etc/open", Added, rule(AppliedFileRule::Mode), None),
+            ("/etc/passwd", Changed, rule(AppliedFileRule::Protected), None),
+            ("/etc/two", Changed, rule(AppliedFileRule::Names), None),
+            ("/usr/share/doc", Changed, rule(AppliedFileRule::OutsideEtc), None),
+            ("/var/log/messages", Added, rule(AppliedFileRule::OutsideEtc), None),
         ]
     );
     assert_eq!((found.can_be_applied, found.cannot_be_applied), (3, 11));
@@ -415,7 +417,7 @@ fn a_file_of_another_group_cannot_be_applied() {
         [(
             "/etc/motd",
             SystemCopyChangeKind::Changed,
-            Some(Reason::Owner.text()),
+            Some(AppliedFileRule::Owner.text()),
             None
         )]
     );
@@ -433,14 +435,15 @@ fn attributes_set_in_a_copy_are_never_dropped_in_silence() {
         rustix::fs::setxattr(root.join(path), "user.note", b"text", rustix::fs::XattrFlags::empty()).unwrap();
     }
     let because = |reason: Reason| Some(reason.text());
+    let rule = |rule: AppliedFileRule| Some(rule.text());
     assert_eq!(
         reasons(&fixture.changes(&id)),
         [
             ("/etc/conf.d", Changed, because(Reason::Folder), None),
-            ("/etc/hosts", Changed, because(Reason::Attributes), None),
-            ("/etc/issue", Added, because(Reason::Attributes), None),
-            ("/etc/motd", Changed, because(Reason::Attributes), None),
-            ("/usr/share", Changed, because(Reason::OutsideEtc), None),
+            ("/etc/hosts", Changed, rule(AppliedFileRule::Attributes), None),
+            ("/etc/issue", Added, rule(AppliedFileRule::Attributes), None),
+            ("/etc/motd", Changed, rule(AppliedFileRule::Attributes), None),
+            ("/usr/share", Changed, rule(AppliedFileRule::OutsideEtc), None),
         ]
     );
 }

@@ -217,6 +217,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "SystemCopyRun",
             "SystemCopyChanges",
             "SystemCopyDiscard",
+            "SystemCopyApply",
+            "SystemCopyUndo",
+            "SystemCopyApplied",
         ],
         required_calls: &[],
         forbidden_writes: &[(

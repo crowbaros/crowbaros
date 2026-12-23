@@ -57,3 +57,23 @@ pub(super) fn run_flags(flags: &[String]) -> Result<Value, ActionError> {
     map.insert("argv".to_owned(), json!(flags[split + 1..]));
     Ok(Value::Object(map))
 }
+
+pub(super) fn apply_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let split = flags.iter().position(|arg| arg == "--").ok_or_else(|| {
+        ActionError::invalid_input(
+            "Give the files after --, as in: crowbar system-copy apply <id> --digest <digest> -- <path>",
+        )
+    })?;
+    let mut map = options("apply", &flags[..split], &[("--digest", "digest", false)])?;
+    map.insert("paths".to_owned(), json!(flags[split + 1..]));
+    Ok(Value::Object(map))
+}
+
+pub(super) fn undo_flags(flags: &[String]) -> Result<Value, ActionError> {
+    match flags {
+        [record] if !record.starts_with('-') => Ok(json!({ "record": record })),
+        _ => Err(ActionError::invalid_input(
+            "Give the one record to undo. List them with: crowbar system-copy applied",
+        )),
+    }
+}
