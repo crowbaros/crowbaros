@@ -414,8 +414,8 @@ fn preparing_crowbar(dir: &Path, prepared: &str) -> std::path::PathBuf {
         "mutates": true, "needs_root": true, "input_schema": { "type": "object" }
     }] });
     let script = format!(
-        "#!/bin/sh\nif [ \"$1\" = describe ]; then echo '{catalog}'; exit; fi\n\
-         echo \"$* $CROWBAR_THREAD_ID $(cat)\" >> '{}'\n{prepared}\n",
+        "#!/bin/sh\nif [ \"$1\" = describe ]; then printf '%s\\n' '{catalog}'; exit; fi\n\
+         printf '%s\\n' \"$* $CROWBAR_THREAD_ID $(cat)\" >> '{}'\n{prepared}\n",
         dir.join("runs").display()
     );
     std::fs::write(&bin, script).unwrap();
@@ -440,7 +440,7 @@ fn changes_from_a_system_copy_are_worked_out_once_and_asked_for_as_the_threads_a
         hold.take().map_or_else(|| Answer::Yes(echo(request)), Answer::Hold)
     });
     let quoted = prepared_act().to_string().replace('\'', "'\\''");
-    let bin = preparing_crowbar(&dir.0, &format!("echo '{quoted}'"));
+    let bin = preparing_crowbar(&dir.0, &format!("printf '%s\\n' '{quoted}'"));
     let thread = {
         let (mut svc, handle, mut log) = service(&dir.0, &root.path);
         svc.set_crowbar_bin_for_test(bin.clone());
@@ -487,7 +487,7 @@ fn a_thread_whose_root_helper_went_away_is_told_where_to_read_what_changed() {
             Answer::Begin(Box::new(Answer::Hold(mpsc::channel().1)))
         });
         let quoted = prepared_act().to_string().replace('\'', "'\\''");
-        let bin = preparing_crowbar(&dir.0, &format!("echo '{quoted}'"));
+        let bin = preparing_crowbar(&dir.0, &format!("printf '%s\\n' '{quoted}'"));
         let (mut svc, handle, mut log) = service(&dir.0, &root.path);
         svc.set_crowbar_bin_for_test(bin);
         let turn = working_turn(&mut svc, &handle, &mut log);
