@@ -149,11 +149,10 @@ impl AgentState {
             .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
         {
             self.cwd.choice = FolderChoice::Unset;
-            if selected.closing.is_some()
-                && self
-                    .threads
-                    .iter()
-                    .any(|old| old.thread == selected.thread && old.closing.is_none())
+            if selected
+                .closing
+                .as_ref()
+                .is_some_and(|closing| closing.project.is_none())
             {
                 self.loading = false;
             }

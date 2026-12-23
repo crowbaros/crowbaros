@@ -5,7 +5,7 @@ use crate::agent::{CommandSender, types::AgentCommand};
 use crate::drawer::AgentSurface;
 use gpui::{Entity, Focusable, Role, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
-use std::sync::mpsc::Receiver;
+use std::{sync::mpsc::Receiver, time::Duration};
 
 const WAITS: &str = "Editor — notes.txt must close before this thread is archived. The app may be asking about unsaved work. End anyway loses what isn’t saved.";
 
@@ -61,6 +61,18 @@ fn tab_to(win: &mut VisualTestContext, name: &str) {
     panic!("Tab never reaches {name}");
 }
 
+fn settles(win: &mut VisualTestContext) {
+    win.executor().advance_clock(Duration::from_millis(500));
+}
+
+fn answers(rx: &Receiver<AgentCommand>) -> Vec<(String, bool)> {
+    let answers = rx.try_iter().filter_map(|command| match command {
+        AgentCommand::AnswerClosing { thread, end } => Some((thread, end)),
+        _ => None,
+    });
+    answers.collect()
+}
+
 #[gpui::test]
 fn the_keyboard_answers_a_thread_that_waits_for_a_window_and_returns_to_the_message(cx: &mut TestAppContext) {
     for (name, end) in [("Keep thread", false), ("End anyway", true)] {
@@ -73,6 +85,7 @@ fn the_keyboard_answers_a_thread_that_waits_for_a_window_and_returns_to_the_mess
         };
         assert!(writing(&view, win), "the notice takes no focus");
         tab_to(win, name);
+        settles(win);
         win.simulate_keystrokes("enter");
         assert!(rx.try_iter().any(
             |cmd| matches!(cmd, AgentCommand::AnswerClosing { thread, end: sent } if thread == "t" && sent == end)
@@ -82,6 +95,57 @@ fn the_keyboard_answers_a_thread_that_waits_for_a_window_and_returns_to_the_mess
         assert!(control_bounds(&view, win, "keep-thread:t").is_none());
         assert!(writing(&view, win), "{name}");
     }
+}
+
+#[gpui::test]
+fn a_key_meant_for_one_thread_never_ends_the_windows_of_the_next(cx: &mut TestAppContext) {
+    for in_list in [false, true] {
+        let (view, win, rx) = drawer(cx, 13, 360.);
+        let both = |first: Value| {
+            json!({"event":"threads","threads":[
+                {"thread":"t","title":"Read the ending","cwd":"/work/Books","turns":1,"state":"done","closing":first},
+                {"thread":"other","title":"Footnotes","cwd":"/work/Notes","turns":1,"state":"done","closing":one_window()}
+            ]})
+        };
+        if in_list {
+            win.simulate_keystrokes("ctrl-l");
+        }
+        deliver(&view, win, both(one_window()));
+        tab_to(win, "End anyway");
+        settles(win);
+        deliver(&view, win, both(Value::Null));
+        assert!(control_bounds(&view, win, "end-windows:other").is_some());
+        settles(win);
+        assert_ne!(
+            focused(win).as_deref().map(|label| label.starts_with("End anyway")),
+            Some(true)
+        );
+        win.simulate_keystrokes("enter");
+        assert!(answers(&rx).is_empty(), "{in_list}");
+        if !in_list {
+            assert!(win.update(|w, cx| view.read(cx).input.focus_handle(cx).is_focused(w)));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_notice_moves_nothing_under_the_pointer_and_ends_no_window_as_it_appears(cx: &mut TestAppContext) {
+    let (view, win, rx) = drawer(cx, 13, 360.);
+    win.simulate_keystrokes("ctrl-l");
+    deliver(&view, win, waits(&Value::Null));
+    let rows = |win: &mut VisualTestContext| {
+        ["thread:t", "thread:other", "list-settings"].map(|id| control_bounds(&view, win, id))
+    };
+    let before = rows(win);
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+    deliver(&view, win, waits(&one_window()));
+    assert_eq!(rows(win), before);
+    let end = control_bounds(&view, win, "end-windows:t").unwrap().center();
+    win.simulate_click(end, gpui::Modifiers::default());
+    assert!(answers(&rx).is_empty(), "it has only just appeared");
+    settles(win);
+    win.simulate_click(end, gpui::Modifiers::default());
+    assert_eq!(answers(&rx), [("t".to_owned(), true)]);
 }
 
 #[gpui::test]
@@ -121,30 +185,59 @@ fn the_list_names_the_thread_the_project_and_the_windows_that_are_waited_for(cx:
     );
     win.simulate_keystrokes("ctrl-l");
     let end = "The apps may be asking about unsaved work. End anyway loses what isn’t saved.";
-    for (closing, says, keep) in [
+    for (closing, says, keep, ends) in [
         (
             one_window(),
             "Editor — notes.txt must close before “Read the ending” is archived. The app may be asking about unsaved work. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",
+            "End anyway. Unsaved work in Editor — notes.txt is lost.",
         ),
         (
             json!({"end":"delete","windows":["Editor — notes.txt"],"count":2,"asked":true}),
             format!("Editor — notes.txt and 1 more window must close before “Read the ending” is deleted. {end}"),
             "Keep thread",
+            "End anyway. Unsaved work in Editor — notes.txt and 1 more window is lost.",
         ),
         (
             json!({"end":"archive","project":"one","windows":["A","B","C"],"count":5,"asked":true}),
             format!("A, B, C and 2 more windows must close before Books is archived. {end}"),
             "Keep project",
+            "End anyway. Unsaved work in A, B, C and 2 more windows is lost.",
+        ),
+        (
+            json!({"end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":true,"paused":true}),
+            "Editor — notes.txt is still open, so “Read the ending” was not archived. End anyway loses what isn’t saved.".to_owned(),
+            "Keep thread",
+            "End anyway. Unsaved work in Editor — notes.txt is lost.",
+        ),
+        (
+            json!({"end":"archive","windows":["A","B"],"count":2,"asked":true,"paused":true}),
+            "A and B are still open, so “Read the ending” was not archived. End anyway loses what isn’t saved.".to_owned(),
+            "Keep thread",
+            "End anyway. Unsaved work in A and B is lost.",
+        ),
+        (
+            json!({"end":"delete","windows":[],"count":0,"asked":true,"paused":true}),
+            "The windows have closed, but “Read the ending” was not deleted. Keep it, or delete it now.".to_owned(),
+            "Keep thread",
+            "Delete thread",
+        ),
+        (
+            json!({"end":"archive","project":"one","windows":[],"count":0,"asked":true,"paused":true}),
+            "The windows have closed, but Books was not archived. Keep it, or archive it now.".to_owned(),
+            "Keep project",
+            "Archive project",
         ),
         (
             json!({"end":"archive","windows":["Editor — notes.txt"],"count":1,"asked":false}),
             "Editor — notes.txt must close before “Read the ending” is archived. Lever couldn’t ask it to close. Close it yourself. End anyway loses what isn’t saved.".to_owned(),
             "Keep thread",
+            "End anyway. Unsaved work in Editor — notes.txt is lost.",
         ),
     ] {
         deliver(&view, win, waits(&closing));
         assert!(has(win, Role::Status, &says), "{says}");
         assert!(has(win, Role::Button, keep), "{keep}");
+        assert!(has(win, Role::Button, ends), "{ends}");
     }
 }

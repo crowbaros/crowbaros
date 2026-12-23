@@ -76,6 +76,7 @@ pub(crate) struct ProjectFormState {
     pub(crate) from_projects: bool,
     pub(crate) saving: bool,
     pub(crate) archive_request: Option<(String, String)>,
+    pub(crate) waiting_archives: Vec<(String, String)>,
     pub(crate) archive_sequence: u64,
     pub(crate) opening_folder: bool,
     pub(crate) folder_request: u64,
@@ -154,13 +155,23 @@ impl ProjectFormState {
     }
 
     pub(super) fn archive_waits(&mut self, threads: &[crowbar_protocol::lever::ThreadSummary]) -> bool {
-        let waits = self.archive_request.as_ref().is_some_and(|(project, _)| {
+        let Some(request) = self.archive_request.take_if(|(project, _)| {
             threads
                 .iter()
                 .filter_map(|thread| thread.closing.as_ref())
                 .any(|closing| closing.project.as_ref() == Some(project))
-        });
-        waits && std::mem::take(&mut self.saving)
+        }) else {
+            return false;
+        };
+        self.waiting_archives.retain(|(project, _)| *project != request.0);
+        self.waiting_archives.push(request);
+        self.saving = false;
+        true
+    }
+
+    pub(super) fn take_waiting_archive(&mut self, key: &str) -> bool {
+        let waiting = self.waiting_archives.iter().position(|(_, request)| request == key);
+        waiting.map(|at| self.waiting_archives.remove(at)).is_some()
     }
 
     pub(super) fn archive_error(&mut self, key: &str) -> bool {
@@ -259,6 +270,7 @@ impl ProjectFormState {
             browse_home: self.browse_home.take(),
             saving: self.saving,
             archive_request: self.archive_request.take(),
+            waiting_archives: std::mem::take(&mut self.waiting_archives),
             archive_sequence: self.archive_sequence,
             folder_request: self.folder_request,
             browse_loading: self.browse_loading,
@@ -545,6 +557,7 @@ impl ProjectFormState {
             self.error = Some(message.into());
         }
         self.archive_request = None;
+        self.waiting_archives.clear();
         self.saving = false;
         self.browse_failed |= self.browse_loading;
         self.browse_loading = false;

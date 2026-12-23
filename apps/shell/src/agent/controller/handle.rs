@@ -163,11 +163,16 @@ impl AgentController {
                 archive,
                 request: Some(request),
             } => {
-                if !matches!(&self.project.archive_request, Some((id, key)) if *id == project && *key == request) {
-                    return Vec::new();
+                let waited = self.project.take_waiting_archive(&request);
+                if !waited {
+                    if !matches!(&self.project.archive_request, Some((id, key)) if *id == project && *key == request) {
+                        return Vec::new();
+                    }
+                    self.project.archive_request = None;
+                    self.project.saving = false;
                 }
-                self.project.archive_request = None;
-                self.project.saving = false;
+                let leaves = !waited
+                    || matches!(&self.project.panel, ProjectPanel::ReviewArchive { project: id, .. } if *id == project);
                 if let Some(archive) = archive {
                     self.in_hand
                         .organization
@@ -176,8 +181,18 @@ impl AgentController {
                     self.in_hand.organization.dismiss();
                 }
                 let mut effects = vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer];
-                self.leave_archive(&mut effects);
+                if leaves {
+                    self.leave_archive(&mut effects);
+                }
                 effects
+            }
+            AgentEvent::Error {
+                request: Some(key),
+                message,
+                ..
+            } if self.project.take_waiting_archive(&key) => {
+                self.state.show_error(message);
+                vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::Error {
                 request: Some(key),
@@ -196,7 +211,7 @@ impl AgentController {
             }
             AgentEvent::Kept {
                 request: Some(ref key), ..
-            } if self.project.archive_error(key) => {
+            } if self.project.take_waiting_archive(key) || self.project.archive_error(key) => {
                 vec![AgentEffect::SyncAgentView, AgentEffect::NotifyDrawer]
             }
             AgentEvent::Transcript { thread, markdown }

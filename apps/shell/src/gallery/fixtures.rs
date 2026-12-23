@@ -1372,7 +1372,7 @@ pub(super) fn home() -> AgentEvent {
     })
 }
 
-pub(super) fn closing(many: bool) -> crowbar_protocol::lever::WindowsClosing {
+pub(super) fn closing(many: bool, paused: bool) -> crowbar_protocol::lever::WindowsClosing {
     use crowbar_protocol::lever::{ThreadEnding, WindowsClosing};
     let windows: &[&str] = if many {
         &["Editor — notes.txt", "Terminal — make check", "Calc — Budget 2027"]
@@ -1389,6 +1389,7 @@ pub(super) fn closing(many: bool) -> crowbar_protocol::lever::WindowsClosing {
         windows: windows.iter().map(|&window| window.into()).collect(),
         count: if many { 5 } else { 1 },
         asked: !many,
+        paused,
     }
 }
 

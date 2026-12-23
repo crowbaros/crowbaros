@@ -1990,7 +1990,7 @@ impl AgentController {
         }
     }
 
-    fn resting_focus(&self) -> FocusTarget {
+    pub(crate) fn resting_focus(&self) -> FocusTarget {
         if self.state.list_view() || self.state.thread().is_none() {
             FocusTarget::Surface
         } else {

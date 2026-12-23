@@ -10,6 +10,7 @@ fn closing(project: Option<&str>) -> Option<Box<WindowsClosing>> {
         windows: vec!["Editor — notes.txt".into()],
         count: 1,
         asked: true,
+        paused: false,
     }))
 }
 
@@ -55,6 +56,19 @@ fn a_thread_that_waits_for_a_window_can_be_written_to_and_offers_undo_once_it_is
             .undo
             .is_some_and(|undo| undo.contains("archived"))
     );
+}
+
+#[test]
+fn a_thread_whose_windows_cannot_be_asked_can_be_written_to_however_often_it_is_archived() {
+    let mut ctrl = controller_with_two_threads();
+    let mut unasked = closing(None).unwrap();
+    unasked.asked = false;
+    for _ in 0..3 {
+        act(&mut ctrl, ThreadAction::Archive);
+        assert!(ctrl.state().is_busy());
+        ctrl.handle_event(changes(Some(unasked.clone())));
+        assert!(!ctrl.state().is_busy());
+    }
 }
 
 #[test]
@@ -105,53 +119,120 @@ fn ending_the_windows_of_a_project_does_not_hold_up_the_thread_in_front() {
     );
 }
 
+fn books(id: &str) -> ProjectSummary {
+    serde_json::from_value(json!({ "id": id, "name": id, "primary": format!("/work/{id}") })).unwrap()
+}
+
+fn review(ctrl: &mut AgentController, project: &str) {
+    act(ctrl, ThreadAction::PreviewProjectArchive(project.into()));
+    let ProjectPanel::ReviewArchive { request, .. } = &ctrl.project().panel else {
+        panic!("no review");
+    };
+    let preview = ProjectArchivePreview {
+        project: project.into(),
+        revision: "r1".into(),
+        request: Some(request.clone()),
+        ..Default::default()
+    };
+    ctrl.handle_event(AgentEvent::ProjectArchivePreview(Box::new(preview)));
+}
+
+fn confirm(ctrl: &mut AgentController, project: &str) -> String {
+    review(ctrl, project);
+    let confirm = ThreadAction::ConfirmProjectArchive {
+        project: project.into(),
+        revision: "r1".into(),
+    };
+    act(ctrl, confirm);
+    let (of, request) = ctrl.project().archive_request.clone().unwrap();
+    assert_eq!(of, project);
+    request
+}
+
+fn with_projects() -> AgentController {
+    let mut ctrl = controller_with_two_threads();
+    ctrl.handle_event(AgentEvent::Projects(vec![], vec![books("one"), books("two")], None));
+    ctrl
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    Archived,
+    Kept,
+    Refused,
+}
+
+const ENDS: [Ends; 3] = [Ends::Archived, Ends::Kept, Ends::Refused];
+
+fn ends(ctrl: &mut AgentController, how: Ends, project: &str, request: &str) {
+    let request = Some(request.to_owned());
+    ctrl.handle_event(match how {
+        Ends::Archived => AgentEvent::ProjectArchived {
+            project: project.into(),
+            archive: Some("a1".into()),
+            request,
+        },
+        Ends::Kept => AgentEvent::Kept {
+            thread: "t-1".into(),
+            request,
+        },
+        Ends::Refused => AgentEvent::Error {
+            code: "project-error".into(),
+            message: "Work in this project changed.".into(),
+            request,
+        },
+    });
+    if how == Ends::Archived {
+        let hidden = ProjectSummary {
+            archive: Some("a1".into()),
+            ..books(project)
+        };
+        ctrl.handle_event(AgentEvent::Projects(vec![hidden], vec![books("two")], None));
+    }
+}
+
+fn says(ctrl: &AgentController, how: Ends) {
+    let undo = ctrl.render_snapshot().undo.is_some();
+    assert_eq!(undo, how == Ends::Archived, "{how:?}");
+    let error = ctrl.state().error().is_some_and(|error| error.contains("changed"));
+    assert_eq!(error, how == Ends::Refused, "{how:?}");
+}
+
 #[test]
 fn a_project_that_waits_leaves_its_review_and_its_reply_still_counts() {
-    for kept in [true, false] {
-        let mut ctrl = controller_with_two_threads();
-        let project = json!({ "id": "one", "name": "Books", "primary": "/work/Books" });
-        let project: ProjectSummary = serde_json::from_value(project).unwrap();
-        ctrl.handle_event(AgentEvent::Projects(vec![], vec![project.clone()], None));
-        act(&mut ctrl, ThreadAction::PreviewProjectArchive("one".into()));
-        let ProjectPanel::ReviewArchive { request, .. } = &ctrl.project().panel else {
-            panic!("no review");
-        };
-        let preview = ProjectArchivePreview {
-            project: "one".into(),
-            revision: "r1".into(),
-            request: Some(request.clone()),
-            ..Default::default()
-        };
-        ctrl.handle_event(AgentEvent::ProjectArchivePreview(Box::new(preview)));
-        let confirm = ThreadAction::ConfirmProjectArchive {
-            project: "one".into(),
-            revision: "r1".into(),
-        };
-        act(&mut ctrl, confirm);
-        let (_, request) = ctrl.project().archive_request.clone().unwrap();
+    for how in ENDS {
+        let mut ctrl = with_projects();
+        let request = confirm(&mut ctrl, "one");
         ctrl.handle_event(changes(closing(Some("another"))));
         assert!(ctrl.project().saving && ctrl.project_form_open());
         ctrl.handle_event(changes(closing(Some("one"))));
         assert!(!ctrl.project().saving && !ctrl.project_form_open());
+        assert!(ctrl.project().archive_request.is_none());
+        ends(&mut ctrl, how, "one", &request);
+        says(&ctrl, how);
+    }
+}
 
-        if kept {
-            ctrl.handle_event(AgentEvent::Kept {
-                thread: "t-1".into(),
-                request: Some(request),
-            });
-            assert!(ctrl.project().archive_request.is_none());
-            continue;
+#[test]
+fn a_project_that_waits_leaves_the_review_of_another_alone() {
+    for how in ENDS {
+        for confirmed in [true, false] {
+            let mut ctrl = with_projects();
+            let request = confirm(&mut ctrl, "one");
+            ctrl.handle_event(changes(closing(Some("one"))));
+            if confirmed {
+                confirm(&mut ctrl, "two");
+            } else {
+                review(&mut ctrl, "two");
+            }
+            ctrl.handle_event(changes(closing(Some("one"))));
+            assert_eq!(ctrl.project().saving, confirmed, "another request is still running");
+            ends(&mut ctrl, how, "one", &request);
+            assert_eq!(ctrl.project().saving, confirmed);
+            assert!(ctrl.project().error.is_none());
+            assert!(matches!(&ctrl.project().panel,
+                ProjectPanel::ReviewArchive { project, preview: Some(_), .. } if project == "two"));
+            says(&ctrl, how);
         }
-        ctrl.handle_event(AgentEvent::ProjectArchived {
-            project: "one".into(),
-            archive: Some("a1".into()),
-            request: Some(request),
-        });
-        let hidden = ProjectSummary {
-            archive: Some("a1".into()),
-            ..project
-        };
-        ctrl.handle_event(AgentEvent::Projects(vec![hidden], vec![], None));
-        assert!(ctrl.render_snapshot().undo.is_some());
     }
 }

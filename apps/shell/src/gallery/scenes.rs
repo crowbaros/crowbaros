@@ -1843,7 +1843,7 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(settled()),
             then: vec![action(ThreadAction::AskDelete)],
         },
-        "closing" | "closing-many" | "closing-list" => {
+        "closing" | "closing-many" | "closing-list" | "closing-paused" => {
             let thread = settled();
             let id = thread.thread.clone();
             let mut events = with(thread);
@@ -1851,7 +1851,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 if let AgentEvent::Threads { threads, .. } = event
                     && let Some(row) = threads.iter_mut().find(|row| row.thread == id)
                 {
-                    row.closing = Some(Box::new(closing(name == "closing-many")));
+                    row.closing = Some(Box::new(closing(name == "closing-many", name == "closing-paused")));
                 }
             }
             Scene {

@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use crowbar_protocol::lever::{ThreadEnding, WindowsClosing};
+use crate::agent::AgentState;
+use crowbar_protocol::lever::{ThreadEnding, ThreadSummary, WindowsClosing};
 
 struct ClosingWords {
     waits: String,
-    detail: &'static str,
+    detail: String,
     keep: &'static str,
-    end: String,
+    end: &'static str,
+    ends: String,
+}
+
+pub(super) fn waiting_for_windows(state: &AgentState) -> Option<&ThreadSummary> {
+    let front = state.thread().filter(|_| !state.list_view());
+    let waiting = || state.threads().iter().filter(|row| row.closing.is_some());
+    waiting()
+        .find(|row| front == Some(row.thread.as_str()))
+        .or_else(|| waiting().next())
 }
 
 fn named(closing: &WindowsClosing) -> String {
@@ -27,26 +37,46 @@ fn named(closing: &WindowsClosing) -> String {
 
 fn words(closing: &WindowsClosing, subject: &str) -> ClosingWords {
     let windows = named(closing);
-    let done = match closing.end {
-        ThreadEnding::Archive => "archived",
-        ThreadEnding::Delete => "deleted",
+    let many = closing.count > 1;
+    let (done, now) = match closing.end {
+        ThreadEnding::Archive => ("archived", "archive"),
+        ThreadEnding::Delete => ("deleted", "delete"),
+    };
+    let project = closing.project.is_some();
+    let keep = if project { "Keep project" } else { "Keep thread" };
+    if closing.paused && closing.count == 0 {
+        let end = match closing.end {
+            ThreadEnding::Delete => "Delete thread",
+            ThreadEnding::Archive if project => "Archive project",
+            ThreadEnding::Archive => "Archive thread",
+        };
+        return ClosingWords {
+            waits: format!("The windows have closed, but {subject} was not {done}."),
+            detail: format!("Keep it, or {now} it now."),
+            keep,
+            end,
+            ends: end.into(),
+        };
+    }
+    let waits = if closing.paused {
+        let are = if many { "are" } else { "is" };
+        format!("{windows} {are} still open, so {subject} was not {done}.")
+    } else {
+        format!("{windows} must close before {subject} is {done}.")
+    };
+    let why = match (closing.paused, closing.asked, many) {
+        (true, ..) => "",
+        (_, true, false) => "The app may be asking about unsaved work. ",
+        (_, true, true) => "The apps may be asking about unsaved work. ",
+        (_, false, false) => "Lever couldn’t ask it to close. Close it yourself. ",
+        (_, false, true) => "Lever couldn’t ask them to close. Close them yourself. ",
     };
     ClosingWords {
-        waits: format!("{windows} must close before {subject} is {done}."),
-        detail: match (closing.asked, closing.count > 1) {
-            (true, false) => "The app may be asking about unsaved work. End anyway loses what isn’t saved.",
-            (true, true) => "The apps may be asking about unsaved work. End anyway loses what isn’t saved.",
-            (false, false) => "Lever couldn’t ask it to close. Close it yourself. End anyway loses what isn’t saved.",
-            (false, true) => {
-                "Lever couldn’t ask them to close. Close them yourself. End anyway loses what isn’t saved."
-            }
-        },
-        keep: if closing.project.is_some() {
-            "Keep project"
-        } else {
-            "Keep thread"
-        },
-        end: format!("End anyway. Unsaved work in {windows} is lost."),
+        waits,
+        detail: format!("{why}End anyway loses what isn’t saved."),
+        keep,
+        end: "End anyway",
+        ends: format!("End anyway. Unsaved work in {windows} is lost."),
     }
 }
 
@@ -54,15 +84,12 @@ impl AgentSurface {
     pub(super) fn closing_notice(
         &self,
         controller: &AgentRenderSnapshot,
+        row: &ThreadSummary,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let state = &controller.state;
         let front = state.thread().filter(|_| !state.list_view());
-        let waiting = || state.threads().iter().filter(|row| row.closing.is_some());
-        let row = waiting()
-            .find(|row| front == Some(row.thread.as_str()))
-            .or_else(|| waiting().next())?;
         let closing = row.closing.as_deref()?;
         let project = closing.project.as_deref();
         let subject = match project {
@@ -86,9 +113,19 @@ impl AgentSurface {
                 .text_color(rgb(color))
                 .child(text)
         };
+        let id = |part: &str| ElementId::from(SharedString::from(format!("{part}:{}", row.thread)));
+        let harmless = closing.count == 0 && closing.end == ThreadEnding::Archive;
+        let end = if harmless {
+            self.button(id("closing-end"), words.end, answer(true), state.connected(), p, cx)
+        } else {
+            self.danger_button(id("closing-end"), words.end, answer(true), state.connected(), p, cx)
+        };
         Some(
             div()
-                .id("closing-notice")
+                .id(id("closing-notice"))
+                .when_some(self.closing_notice_shown(), |notice, shown| {
+                    notice.track_focus(&shown.panel)
+                })
                 .role(Role::Status)
                 .aria_label(format!("{} {}", words.waits, words.detail))
                 .flex_none()
@@ -106,11 +143,8 @@ impl AgentSurface {
                         .flex()
                         .flex_wrap()
                         .gap(px(8.))
-                        .child(self.button("closing-keep", words.keep, answer(false), state.connected(), p, cx))
-                        .child(
-                            self.danger_button("closing-end", "End anyway", answer(true), state.connected(), p, cx)
-                                .aria_label(words.end),
-                        ),
+                        .child(self.button(id("closing-keep"), words.keep, answer(false), state.connected(), p, cx))
+                        .child(end.aria_label(words.ends)),
                 ),
         )
     }

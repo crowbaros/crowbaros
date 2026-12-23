@@ -1778,10 +1778,15 @@ exercise the choices and verify which prompts reach the harness.
   delete its session. You can’t undo deletion. Both archive and deletion
   end Shares. When the thread opened a window that is on one of your
   workspaces, Lever asks it to close first and leaves the thread alone until
-  it has. If it is still open after two seconds, the drawer names it, in the
-  thread and above the list. The app may be asking about unsaved work there.
+  it has. If it is still open after two seconds, the drawer names it above
+  the message box and below the list. The app may be asking about unsaved
+  work, in its window or in one that opens in the Agent's workspace.
   Press Tab to **Keep thread** or **End anyway**, which loses what is not
-  saved. Sending the thread a message keeps it too. When Lever refuses, the
+  saved and does nothing in the first half second. If you cancel what the app
+  asks, or the window stays open for a minute, the drawer says that the thread
+  was not archived or deleted, and only you go on with it: closing the window
+  later offers **Archive thread** or **Delete thread**. Sending the thread a
+  message keeps it too. When Lever refuses, the
   surface says why and
   the thread in front stays in front. An item that cannot be taken now stays
   in its place, dimmed. Up, Down, Enter, Right, Left, and Escape work the menu, a press off
