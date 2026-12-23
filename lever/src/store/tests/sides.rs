@@ -416,3 +416,28 @@ fn a_side_keeps_its_folder_when_its_drive_gets_another_device_number() {
         assert_eq!(store.side_folder_matches("aside", &folder).unwrap(), same, "{identity}");
     }
 }
+
+#[test]
+fn planning_lasts_until_its_session_reports_otherwise_or_another_takes_its_place() {
+    let store = store_in_temp("planning");
+    project(&store);
+    let session = |id: Option<&str>| {
+        store
+            .conn
+            .execute("UPDATE threads SET harness_session_id=?1 WHERE id='parent'", [id])
+            .unwrap();
+        store.planning("parent").unwrap()
+    };
+    assert!(!session(Some("first")));
+    store.set_planning("parent", Some("second")).unwrap();
+    for (id, planning) in [
+        (Some("first"), false),
+        (Some("second"), true),
+        (None, true),
+        (Some(""), true),
+    ] {
+        assert_eq!(session(id), planning, "{id:?}");
+    }
+    store.set_planning("parent", None).unwrap();
+    assert!(!session(None) && !session(Some("second")));
+}
