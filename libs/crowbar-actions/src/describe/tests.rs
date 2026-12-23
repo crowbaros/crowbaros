@@ -26,6 +26,32 @@ fn a_field_marked_write_only_is_secret_and_no_other_is() {
 }
 
 #[test]
+fn default_apps_catalog_names_every_category_and_needs_no_root() {
+    let get = descriptor_for(ActionId::DefaultAppsGet);
+    let set = descriptor_for(ActionId::DefaultAppsSet);
+    assert!(!get.mutates && set.mutates);
+    assert!(!get.needs_root && !set.needs_root);
+    assert_eq!(get.input_schema, empty_input_schema());
+    assert_eq!(set.input_schema["required"], json!(["category", "id"]));
+    assert_eq!(
+        set.input_schema["properties"]["category"]["enum"],
+        json!([
+            "browser",
+            "terminal",
+            "file-manager",
+            "text-editor",
+            "viewer",
+            "media-player"
+        ])
+    );
+    assert_eq!(get.output_schema, set.output_schema);
+    assert_eq!(
+        get.output_schema["properties"]["categories"]["items"]["properties"]["category"],
+        set.input_schema["properties"]["category"]
+    );
+}
+
+#[test]
 fn the_whole_catalog_reads_back_as_it_was_printed() {
     let catalog = describe();
     let printed = serde_json::to_string(&catalog).unwrap();

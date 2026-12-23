@@ -27,6 +27,11 @@ checkout as a project.
 a mode, place or scale. A new mode lasts 15 seconds unless you run the
 `crowbar displays keep` command it prints.
 
+[Default app commands](../README.md#default-apps) share the choices in
+Studio Settings. Run `crowbar default-apps get` and pass a listed ID
+to `crowbar default-apps set`, for example
+`crowbar default-apps set terminal foot.desktop`.
+
 [Viewer commands](../README.md#viewer) read images, PDFs and media without
 a display, save pages or frames to new PNGs, open or compare files and
 jump to a cited page or time.

@@ -1413,12 +1413,13 @@ impl AgentState {
     }
 
     pub(crate) fn request_waits(&self, link: &crowbar_protocol::lever::RequestLink) -> bool {
-        self.threads.iter().any(|row| {
-            !row.archived
-                && row.thread == link.thread
-                && row.waiting
-                && row.pending.iter().any(|request| request.link == *link)
-        })
+        (!self.watching || self.waiting_threads.contains(&link.thread))
+            && self.threads.iter().any(|row| {
+                !row.archived
+                    && row.thread == link.thread
+                    && row.waiting
+                    && row.pending.iter().any(|request| request.link == *link)
+            })
     }
 
     pub(crate) fn working_threads(&self) -> &[String] {

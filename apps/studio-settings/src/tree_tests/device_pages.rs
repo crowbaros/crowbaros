@@ -943,7 +943,7 @@ fn lose_control_while_closing(cx: &mut TestAppContext, page: PageId, role: Role,
     let (paths, mut backends) = fake_backends(&dir);
     let missing = super::tests::removable_adapters(&mut backends);
     let collect = backends.collect_storage;
-    let browser = backends.default_apps_paths.desktop_dirs[0].join("firefox.desktop");
+    let browser = backends.default_apps_paths.as_ref().unwrap().system_applications[0].join("firefox.desktop");
     let retired = missing.clone();
     backends.collect_storage = Arc::new(move || {
         let mut report = collect()?;
