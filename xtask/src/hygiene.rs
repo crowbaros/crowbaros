@@ -474,6 +474,16 @@ const OUTSIDE_INTERFACE_OWNERS: &[OutsideInterface] = &[
         started_by: &["lever"],
     },
     OutsideInterface {
+        name: "mimetype",
+        spelled_by: &["libs/crowbar-actions"],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
+        name: "xdg-mime",
+        spelled_by: &[],
+        started_by: &["libs/crowbar-actions"],
+    },
+    OutsideInterface {
         name: "xdg-open",
         spelled_by: &[],
         started_by: &["apps/files"],

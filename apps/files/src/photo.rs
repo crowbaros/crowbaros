@@ -234,7 +234,7 @@ fn decode(png_base64: &str) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crowbar_actions::{apps::AppsStartArgs, viewer::Preview};
+    use crowbar_actions::{apps::AppsStartArgs, open_with::FileApps, viewer::Preview};
 
     pub(crate) const PHOTO: &[u8] = include_bytes!("testdata/photo.heic");
 
@@ -287,6 +287,18 @@ pub(crate) mod test_support {
                 height: self.size.1,
                 png_base64: base64::engine::general_purpose::STANDARD.encode(png),
             })
+        }
+
+        fn apps_for(&self, _: &[String]) -> Result<FileApps, String> {
+            unreachable!()
+        }
+
+        fn open_with(&self, _: &str, _: &[String]) -> Result<(), String> {
+            unreachable!()
+        }
+
+        fn open_default_apps(&self) -> Result<(), String> {
+            unreachable!()
         }
 
         fn open_file(&self, _: &Path) -> Result<(), String> {

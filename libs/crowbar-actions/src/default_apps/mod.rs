@@ -5,7 +5,7 @@ mod store;
 mod tests;
 
 use crate::ActionError;
-use crate::apps::{self, DesktopEntry, FolderApps};
+use crate::apps::{self, DesktopEntry, FolderApps, valid_id};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -145,14 +145,6 @@ pub struct DefaultApps {
 
 const RESERVED_NAMES: [&str; 3] = ["Not set", "No apps available", "Varies by type"];
 
-fn valid_id(id: &str) -> bool {
-    id.ends_with(".desktop")
-        && !id.starts_with('.')
-        && id.trim() == id
-        && !id.contains([';', '/'])
-        && !id.chars().any(char::is_control)
-}
-
 fn catalog(paths: &FolderApps) -> apps::Catalog {
     paths.catalog(&std::env::var_os("PATH").unwrap_or_default(), &apps::current_locale())
 }
@@ -160,9 +152,6 @@ fn catalog(paths: &FolderApps) -> apps::Catalog {
 fn installed_name(paths: &FolderApps, catalog: &apps::Catalog, id: &str) -> Option<String> {
     if let Some(app) = catalog.entries.iter().find(|app| app.id == id) {
         return Some(app.name.clone());
-    }
-    if !valid_id(id) {
-        return None;
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
     paths.installed(id, &path, &apps::current_locale()).map(|app| app.name)
@@ -177,15 +166,19 @@ fn choices(category: AppCategory, installed: &[DesktopEntry]) -> Vec<AppCandidat
             name: app.name.clone(),
         })
         .collect();
+    tell_apart(&mut choices, &RESERVED_NAMES);
+    choices
+}
+
+pub(crate) fn tell_apart(choices: &mut [AppCandidate], reserved: &[&str]) {
     for group in choices.chunk_by_mut(|a, b| a.name.to_lowercase() == b.name.to_lowercase()) {
         let ambiguous = group.len() > 1;
         for app in group {
-            if ambiguous || RESERVED_NAMES.contains(&app.name.as_str()) {
+            if ambiguous || reserved.contains(&app.name.as_str()) {
                 app.name = format!("{} ({})", app.name, app.id);
             }
         }
     }
-    choices
 }
 
 fn snapshot(paths: &FolderApps, catalog: &apps::Catalog, personal: &str, defaults: &str) -> DefaultApps {

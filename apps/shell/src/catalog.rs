@@ -82,11 +82,7 @@ impl AppEntry {
     /// The shell's own icon for one of Base's apps, which keeps it whatever
     /// its entry names, or none.
     pub(crate) fn builtin_icon(&self) -> Option<Icon> {
-        match self.id.as_str() {
-            "chromium.desktop" => Some(Icon::Browser),
-            "foot.desktop" | "footclient.desktop" | "foot-server.desktop" => Some(Icon::Terminal),
-            id => Icon::native(id),
-        }
+        Icon::base_app(&self.id)
     }
 
     pub(crate) fn matches_class(&self, class: &str) -> bool {
@@ -135,6 +131,7 @@ pub(crate) fn merge(person: &[PersonEntry], system: Vec<AppEntry>, locale: &str)
             keywords: a.keywords,
             icon_name: a.icon_name,
             mime_types: Vec::new(),
+            takes_files: false,
             categories: Vec::new(),
             actions: a.actions,
         })

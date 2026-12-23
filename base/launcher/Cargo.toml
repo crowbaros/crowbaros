@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = { workspace = true }
-crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-actions = { path = "../../libs/crowbar-actions", features = ["icons"] }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
 crowbar-ipc = { path = "../../libs/crowbar-ipc" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
@@ -20,7 +20,6 @@ crowbar-person = { path = "../person" }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 image = { workspace = true, features = ["png"] }
 libc = { workspace = true }
-resvg = { workspace = true }
 rustix = { workspace = true, features = ["event", "fs", "net"] }
 serde_json = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }

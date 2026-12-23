@@ -27,8 +27,11 @@
 mod catalog;
 mod desktop_entry;
 mod folder;
+#[cfg(feature = "icons")]
+mod icon_drawing;
+mod icons;
 mod launch;
-pub(crate) use launch::{notify_start, request_launch, validate_launch_size};
+pub(crate) use launch::{launch_args, notify_start, request_launch, start_entry, start_for, validate_launch_size};
 mod output;
 mod terminal;
 #[cfg(test)]
@@ -38,6 +41,7 @@ mod uri;
 
 pub use crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES;
 
+pub(crate) use catalog::valid_id;
 pub use catalog::{
     PERSONAL_APPLICATIONS, PERSONAL_BIN, PERSONAL_ICONS, current_locale, discover_personal_and_system,
     discover_system_in, list, list_in, merge_entries, personal_application_dir, personal_application_dir_in,
@@ -50,6 +54,9 @@ pub use desktop_entry::{
 };
 pub(crate) use folder::Catalog;
 pub use folder::{FolderApp, FolderApps, FolderCommand, OpenFolderArgs, OpenFolderResult, open_folder, open_folder_at};
+#[cfg(feature = "icons")]
+pub use icon_drawing::{MAX_ICON_SOURCE_EDGE, draw_icon};
+pub use icons::{IconFolders, MAX_PNG_ICON_BYTES, MAX_SVG_ICON_BYTES, hicolor_png_sizes};
 #[cfg(test)]
 pub(crate) use launch::start_with;
 pub use launch::{
@@ -57,7 +64,7 @@ pub use launch::{
     launch_desktop_at, start, start_as, wait_for_launch,
 };
 pub use output::{APPS_LOG, APPS_OUTPUT, DIAGNOSTIC_WAIT, LogMark, open_apps_output};
-pub(crate) use terminal::set_defaults;
+pub(crate) use terminal::{ADDED, REMOVED, associations, set_defaults};
 pub use terminal::{
     FALLBACK_TERMINAL, PERSONAL_MIMEAPPS, SYSTEM_MIMEAPPS, TERMINAL_HANDLER, default_apps_for, default_browser,
     default_terminal,

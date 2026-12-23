@@ -1,12 +1,13 @@
 use super::*;
 use crate::error::ErrorKind;
+use crate::test_scripts::write_script;
 use crowbar_ipc::frames::{self, FramedStream};
 use crowbar_ipc::root_helper::{MAX_REQUEST_FRAME, OutputStream, PROTOCOL_VERSION, RootAct, RootReply, RootRequest};
 use serde_json::json;
 use std::collections::HashMap;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -149,22 +150,6 @@ fn write_fake_xbps_query(dir: &Path, script_body: &str) -> PathBuf {
 fn unique() -> usize {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     SEQ.fetch_add(1, Ordering::Relaxed)
-}
-
-/// Writes an executable script from a child `sh`, so the only descriptor
-/// open for writing it lives in that child. Written from this process,
-/// another test thread's fork could inherit the descriptor before its
-/// exec, and running the script then fails with "Text file busy".
-fn write_script(path: &Path, content: &str) {
-    use std::io::Write;
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(content.as_bytes()).unwrap();
-    assert!(child.wait().unwrap().success(), "could not write {}", path.display());
 }
 
 #[test]

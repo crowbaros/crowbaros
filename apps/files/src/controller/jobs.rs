@@ -11,6 +11,7 @@ use crate::{
     launcher::ExternalLauncher,
     state::{ClipboardOp, FileClipboard, ListingOptions, Location, load_location_cancellable},
 };
+use crowbar_actions::open_with::FileApp;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
@@ -395,10 +396,27 @@ impl ThemePicture {
     }
 }
 
+pub(super) fn displayable(paths: Vec<PathBuf>) -> Result<Vec<String>, String> {
+    paths
+        .into_iter()
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .map_err(|_| "Choose files with displayable paths.".to_owned())
+        })
+        .collect()
+}
+
 pub(super) enum LaunchKind {
     CreateTheme(ThemePicture),
     SendToDevice(Vec<PathBuf>),
     OpenFile(PathBuf),
+    OpenWith {
+        app: FileApp,
+        files: Vec<String>,
+        subject: String,
+    },
+    OpenDefaultApps,
     OpenTerminal(PathBuf),
 }
 
@@ -419,27 +437,26 @@ impl LaunchJob {
                 .launcher
                 .open_file(&path)
                 .map(|()| format!("Opened {}", path.file_name().and_then(|n| n.to_str()).unwrap_or("file"))),
+            LaunchKind::OpenWith { app, files, subject } => self
+                .launcher
+                .open_with(&app.id, &files)
+                .map(|()| format!("Opened {subject} in {}", app.name))
+                .map_err(|error| format!("Could not open {subject} in {}. {error}", app.name)),
+            LaunchKind::OpenDefaultApps => self
+                .launcher
+                .open_default_apps()
+                .map(|()| "Opened Default Apps in Studio Settings".into()),
             LaunchKind::OpenTerminal(dir) => self.launcher.open_terminal(&dir).map(|()| "Opened terminal".into()),
-            LaunchKind::SendToDevice(paths) => {
-                let files = paths
-                    .into_iter()
-                    .map(|path| {
-                        path.into_os_string()
-                            .into_string()
-                            .map_err(|_| "Choose files with displayable paths.".to_owned())
+            LaunchKind::SendToDevice(paths) => displayable(paths)
+                .and_then(|files| {
+                    self.launcher.open_transfer(&crowbar_actions::apps::AppsStartArgs {
+                        id: "com.crowbaros.Transfer.desktop".into(),
+                        files,
+                        link: None,
+                        start_for: None,
                     })
-                    .collect::<Result<Vec<_>, _>>();
-                files
-                    .and_then(|files| {
-                        self.launcher.open_transfer(&crowbar_actions::apps::AppsStartArgs {
-                            id: "com.crowbaros.Transfer.desktop".into(),
-                            files,
-                            link: None,
-                            start_for: None,
-                        })
-                    })
-                    .map(|()| "Opened Transfer".into())
-            }
+                })
+                .map(|()| "Opened Transfer".into()),
             LaunchKind::CreateTheme(picture) => picture
                 .launch_args()
                 .and_then(|args| self.launcher.open_theme_studio(&args))

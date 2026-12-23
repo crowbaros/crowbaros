@@ -28,6 +28,7 @@ pub mod input;
 pub mod iwd;
 pub mod meminfo;
 pub mod network;
+pub mod open_with;
 pub mod power;
 pub mod pw_mon;
 pub mod record;
@@ -40,6 +41,8 @@ pub mod snapshots;
 pub mod software;
 pub mod sound;
 pub mod spelling;
+#[cfg(test)]
+mod test_scripts;
 pub mod text;
 pub mod theme;
 pub mod time_format;

@@ -2,7 +2,12 @@
 //! Modal and popover overlays: View menu, Sort menu, Context menu, Folder menu, Delete confirmation,
 //! Quick Preview, and Keyboard Shortcuts help sheet.
 
-use super::{folder_menu, icons::icon_button, menu};
+use super::{
+    folder_menu,
+    icons::icon_button,
+    menu,
+    open_with::{self, OPEN_WITH},
+};
 use crate::{
     FilesApp,
     controller::FilesController,
@@ -40,6 +45,10 @@ pub(crate) fn render_overlay(
         Overlay::Compress(items) => compression_menu(items.len(), focus, p, cx),
         Overlay::ConfirmDelete(entry) => render_confirm_delete(entry, focus, p, cx),
         Overlay::QuickPreview(entry, content) => render_quick_preview(ctrl, entry, content, focus, p, cx),
+        Overlay::OpenWith(open_with) => {
+            let list = open_with::render(open_with, focus, p, cx);
+            open_menu(list, p.grow(open_with::WIDTH), open_with.anchor, w, p, cx)
+        }
         Overlay::Help => render_help(focus, p, cx),
     };
     focus.settle(w, cx);
@@ -344,6 +353,13 @@ fn render_context_menu(
                     this.open_entry(e_open.clone(), w, cx);
                 })),
             )
+            .when(ctrl.open_with_entries(picking, &entry).is_some(), |menu| {
+                let entry = entry.clone();
+                menu.child(
+                    row(cx, focus, OPEN_WITH, "Open With…", "")
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_open_with(&entry, cx))),
+                )
+            })
             .child(
                 row(cx, focus, "ctx-preview", "Quick preview", "Space").on_click(cx.listener(move |this, _, _, cx| {
                     this.dismiss_overlay(cx);

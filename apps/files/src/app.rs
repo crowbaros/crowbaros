@@ -7,6 +7,7 @@ use crate::{
     OpenTerminal, PasteItem, PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast,
     SendToDevice, SwitchPane, ToggleHelp, ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem,
     ViewColumns, ViewGrid, ViewList,
+    app_icon::AppIcon,
     cache::PaneLoadQueue,
     controller::{
         self, FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
@@ -20,9 +21,10 @@ use crate::{
     layout::{self, PaneScroll, PaneSpot},
     photo::PhotoOutcome,
     root_key_context,
-    state::{FolderChoices, Location, MenuAnchor, Overlay, PromptMode, SavedState, ViewMode},
+    state::{FolderChoices, Location, MenuAnchor, OpenWith, Overlay, PromptMode, SavedState, ViewMode},
     transfer,
 };
+use crowbar_actions::open_with::FileApp;
 use crowbar_ui::{
     TEXT_BODY, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, quote::QuoteRequest,
     watch_user_palette,
@@ -221,6 +223,16 @@ impl FilesApp {
         }
         for picture in self.controller.photo.take_released() {
             cx.drop_image(picture, Some(window));
+        }
+        for icon in self.controller.plan_app_icon_release() {
+            match window.get_asset::<AppIcon>(&icon, cx) {
+                Some(Ok(image)) => {
+                    cx.drop_image(image, Some(window));
+                    cx.remove_asset::<AppIcon>(&icon);
+                }
+                Some(Err(_)) => {}
+                None => self.controller.keep_app_icon(icon),
+            }
         }
     }
 
@@ -788,6 +800,54 @@ impl FilesApp {
         };
         self.dismiss_overlay(cx);
         self.spawn_launch(job, cx);
+    }
+
+    pub(crate) fn show_open_with(&mut self, entry: &Entry, cx: &mut Context<Self>) {
+        let job = self.controller.show_open_with(self.picker.is_some(), entry);
+        self.look_up_apps(job, cx);
+    }
+
+    pub(crate) fn find_apps(&mut self, cx: &mut Context<Self>) {
+        let job = self.controller.find_apps();
+        self.look_up_apps(job, cx);
+    }
+
+    fn look_up_apps(&mut self, job: Option<controller::OpenWithJob>, cx: &mut Context<Self>) {
+        if let Some(job) = job {
+            let lookup = job.lookup;
+            self.run_bg(
+                move || job.run(),
+                move |this, result, cx| {
+                    let apps = result.unwrap_or_else(|_| Err("Could not find the installed apps. Try again.".into()));
+                    if let Some(shown) = this.controller.apply_apps(lookup, apps) {
+                        this.menu_focus.prefer(shown.first_control());
+                        cx.notify();
+                    }
+                },
+                cx,
+            );
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn show_other_apps(&mut self, cx: &mut Context<Self>) {
+        if let Some(shown) = self.controller.show_other_apps() {
+            self.menu_focus.prefer(shown.first_control());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_with(&mut self, app: FileApp, cx: &mut Context<Self>) {
+        if let Some(job) = self.controller.open_with(app) {
+            self.spawn_launch(job, cx);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_default_apps(&mut self, cx: &mut Context<Self>) {
+        let job = self.controller.open_default_apps();
+        self.spawn_launch(job, cx);
+        cx.notify();
     }
 
     pub(crate) fn open_terminal_here(&mut self, cx: &mut Context<Self>) {
@@ -1432,6 +1492,9 @@ impl FilesApp {
     pub(crate) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(choices) = self.controller.leave_folder_choices() {
             self.menu_focus.prefer(choices.label());
+            cx.notify();
+        } else if let Some(reached_menu) = self.controller.leave_open_with_step() {
+            self.menu_focus.prefer(OpenWith::way_in(reached_menu));
             cx.notify();
         } else if self.controller.overlay.is_some() {
             self.dismiss_overlay(cx);

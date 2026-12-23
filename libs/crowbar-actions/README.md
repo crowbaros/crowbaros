@@ -1146,6 +1146,53 @@ subscribes with `DefaultAppsWatcher::spawn_with` before the first read.
 It calls `get` again when either list changes, including a file created
 or replaced while the page is open.
 
+## Open with
+
+[`open_with::apps_for`](src/open_with/mod.rs) gives the installed apps one
+choice of files can be opened in: the default they share, the other apps that
+take the type of every one of them, and the rest the launcher lists that take
+files at all.
+[`open_with::open`](src/open_with/mod.rs) opens the files in one of them, as
+`apps start` does. Files uses both for
+[Open With](../../apps/files/README.md#open-with). They add no action: the
+`crowbar` command and the Agent have `apps list` and `apps start`.
+
+The default is the app `xdg-open` starts on Base, found the way it finds it.
+`mimetype` gives the type. `xdg-mime query default` gives the default. When it
+has none, as for most source code, `xdg-open` leaves the file to `mimeopen`,
+which goes through the type and then each type it is directly a kind of. For
+each it takes the last installed app the person's `mimeapps.list` names, and
+then the first in a `mimeinfo.cache`. It does not read
+`/etc/xdg/mimeapps.list` for that. When no app is found so, `xdg-open` tries
+the web browsers it knows, and no app is marked as the default. Nor is one
+marked when the person's own entry for the app `mimeopen` takes has no
+command, since `xdg-open` then opens nothing.
+
+An app takes files when its `Exec=` has a `%f` or `%F` field code or its
+`MimeType=` has a type of file, which `x-scheme-handler/`, `inode/` and
+`x-content/` types are not. `gio launch` adds a file to the end of a command
+with no field code, so a terminal would run it and an app that knows no
+arguments would ignore it or exit. An app with `%u` that declares no type of
+file takes links alone. Neither is given, not even as the default, and `open`
+refuses to start it with a file.
+
+An app takes a type when its entry declares it or `mimeapps.list` adds it, and
+`mimeapps.list` does not remove it. The person's list comes before the
+system's, and both before the entry. An app that takes a type also takes
+every type that is a kind of it in the shared MIME database. The nearest kind
+that says anything of the app decides. An app its entry hides from the
+launcher, with `NoDisplay=true` or `Hidden=true`, is given only when it is the
+default. `xdg-open` reads neither key. Where the person's entry has too little
+to start the app, it takes the system's.
+
+A file that is gone or cannot be read, and whose name gives no type, is an
+error that says so. So is a lookup that takes more than 8 seconds in all.
+
+[`open_with::draw_icon`](src/open_with/mod.rs) draws the icon an app names. It
+looks in the places [the launcher service](../../base/launcher/README.md) does,
+and both draw with `apps::draw_icon`, at one small size whatever the file
+declares. It needs the `icons` feature.
+
 ## Viewer
 
 Use `crowbar describe viewer` to discover the same actions Lever exposes as

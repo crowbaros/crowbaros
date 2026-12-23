@@ -10,17 +10,15 @@
 //! the time spent drawing, so it never holds the launcher service for long.
 
 mod icon_cache;
-mod icon_render;
 #[cfg(test)]
 mod tests;
 
 use crate::sys::Account;
 use base64::Engine;
-use crowbar_actions::apps as actions_apps;
+use crowbar_actions::apps::{self as actions_apps, IconFolders, draw_icon};
 use crowbar_fs::open_regular_nonblock;
 use crowbar_protocol::launcher::{ICON_EDGE, LauncherEntries, MAX_ENTRIES_REPLY_BYTES, PersonEntry, Reply, WireIcon};
 use icon_cache::{DRAW_BUDGET, LATE, Lookup};
-use icon_render::draw;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -76,10 +74,8 @@ pub(super) struct Places {
     system_uid: u32,
     /// The system's folders of launcher entries, read only for the icons they name.
     system_applications: Vec<PathBuf>,
-    /// The system's icon folders, each holding `hicolor/`.
-    system_icons: Vec<PathBuf>,
-    /// The system's folder of unthemed icons.
-    pixmaps: PathBuf,
+    /// The folders the icons the entries name are in.
+    icons: IconFolders,
     /// How long one reply waits for icons to be drawn, in all.
     draw_budget: Duration,
     /// How many icons are still drawing after the replies that asked for
@@ -101,13 +97,12 @@ impl Places {
             uid: person.uid,
             system_uid: 0,
             system_applications: vec!["/usr/local/share/applications".into(), "/usr/share/applications".into()],
-            system_icons: vec!["/usr/local/share/icons".into(), "/usr/share/icons".into()],
-            pixmaps: "/usr/share/pixmaps".into(),
+            icons: IconFolders::for_person(person.dir.clone()),
             draw_budget: DRAW_BUDGET,
             late: &LATE,
             lstat,
             read: read_owned,
-            draw,
+            draw: draw_icon,
         }
     }
 
@@ -116,22 +111,6 @@ impl Places {
             person: self.uid,
             system: self.system_uid,
         }
-    }
-
-    /// Whether a full path an `Icon=` gives is in the person's home or one
-    /// of the system's icon folders, the only places one is read from.
-    fn may_hold_icons(&self, path: &Path) -> bool {
-        std::iter::once(&self.home)
-            .chain(&self.system_icons)
-            .chain([&self.pixmaps])
-            .any(|folder| path.starts_with(folder))
-    }
-
-    /// The icon folders, each with whether only root may change it.
-    fn icon_folders(&self) -> Vec<(PathBuf, bool)> {
-        std::iter::once((self.home.join(".local/share/icons"), false))
-            .chain(self.system_icons.iter().map(|folder| (folder.clone(), true)))
-            .collect()
     }
 }
 

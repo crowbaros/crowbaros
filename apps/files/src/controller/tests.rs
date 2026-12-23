@@ -71,6 +71,18 @@ impl ExternalLauncher for MockLauncher {
         }
     }
 
+    fn apps_for(&self, _: &[String]) -> Result<crowbar_actions::open_with::FileApps, String> {
+        Ok(Default::default())
+    }
+
+    fn open_with(&self, _: &str, _: &[String]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn open_default_apps(&self) -> Result<(), String> {
+        Ok(())
+    }
+
     fn open_file(&self, path: &Path) -> Result<(), String> {
         self.calls.lock().unwrap().push(LaunchCall::File(path.to_path_buf()));
         match &self.fail_with {

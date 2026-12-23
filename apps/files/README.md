@@ -17,6 +17,31 @@ Choose **Send to device…** from a normal selection or press Ctrl+Shift+S to
 open Transfer with the selected file and folder paths. The action is hidden in
 Trash and picker mode.
 
+## Open With
+
+**Open** starts the default app for a file's type. To use another app this
+time, choose **Open With…** from the file's context menu. The list starts
+with the default app, marked **Default**, and then has the other installed
+apps that take the type, by name. An app that takes plain text is there for
+source code too. No app is marked when the type has no default, or when the
+default is an app that does not open files. Choosing an app leaves the default
+as it was. **Change default apps…** opens
+[Default Apps](../studio-settings/README.md#default-apps) in Studio Settings.
+
+With several files selected, the list has only the apps that take all of
+them and marks a default they share. The files open together, up to 64 at
+once. An app that takes one file at a time starts once for each.
+
+**Other apps…** lists the other installed apps that open files, for a file
+with an unusual type. An app that opens no file, such as Calculator, or only
+links is not listed. When no installed app takes the type, Files says so and
+offers the same way on. If an app does not start, the footer names it and gives the reason.
+Up, Down and Tab move through the list and Enter opens. Escape or **Back**
+goes back one step.
+
+**Open With…** is not offered for folders, for a selection that includes one,
+in Trash or when picking files for another app.
+
 ## Picking files
 
 The desktop portal opens Files in picker mode for requests such as Attach
@@ -247,7 +272,7 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+Shift+A | Ask Agent about the selected paths or current folder |
 | Ctrl+Shift+S | Send the selected files or folders to Transfer |
 | ? | Shortcuts help |
-| Escape | Dismiss overlay, prompt, or search |
+| Escape | Go back a step in Open With, or dismiss overlay, prompt, or search |
 | Ctrl+Q | Quit |
 
 ## Licensing

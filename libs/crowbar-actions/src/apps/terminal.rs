@@ -21,14 +21,18 @@ pub const SYSTEM_MIMEAPPS: &str = "/etc/xdg/mimeapps.list";
 
 const DEFAULTS: &str = "[Default Applications]";
 
-fn default_lines(text: &str) -> impl Iterator<Item = (&str, Option<(&str, &str)>)> {
-    let mut in_defaults = false;
+pub(crate) const ADDED: &str = "[Added Associations]";
+
+pub(crate) const REMOVED: &str = "[Removed Associations]";
+
+fn group_lines<'a>(text: &'a str, group: &str) -> impl Iterator<Item = (&'a str, Option<(&'a str, &'a str)>)> {
+    let mut in_group = false;
     text.split_inclusive('\n').map(move |raw| {
         let line = raw.trim();
         let entry = if line.starts_with('[') && line.ends_with(']') {
-            in_defaults = line == DEFAULTS;
+            in_group = line == group;
             None
-        } else if in_defaults {
+        } else if in_group {
             line.split_once('=').map(|(key, value)| (key.trim(), value))
         } else {
             None
@@ -40,23 +44,28 @@ fn default_lines(text: &str) -> impl Iterator<Item = (&str, Option<(&str, &str)>
 /// The desktop entry IDs a `mimeapps.list` names as the default apps for
 /// `mime`, in its order.
 pub fn default_apps_for<'a>(mimeapps: &'a str, mime: &str) -> Vec<&'a str> {
-    default_lines(mimeapps)
+    let last = group_lines(mimeapps, DEFAULTS)
         .filter_map(|(_, entry)| entry)
         .filter(|(key, _)| *key == mime)
-        .map(|(_, value)| value)
-        .last()
-        .unwrap_or_default()
-        .split(';')
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .collect()
+        .last();
+    last.map_or_default(|(_, value)| ids(value).collect())
+}
+
+fn ids(value: &str) -> impl Iterator<Item = &str> {
+    value.split(';').map(str::trim).filter(|id| !id.is_empty())
+}
+
+pub(crate) fn associations<'a>(mimeapps: &'a str, group: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    group_lines(mimeapps, group)
+        .filter_map(|(_, entry)| entry)
+        .flat_map(|(mime, value)| ids(value).map(move |id| (mime, id)))
 }
 
 pub(crate) fn set_defaults(text: &str, mimes: &[&str], id: &str) -> String {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out = String::with_capacity(text.len());
     let mut insert = None;
-    for (raw, entry) in default_lines(text) {
+    for (raw, entry) in group_lines(text, DEFAULTS) {
         if entry.is_some_and(|(key, _)| mimes.contains(&key)) {
             continue;
         }
@@ -131,6 +140,7 @@ mod tests {
             keywords: String::new(),
             icon_name: String::new(),
             mime_types: Vec::new(),
+            takes_files: false,
             categories: Vec::new(),
             actions: Vec::new(),
         }

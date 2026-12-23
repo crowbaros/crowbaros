@@ -2,7 +2,11 @@
 //! External process launching seam (`xdg-open`, terminal spawn and Viewer's photo reader) so
 //! controller workflows can be tested without spawning real applications or terminals.
 
-use crowbar_actions::viewer::{Preview, PreviewArgs};
+use crowbar_actions::{
+    open_with::{self, FileApps},
+    viewer::{Preview, PreviewArgs},
+};
+use crowbar_protocol::settings::{SettingsApp, StudioSettingsPage};
 use std::{
     path::Path,
     process::{Child, Command, Stdio},
@@ -16,6 +20,9 @@ pub(crate) trait ExternalLauncher: Send + Sync {
     fn open_theme_studio(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
     fn open_transfer(&self, args: &crowbar_actions::apps::AppsStartArgs) -> Result<(), String>;
     fn read_photo(&self, args: PreviewArgs, cancelled: &AtomicBool) -> Result<Preview, String>;
+    fn apps_for(&self, files: &[String]) -> Result<FileApps, String>;
+    fn open_with(&self, app: &str, files: &[String]) -> Result<(), String>;
+    fn open_default_apps(&self) -> Result<(), String>;
 }
 
 #[derive(Default)]
@@ -48,6 +55,25 @@ impl ExternalLauncher for SystemLauncher {
         crowbar_actions::apps::start(args)
             .map(|_| ())
             .map_err(|error| error.message)
+    }
+
+    fn apps_for(&self, files: &[String]) -> Result<FileApps, String> {
+        open_with::apps_for(files).map_err(|error| error.message)
+    }
+
+    fn open_with(&self, app: &str, files: &[String]) -> Result<(), String> {
+        open_with::open(app, files).map(|_| ()).map_err(|error| error.message)
+    }
+
+    fn open_default_apps(&self) -> Result<(), String> {
+        crowbar_actions::apps::start(&crowbar_actions::apps::AppsStartArgs {
+            id: SettingsApp::StudioSettings.desktop_id().into(),
+            files: Vec::new(),
+            link: Some(StudioSettingsPage::DefaultApps.uri().into()),
+            start_for: None,
+        })
+        .map(|_| ())
+        .map_err(|error| error.message)
     }
 
     fn open_terminal(&self, dir: &Path) -> Result<(), String> {

@@ -9,7 +9,7 @@ description = "CrowbarOS Files — quiet, keyboard-first file manager"
 
 [dependencies]
 base64 = { workspace = true }
-crowbar-actions = { path = "../../libs/crowbar-actions" }
+crowbar-actions = { path = "../../libs/crowbar-actions", features = ["icons"] }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }

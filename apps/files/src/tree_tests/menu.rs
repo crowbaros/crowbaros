@@ -122,7 +122,12 @@ pub(super) fn assert_inside(inner: Bounds<Pixels>, width: f32, height: f32, case
     );
 }
 
-fn assert_marked_and_undimmed(win: &mut VisualTestContext, row: Bounds<Pixels>, menu: Bounds<Pixels>, case: &str) {
+pub(super) fn assert_marked_and_undimmed(
+    win: &mut VisualTestContext,
+    row: Bounds<Pixels>,
+    menu: Bounds<Pixels>,
+    case: &str,
+) {
     let (quads, scale, window) = win.update(|w, _| (w.painted_quads(), w.scale_factor(), w.viewport_size()));
     let bounds = |quad: &gpui::Quad| {
         let b = quad.bounds;
