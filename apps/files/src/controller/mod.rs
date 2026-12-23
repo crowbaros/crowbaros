@@ -17,8 +17,8 @@ use crate::{
     fs_model::{self, Entry, SidebarEntry, SortField, SortOrder, archive},
     launcher::ExternalLauncher,
     state::{
-        ClipboardOp, FileClipboard, ListingOptions, Location, Overlay, Pane, PromptMode, QuickPreviewContent,
-        SavedState, ViewMode,
+        ClipboardOp, FileClipboard, ListingOptions, Location, MenuAnchor, Overlay, Pane, PromptMode,
+        QuickPreviewContent, SavedState, ViewMode,
     },
 };
 use jobs::{BUSY_MUTATION_ERROR, LaunchKind, MutationKind};
@@ -153,6 +153,13 @@ impl FilesController {
         &mut self.panes[self.active_pane]
     }
 
+    pub(crate) fn columns_folder(&self, pane_idx: usize) -> Option<&Path> {
+        match (self.saved.view_mode, &self.panes[pane_idx].location) {
+            (ViewMode::Columns, Location::Directory(dir)) => Some(dir),
+            _ => None,
+        }
+    }
+
     fn listing_options(&self) -> ListingOptions {
         ListingOptions {
             show_hidden: self.saved.show_hidden,
@@ -191,9 +198,9 @@ impl FilesController {
         self.overlay = Some(Overlay::ConfirmDelete(entry));
     }
 
-    pub(crate) fn show_context_menu(&mut self, entry: Entry) {
+    pub(crate) fn show_context_menu(&mut self, entry: Entry, anchor: MenuAnchor) {
         self.dismiss_overlay();
-        self.overlay = Some(Overlay::ContextMenu(entry));
+        self.overlay = Some(Overlay::ContextMenu(entry, anchor));
     }
 
     pub(crate) fn invalidate_path_resolve(&mut self) {
@@ -240,7 +247,7 @@ impl FilesController {
         self.unverify_offscreen_selected_image();
     }
 
-    pub(crate) fn open_context_menu_for(&mut self, pane_idx: usize, row_idx: usize, entry: Entry) {
+    pub(crate) fn open_context_menu_for(&mut self, pane_idx: usize, row_idx: usize, entry: Entry, anchor: MenuAnchor) {
         self.active_pane = pane_idx;
         if self.panes[pane_idx].is_selected(row_idx) {
             self.panes[pane_idx].selected = Some(row_idx);
@@ -248,7 +255,7 @@ impl FilesController {
             self.panes[pane_idx].select(row_idx, false, false);
         }
         self.unverify_offscreen_selected_image();
-        self.show_context_menu(entry);
+        self.show_context_menu(entry, anchor);
     }
 
     pub(crate) fn activate_pane(&mut self, pane_idx: usize) {
@@ -884,7 +891,7 @@ impl FilesController {
         let selected = pane.single_selection()?;
         match &self.overlay {
             None => (),
-            Some(Overlay::ContextMenu(shown)) if shown == selected => (),
+            Some(Overlay::ContextMenu(shown, _)) if shown == selected => (),
             _ => return None,
         }
         ThemePicture::selected(selected, self.image_probe.verified_fingerprint(&selected.path))
@@ -967,7 +974,7 @@ impl FilesController {
                 return None;
             }
             // Preview the menu's captured entry in case a background refresh changed active selection.
-            Some(Overlay::ContextMenu(entry)) => entry.clone(),
+            Some(Overlay::ContextMenu(entry, _)) => entry.clone(),
             _ => self.pane().selected_entry().cloned()?,
         };
         self.open_quick_preview_for(entry)
