@@ -15,6 +15,14 @@ const INSIDE: &str = "SYSTEM_COPY_TEST_ALONE";
 const TICKS: &str = "while :; do echo tick >> /etc/ticks; sleep 0.02; done";
 const PLACES: [&str; 2] = ["etc/ticks", "cell/etc/ticks"];
 
+const WITH_NO_FILE_LEFT_OPEN: &str = r#"
+    for file in /proc/self/fd/*; do
+        number=${file##*/}
+        [ "$number" -le 2 ] || eval "exec $number>&-"
+    done
+    exec "$0" "$@"
+"#;
+
 fn busy() -> String {
     format!("setsid sh -c '{TICKS}' & setsid chroot /cell sh -c '{TICKS}' &")
 }
@@ -44,7 +52,9 @@ pub(super) fn alone(name: &str) -> bool {
         skip("this system gives this account no user namespace through /usr/bin/bwrap");
         return false;
     }
-    let ended = Command::new(std::env::current_exe().unwrap())
+    let ended = Command::new("bash")
+        .args(["-c", WITH_NO_FILE_LEFT_OPEN])
+        .arg(std::env::current_exe().unwrap())
         .args(this_test(name))
         .env(INSIDE, "1")
         .output()
@@ -219,7 +229,7 @@ fn a_command_does_not_wait_for_another_whose_isolation_is_slow() {
     };
     std::thread::scope(|scope| {
         let waiting = scope.spawn(|| stalled.run(&command(&slow, &["true"]), &|| false, &mut |_, _| ()));
-        while !started.exists() {
+        while !started.exists() && !waiting.is_finished() {
             sleep(Duration::from_millis(5));
         }
         let ran = run(&fixture, &command(&quick, &["cat", "/etc/motd"]));
