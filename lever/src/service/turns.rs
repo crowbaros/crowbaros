@@ -1780,6 +1780,8 @@ impl Service {
         }
 
         if let Some(active) = self.turns.take_working_turn(tid) {
+            let sender = self.unprompted_sender(&active);
+            broadcasts.extend(self.tell_side(sender, log));
             let (state, end) = if active.stop_asked.is_some() {
                 (TurnState::Stopped, TurnEnd::Stopped)
             } else {
@@ -1941,6 +1943,37 @@ impl Service {
         log: &mut Log,
     ) -> Vec<Broadcast> {
         self.stop_turn_work(thread_id, requested_turn, current, true, log)
+    }
+
+    pub(super) fn stop_unprompted(&mut self, sender: &str, sent_in: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let unprompted: Vec<_> = self
+            .turns
+            .working_turns()
+            .filter_map(|(parent, active)| {
+                let permit = &active.delivery.as_ref()?.permit;
+                (permit.owner == sender
+                    && permit.waits_for_parent()
+                    && sent_in.is_none_or(|turn| permit.caller.turn == turn))
+                .then(|| (parent.clone(), active.turn))
+            })
+            .collect();
+        let mut broadcasts = Vec::new();
+        for (parent, turn) in unprompted {
+            broadcasts.extend(self.stop_turn_work(&parent, Some(turn), false, false, log));
+            self.turns.want_drain(parent);
+        }
+        broadcasts
+    }
+
+    pub(super) fn tell_side(&mut self, sender: Option<(String, u64)>, log: &mut Log) -> Vec<Broadcast> {
+        sender.map_or_else(Vec::new, |(side, turn)| {
+            let why = super::sides::NOT_DELIVERED;
+            self.record().note(&side, turn, why, why, true, log)
+        })
+    }
+
+    fn unprompted_sender(&self, active: &WorkingTurn) -> Option<(String, u64)> {
+        active.delivery.as_ref()?.permit.side_to_tell(self)
     }
 
     pub(super) fn stop_turn_work(
@@ -2810,6 +2843,7 @@ impl Service {
             "The turn failed before the action finished.",
         );
         let active = self.turns.take_working_turn(thread_id);
+        let sender = active.as_ref().and_then(|active| self.unprompted_sender(active));
         self.drop_thread_capture_sessions(thread_id);
         if let Some(active) = active
             && let Some(mc) = active.move_commit
@@ -2849,6 +2883,7 @@ impl Service {
             }
         }
         broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(message), log));
+        broadcasts.extend(self.tell_side(sender, log));
         self.refresh_idle_timers();
         broadcasts.push(Broadcast {
             thread_id: thread_id.to_string(),
@@ -2977,6 +3012,7 @@ impl Service {
         {
             let turn = active.turn;
             let active = self.turns.take_working_turn(thread_id)?;
+            let sender = self.unprompted_sender(&active);
             // Hold the thread via modes_in_flight/pending_set_models until in-flight session config RPCs settle.
             match active.dispatch {
                 TurnDispatch::WaitingForMode | TurnDispatch::WaitingForEffort => {
@@ -2995,6 +3031,7 @@ impl Service {
                 _ => {}
             }
             broadcasts.extend(self.end_turn(thread_id, turn, TurnState::Failed, Some(NOT_SENT_MESSAGE), log));
+            broadcasts.extend(self.tell_side(sender, log));
             broadcasts.push(Broadcast {
                 thread_id: thread_id.to_string(),
                 message: turn_failed(thread_id, turn, NOT_SENT_MESSAGE),

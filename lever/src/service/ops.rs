@@ -791,10 +791,7 @@ impl Service {
                     thread_id: thread_id.to_string(),
                     message: queued_event(thread_id, behind, &queued),
                 });
-                if let Some((side, turn)) = sender {
-                    let why = super::sides::NOT_DELIVERED;
-                    broadcasts.extend(self.record().note(&side, turn, why, why, true, log));
-                }
+                broadcasts.extend(self.tell_side(sender, log));
             }
             Ok(false) => {}
             Err(err) => {
@@ -3629,6 +3626,9 @@ impl Service {
                     }
                 } else {
                     delivery.check.cancel(self);
+                }
+                if let Some(active) = self.turns.working_turn_mut(&thread) {
+                    active.delivery = Some(delivery);
                 }
             }
             events.extend(self.fail_turn(

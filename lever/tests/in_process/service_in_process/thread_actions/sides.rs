@@ -148,11 +148,55 @@ impl Beside {
             .unwrap()
     }
 
+    fn queue_message_after(&mut self, another_turn: bool) {
+        if another_turn {
+            let side = self.pair.caller.clone();
+            self.end(&side, 1);
+            self.run_side(2, "full-access");
+        }
+        self.queue_message();
+    }
+
     fn queue_message(&mut self) {
         self.pair.harness.set_decline_steer(true);
         self.run_parent(2);
         let queued = result(&self.pair.response(&self.say("Check the dates.")));
         assert_eq!(queued["delivered"], "queued", "{queued}");
+    }
+
+    fn end_parent_before_its_next_prompt(&mut self) {
+        let parent = self.parent.clone();
+        self.pair.harness.take_calls();
+        self.end(&parent, 2);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.turns(&parent) == 2 {
+            assert!(Instant::now() < deadline, "the message started no turn");
+            self.pair.service.on_wake(&mut self.pair.log);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(self.state(&parent), "working");
+        let calls = self.pair.harness.take_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { thread_id, .. } if *thread_id == parent))
+        );
+    }
+
+    fn record_unprompted_parent_turn(&mut self, from_running_turn: bool) {
+        let side = self.pair.caller.clone();
+        self.queue_message_after(from_running_turn);
+        if !from_running_turn {
+            self.end(&side, 1);
+        }
+        self.end_parent_before_its_next_prompt();
+    }
+
+    fn close_side(&mut self) {
+        let side = self.pair.caller.clone();
+        self.pair.harness.mark_exited(&side);
+        self.pair.harness.close_input(&side);
+        self.wake();
     }
 
     fn plan_parent(&mut self, on: bool) {
@@ -924,8 +968,136 @@ fn stop_in_side_withdraws_every_message_it_still_has_queued() {
 }
 
 #[test]
+fn stop_in_side_withdraws_a_message_whose_parent_turn_has_not_been_prompted() {
+    for running in [false, true] {
+        for write_again in [false, true] {
+            let mut beside = Beside::new("full-access");
+            let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+            beside.record_unprompted_parent_turn(running);
+            assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
+            assert_eq!(beside.state(&parent), "stopped", "{running} {write_again}");
+            if running {
+                beside.pair.harness.push_event(HarnessEvent::PromptFinished {
+                    thread_id: side.clone(),
+                    turn: 2,
+                    outcome: TurnOutcome::Stopped,
+                });
+                beside.pair.service.on_harness_readable(&mut beside.pair.log);
+            }
+            let turn = if running { 3 } else { 2 };
+            if write_again {
+                beside.run_side(turn, "full-access");
+            }
+            assert!(beside.prompts(&parent).is_empty(), "{running} {write_again}");
+            assert!(beside.notes(&side).is_empty());
+            if !write_again {
+                beside.run_side(turn, "full-access");
+            }
+            let sent = result(&beside.pair.response(&beside.say("Check the names.")));
+            assert_eq!(sent["delivered"], "started", "{sent}");
+            assert_eq!(beside.prompts(&parent), [beside.attributed("Check the names.")]);
+        }
+    }
+}
+
+#[test]
+fn stop_in_side_lets_what_the_person_queued_in_the_parent_go_on() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.queue_message();
+    let waits = beside.person(json!({"op":"send","thread":parent,"text":"Then the index"}));
+    assert_eq!(waits["reply"], "queued", "{waits}");
+    beside.end(&side, 1);
+    beside.end_parent_before_its_next_prompt();
+    assert_eq!(beside.person(json!({"op":"stop","thread":side}))["reply"], "ok");
+    assert_eq!(beside.prompts(&parent), ["Then the index"]);
+}
+
+#[test]
+fn stop_on_a_side_turn_leaves_what_another_turn_sent() {
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.record_unprompted_parent_turn(true);
+    assert_eq!(
+        beside.person(json!({"op":"stop","thread":side,"turn":2}))["reply"],
+        "ok"
+    );
+    assert_eq!(beside.state(&parent), "stopped");
+
+    let mut beside = Beside::new("full-access");
+    let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+    beside.queue_message();
+    beside.end(&side, 1);
+    beside.run_side(2, "full-access");
+    beside.end(&side, 2);
+    beside.run_side(3, "full-access");
+    beside.end_parent_before_its_next_prompt();
+    assert_eq!(
+        beside.person(json!({"op":"stop","thread":side,"turn":2}))["reply"],
+        "ok"
+    );
+    assert_eq!(beside.prompts(&parent), [beside.attributed("Check the dates.")]);
+}
+
+#[test]
+fn a_message_whose_parent_turn_ends_before_its_prompt_leaves_a_note_in_side() {
+    for change in [
+        "root allowance",
+        "planning",
+        "planning, closed Side",
+        "harness exit",
+        "the harness speaks first",
+    ] {
+        let mut beside = Beside::new("full-access");
+        let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
+        beside.queue_message();
+        beside.end(&side, 1);
+        if change == "planning, closed Side" {
+            beside.close_side();
+        }
+        beside.end_parent_before_its_next_prompt();
+        match change {
+            "root allowance" => {
+                let mut fulcrum = beside.pair.fulcrum.state.lock().unwrap();
+                fulcrum.root_grants.insert(parent.clone());
+            }
+            "harness exit" => {
+                beside.pair.harness.mark_exited(&parent);
+                beside.pair.harness.close_input(&parent);
+            }
+            "the harness speaks first" => {
+                let pair = &mut beside.pair;
+                pair.harness.register_subagent("helper", Some("main"));
+                ask_from_task_helper(&mut pair.service, &pair.harness, &mut pair.log, &parent);
+                pair.harness.push_event(HarnessEvent::TextChunk {
+                    thread_id: parent.clone(),
+                    text: "The helper is back.".into(),
+                });
+                pair.service.on_harness_readable(&mut pair.log);
+            }
+            _ => beside.plan_parent(true),
+        }
+        beside.wake();
+        assert!(beside.prompts(&parent).is_empty(), "{change}");
+        let state: String = beside
+            .pair
+            .db
+            .query_row(
+                "SELECT state FROM turns WHERE thread_id=?1 AND turn_number=3",
+                [&parent],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(state, "working", "{change}");
+        let notes = beside.notes(&side);
+        let undelivered = notes.iter().filter(|note| note.contains("wasn’t delivered")).count();
+        assert_eq!(undelivered, 1, "{change} {notes:?}");
+    }
+}
+
+#[test]
 fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_gets_less() {
-    for work in ["turn", "subagent", "open session"] {
+    for work in ["turn", "subagent", "open session", "closed session"] {
         for planning in [false, true] {
             let mut beside = Beside::new("full-access");
             let (side, parent) = (beside.pair.caller.clone(), beside.parent.clone());
@@ -938,6 +1110,10 @@ fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_ge
             if work != "turn" {
                 beside.end(&side, 1);
             }
+            let closed = work == "closed session";
+            if closed {
+                beside.close_side();
+            }
             let limit = |beside: &mut Beside, on: bool| {
                 if planning {
                     beside.plan_parent(on);
@@ -947,11 +1123,14 @@ fn a_message_written_with_wider_access_is_dropped_with_a_note_when_the_parent_ge
             };
             limit(&mut beside, true);
             beside.wake();
-            assert_eq!(beside.queue_states(), ["dropped"], "{work} {planning}");
-            limit(&mut beside, false);
+            if !closed {
+                assert_eq!(beside.queue_states(), ["dropped"], "{work} {planning}");
+                limit(&mut beside, false);
+            }
             beside.pair.harness.take_calls();
             beside.end(&parent, 2);
             assert!(beside.prompts(&parent).is_empty(), "{work} {planning}");
+            assert_eq!(beside.queue_states(), ["dropped"], "{work} {planning}");
             let undelivered = beside
                 .notes(&side)
                 .iter()

@@ -333,9 +333,7 @@ impl ThreadPermit {
         meta: &ThreadMeta,
         queued: &crate::store::QueuedRecord,
     ) -> bool {
-        if self.verified.is_none()
-            || self.to_parent() && service.over_parent(&self.owner, &self.target, std::slice::from_ref(&self.mode))
-        {
+        if self.verified.is_none() {
             return false;
         }
         let folder = self.folder(service);
@@ -375,6 +373,9 @@ impl ThreadPermit {
     }
 
     pub(super) fn accepts_target(&self, service: &Service, meta: &ThreadMeta) -> bool {
+        if self.to_parent() && service.over_parent(&self.owner, &self.target, std::slice::from_ref(&self.mode)) {
+            return false;
+        }
         self.session
             .as_ref()
             .is_none_or(|session| meta.harness_session_id.as_ref() == Some(session))

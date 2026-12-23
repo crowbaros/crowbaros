@@ -160,7 +160,7 @@ impl Service {
         self.stop_project_actions(Some(thread_id), returns_from);
         self.cancel_image_gen_for_thread(thread_id, requested_turn, log);
         let mut broadcasts = if scoped {
-            let mut events = self.record().withdraw_sent(thread_id, requested_turn, log);
+            let mut events = self.withdraw_messages(thread_id, requested_turn, log);
             events.extend(self.withdraw_stopped_work(thread_id, requested_turn, false, log));
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
             events
@@ -234,6 +234,12 @@ impl Service {
         events
     }
 
+    fn withdraw_messages(&mut self, owner: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.record().withdraw_sent(owner, turn, log);
+        broadcasts.extend(self.stop_unprompted(owner, turn, log));
+        broadcasts
+    }
+
     pub(super) fn stop_sides_over_parent(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for (side, parent, modes) in self.sides_at_work() {
@@ -242,7 +248,7 @@ impl Service {
             }
             let key = super::HarnessKey::Thread(side.clone());
             let turn_works = self.recorded().working_turn_number(&side).is_some();
-            let undelivered = self.record().withdraw_sent(&side, None, log);
+            let undelivered = self.withdraw_messages(&side, None, log);
             if !undelivered.is_empty() {
                 let why = super::sides::NOT_DELIVERED;
                 broadcasts.extend(self.record_note(&side, why, why, !turn_works, log));
@@ -284,7 +290,7 @@ impl Service {
 
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         self.cancel_compaction(&super::HarnessKey::Thread(thread_id.to_owned()));
-        let mut broadcasts = self.record().withdraw_sent(thread_id, None, log);
+        let mut broadcasts = self.withdraw_messages(thread_id, None, log);
         broadcasts.extend(self.withdraw_stopped_work(thread_id, requested_turn, true, log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         if requested_turn.is_none() && self.recorded().working_turn_number(thread_id).is_none() {

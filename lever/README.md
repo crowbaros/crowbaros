@@ -3882,10 +3882,12 @@ Side, so the parent can tell it from the person's own.
   such an allowance.
 - A queued message stays when the Side turn ends, and when Side is made
   independent or archived. Stop in Side drops every message it still has
-  queued, whichever turn sent it. Stop on the parent or a restart drops them
-  too. The `note` says so. If the parent gets less access than Side had when
-  it wrote the message, or changes in another way, Lever drops it and leaves
-  a note in Side.
+  queued, whichever turn sent it. If the parent has begun a turn for one but
+  its harness doesn't have the message yet, that turn ends as stopped and the
+  parent goes on with what else is queued. Stop on the parent or a restart
+  drops them too. The `note` says so. If the parent gets less access than
+  Side had when it wrote the message, or changes in another way before its
+  harness has the message, Lever drops it and leaves a note in Side.
 - The same text isn't sent twice while the person's request in Side is
   unfinished, even after a lost reply or a restart. `delivered` is then
   `already`, with the `turn` or `queued_id` of the first one and its `state`.
