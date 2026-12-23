@@ -303,6 +303,7 @@ impl Service {
                 harness_call_id,
                 text,
             } => self.on_act_output(&thread_id, &harness_call_id, &text, log),
+            HarnessEvent::ActImages { .. } => Effects::default(),
             HarnessEvent::TitleUpdated { thread_id, title } => self.on_title_updated(&thread_id, &title, log),
             HarnessEvent::UnknownUpdate {
                 thread_id,

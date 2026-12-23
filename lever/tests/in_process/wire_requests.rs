@@ -129,6 +129,8 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::CancelCapability(_)
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::OpenGeneratedImage(_)
+        | ClientRequest::ReadViewedImage(_)
+        | ClientRequest::OpenViewedImage(_)
         | ClientRequest::ResolveDraft { .. }
         | ClientRequest::Notified { .. }
         | ClientRequest::SearchHistory(_)

@@ -257,6 +257,8 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Send { .. }
         | ClientRequest::ReadAttachment { .. }
         | ClientRequest::OpenGeneratedImage(_)
+        | ClientRequest::ReadViewedImage(_)
+        | ClientRequest::OpenViewedImage(_)
         | ClientRequest::Stop { .. }
         | ClientRequest::StopGroup { .. }
         | ClientRequest::StopAll

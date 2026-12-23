@@ -520,6 +520,7 @@ impl FakeHarness {
             | HarnessEvent::TextChunk { thread_id, .. }
             | HarnessEvent::ThoughtChunk { thread_id, .. }
             | HarnessEvent::Act { thread_id, .. }
+            | HarnessEvent::ActImages { thread_id, .. }
             | HarnessEvent::ActOutput { thread_id, .. }
             | HarnessEvent::TitleUpdated { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
