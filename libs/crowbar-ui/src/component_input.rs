@@ -35,5 +35,5 @@ pub fn pressed_character(text: &Rope, offset: usize, over: impl Fn(&Range<usize>
 
 /// Whether a press for a context menu landed in `selection`, which then stays as it is.
 pub fn press_keeps(selection: &Range<usize>, offset: usize, at: Option<WordAt>) -> bool {
-    selection.contains(&offset) || !selection.is_empty() && at.is_some_and(|at| at.matches(selection))
+    !selection.is_empty() && at.map_or_else(|| selection.contains(&offset), |at| at.matches(selection))
 }

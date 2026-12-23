@@ -1112,8 +1112,14 @@ impl Viewer {
             .map(|hit| hit.highlight.byte_start);
         let focus = self.text_focus_pending && self.text && self.layers().chrome_shown() && !text.trim().is_empty();
         self.text_focus_pending = false;
+        let page = (self.text_page == Some(self.page) && text.trim().is_empty()).then(|| self.focus.clone());
         // Async completions run with the window unborrowed in App, so window.update succeeds cleanly.
         let _ = self.window.update(cx, |_, w, cx| {
+            if let Some(page) = page
+                && gpui::Focusable::focus_handle(field.read(cx), cx).is_focused(w)
+            {
+                page.focus(w, cx);
+            }
             field.update(cx, |field, cx| {
                 field.set_value(text, w, cx);
                 if let Some(offset) = offset.filter(|_| focus) {

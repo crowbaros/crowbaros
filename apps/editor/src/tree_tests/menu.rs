@@ -92,6 +92,15 @@ fn a_press_keeps_the_selection_it_lands_in_and_otherwise_moves_the_caret(cx: &mu
     right_click(win, last);
     assert_eq!(selection(&editor, win), 0..10);
     win.simulate_keystrokes("escape");
+    win.simulate_keystrokes("ctrl-home ctrl-right ctrl-right shift-ctrl-left");
+    assert_eq!(selection(&editor, win), 6..10);
+    let before = win.update(|_, cx| {
+        let glyph = editor.read(cx).tab().buffer.read(cx).range_to_bounds(&(5..6)).unwrap();
+        point(glyph.right() - px(1.), glyph.center().y)
+    });
+    assert!(rows(&right_click(win, before)).contains(&("Copy", false)));
+    assert_eq!(selection(&editor, win), 6..6);
+    win.simulate_keystrokes("escape");
     let outside = at(&editor, win, "delta");
     assert!(rows(&right_click(win, outside)).contains(&("Copy", false)));
     let caret = selection(&editor, win);

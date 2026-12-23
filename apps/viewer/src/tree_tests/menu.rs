@@ -529,6 +529,27 @@ fn a_right_click_on_blank_space_in_the_page_text_drops_the_selection(cx: &mut Te
 }
 
 #[gpui::test]
+fn the_keyboard_still_opens_the_menu_after_moving_from_page_text_to_a_page_without_any(cx: &mut TestAppContext) {
+    let pdf = pdf_document::tests::fixture_with_streams(&[TWO_PAGES[0], ""]);
+    let (view, win) = window(cx, Some(pdf.path().into()));
+    win.simulate_keystrokes("ctrl-t");
+    win.run_until_parked();
+    win.simulate_keystrokes("menu");
+    assert_window_tree(win).assert_visible(Role::Menu, "Page text");
+    win.simulate_keystrokes("escape");
+    view.update(win, |s, cx| s.point_at_page(1, cx));
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+    win.simulate_keystrokes("menu");
+    let open = assert_window_tree(win);
+    open.assert_visible(Role::Menu, "Page");
+    assert_eq!(
+        rows(&open),
+        [("Copy", false), ("Select All", false), ("Ask Agent", true)]
+    );
+}
+
+#[gpui::test]
 fn a_page_menu_offers_select_all_once_the_words_arrive(cx: &mut TestAppContext) {
     let pdf = pdf_document::tests::fixture_with_streams(TWO_PAGES);
     let (view, win) = window(cx, Some(pdf.path().into()));
