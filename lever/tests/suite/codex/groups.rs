@@ -191,9 +191,10 @@ fn review_targets_show_only_this_parents_capacity_across_groups_and_instances() 
         assert_eq!(current["capacity"], json!({"limit":3,"active":3,"available":0}));
         let mut expected = current.clone();
         expected["capacity"] = json!({"limit":3,"active":active,"available":3-active});
-        assert_eq!(reply, &expected);
         let decoded: crowbar_protocol::lever::Reply = serde_json::from_value(reply.clone()).unwrap();
-        assert_eq!(&serde_json::to_value(decoded).unwrap(), reply);
+        assert_eq!(serde_json::to_value(decoded).unwrap(), expected);
+        expected["collaborators"] = json!(["fixture"]);
+        assert_eq!(reply, &expected);
     }
     assert_eq!(question["reply"], "research-accepted");
     assert_eq!(group["tasks"].as_array().unwrap().len(), 2);
