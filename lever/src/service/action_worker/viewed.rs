@@ -445,6 +445,7 @@ impl Sight {
     fn refuses_relative(&self, path: &Path) -> bool {
         self.folder
             .as_ref()
+            .filter(|folder| folder.is_absolute())
             .is_some_and(|folder| self.refuses(&led_to(&folder.join(path))))
             || path
                 .file_name()
