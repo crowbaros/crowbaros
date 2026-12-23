@@ -9,7 +9,7 @@ mod menu;
 
 pub use field::{Input, Writing, WritingField, underline};
 
-pub use menu::{EditAction, EditMenu, Editing, MenuHost, Word, WordAt, menu_keys};
+pub use menu::{EditAction, EditMenu, Editing, MenuCommand, MenuHost, Word, WordAt, menu_keys};
 
 use crowbar_protocol::launcher::{SpellingEdit, SpellingSnapshot};
 use crowbar_spelling::{Checker, Unavailable};

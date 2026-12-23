@@ -338,7 +338,7 @@ fn clipboard_shortcuts_and_spelling_choices_never_submit_or_leave_a_stale_menu(c
         });
     });
     win.run_until_parked();
-    for key in ["ctrl-x", "ctrl-v", "ctrl-c", "escape", "enter"] {
+    for key in ["ctrl-x", "ctrl-v", "ctrl-c", "tab", "shift-tab", "escape", "enter"] {
         if key == "ctrl-c" {
             win.simulate_keystrokes("ctrl-a");
         }

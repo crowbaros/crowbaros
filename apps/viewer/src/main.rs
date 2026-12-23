@@ -67,6 +67,7 @@ actions!(
         Compare,
         Hold,
         AskAgent,
+        OpenMenu,
         MarkUp,
         AskArea,
         SaveCopy,

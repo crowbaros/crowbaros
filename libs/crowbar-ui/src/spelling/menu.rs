@@ -79,11 +79,32 @@ pub enum EditAction {
     SelectAll,
 }
 
+/// A row of an app's own. Choosing it closes the menu and dispatches the action from the focused element.
+pub struct MenuCommand {
+    label: &'static str,
+    shortcut: &'static str,
+    enabled: bool,
+    action: Box<dyn Action>,
+}
+
+impl MenuCommand {
+    /// `shortcut` is shown beside the label, as in `Ctrl+Shift+A`.
+    pub fn new(label: &'static str, shortcut: &'static str, enabled: bool, action: impl Action) -> Self {
+        Self {
+            label,
+            shortcut,
+            enabled,
+            action: Box::new(action),
+        }
+    }
+}
+
 /// A field keeps the menu with the edit it belongs to and drops it on any change.
 pub trait MenuHost: Sized + 'static {
     fn edit_menu(&mut self) -> Option<&mut EditMenu>;
     fn dismiss_edit_menu(&mut self);
-    fn apply_edit(&mut self, action: EditAction, window: &mut Window, cx: &mut Context<Self>);
+    /// Edit the field. A host that opens only [`EditMenu::of_commands`] never gets one.
+    fn apply_edit(&mut self, _action: EditAction, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -96,6 +117,7 @@ enum Choice {
     Copy,
     Paste,
     SelectAll,
+    Command(usize),
 }
 
 struct Item {
@@ -120,10 +142,12 @@ struct Options {
     items: Vec<Item>,
 }
 
-/// The shared editing menu for prose fields. Suggestions are computed only when requested.
+/// The shared menu for text and for what a view shows. Suggestions are computed only when requested.
 pub struct EditMenu {
+    name: &'static str,
     anchor: Point<Pixels>,
     items: Vec<Item>,
+    commands: Vec<MenuCommand>,
     selected: Option<usize>,
     scroll: ScrollHandle,
     identity: Rc<()>,
@@ -135,8 +159,7 @@ pub struct EditMenu {
 
 impl EditMenu {
     pub fn new(anchor: Point<Pixels>, editing: Editing, cx: &mut App) -> Self {
-        bind(cx);
-        let items: Vec<_> = [
+        let items = [
             (Choice::Cut, editing.can_cut),
             (Choice::Copy, editing.can_copy),
             (Choice::Paste, editing.can_paste),
@@ -145,10 +168,40 @@ impl EditMenu {
         .into_iter()
         .map(|(choice, enabled)| Item { choice, enabled })
         .collect();
+        Self::with_items("Text editing", anchor, items, cx)
+    }
+
+    /// Open on something other than editable text, with nothing but the app's commands.
+    pub fn of_commands(
+        name: &'static str,
+        anchor: Point<Pixels>,
+        commands: impl IntoIterator<Item = MenuCommand>,
+        cx: &mut App,
+    ) -> Self {
+        commands
+            .into_iter()
+            .fold(Self::with_items(name, anchor, Vec::new(), cx), Self::command)
+    }
+
+    /// Add an app's own command below the other choices.
+    pub fn command(mut self, command: MenuCommand) -> Self {
+        self.items.push(Item {
+            choice: Choice::Command(self.commands.len()),
+            enabled: command.enabled,
+        });
+        self.commands.push(command);
+        self.selected = self.items.iter().position(|item| item.enabled);
+        self
+    }
+
+    fn with_items(name: &'static str, anchor: Point<Pixels>, items: Vec<Item>, cx: &mut App) -> Self {
+        bind(cx);
         Self {
+            name,
             anchor,
             selected: items.iter().position(|item| item.enabled),
             items,
+            commands: Vec::new(),
             scroll: ScrollHandle::new(),
             identity: Rc::default(),
             target: None,
@@ -281,6 +334,13 @@ impl EditMenu {
             return;
         }
         let target = menu.target.take().filter(|t| t.dictionary.is_current());
+        if let Choice::Command(index) = choice {
+            let action = menu.commands.swap_remove(index).action;
+            host.dismiss_edit_menu();
+            cx.notify();
+            window.dispatch_action(action, cx);
+            return;
+        }
         host.dismiss_edit_menu();
         cx.notify();
         let action = match choice {
@@ -297,7 +357,7 @@ impl EditMenu {
                 target.ignored.ignore(&target.word.text);
                 EditAction::Ignore
             }
-            Choice::Add | Choice::Remove => return,
+            Choice::Add | Choice::Remove | Choice::Command(_) => return,
         };
         host.apply_edit(action, window, cx);
     }
@@ -329,10 +389,12 @@ fn bind(cx: &mut App) {
                 KeyBinding::new("up", Previous, Some(context)),
                 KeyBinding::new("down", Next, Some(context)),
                 KeyBinding::new("enter", Choose, Some(context)),
+                KeyBinding::new("space", Choose, Some(context)),
                 KeyBinding::new("shift-enter", Choose, Some(context)),
                 KeyBinding::new("ctrl-enter", Choose, Some(context)),
                 KeyBinding::new("escape", Dismiss, Some(context)),
                 KeyBinding::new("tab", Dismiss, Some(context)),
+                KeyBinding::new("shift-tab", Dismiss, Some(context)),
             ]
         }));
     }

@@ -107,6 +107,7 @@ pub(crate) struct Viewer {
     pub(crate) held: Option<lightbox::Item>,
     pub(crate) markup: Option<markup::Markup>,
     pub(crate) trim: Option<trim::Trim>,
+    pub(crate) menu: Option<crowbar_ui::spelling::EditMenu>,
     pub(crate) opening_trim: bool,
     /// Whether the next frame gives the focus back to the picture.
     pub(crate) refocus: bool,
@@ -208,6 +209,7 @@ impl Viewer {
             held: None,
             markup: None,
             trim: None,
+            menu: None,
             opening_trim: false,
             refocus: false,
             retired: Vec::new(),
@@ -697,6 +699,7 @@ impl Viewer {
         self.generation += 1;
         self.pending_reload = false;
         self.trim = None;
+        self.menu = None;
         self.fill.clear(&mut self.retired);
         self.prompt = None;
         self.path = None;
@@ -1561,6 +1564,15 @@ impl Viewer {
         self.text_focus_pending = false;
         self.fetch_pages(cx);
         cx.notify();
+    }
+
+    pub(crate) fn point_at_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        self.clear_panel_selection(cx);
+        if self.page != page {
+            self.set_current_page(page);
+            self.fetch_pages(cx);
+            cx.notify();
+        }
     }
 
     pub(crate) fn drag_page_selection(&mut self, page: usize, x_pts: f32, y_pts: f32, cx: &mut Context<Self>) {

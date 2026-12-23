@@ -10,6 +10,12 @@ With no selection or in Markdown preview, Editor offers the saved file's
 path. Check **To** in the [quote window](../shell/README.md#ask-agent)
 before staging. Editor keeps the selection and leaves the file alone.
 
+Right-click the document for Cut, Copy, Paste, Select All and **Ask Agent**.
+A right-click inside the selection keeps it. Anywhere else, it moves the
+caret there first. In a prose document, spelling suggestions come above
+these. In Markdown preview the menu has **Edit** and **Ask Agent**. Ask Agent
+only opens the quote window, and Escape closes the menu with nothing sent.
+
 | Keys | Action |
 | --- | --- |
 | Ctrl+N, Ctrl+O | Create a tab, or choose a document in Files |
@@ -17,8 +23,10 @@ before staging. Editor keeps the selection and leaves the file alone.
 | Ctrl+Tab, Ctrl+Shift+Tab | Switch to the next or previous tab |
 | Ctrl+W, Ctrl+Q | Close a tab or quit, with confirmation for each unsaved document |
 | Ctrl+Z, Ctrl+Shift+Z | Undo or redo |
-| Shift+F10 or Menu | Open the editing menu at the caret in a prose document |
-| ↑, ↓, Enter, Esc | Move through the menu, choose an item or dismiss the menu |
+| Shift+F10 or Menu | Open the menu at the caret, or in the middle of a preview |
+| ↑, ↓ | Move through the menu |
+| Enter or Space | Choose the marked item |
+| Esc or Tab | Close the menu |
 | Ctrl+X, Ctrl+C, Ctrl+V | Cut, copy, or paste through the desktop clipboard |
 | Ctrl+F | Find text, then Enter or Shift+Enter to move between matches |
 | Ctrl+H | Type the search text, press Enter, type its replacement, then press Enter to replace the next match |

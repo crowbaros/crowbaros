@@ -7,14 +7,16 @@ mod spelling;
 mod tree_tests;
 use crowbar_fs::FileTarget;
 use crowbar_ui::crowbar_theme::applications::Application;
+use crowbar_ui::spelling::{EditMenu, MenuCommand, MenuHost, menu_keys};
 use crowbar_ui::{
     ButtonVariant, UiPalette, WindowControlFocus, action_button, bootstrap_component_app, prompt_bar, titlebar,
     watch_user_palette, window_controls,
 };
 use files::FileWork;
 use gpui::{
-    Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, Role, ScrollHandle,
-    Subscription, Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable, KeyBinding, KeyContext,
+    MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle, Subscription, Window, WindowBounds, WindowOptions,
+    actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
     Root, Rope, RopeExt,
@@ -31,6 +33,7 @@ actions!(
         Save,
         SaveAs,
         AskAgent,
+        OpenMenu,
         Close,
         Quit,
         NextTab,
@@ -120,6 +123,7 @@ struct Editor {
     numbers: bool,
     wrap: bool,
     writing: Option<spelling::Writing>,
+    preview_menu: Option<EditMenu>,
 }
 
 impl Editor {
@@ -149,6 +153,7 @@ impl Editor {
             numbers: true,
             wrap: true,
             writing: None,
+            preview_menu: None,
         };
         crowbar_ui::spelling::Dictionary::observe(cx, Editor::start_spelling);
         this.add(None, String::new(), w, cx);
@@ -187,8 +192,27 @@ impl Editor {
             return;
         }
         let quote = self.quote(cx);
+        self.dismiss_edit_menu();
+        cx.notify();
         self.focus_buffer(window, cx);
         crowbar_ui::quote::open(quote, cx, |editor, error| editor.message = error);
+    }
+
+    fn open_menu(&mut self, _: &OpenMenu, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().preview {
+            let middle = Bounds::new(Point::default(), w.viewport_size()).center();
+            self.open_preview_menu(middle, w, cx);
+        } else {
+            self.open_document_menu(w, cx);
+        }
+    }
+
+    fn open_preview_menu(&mut self, anchor: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let edit = MenuCommand::new("Edit", "Ctrl+Shift+P", self.working.is_none(), Preview);
+        let commands = [edit, self.ask_command()];
+        self.focus_buffer(w, cx);
+        self.preview_menu = Some(EditMenu::of_commands("Preview", anchor, commands, cx));
+        cx.notify();
     }
 
     fn focus_buffer(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -377,6 +401,14 @@ fn control(label: &'static str, action: impl Action, enabled: bool, p: UiPalette
 impl Render for Editor {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let mut keys = KeyContext::default();
+        keys.add(if self.prompt.is_some() {
+            "EditorPrompt"
+        } else if self.working.is_some() {
+            "EditorBusy"
+        } else {
+            "Editor"
+        });
         let mut view = div()
             .size_full()
             .flex()
@@ -386,14 +418,13 @@ impl Render for Editor {
             .bg(rgb(p.canvas))
             .text_color(rgb(p.text))
             .track_focus(&self.focus)
-            .key_context(if self.prompt.is_some() {
-                "EditorPrompt"
-            } else if self.working.is_some() {
-                "EditorBusy"
-            } else {
-                "Editor"
+            .when(self.preview_menu.is_some(), |view| {
+                keys.add("WritingMenu");
+                menu_keys(view, cx)
             })
+            .key_context(keys)
             .on_action(cx.listener(Self::ask_agent))
+            .on_action(cx.listener(Self::open_menu))
             .on_action(cx.listener(|s, _: &New, w, cx| s.add(None, String::new(), w, cx)))
             .on_action(cx.listener(|s, _: &Open, w, cx| s.choose_open(w, cx)))
             .on_action(cx.listener(|s, _: &SaveAs, w, cx| s.choose_save(w, cx)))
@@ -591,6 +622,7 @@ impl Render for Editor {
                 .appearance(false)
                 .into_any_element()
         };
+        let previewing = t.preview && self.prompt.is_none();
         let status = if !self.message.is_empty() {
             self.message.clone()
         } else if let Some(saved) = &self.notice {
@@ -611,33 +643,39 @@ impl Render for Editor {
             .p(px(12.))
             .child(body)
             .when(self.prompt.is_some(), |d| d.child(div().absolute().inset_0().occlude()));
-        view.child(self.spelling_area(body, cx))
-            .children(self.spelling_overlay(w, cx))
-            .child(
-                div()
-                    .id("editor-status")
-                    .role(if !self.message.is_empty() && enabled {
-                        Role::Alert
-                    } else {
-                        Role::Status
-                    })
-                    .aria_label(status.clone())
-                    .flex_shrink_0()
-                    .px(px(16.))
-                    .py(px(4.))
-                    .bg(rgb(p.surface))
-                    .text_color(rgb(p.muted))
-                    .text_size(p.interface.px(12.))
-                    .child(status),
+        let area = if previewing {
+            body.id("document").on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|s, e: &MouseDownEvent, w, cx| s.open_preview_menu(e.position, w, cx)),
             )
+        } else {
+            self.document_area(body, cx)
+        };
+        view.child(area).children(self.menu_overlay(w, cx)).child(
+            div()
+                .id("editor-status")
+                .role(if !self.message.is_empty() && enabled {
+                    Role::Alert
+                } else {
+                    Role::Status
+                })
+                .aria_label(status.clone())
+                .flex_shrink_0()
+                .px(px(16.))
+                .py(px(4.))
+                .bg(rgb(p.surface))
+                .text_color(rgb(p.muted))
+                .text_size(p.interface.px(12.))
+                .child(status),
+        )
     }
 }
 
 fn init(cx: &mut App) {
     bootstrap_component_app(cx);
     cx.bind_keys([
-        KeyBinding::new("shift-f10", spelling::OpenCorrections, Some("WritingDocument > Input")),
-        KeyBinding::new("menu", spelling::OpenCorrections, Some("WritingDocument > Input")),
+        KeyBinding::new("shift-f10", OpenMenu, Some("Editor || EditorBusy")),
+        KeyBinding::new("menu", OpenMenu, Some("Editor || EditorBusy")),
         KeyBinding::new("ctrl-n", New, Some("Editor")),
         KeyBinding::new("ctrl-o", Open, Some("Editor")),
         KeyBinding::new("ctrl-shift-a", AskAgent, Some("Editor")),
