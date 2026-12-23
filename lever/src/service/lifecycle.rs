@@ -483,7 +483,9 @@ impl Service {
 
     /// Removes a deleted thread's own files, such as its Chromium's profile, once its processes
     /// have ended. The folder gets another name first, so that nobody writes into it by the old one
-    /// while it goes. A thread ID that is not a plain name is never joined to the path.
+    /// while it goes. A write that had found the folder by then can still add a file to it, so a
+    /// folder that is not empty after all is removed again. A thread ID that is not a plain name
+    /// is never joined to the path.
     fn remove_thread_files(&mut self, thread: &str, log: &mut Log) {
         let Some(dir) = self.thread_files.as_ref() else {
             return;
@@ -496,7 +498,14 @@ impl Service {
         if std::fs::rename(&path, &leaving).is_ok() {
             path = leaving;
         }
-        match std::fs::remove_dir_all(&path) {
+        let mut removed = std::fs::remove_dir_all(&path);
+        for _ in 0..3 {
+            if !matches!(&removed, Err(e) if e.kind() == std::io::ErrorKind::DirectoryNotEmpty) {
+                break;
+            }
+            removed = std::fs::remove_dir_all(&path);
+        }
+        match removed {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
