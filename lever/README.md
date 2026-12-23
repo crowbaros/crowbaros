@@ -243,33 +243,36 @@ Harness instances are never passed on Lever's command line.
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
   Auto runs shell commands without asking, in the CLI's terminal sandbox.
   Accept edits changes files in the workspace without asking and requests
-  permission for a shell command.
-  **Full access** is Lever's own, since the CLI reports no such mode. The
-  session runs in `accept-edits`, and Lever answers each request in the
-  thread with the CLI's one-time choice, never an "always" choice. A request
-  with no one-time choice, and a question from the Agent, still wait for the
-  person. Each thread keeps its own mode. A change of mode decides the next
-  request and never answers one that already waits. Acts as root still ask,
-  and Shares are still required. A `deny` rule in the CLI's own settings still
-  applies. Full access has no terminal sandbox unless `--sandbox` is in the
-  launch arguments or the CLI's settings turn it on. Commands then run in it,
-  and Lever allows one that asks to run outside it.
-  In Ask first, Accept edits and Auto, Lever also answers requests for the
-  Crowbar tools that only read or that Fulcrum guards, as it does for Claude
-  Code. Plan asks for each. A request for any other Crowbar tool shows its
-  arguments. The CLI lets another server take the name `crowbar`, so Lever
-  names its own `crowbar_` and a suffix for the thread, and checks that name
-  before it answers. A rule in the CLI's settings for `mcp(crowbar/...)` does
-  not match it. For a command request Lever shows the full command line
-  when the CLI supplies it. A warning from the CLI appears with the choice
-  it applies to in the drawer and the terminal.
+  permission for a shell command. For a command request Lever shows the full
+  command line when the CLI supplies it. A warning from the CLI appears with
+  the choice it applies to in the drawer and the terminal.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
-  existing title. A default of Full access applies to new Antigravity
-  threads. Plan alone gives no OS guarantee of read-only access. See the
-  [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md),
-  [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md)
-  and [Full access checks](../docs/development/antigravity-full-access-2026-12-23.md).
+  existing title. Plan alone gives no OS guarantee of read-only access. See the
+  [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md)
+  and [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md).
+- **Antigravity Full access.** The CLI reports no such mode, so Lever
+  provides it. The session runs in `accept-edits`, and Lever answers each of
+  the thread's requests with the CLI's one-time choice. It never picks an
+  "always" choice. A request with no one-time choice and a question from the
+  Agent still wait for the person. Acts as root still ask, and Shares are still
+  required.
+  Each thread keeps its own mode, and a new one follows the default. A
+  change of mode decides the next request. It never answers one that is
+  already waiting for the person.
+  A `deny` rule in the CLI's own settings still applies. Commands run outside
+  the terminal sandbox unless `--sandbox` is in the launch arguments or the
+  CLI's settings turn it on. With the sandbox on, Lever still allows a command
+  that asks to run outside it. See the
+  [Full access checks](../docs/development/antigravity-full-access-2026-12-23.md).
+- **Crowbar tools in Antigravity.** In Ask first, Accept edits and Auto,
+  Lever answers the CLI's request for a Crowbar tool that only reads or that
+  Fulcrum guards, as it does for Claude Code. Any other Crowbar tool asks, and
+  the request shows its arguments. In Plan they all ask.
+  The CLI lets another server in its settings take the name `crowbar`.
+  Lever therefore names its own `crowbar_` with a suffix for the thread and
+  recognizes only that name. Rules for `mcp(crowbar/...)` in the CLI's settings
+  do not match it.
 - **Antigravity questions.** The drawer and terminal can answer the CLI's
   ordinary `ask_question` forms. Pick one or more choices as offered, type
   a different answer or skip the whole request. Stop withdraws the question.

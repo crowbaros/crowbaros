@@ -247,7 +247,7 @@ impl AcpDialect for AntigravityDialect {
         if let Some(server) = &self.server
             && spec.name == MCP_SERVER_NAME
         {
-            spec.name = server.name().to_owned();
+            server.name().clone_into(&mut spec.name);
         }
         spec
     }

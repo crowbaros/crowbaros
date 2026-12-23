@@ -207,7 +207,7 @@ fn shown_arguments(arguments: &Value) -> Option<String> {
     let mut text = truncate_detail_lines(&serde_json::to_string_pretty(arguments).ok()?);
     if text.len() > MAX_BYTES {
         let more = text.split_off(text.floor_char_boundary(MAX_BYTES)).len();
-        text.push_str(&format!("\n… {more} more bytes"));
+        text = format!("{text}\n… {more} more bytes");
     }
     Some(text)
 }
