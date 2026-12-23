@@ -263,7 +263,7 @@ impl CopyReviewEnv {
 }
 
 fn dir_identity(path: &Path) -> DirectoryIdentity {
-    DirectoryIdentity::from(&fs::metadata(path).unwrap())
+    DirectoryIdentity::at(path).unwrap()
 }
 
 fn recover_req(project: &str, from: &Path, to: &Path) -> Value {

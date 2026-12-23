@@ -1,9 +1,10 @@
 use super::super::entries::{READ_FILE, changed, git_metadata, open_entry, unchanged};
 use super::stage::{DIRECTORY, PRIVATE};
-use super::{CopyExclusion, File, Metadata, Path, Progress, Result, failure};
+use super::{CopyExclusion, File, Path, Progress, Result, failure};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, ioctl_ficlone, mkdirat, openat, statat};
 use rustix::io::Errno;
 use std::ffi::OsStr;
+use std::fs::Metadata;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;

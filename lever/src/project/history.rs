@@ -1,11 +1,13 @@
 use super::entries::{Ignores, READ_FILE, excluded_name, git_metadata, open_entry, unchanged};
 use super::{Folder, ProjectError, copies};
-use crowbar_protocol::lever::{ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity};
+use crowbar_protocol::lever::{
+    ChangeDetail, ChangeKind, ChangedFile, CopyExclusion, CopyFolder, DirectoryIdentity, folder_part, same_folder,
+};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags, statat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use similar::TextDiff;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Read;
@@ -102,6 +104,7 @@ pub(crate) struct Snapshot {
 struct Scan<'a> {
     scope: &'a Scope,
     registered: &'a [String],
+    others: OtherFolders<'a>,
     base: &'a Path,
     snapshot: Snapshot,
     ignores: Ignores,
@@ -114,16 +117,46 @@ struct Scan<'a> {
     deadline: Instant,
 }
 
+struct OtherFolders<'a>(HashMap<&'a str, Vec<&'a str>>);
+
+impl<'a> OtherFolders<'a> {
+    fn new(identities: impl Iterator<Item = &'a String>) -> Self {
+        let mut folders = HashMap::<_, Vec<_>>::new();
+        for identity in identities {
+            folders
+                .entry(folder_part(identity))
+                .or_default()
+                .push(identity.as_str());
+        }
+        Self(folders)
+    }
+
+    fn contain(&self, identity: &str) -> bool {
+        self.0
+            .get(folder_part(identity))
+            .is_some_and(|saved| saved.iter().any(|saved| same_folder(saved, identity)))
+    }
+}
+
 impl Scope {
     fn contains(&self, ancestors: &[Folder], registered: &[String]) -> bool {
         let mut inside = false;
         for folder in ancestors.iter().rev() {
-            if self.excluded.contains(Path::new(&folder.path)) || self.excluded_identities.contains(&folder.identity) {
+            if self.excluded.contains(Path::new(&folder.path))
+                || self
+                    .excluded_identities
+                    .iter()
+                    .any(|saved| same_folder(saved, &folder.identity))
+            {
                 return false;
             }
-            if self.folders.contains(folder) {
+            if self
+                .folders
+                .iter()
+                .any(|saved| saved.is(&folder.path, &folder.identity))
+            {
                 inside = true;
-            } else if inside && registered.binary_search(&folder.identity).is_ok() {
+            } else if inside && registered.iter().any(|saved| same_folder(saved, &folder.identity)) {
                 return false;
             }
         }
@@ -157,6 +190,7 @@ pub(crate) fn capture(scope: &Scope, registered: &[String], limits: TimeLimits) 
     let mut scan = Scan {
         scope,
         registered,
+        others: OtherFolders::new(scope.excluded_identities.iter().chain(registered)),
         base,
         snapshot: Snapshot {
             ancestors,
@@ -315,10 +349,9 @@ impl Scan<'_> {
                 if depth >= MAX_DEPTH {
                     return Err(unavailable());
                 }
-                let (child, meta) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
-                let identity = DirectoryIdentity::from(&meta);
-                if self.scope.excluded_identities.contains(&identity.0)
-                    || self.registered.binary_search(&identity.0).is_ok()
+                let (child, _) = open_entry(dir, name, READ_FILE | OFlags::DIRECTORY, &stat)?;
+                let identity = DirectoryIdentity::of(&child)?;
+                if self.others.contain(&identity.0)
                     || git_metadata(&child)?
                     || match statat(&child, ".git", AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(_) => true,

@@ -105,7 +105,7 @@ impl Store {
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM thread_sides s JOIN threads c ON c.id=s.child
                  LEFT JOIN threads p ON p.id=s.parent WHERE c.id=?1 AND c.archived=0
-                 AND c.cwd=s.cwd AND s.cwd=?2 AND s.folder_id=?3 AND c.mode=s.access
+                 AND c.cwd=s.cwd AND s.cwd=?2 AND same_folder(s.folder_id,?3) AND c.mode=s.access
                  AND c.harness_instance=s.instance AND c.session_instance=s.instance
                  AND c.model=s.model AND c.effort=s.effort AND c.project_choices IS NULL
                  AND (s.independent OR (p.archived=0 AND p.cwd=s.cwd AND p.project_id IS c.project_id
