@@ -845,6 +845,13 @@ impl<'a> Recorded<'a> {
             .and_then(|active| active.desired_effort.clone())
     }
 
+    pub(super) fn switches_asked(&self, thread_id: &str) -> Option<&'a crate::harness::Switches> {
+        self.turns
+            .working_turn(thread_id)
+            .filter(|active| !matches!(active.dispatch, TurnDispatch::PromptInFlight { .. }))
+            .map(|active| &active.desired_switches)
+    }
+
     /// Whether a thread that moved to another folder still holds the
     /// session it had before.
     pub(super) fn holds_old_session(&self, thread_id: &str) -> bool {
@@ -2759,6 +2766,10 @@ impl<'a> Recorder<'a> {
                 .push_subagent_ending(thread_id, subagent_id, state, error.map(str::to_string));
         }
         broadcasts
+    }
+
+    pub(super) fn has_note(&self, thread_id: &str, plain_text: &str) -> bool {
+        self.store.has_note(thread_id, plain_text).unwrap_or(false)
     }
 
     /// Keeps a note on a turn of a thread and tells who is watching.

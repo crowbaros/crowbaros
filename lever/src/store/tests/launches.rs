@@ -321,6 +321,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
         harness_name: "Desk".into(),
         model: "small".into(),
         effort: Some("high".into()),
+        switches: Default::default(),
         mode: "ask-first".into(),
         state: ThreadState::Working,
         turn: Some(1),
@@ -334,6 +335,7 @@ fn a_launch_owns_one_receipt_and_turn_even_after_an_interrupted_send_or_deletion
         project_baseline: None,
         request: &request,
         source: Some(("owner", 5)),
+        switches: &Default::default(),
         folders: std::slice::from_ref(&folder),
         receipt: &receipt,
     };
@@ -521,6 +523,7 @@ fn upgrade_launch_schema(version: u32) {
         harness_name: "Desk".into(),
         model: "original".into(),
         effort: None,
+        switches: Default::default(),
         mode: "read-only".into(),
         state: ThreadState::Idle,
         turn: None,
@@ -533,6 +536,7 @@ fn upgrade_launch_schema(version: u32) {
                 project_baseline,
                 request: &request,
                 source: None,
+                switches: &Default::default(),
                 folders: std::slice::from_ref(&folder),
                 receipt: &receipt,
             },
@@ -559,6 +563,8 @@ fn upgrade_launch_schema(version: u32) {
              DROP INDEX thread_working_folder;
              ALTER TABLE threads DROP COLUMN copy_id;
              ALTER TABLE launch_requests DROP COLUMN preparing_copy;
+             ALTER TABLE threads DROP COLUMN switches;
+             ALTER TABLE projects DROP COLUMN default_switches;
              UPDATE projects SET default_instance='desk', default_model='writer', default_effort='high',
                default_mode='workspace-write', default_workspace='copy';",
         )
@@ -572,6 +578,7 @@ fn upgrade_launch_schema(version: u32) {
         instance: Some("desk".into()),
         model: Some("writer".into()),
         effort: Some("high".into()),
+        switches: Default::default(),
         mode: Some("workspace-write".into()),
     };
     for now in [3, 4] {

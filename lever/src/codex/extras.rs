@@ -1,8 +1,10 @@
-use crate::harness::{HarnessCommand, HarnessEvent};
+use crate::harness::{HarnessCommand, HarnessEvent, SwitchInfo, SwitchTo, Switches, TypedSwitch};
 use crowbar_protocol::lever::CommandKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+const FAST: &str = "fast";
 
 pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
     vec![
@@ -10,6 +12,63 @@ pub(super) fn probes(cwd: &str) -> Vec<(&'static str, Value)> {
         ("collaborationMode/list", json!({})),
         ("account/rateLimits/read", json!({"excludeResetCreditDetails":true})),
     ]
+}
+
+/// Something a later Codex version can stop offering without affecting the
+/// rest of a thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Ability {
+    Skills,
+    Planning,
+    Limits,
+    Fast,
+    Compaction,
+    BackgroundCompaction,
+    Suggestions,
+    Steering,
+    Forks,
+    SavedSessions,
+    ReadOnlyChecks,
+    Requests,
+}
+
+impl Ability {
+    pub(super) fn of(method: &str) -> Option<Self> {
+        match method {
+            "skills/list" => Some(Self::Skills),
+            "collaborationMode/list" => Some(Self::Planning),
+            "account/rateLimits/read" => Some(Self::Limits),
+            _ => None,
+        }
+    }
+
+    /// Whether the person would otherwise see it stop working without a word.
+    pub(super) fn silent(self) -> bool {
+        matches!(
+            self,
+            Self::Skills | Self::BackgroundCompaction | Self::Suggestions | Self::Steering | Self::Forks
+        )
+    }
+
+    pub(super) fn missing(self) -> String {
+        if self == Self::ReadOnlyChecks {
+            return crate::harness::review_failure::VERSION.into();
+        }
+        let what = match self {
+            Self::Skills => "listing skills",
+            Self::Planning => "planning",
+            Self::Limits => "account limits",
+            Self::Fast => "Fast",
+            Self::Compaction => "compacting on request",
+            Self::BackgroundCompaction => "background compaction",
+            Self::Suggestions => "suggested replies",
+            Self::Steering => "steering",
+            Self::Forks => "native forks",
+            Self::SavedSessions => "reading saved sessions",
+            Self::ReadOnlyChecks | Self::Requests => "a request this thread needs",
+        };
+        format!("Lever cannot use {what} with this Codex version.")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,21 +199,34 @@ pub(super) struct Extras {
     limits: Option<String>,
     context: Option<String>,
     pub(super) last_usage_turn: Option<String>,
-    fast_tiers: HashMap<String, String>,
+    fast_tiers: Option<HashMap<String, String>>,
     model: Option<String>,
     tier: Option<String>,
     fast: Option<bool>,
     planning: Option<bool>,
     offers_planning: bool,
+    lost: BTreeSet<Ability>,
 }
 
 impl Extras {
+    /// Returns whether `ability` was still offered until now.
+    pub(super) fn lose(&mut self, ability: Ability) -> bool {
+        if ability == Ability::Fast {
+            self.fast = Some(false);
+        }
+        self.lost.insert(ability)
+    }
+
+    pub(super) fn lacks(&self, ability: Ability) -> bool {
+        self.lost.contains(&ability)
+    }
+
     pub(super) fn planning(&self) -> bool {
         self.planning == Some(true)
     }
 
     pub(super) fn reset_models(&mut self) {
-        self.fast_tiers.clear();
+        self.fast_tiers = None;
         self.model = None;
         self.skills.clear();
         self.offers_planning = false;
@@ -169,6 +241,7 @@ impl Extras {
         if self.model.as_deref() != model {
             self.clear_context();
             self.last_usage_turn = None;
+            self.fast = self.fast.map(|_| false);
         }
         self.model = model.map(str::to_owned);
     }
@@ -197,6 +270,7 @@ impl Extras {
                 }
             }
             "model/list" => {
+                let fast_tiers = self.fast_tiers.get_or_insert_default();
                 for model in payload["data"].as_array()? {
                     let Some(name) = model["model"].as_str().or_else(|| model["id"].as_str()) else {
                         continue;
@@ -214,9 +288,9 @@ impl Extras {
                         .filter_map(|t| t["id"].as_str().or_else(|| t.as_str()))
                         .find(|t| matches!(*t, "fast" | "priority"))
                     {
-                        self.fast_tiers.insert(name.to_owned(), tier.to_owned());
+                        fast_tiers.insert(name.to_owned(), tier.to_owned());
                         if let Some(id) = model["id"].as_str() {
-                            self.fast_tiers.insert(id.to_owned(), tier.to_owned());
+                            fast_tiers.insert(id.to_owned(), tier.to_owned());
                         }
                     }
                 }
@@ -307,17 +381,51 @@ impl Extras {
     }
 
     fn fast_tier(&self) -> Option<&str> {
-        self.fast_tiers.get(self.model.as_ref()?).map(String::as_str)
+        if self.lacks(Ability::Fast) {
+            return None;
+        }
+        let fast_tiers = self.fast_tiers.as_ref()?;
+        fast_tiers.get(self.model.as_ref()?).map(String::as_str)
+    }
+
+    pub(super) fn offers(&self, model: &str) -> Option<Vec<SwitchInfo>> {
+        let offered = self.fast_tiers.as_ref()?.contains_key(model) && !self.lacks(Ability::Fast);
+        let fast = offered.then(|| SwitchInfo {
+            id: FAST.into(),
+            name: "Fast".into(),
+            description: "Faster replies that can use more credits.".into(),
+        });
+        Some(fast.into_iter().collect())
+    }
+
+    pub(super) fn switches(&self) -> Switches {
+        self.fast_tier()
+            .map(|_| (FAST.to_owned(), self.runs_fast()))
+            .into_iter()
+            .collect()
+    }
+
+    pub(super) fn set_switches(&mut self, switches: &Switches) {
+        if self.fast_tier().is_some()
+            && let Some(on) = switches.get(FAST)
+        {
+            self.fast = Some(*on);
+        }
+    }
+
+    fn runs_fast(&self) -> bool {
+        self.fast == Some(true)
+    }
+
+    fn configured_fast(&self) -> bool {
+        matches!(self.tier.as_deref(), Some("fast" | "priority"))
     }
 
     fn speed(&self) -> String {
         match self.fast {
             Some(true) => "Fast on".to_owned(),
-            Some(false) => "Fast off".to_owned(),
-            None => match self.tier.as_deref() {
-                Some("fast" | "priority") => "Following configured speed (Fast)".to_owned(),
-                _ => "Following configured speed".to_owned(),
-            },
+            None if !self.configured_fast() => "Following configured speed".to_owned(),
+            _ => "Fast off".to_owned(),
         }
     }
 
@@ -332,12 +440,14 @@ impl Extras {
             });
         };
         if thread_id.is_some() {
-            add(
-                CommandKind::Compact,
-                "compact",
-                "Summarize context and keep the thread's record",
-                None,
-            );
+            if !self.lacks(Ability::Compaction) {
+                add(
+                    CommandKind::Compact,
+                    "compact",
+                    "Summarize context and keep the thread's record",
+                    None,
+                );
+            }
             if let Some(context) = &self.context {
                 add(CommandKind::Context, "context", context, None);
             }
@@ -353,7 +463,7 @@ impl Extras {
                 Some("on | off"),
             );
         }
-        if self.offers_planning {
+        if self.offers_planning && !self.lacks(Ability::Planning) {
             let state = if self.planning == Some(true) { "on" } else { "off" };
             add(
                 CommandKind::Planning,
@@ -398,10 +508,35 @@ impl Extras {
             self.select_model(Some(model));
         }
         let text = message.trim();
+        if let Some(typed) = typed_switch(text)
+            && (typed.to != SwitchTo::Unclear || !text.contains('\n'))
+        {
+            if self.lacks(Ability::Fast) {
+                return Err(Ability::Fast.missing());
+            }
+            if self.fast_tier().is_none() {
+                return Err("This Model does not offer Fast.".into());
+            }
+            let on = typed.state(self.runs_fast()).ok_or("Use /fast on or /fast off.")?;
+            let tier = if on { self.fast_tier() } else { None };
+            return Ok(Control::Update(
+                SettingsChange::Fast(on),
+                json!({"threadId":params["threadId"], "serviceTier":tier}),
+            ));
+        }
         if !text.contains('\n') && text.starts_with('/') {
             let (command, arg) = text
                 .split_once(char::is_whitespace)
                 .map_or((text, ""), |(name, arg)| (name, arg.trim()));
+            let needs = match command {
+                "/compact" => Some(Ability::Compaction),
+                "/limits" => Some(Ability::Limits),
+                "/plan" => Some(Ability::Planning),
+                _ => None,
+            };
+            if let Some(ability) = needs.filter(|ability| self.lacks(*ability)) {
+                return Err(ability.missing());
+            }
             match command {
                 "/compact" if arg.is_empty() => return Ok(Control::Compact),
                 "/limits" if arg.is_empty() => {
@@ -429,25 +564,11 @@ impl Extras {
                         json!({"threadId":params["threadId"], "collaborationMode":mode}),
                     ));
                 }
-                "/fast" => {
-                    if self.fast_tier().is_none() {
-                        return Err("This Model does not offer Fast.".into());
-                    }
-                    let current = self
-                        .fast
-                        .unwrap_or(matches!(self.tier.as_deref(), Some("fast" | "priority")));
-                    let on = toggle(arg, current, command)?;
-                    let tier = if on { self.fast_tier() } else { None };
-                    return Ok(Control::Update(
-                        SettingsChange::Fast(on),
-                        json!({"threadId":params["threadId"], "serviceTier":tier}),
-                    ));
-                }
                 _ => {}
             }
         }
-        if let Some(fast) = self.fast {
-            params["serviceTier"] = if fast { json!(self.fast_tier()) } else { Value::Null };
+        if self.fast.is_some() || self.configured_fast() {
+            params["serviceTier"] = json!(self.fast_tier().filter(|_| self.runs_fast()));
         }
         if let Some(planning) = self.planning {
             params["collaborationMode"] = self.collaboration_mode(planning, params)?;
@@ -470,6 +591,10 @@ impl Extras {
             }
         }
     }
+}
+
+pub(super) fn typed_switch(text: &str) -> Option<TypedSwitch> {
+    TypedSwitch::read(FAST, "/fast", SwitchTo::Other, text)
 }
 
 fn toggle(arg: &str, current: bool, command: &str) -> Result<bool, String> {
@@ -612,10 +737,10 @@ mod tests {
         );
         let mut params = json!({"model":"quick","effort":"high","sandboxPolicy":{"type":"readOnly"}});
         assert_eq!(extras.prepare("hello", &mut params), Ok(Control::Send));
-        assert!(params.get("serviceTier").is_none());
+        assert_eq!(params.get("serviceTier"), Some(&Value::Null));
         assert!(params.get("collaborationMode").is_none());
         params["threadId"] = json!("native");
-        let Control::Update(change, update) = extras.prepare("/fast", &mut params).unwrap() else {
+        let Control::Update(change, update) = extras.prepare("/FAST Off", &mut params).unwrap() else {
             panic!()
         };
         assert_eq!(update, json!({"threadId":"native","serviceTier":null}));

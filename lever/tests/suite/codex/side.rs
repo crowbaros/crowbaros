@@ -5,14 +5,14 @@ fn request(parent: &str, key: usize, text: &str) -> Value {
         "model":"fixture","effort":"high","project":null},"draft_key":format!("{key:032x}"),"text":text})
 }
 
-fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
+pub(super) fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("with-forks"), "").unwrap();
     let (lever, _, parent) = review_parent(dir);
     let peer = handshake(&lever.surface);
     (lever, peer, parent)
 }
 
-fn ask(peer: &mut UnixStream, parent: &str, key: usize, text: &str) -> String {
+pub(super) fn ask(peer: &mut UnixStream, parent: &str, key: usize, text: &str) -> String {
     let reply = call(peer, request(parent, key, text));
     assert_eq!(reply["reply"], "sent", "{reply}");
     assert_eq!(reply["turn"], 1);
@@ -37,6 +37,38 @@ fn archive_attempted(dir: &Path) -> Vec<String> {
         .lines()
         .map(str::to_owned)
         .collect()
+}
+
+#[test]
+fn a_side_asks_for_the_standard_speed_whatever_the_parent_runs_at_and_a_fork_keeps_it() {
+    let dir = TempDir::new();
+    let (_lever, mut drawer, parent) = setup(&dir.0);
+    call(&mut drawer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let set = call(
+        &mut drawer,
+        json!({"op":"set-switch","thread":parent,"switch":"fast","on":true}),
+    );
+    assert_eq!(set["switches"]["fast"], true, "{set}");
+    let speed = |drawer: &mut UnixStream, thread: &str| {
+        let (_, turn) = send(drawer, Some(thread), "Which speed?");
+        text_of(&turn_events(drawer, thread, turn))
+    };
+    assert_eq!(speed(&mut drawer, &parent), "priority");
+    let side = ask(&mut drawer, &parent, 1, "Which speed?");
+    assert_eq!(text_of(&turn_events(&mut drawer, &side, 1)), "None");
+    for change in [
+        json!({"op":"send","thread":side,"switches":{"fast":true},"text":"Which speed?"}),
+        json!({"op":"set-switch","thread":side,"switch":"fast","on":true}),
+    ] {
+        assert_eq!(call(&mut drawer, change.clone())["reply"], "error", "{change}");
+    }
+    assert!(resume(&mut drawer, &side).get("switches").is_none());
+    let again = json!({"op":"set-switch","thread":parent,"switch":"fast","on":true});
+    assert_eq!(call(&mut drawer, again)["reply"], "switches-set");
+    let fork = call(&mut drawer, json!({"op":"fork-thread","thread":parent,"key":"copy"}));
+    let fork = fork["thread"].as_str().unwrap_or_else(|| panic!("{fork}")).to_owned();
+    assert_eq!(resume(&mut drawer, &fork)["switches"]["fast"], true);
+    assert_eq!(speed(&mut drawer, &fork), "priority");
 }
 
 #[test]

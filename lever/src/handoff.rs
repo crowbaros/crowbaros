@@ -808,6 +808,7 @@ mod tests {
             harness_name: None,
             model: None,
             effort: None,
+            switches: Default::default(),
             mode: "ask-first".to_string(),
             started: 1000,
             updated: 1010,

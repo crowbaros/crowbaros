@@ -123,6 +123,7 @@ impl Launch {
                 instance: request.instance,
                 model: request.model,
                 effort: request.effort,
+                switches: request.switches.unwrap_or_default(),
                 mode: request.mode,
                 ..Default::default()
             }),

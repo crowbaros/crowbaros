@@ -113,7 +113,6 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     tracks_signin: HarnessKind::Acp.tracks_signin(),
     live_models_imply_signin: false,
     min_version: None,
-    require_same_minor: false,
     version_args: |instance| instance.args.is_empty().then_some(&[]),
     version_probe_scrub_inherited_env: &[],
     version_probe_keep_configured_env: &[],
@@ -130,6 +129,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: acp_continuation_key,
     known_modes: &[],
     models_follow_cwd: true,
+    typed_switch: None,
     native_image_generator: None,
 };
 

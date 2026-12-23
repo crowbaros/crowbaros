@@ -167,7 +167,7 @@ pub(super) fn find(snapshot: &Snapshot, search: &str, hidden: bool, lazy: bool) 
         if !catalog.supported {
             row.note = Some("This harness does not offer Model selection.");
         }
-        let mut models = customized_models(Some(&inst.models), catalog, hidden);
+        let mut models = customized_models(Some((inst.kind, &inst.models)), catalog, hidden);
         row.default_model = catalog
             .default_model
             .as_deref()

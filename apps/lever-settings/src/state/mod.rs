@@ -18,7 +18,7 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AddedModel, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
     HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation,
-    SecretValue, StatusInfo, TitleModel, is_valid_instance_id,
+    SecretValue, StatusInfo, SwitchInfo, Switches, TitleModel, is_valid_instance_id,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -409,6 +409,7 @@ impl LeverSettingsState {
             snapshot.new_thread.instance = None;
             snapshot.new_thread.model = None;
             snapshot.new_thread.effort = None;
+            snapshot.new_thread.switches.clear();
         }
         if snapshot.titles.instance.as_deref() == Some(id) {
             snapshot.titles = TitleModel::default();
@@ -667,6 +668,7 @@ impl LeverSettingsState {
             next.instance = instance;
             next.model = None;
             next.effort = None;
+            next.switches.clear();
         }
         self.save_new_thread(next, backend)
     }
@@ -679,6 +681,7 @@ impl LeverSettingsState {
         if next.model != model {
             next.model = model;
             next.effort = None;
+            next.switches.clear();
         }
         self.save_new_thread(next, backend)
     }
@@ -689,6 +692,19 @@ impl LeverSettingsState {
         }
         let mut next = self.instances.new_thread.clone();
         next.effort = effort;
+        self.save_new_thread(next, backend)
+    }
+
+    pub(crate) fn set_new_thread_switch(&mut self, id: String, on: bool, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let mut next = self.instances.new_thread.clone();
+        if on {
+            next.switches.insert(id, true);
+        } else {
+            next.switches.remove(&id);
+        }
         self.save_new_thread(next, backend)
     }
 

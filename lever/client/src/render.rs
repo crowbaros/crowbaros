@@ -7,7 +7,7 @@ use crate::connection::plain;
 use crate::links::AnswerLinks;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, RESULT_WAITS, RecoveryState, Reply,
-    RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, TAKE_BACK,
+    RequestState, RequestWire, RetryOffer, SubagentEventWire, SubagentState, SubagentWire, Switches, TAKE_BACK,
     TOOL_REQUEST_THREAD, TaskDiscussion, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnDelegate, TurnFailure,
     TurnOrigin, TurnState, TurnWire, canonical_mode_name, is_instance_sign_in_hint, steer_offset,
 };
@@ -158,6 +158,15 @@ pub(crate) fn task_origin(parent: &TaskParent) -> String {
         parent.turn,
         plain(&parent.group)
     )
+}
+
+pub(crate) fn switched_on(switches: &Switches) -> Option<String> {
+    let on: Vec<_> = switches
+        .iter()
+        .filter(|(_, on)| **on)
+        .map(|(id, _)| plain(id))
+        .collect();
+    (!on.is_empty()).then(|| on.join(", "))
 }
 
 pub(crate) fn task_line(task: &TaskSummary, group_status: Option<RecoveryState>) -> String {

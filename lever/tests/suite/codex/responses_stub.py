@@ -5,11 +5,13 @@ Usage: responses_stub.py plain|code-mode CALLS [PORT]
 
 Prints its loopback port, then answers each request with the next tool call in
 CALLS, a JSON list of `{"name", "arguments"}` for the Crowbar bridge, or for
-Codex itself with `"native": true` and the `"namespace"` it has, if any. After the last one, its answer is a JSON
-list of what each tool said. Codex lists no
+Codex itself with `"native": true` and the `"namespace"` it has, if any. A
+call named `offered` lists the tools the Model was given instead. After the
+last one, its answer is a JSON list of what each tool said. Codex lists no
 tools in the request of a Model that calls them through code mode. The answer
-says so when Codex and the wanted style differ. A helper told to
-`Keep looking` runs one short command after another.
+says so when Codex and the wanted style differ. "Which speed?" is answered with
+the service tier the request asks for. A helper told to `Keep looking` runs one
+short command after another.
 """
 import http.server
 import json
@@ -31,12 +33,19 @@ def said(item):
     return text
 
 
+def names(tools):
+    for tool in tools:
+        yield from names(tool["tools"]) if "tools" in tool else [tool.get("name", tool["type"])]
+
+
 def message(text):
     return {"type": "message", "id": "answer", "role": "assistant",
             "content": [{"type": "output_text", "text": text}]}
 
 
 def reply(request):
+    if "Which speed?" in json.dumps(request["input"][-1]):
+        return message(request.get("service_tier") or "standard")
     if CODE_MODE == bool(request.get("tools")):
         return message("Codex did not offer its tools in the wanted style.")
     outputs = [item for item in request["input"] if item.get("type") in OUTPUTS]
@@ -44,16 +53,20 @@ def reply(request):
     if any(item.get("role") == "user" and "Keep looking" in json.dumps(item) for item in request["input"]):
         return {"type": "function_call", "id": f"look-{turn}", "call_id": f"look-{turn}", "name": "exec_command",
                 "arguments": json.dumps({"cmd": "sleep 1"})}
+    offered = list(names(request.get("tools", [])))
     if turn == len(CALLS):
-        return message(json.dumps([said(item) for item in outputs]))
+        return message(json.dumps([said(item) for item in outputs] + ([] if CODE_MODE else [json.dumps(offered)])))
     call = CALLS[turn]
     arguments = json.dumps(call["arguments"])
     native = call.get("native", False)
     if not CODE_MODE:
         return {"type": "function_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
-                **({"namespace": call.get("namespace")} if native else {"namespace": "mcp__crowbar"}), "name": call["name"], "arguments": arguments}
+                "namespace": call.get("namespace") if native else "mcp__crowbar",
+                "name": call["name"], "arguments": arguments}
     tool = call["name"] if native else f"mcp__crowbar__{call['name']}"
     script = f"text(JSON.stringify(await tools.{tool}({arguments})));"
+    if call["name"] == "offered":
+        script = "text(JSON.stringify(ALL_TOOLS.map(tool => tool.name)));"
     return {"type": "custom_tool_call", "id": f"item-{turn}", "call_id": f"call-{turn}",
             "name": "exec", "input": script}
 

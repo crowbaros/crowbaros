@@ -11,14 +11,14 @@ mod setup;
 use crate::harness::{
     Departing, EffortOption, EffortSelector, EffortTarget, Harness, HarnessCapabilities, HarnessConfig,
     HarnessEvent as Event, HarnessLaunchOptions, HarnessSpawnError, LaunchSession, MAX_IMAGES_IN_ACT, ModelCatalog,
-    ModelOption, PromptAttachments, PromptCheck, SessionHistory, TurnOutcome, ViewedImage,
+    ModelOption, PromptAttachments, PromptCheck, SessionHistory, Switches, TurnOutcome, ViewedImage,
 };
 use crate::harness_process::HarnessProcess;
 use crate::mcp::{self, McpServerSpec};
 use access::Access;
 use crowbar_protocol::lever::CODEX_HOME_ENV;
 pub(crate) use discovery::discoverer;
-use extras::{Control, Extras};
+use extras::{Ability, Control, Extras, SettingsChange};
 use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -196,8 +196,16 @@ enum DiscardPhase {
 struct ForkDiscard {
     phase: DiscardPhase,
     message: String,
-    stop_for_access: bool,
+    after: AfterDiscard,
     deadline: Instant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterDiscard {
+    Fail,
+    StopForAccess,
+    /// Opens a new session with the thread's history.
+    Reopen,
 }
 
 impl ForkDiscard {
@@ -276,14 +284,17 @@ enum Pending {
     Suggestion(u64, String),
     Models,
     Extra(&'static str),
+    Compaction,
     Account,
     Config,
+    Features(Box<Access>),
     Requirements(Box<Access>),
     Scope,
     ForkScope,
     ForkTurns,
     ForkGoal(Box<Value>),
     Open,
+    ReviewFeatures(Box<Value>),
     ReviewTools(Box<Value>),
     History,
     Turn(u64),
@@ -327,6 +338,12 @@ impl Protocol {
                 .iter()
                 .filter(|m| !m.hidden)
                 .map(|m| (m.id.clone(), m.efforts()))
+                .collect(),
+            switches: self
+                .models
+                .iter()
+                .filter(|m| !m.hidden)
+                .filter_map(|m| Some((m.id.clone(), self.extras.offers(&m.id)?)))
                 .collect(),
             models: self
                 .models
@@ -423,6 +440,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -436,6 +454,7 @@ impl Protocol {
                 Pending::Models
                     | Pending::Account
                     | Pending::Config
+                    | Pending::Features(_)
                     | Pending::Requirements(_)
                     | Pending::Scope
                     | Pending::History
@@ -443,6 +462,7 @@ impl Protocol {
                     | Pending::ForkScope
                     | Pending::ForkTurns
                     | Pending::ForkGoal(_)
+                    | Pending::ReviewFeatures(_)
                     | Pending::ReviewTools(_)
             )
         });
@@ -517,6 +537,37 @@ impl Protocol {
         });
     }
 
+    /// Records that this Codex version lacks `ability` and stops offering it.
+    /// Tells the person once when nothing else would.
+    fn lose(&mut self, ability: Ability) {
+        if !self.extras.lose(ability) || self.thread.is_empty() {
+            return;
+        }
+        if self.review.is_none() {
+            self.events.push(self.extras.commands(Some(&self.thread)));
+        }
+        if ability == Ability::Fast {
+            self.events.push(Event::CatalogUpdated {
+                thread_id: self.thread.clone(),
+                catalog: Some(self.catalog()),
+                current_model: None,
+                current_mode: None,
+                effort_changed: false,
+            });
+            self.events.push(Event::SwitchesChanged {
+                thread_id: self.thread.clone(),
+                typed: false,
+                note: None,
+            });
+        }
+        if ability.silent() {
+            self.events.push(Event::NoteOnce {
+                thread_id: self.thread.clone(),
+                text: ability.missing(),
+            });
+        }
+    }
+
     fn note(&mut self, text: &str) {
         self.events.push(Event::UnknownUpdate {
             thread_id: self.thread.clone(),
@@ -567,6 +618,8 @@ impl Harness for Codex {
         if !self.process.on_writable() {
             if self.protocol.discarding_fork.is_some() {
                 self.finish_fork_discard(DiscardEnd::Exited);
+                self.push_exited();
+            } else if self.protocol.review.is_some() && !self.protocol.initialized {
                 self.push_exited();
             }
             return false;
@@ -726,6 +779,10 @@ impl Harness for Codex {
     }
     fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
         self.thread_for_session(sid).and(self.protocol.effort.as_ref())
+    }
+    fn session_switches(&self, sid: &str) -> Switches {
+        self.thread_for_session(sid)
+            .map_or_default(|_| self.protocol.extras.switches())
     }
     fn prepare_access(&mut self, mode: &str, launch: Option<LaunchSession>) {
         self.protocol.requested = if launch.as_ref().is_some_and(|s| s.configured_access) {
@@ -888,7 +945,7 @@ impl Harness for Codex {
                     return;
                 };
                 self.protocol.fork = None;
-                if discard.stop_for_access {
+                if discard.after == AfterDiscard::StopForAccess {
                     self.protocol.deferred_archive = Some(session_id.to_string());
                     self.stop_for_access(&discard.message);
                 } else {
@@ -1046,6 +1103,9 @@ impl Harness for Codex {
         let Some((_, expected)) = self.protocol.completed_turn.take().filter(|(n, _)| *n == turn) else {
             return;
         };
+        if self.protocol.extras.lacks(Ability::Suggestions) {
+            return;
+        }
         let Some(session) = self.protocol.session.as_ref() else {
             return;
         };
@@ -1099,7 +1159,10 @@ impl Harness for Codex {
         true
     }
     fn can_steer(&self, sid: &str) -> bool {
-        self.thread_for_session(sid).is_some() && self.protocol.turn_id.is_some() && !self.protocol.stopping
+        self.thread_for_session(sid).is_some()
+            && self.protocol.turn_id.is_some()
+            && !self.protocol.stopping
+            && !self.protocol.extras.lacks(Ability::Steering)
     }
     fn steer(
         &mut self,
@@ -1208,6 +1271,15 @@ impl Harness for Codex {
             }
         };
         self.protocol.events.push(event);
+    }
+    fn set_session_switches(&mut self, tid: &str, turn: u64, _: &str, switches: &Switches) {
+        let p = &mut self.protocol;
+        p.extras.set_switches(switches);
+        p.events.push(Event::SwitchesSet {
+            thread_id: tid.into(),
+            turn,
+        });
+        p.events.push(p.extras.commands(Some(tid)));
     }
     fn is_listing_sessions(&self) -> bool {
         false

@@ -526,6 +526,9 @@ impl FakeHarness {
             | HarnessEvent::ModeSetFailed { thread_id, .. }
             | HarnessEvent::EffortSet { thread_id, .. }
             | HarnessEvent::EffortSetFailed { thread_id, .. }
+            | HarnessEvent::SwitchesSet { thread_id, .. }
+            | HarnessEvent::SwitchesSetFailed { thread_id, .. }
+            | HarnessEvent::SwitchesChanged { thread_id, .. }
             | HarnessEvent::PermissionRequested { thread_id, .. }
             | HarnessEvent::SubagentUpdated { thread_id, .. }
             | HarnessEvent::SubagentMessage { thread_id, .. }
@@ -536,6 +539,7 @@ impl FakeHarness {
             | HarnessEvent::ActImages { thread_id, .. }
             | HarnessEvent::ActOutput { thread_id, .. }
             | HarnessEvent::TitleUpdated { thread_id, .. }
+            | HarnessEvent::NoteOnce { thread_id, .. }
             | HarnessEvent::UnknownUpdate { thread_id, .. }
             | HarnessEvent::PromptFinished { thread_id, .. }
             | HarnessEvent::HistoryLoaded { thread_id, .. }

@@ -9,13 +9,14 @@ mod real_client;
 mod research;
 mod side;
 mod unanswered;
+mod versions;
 
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-fn start(dir: &Path) -> RunningLever {
+pub(crate) fn start(dir: &Path) -> RunningLever {
     start_with_instances(dir, Vec::new())
 }
 

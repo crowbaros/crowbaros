@@ -5,7 +5,7 @@ use super::widgets::{
 };
 use super::{Dropdown, LeverSettingsView};
 use crate::state::projects::{Field, defaults, limits, permits_mode, resolved};
-use crowbar_protocol::lever::{InstanceState, ProjectSummary, STARTING_MODES, StartSource, mode_name};
+use crowbar_protocol::lever::{InstanceState, ProjectSummary, STARTING_MODES, StartSource, SwitchInfo, mode_name};
 use gpui::{Context, Window, div, prelude::*, px};
 
 fn project_picker(view: &LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) -> gpui::Div {
@@ -13,7 +13,7 @@ fn project_picker(view: &LeverSettingsView, window: &mut Window, cx: &mut Contex
     let projects = &view.projects;
     let selected = projects.current();
     let key = menu.trigger();
-    let focus = view.focus_for(key, cx);
+    let focus = view.focus_for(&key, cx);
     let enabled = view.state.connected && projects.loaded && !projects.items.is_empty();
     let open = enabled && view.open_dropdown == Some(menu);
     let options = open.then(|| {
@@ -138,7 +138,7 @@ fn preference(
     let palette = view.palette;
     let menu = Dropdown::ProjectStart(field);
     let key = menu.trigger();
-    let focus = view.focus_for(key, cx);
+    let focus = view.focus_for(&key, cx);
     let snapshot = view.state.snapshot();
     let enabled = view.state.connected && snapshot.settings_error.is_none();
     let open = enabled && view.open_dropdown == Some(menu);
@@ -229,6 +229,76 @@ fn preference(
     )
 }
 
+fn switch_preference(
+    view: &LeverSettingsView,
+    project: &ProjectSummary,
+    index: usize,
+    (offered, on, source): (SwitchInfo, bool, StartSource),
+    window: &mut Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let palette = view.palette;
+    let menu = Dropdown::ProjectSwitch(index);
+    let key = menu.trigger();
+    let focus = view.focus_for(&key, cx);
+    let enabled = view.state.connected && view.state.snapshot().settings_error.is_none();
+    let open = enabled && view.open_dropdown == Some(menu);
+    let saved = project.start.switches.get(&offered.id).copied();
+    let word = |on: bool| if on { "On" } else { "Off" };
+    let label = offered.label().to_string();
+    let source = if source == StartSource::Project {
+        "This project · Reset in the menu"
+    } else {
+        source.label()
+    };
+    let description = format!("{source}. {}", offered.description);
+    let choices = open.then(|| {
+        let mut list = dropdown_box();
+        for (option, name, value) in [
+            ("inherit", "Use Lever Settings", None),
+            ("on", "On", Some(true)),
+            ("off", "Off", Some(false)),
+        ] {
+            let id = offered.id.clone();
+            let option = format!("{key}-{option}");
+            let focus = view.focus_for(&option, cx);
+            list = list.child(select_option(
+                option,
+                name,
+                saved == value,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, window, cx| {
+                    this.close_dropdown(window, cx);
+                    this.save_project_switch(id.clone(), value, cx);
+                    cx.notify();
+                }),
+            ));
+        }
+        list
+    });
+    let trigger = select_trigger(
+        key,
+        format!("Project {label}"),
+        word(on),
+        open,
+        enabled,
+        WidgetCtx::new(&focus, focus.is_focused(window), palette),
+        view.action_cb(cx, move |this, _, cx| {
+            if !this.projects.saving {
+                this.toggle_dropdown(menu);
+                cx.notify();
+            }
+        }),
+    )
+    .aria_description(description.clone());
+    settings_row(
+        label,
+        Some(&description),
+        dropdown_wrap(trigger, choices, view, window, cx),
+        palette,
+    )
+}
+
 pub(super) fn render(view: &LeverSettingsView, window: &mut Window, cx: &mut Context<LeverSettingsView>) -> gpui::Div {
     if let Some(editor) = &view.project_images {
         return super::project_images::render(view, editor, window, cx);
@@ -304,6 +374,11 @@ fn project_settings(view: &LeverSettingsView, window: &mut Window, cx: &mut Cont
     let mut rows = settings_group(palette);
     for field in Field::ALL {
         rows = rows.child(preference(view, project, field, window, cx));
+        if field == Field::Effort {
+            for (index, offered) in projects.switches(snapshot).into_iter().enumerate() {
+                rows = rows.child(switch_preference(view, project, index, offered, window, cx));
+            }
+        }
     }
     body = body.child(rows);
     if let Some(error) = projects.problem(snapshot) {

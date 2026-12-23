@@ -139,7 +139,7 @@ fn select(
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let key = menu.trigger();
-    let focus = view.focus_for(key, cx);
+    let focus = view.focus_for(&key, cx);
     let open = editable(view) && view.open_dropdown == Some(menu);
     let options = open.then(|| {
         let mut list = dropdown_box();

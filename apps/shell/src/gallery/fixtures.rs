@@ -10,6 +10,8 @@ use crate::agent::{
 };
 use crowbar_protocol::lever::{FailureCause, RetryOffer, TurnFailure};
 
+use crowbar_protocol::lever::SwitchInfo;
+
 pub(super) const HOME: &str = "/home/crowbar";
 
 pub(super) fn status(models_chosen: bool) -> StatusInfo {
@@ -44,6 +46,7 @@ pub(super) fn model(id: &str, name: &str, provider: &str, provider_name: &str) -
         provider_name: Some(provider_name.into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     }
 }
 
@@ -81,6 +84,28 @@ pub(super) fn offer() -> AgentEvent {
             .collect(),
         steering: true,
     })
+}
+
+pub(super) fn claude_switches() -> Vec<SwitchInfo> {
+    [
+        (
+            "fast",
+            "Fast",
+            "Faster replies that use credits at a higher rate, even when your plan has usage left.",
+        ),
+        (
+            "ultracode",
+            "Ultracode",
+            "Can start many subagents on each task and use many more tokens.",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, name, description)| SwitchInfo {
+        id: id.into(),
+        name: name.into(),
+        description: description.into(),
+    })
+    .collect()
 }
 
 pub(super) fn efforts() -> AgentEvent {
@@ -239,6 +264,7 @@ pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) ->
         harness_name: Some("OpenCode".into()),
         model: Some("anthropic/claude-sonnet-5-5".into()),
         effort: Some("medium".into()),
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working,
         pending_move: None,
@@ -1542,6 +1568,7 @@ pub(super) fn moved_thread() -> ResumedThread {
         harness_name: Some("Claude Work".into()),
         model: Some("claude-opus-4-7".into()),
         effort: Some("high".into()),
+        switches: Default::default(),
         mode: Some("ask-first".into()),
         working: false,
         pending_move: Some(PendingMoveWire {

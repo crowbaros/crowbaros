@@ -219,6 +219,7 @@ impl AcpHarness {
                 let result = if no_models {
                     Ok(ModelCatalog {
                         efforts: Default::default(),
+                        switches: Default::default(),
                         supported: true,
                         models: Vec::new(),
                         default_model: None,
@@ -426,6 +427,7 @@ impl AcpHarness {
                     None => (
                         ModelCatalog {
                             efforts: Default::default(),
+                            switches: Default::default(),
                             supported: false,
                             models: Vec::new(),
                             default_model: None,

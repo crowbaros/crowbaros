@@ -112,6 +112,7 @@ mod tests {
                 side: None,
                 project: None,
                 effort: None,
+                switches: Default::default(),
                 mode: None,
                 id: id.clone(),
                 text: text.to_owned(),

@@ -22,6 +22,67 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn a_late_refusal_names_what_was_asked_whatever_changed_since() {
+    let mut state = super::switches::SwitchState::default();
+    for (asked, since, words) in [(true, false, "Fast on"), (false, true, "Fast off")] {
+        let change = |on| [("fast".to_owned(), on)].into();
+        let before = state.change(&change(asked));
+        state.change(&change(since));
+        let refused = state.refused(&change(asked), before);
+        assert_eq!(refused, format!("Claude Code did not turn {words}."));
+    }
+}
+
+#[test]
+fn what_was_typed_for_one_model_turns_nothing_on_for_the_next() {
+    use super::{ClaudeHarness, PendingControl};
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    for (picked, counts_as_typed) in [("quick", true), ("other", false)] {
+        let options = HarnessLaunchOptions {
+            thread_id: Some("t".into()),
+            ..Default::default()
+        };
+        let mut h = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+        h.session_models.insert("session".into(), "quick".into());
+        let sent = PendingControl::SwitchesSent {
+            thread_id: "t".into(),
+            asked: [("fast".to_owned(), false)].into(),
+            before: [("fast".to_owned(), true)].into(),
+            typed: true,
+        };
+        let read = PendingControl::ReadSwitches {
+            thread_id: "t".into(),
+            typed: true,
+        };
+        let set = PendingControl::SetModel {
+            thread_id: "t".into(),
+            turn: None,
+            session_id: "session".into(),
+            model: picked.into(),
+        };
+        for (id, control) in [("sent", sent), ("read", read), ("set", set)] {
+            h.pending_controls.insert(id.into(), control);
+        }
+        let mut events = Vec::new();
+        for (id, subtype) in [("set", "success"), ("sent", "error"), ("read", "success")] {
+            h.handle_message(
+                json!({"type":"control_response","response":{"subtype":subtype,"request_id":id,
+                    "response":{"applied":{"ultracode":true}}}}),
+                &mut events,
+            );
+        }
+        let typed: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                HarnessEvent::SwitchesChanged { typed, .. } => Some(*typed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(typed, [counts_as_typed; 2], "{picked}");
+    }
+}
+
+#[test]
 fn ignores_shell_scripts_as_subagent_titles() {
     assert_eq!(
         usable_task_title(Some("Check the wallpaper")),
@@ -1635,14 +1696,14 @@ fn claude_catalog_offers_efforts_without_answering_unrequested_probes() {
         {"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["high"]}
     ]}));
     let mut events = Vec::new();
-    harness.session_ready(
-        "parent".into(),
-        new_uuid_v4(),
-        false,
+    let start = super::PendingSessionStart {
+        thread_id: "parent".into(),
+        session_id: new_uuid_v4(),
+        afresh: false,
         catalog,
-        "full-access".into(),
-        &mut events,
-    );
+        mode: "full-access".into(),
+    };
+    harness.session_ready(start, Some("default".into()), &mut events);
     assert!(
         matches!(events.as_slice(), [HarnessEvent::SessionReady { catalog: Some(catalog), .. }] if catalog.efforts["sonnet"][0].id == "high")
     );

@@ -2,6 +2,7 @@
 mod commands;
 use super::turn::field_fill;
 use super::*;
+use crate::agent::ShownSwitch;
 use crate::drawer::focus::{reveal_on_focus, reveal_picker_row, track_picker_focus, track_picker_focus_with};
 use crowbar_protocol::lever::{HarnessInstanceStatus, mode_description};
 use std::fmt::Write as _;
@@ -151,6 +152,7 @@ struct ComposerModel {
     harness: Option<rows::HarnessMark>,
     name: String,
     effort: Option<String>,
+    switches: Vec<String>,
     has_model: bool,
     discovering: bool,
     moving: bool,
@@ -180,6 +182,7 @@ impl ComposerModel {
             harness,
             name,
             effort,
+            switches: state.switches_on().map(str::to_owned).collect(),
             has_model: model.is_some(),
             discovering: model.is_none()
                 && !moving
@@ -209,9 +212,9 @@ impl ComposerModel {
             );
         }
         let mut text = self.with_harness(&self.name);
-        if let Some(effort) = &self.effort {
+        for choice in self.effort.iter().chain(&self.switches) {
             text.push_str(" · ");
-            text.push_str(effort);
+            text.push_str(choice);
         }
         if self.moving {
             text.insert_str(0, "Next message to ");
@@ -383,7 +386,7 @@ pub(crate) fn picker_move_hint(
 
 const HOSTED_SCOPE: &str = "All threads · OpenCode’s makers get requests.";
 
-fn project_sources(fields: [(&str, &str); 4], p: Palette) -> Div {
+fn project_sources(fields: Vec<(&str, &str)>, p: Palette) -> Div {
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
     for (field, source) in fields {
         if let Some((_, names)) = groups.iter_mut().find(|(key, _)| *key == source) {
@@ -478,23 +481,75 @@ fn free_models_switch(
         .text_color(rgb(p.text))
         .hover(move |s| s.bg(rgb(p.surface)))
         .child(div().min_w_0().truncate().text_ellipsis_middle().child(name))
+        .child(switch_track(on, p))
+}
+
+fn switch_track(on: bool, p: Palette) -> Div {
+    div()
+        .flex_none()
+        .w(px(28.))
+        .h(px(16.))
+        .p(px(2.))
+        .rounded_full()
+        .bg(rgb(if on { p.accent } else { p.line }))
+        .flex()
+        .when(on, gpui::Styled::justify_end)
         .child(
             div()
-                .flex_none()
-                .w(px(28.))
-                .h(px(16.))
-                .p(px(2.))
+                .size(px(12.))
                 .rounded_full()
-                .bg(rgb(if on { p.accent } else { p.line }))
-                .flex()
-                .when(on, gpui::Styled::justify_end)
+                .bg(rgb(if on { p.on_accent } else { p.elevated() })),
+        )
+}
+
+fn model_switch(shown: &ShownSwitch<'_>, p: Palette) -> Stateful<Div> {
+    let on = shown.on;
+    let text = |size: f32, line: f32| {
+        div()
+            .text_size(p.interface.px(size))
+            .line_height(p.interface.line(line))
+    };
+    div()
+        .id(SharedString::from(format!("picker-switch-{}", shown.id)))
+        .role(Role::Switch)
+        .aria_label(shown.name.to_owned())
+        .aria_description(shown.description.to_owned())
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .relative()
+        .flex_none()
+        .w_full()
+        .min_h(p.grow(style::CONTROL))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(style::RADIUS_S))
+        .border_1()
+        .border_color(transparent_black())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
                 .child(
-                    div()
-                        .size(px(12.))
-                        .rounded_full()
-                        .bg(rgb(if on { p.on_accent } else { p.elevated() })),
+                    text(style::UI, 18.)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text))
+                        .child(shown.name.to_owned()),
+                )
+                .child(
+                    text(style::SMALL, 16.)
+                        .text_color(rgb(p.muted))
+                        .child(shown.description.to_owned()),
                 ),
         )
+        .child(
+            text(style::SMALL, 16.)
+                .flex_none()
+                .text_color(rgb(if on { p.text } else { p.muted }))
+                .child(if on { "On" } else { "Off" }),
+        )
+        .child(switch_track(on, p))
 }
 
 /// Quiet link at the foot of the Model picker that opens Lever Settings.
@@ -558,6 +613,7 @@ impl AgentSurface {
             if let Some(effort) = state.shown_effort().filter(|effort| effort != "default") {
                 parts.push(state.effort_label(model.as_deref(), &effort));
             }
+            parts.extend(state.switches_on().map(str::to_owned));
             if let Some(mode) = state.shown_mode() {
                 parts.push(agent::mode_name(&mode, state.modes()));
             }
@@ -722,9 +778,12 @@ impl AgentSurface {
         let ComposerModel {
             harness,
             effort,
+            switches,
             discovering,
             ..
         } = selection;
+        let has_switch = !switches.is_empty();
+        let choices: Vec<_> = effort.into_iter().chain(switches).collect();
         let standard = |chip: Stateful<Div>| {
             chip.text_color(rgb(style::mix(p.muted, p.text, 0.72)))
                 .when(live, |c| c.hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text))))
@@ -784,16 +843,18 @@ impl AgentSurface {
                             .when(discovering, |d| d.text_color(rgb(p.muted)))
                             .child(runs_on),
                     )
-                    .when_some(effort, |c, label| {
+                    .when(!choices.is_empty(), |c| {
                         c.child(
                             div()
                                 .debug_selector(|| "composer-effort".into())
                                 .flex_none()
-                                .max_w(p.grow(84.))
-                                .when(beside_send && column < 460., |d| d.max_w(gpui::relative(0.28)))
+                                .max_w(p.grow(if has_switch { 156. } else { 84. }))
+                                .when(beside_send && column < 460., |d| {
+                                    d.max_w(gpui::relative(if has_switch { 0.44 } else { 0.28 }))
+                                })
                                 .text_color(rgb(p.muted))
                                 .truncate()
-                                .child(format!("· {label}")),
+                                .child(format!("· {}", choices.join(" · "))),
                         )
                     })
                     .when(!narrow || mode.is_none(), |c| {
@@ -865,6 +926,9 @@ impl AgentSurface {
             let label = state.effort_label(state.shown_model().as_deref(), &effort);
             let _ = write!(details, " · {label} effort");
         }
+        for name in state.switches_on() {
+            let _ = write!(details, " · {name} on");
+        }
         let mode = state.shown_mode();
         let warning = mode.as_deref().is_some_and(unrestricted_writes);
         if let Some(mode) = mode {
@@ -886,7 +950,7 @@ impl AgentSurface {
             .id("picker-current-settings")
             .role(Role::Button)
             .aria_label(label)
-            .aria_description("Change effort and mode for the next message")
+            .aria_description("Change effort, switches and mode for the next message")
             .aria_expanded(self.picker_harness.show_current_settings)
             .relative()
             .w_full()
@@ -1103,6 +1167,12 @@ impl AgentSurface {
             min_lists_room(p) + picker_heading(p) + 6.
         } else {
             min_lists_room(p) - picker_row(p)
+        };
+        let shown_switches = state.shown_switches();
+        let min_lists = if shown_switches.is_empty() {
+            min_lists
+        } else {
+            min_lists.max(min_lists_room(p) + picker_row(p))
         };
         let mut harness_rail = div()
             .flex_none()
@@ -1575,6 +1645,34 @@ impl AgentSurface {
             ));
         }
 
+        let mut switches = Vec::new();
+        for shown in shown_switches {
+            let run = Run::PickSwitch {
+                id: shown.id.to_owned(),
+                on: !shown.on,
+            };
+            let row = model_switch(&shown, p)
+                .aria_disabled(locked)
+                .child(tracked(&self.frame, format!("picker-switch:{}", shown.id), false))
+                .when(!locked, |button| {
+                    let (button, focus) = track_picker_focus(button, window, cx);
+                    let button = button
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .focus(style::button_focus(p))
+                        .when(focus.reveal, |b| b.child(reveal_picker_row(&[&panel_scroll])));
+                    let leaves = !shown.listed;
+                    let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+                        if leaves {
+                            w.focus(&this.picker_search.focus_handle(cx), cx);
+                        }
+                        this.dispatch_intent(AgentIntent::Pick(run.clone()), w, cx);
+                    };
+                    activate_button(button, activate, cx)
+                });
+            switches.push(row);
+        }
+
         let switch = harness_id
             .filter(|_| !searching)
             .and_then(|id| state.free_models_instance(id));
@@ -1726,15 +1824,15 @@ impl AgentSurface {
                         ))
                     })
                     .when(!settings_collapsed, |d| {
-                        d.when(show_effort, |d| d.child(efforts)).child(modes).when_some(
-                            mode.as_deref().and_then(mode_detail),
-                            |row, description| {
+                        d.when(show_effort, |d| d.child(efforts))
+                            .children(switches)
+                            .child(modes)
+                            .when_some(mode.as_deref().and_then(mode_detail), |row, description| {
                                 row.child(
                                     mode_explanation(description, p)
                                         .debug_selector(|| "picker-mode-description".into()),
                                 )
-                            },
-                        )
+                            })
                     }),
             )
             .when(locked, |d| {

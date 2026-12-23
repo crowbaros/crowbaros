@@ -680,6 +680,7 @@ fn a_retry_carries_nothing_but_the_thread_and_the_turn() {
         ("model", json!("another")),
         ("effort", json!("high")),
         ("mode", json!("plan")),
+        ("switches", json!({"fast":true})),
         ("cwd", json!("/tmp")),
         ("project", json!("p-1")),
         ("draft_key", json!("0123456789abcdef0123456789abcdef")),

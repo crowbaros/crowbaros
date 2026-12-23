@@ -80,6 +80,7 @@ fn a_search_finds_a_model_by_its_name_id_provider_or_harness() {
         provider_name: Some("Anthropic".into()),
         starred: false,
         added: false,
+        switches: Default::default(),
     };
     assert!(model_matches(&model, Some("Claude Work"), "opus"));
     assert!(model_matches(&model, Some("Claude Work"), "claude-opus"));
@@ -1016,6 +1017,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             harness_name: Some("Claude Code".into()),
             model: Some("claude-sonnet-4-6".into()),
             effort: None,
+            switches: Default::default(),
             mode: Some("accept-edits".into()),
             working: false,
             pending_move: None,
@@ -1084,6 +1086,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),
             effort: None,
+            switches: Default::default(),
             pending_move: Some(Some(PendingMoveWire {
                 from_instance: "claude-code".into(),
                 from_harness_name: "Claude Code".into(),
@@ -1160,6 +1163,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),
             effort: None,
+            switches: Default::default(),
             pending_move: Some(Some(PendingMoveWire {
                 from_instance: "claude-code".into(),
                 from_harness_name: "Claude Code".into(),
@@ -1200,6 +1204,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),
             effort: None,
+            switches: Default::default(),
             pending_move: None,
             moves: Vec::new(),
             working: false,
@@ -1219,6 +1224,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
             mode: Some("ask-first".into()),
             model: Some("zen/big-pickle".into()),
             effort: None,
+            switches: Default::default(),
             pending_move: Some(Some(PendingMoveWire {
                 from_instance: "claude-code".into(),
                 from_harness_name: "Claude Code".into(),
@@ -2245,6 +2251,217 @@ fn keyboard_picker_holding_a_key_only_toggles_current_settings_once(cx: &mut gpu
     focus_button(win, "Local");
     press_and_hold(win, "space");
     assert!(view.read_with(win, |v, _| v.picker_harness.provider.as_deref() == Some("local")));
+}
+
+#[test]
+fn a_models_switches_turn_on_and_off_by_key_and_pointer_and_say_what_they_cost() {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, Toggled, px, size};
+    use serde_json::json;
+
+    let costs = [
+        (
+            "Fast",
+            "Faster replies that use credits at a higher rate, even when your plan has usage left.",
+        ),
+        (
+            "Ultracode",
+            "Can start many subagents on each task and use many more tokens.",
+        ),
+    ];
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    let offer = json!({"reply":"models","instance":"work","supported":true,"models":[
+        {"id":"plain","name":"Plain"},
+        {"id":"example","name":"Example","switches":[
+            {"id":"fast","name":costs[0].0,"description":costs[0].1},
+            {"id":"ultracode","name":costs[1].0,"description":costs[1].1}
+        ]}
+    ],"modes":[{"id":"ask-first","name":"Ask first"}]});
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(picker_instances(true));
+        m.agent.handle_intent(AgentIntent::Action(ThreadAction::New));
+        m.agent.handle_event(parse_agent_event(&offer).unwrap());
+        m.agent
+            .handle_intent(AgentIntent::Pick(crate::agent::slash::Run::PickInstanceModel {
+                instance: "work".into(),
+                model: "example".into(),
+            }));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    let switches = |win: &mut gpui::VisualTestContext| -> Vec<(String, String, bool)> {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        tree.nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.role() == Role::Switch && costs.iter().any(|(name, _)| node.label() == Some(*name))
+            })
+            .map(|(_, node)| {
+                (
+                    node.label().unwrap().to_owned(),
+                    node.description().unwrap().to_owned(),
+                    node.toggled() == Some(Toggled::True),
+                )
+            })
+            .collect()
+    };
+    for (width, height) in [(360., 700.), (880., 900.)] {
+        win.simulate_resize(size(px(width), px(height)));
+        win.run_until_parked();
+        win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+        win.run_until_parked();
+        assert_eq!(
+            switches(win),
+            costs.map(|(name, cost)| (name.to_owned(), cost.to_owned(), false)),
+            "{width}"
+        );
+        for (index, (name, _)) in costs.into_iter().enumerate() {
+            let mut reached = false;
+            for _ in 0..24 {
+                win.simulate_keystrokes("tab");
+                win.update(gpui::Window::simulate_next_frame);
+                win.run_until_parked();
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                reached = tree
+                    .nodes
+                    .iter()
+                    .any(|(id, node)| *id == tree.focus && node.label() == Some(name));
+                if reached {
+                    break;
+                }
+            }
+            assert!(reached, "Tab could not reach {name} at {width}");
+            let id = ["picker-switch:fast", "picker-switch:ultracode"][index];
+            let row = projects::control_bounds(&view, win, id).unwrap();
+            let panel = win.debug_bounds("picker-panel").unwrap();
+            assert!(
+                row.top() >= panel.top() && row.bottom() <= panel.bottom() && row.right() <= px(width),
+                "{name} at {width}: {row:?} outside {panel:?}"
+            );
+            for (key, on) in [("space", true), ("enter", false), ("space", true)] {
+                press_and_hold(win, key);
+                assert_eq!(switches(win)[index].2, on, "{name} {key} at {width}");
+                let tree = crowbar_ui::capture_window_tree(win).unwrap();
+                assert!(
+                    tree.nodes
+                        .iter()
+                        .any(|(node_id, node)| *node_id == tree.focus && node.label() == Some(name)),
+                    "{name} lost the keyboard at {width}"
+                );
+            }
+        }
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(_, node)| node.label() == Some("Work · Example · Fast · Ultracode")),
+            "{width}"
+        );
+        for id in ["picker-switch:ultracode", "picker-switch:fast"] {
+            let row = projects::control_bounds(&view, win, id).unwrap();
+            win.simulate_click(row.center(), Default::default());
+            win.run_until_parked();
+        }
+        assert!(switches(win).iter().all(|(_, _, on)| !on), "{width}");
+        win.simulate_keystrokes("escape");
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let v = view.read(cx);
+            assert!(!v.picker_open);
+            assert!(gpui::Focusable::focus_handle(v.input.read(cx), cx).is_focused(w));
+        });
+    }
+    win.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.dispatch_intent(
+                AgentIntent::Pick(crate::agent::slash::Run::PickModel("plain".into())),
+                w,
+                cx,
+            );
+            v.toggle_picker(w, cx);
+        });
+    });
+    win.run_until_parked();
+    assert!(switches(win).is_empty());
+}
+
+#[test]
+fn a_switch_no_offer_lists_can_go_off_by_key_and_the_picker_keeps_the_keyboard() {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use gpui::{Role, px, size};
+    use serde_json::json;
+
+    let (mut cx, model) = large_text_drawer(review_drawer);
+    cx.update(crate::ui::bind_keys);
+    cx.update(crate::composer::bind);
+    model.update(&mut cx, |m, _| {
+        m.agent.handle_event(picker_instances(true));
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
+        for event in [
+            json!({"reply":"models","instance":"work","supported":true,"models":[{"id":"plain","name":"Plain"}],
+                "modes":[{"id":"ask-first","name":"Ask first"}]}),
+            json!({"reply":"resumed","thread":"t-1","title":"One","instance":"work","model":"hidden",
+                "mode":"ask-first","switches":{"ultracode":true},"turns":[{"turn":1,"message":"Go","state":"done"}]}),
+        ] {
+            m.agent.handle_event(parse_agent_event(&event).unwrap());
+        }
+    });
+    let held = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1080., false, cx));
+    let shown = |win: &mut gpui::VisualTestContext| {
+        let tree = crowbar_ui::capture_window_tree(win).unwrap();
+        let row = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::Switch && node.label() == Some("ultracode"));
+        row.map(|(id, node)| (*id == tree.focus, node.description().unwrap().to_owned()))
+    };
+    win.simulate_resize(size(px(880.), px(900.)));
+    win.run_until_parked();
+    win.update(|w, cx| view.update(cx, |v, cx| v.toggle_picker(w, cx)));
+    win.run_until_parked();
+    for _ in 0..24 {
+        if shown(win).unwrap().0 {
+            break;
+        }
+        win.simulate_keystrokes("tab");
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    }
+    let (focused, says) = shown(win).unwrap();
+    assert!(focused);
+    assert_eq!(
+        says,
+        "What it costs is not listed here. It stays on until you turn it off."
+    );
+    press_and_hold(win, "space");
+    held.update(win, |m, cx| {
+        let set = json!({"reply":"switches-set","thread":"t-1","switches":{"ultracode":false}});
+        m.agent.handle_event(parse_agent_event(&set).unwrap());
+        cx.notify();
+    });
+    win.run_until_parked();
+    assert_eq!(shown(win), None);
+    win.simulate_keystrokes("tab");
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let focus = tree.nodes.iter().find(|(id, _)| *id == tree.focus);
+    assert!(
+        focus.is_some_and(|(_, node)| node.label().is_some()),
+        "Tab found nothing: {focus:?}"
+    );
+    win.simulate_keystrokes("escape");
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(!v.picker_open);
+        assert!(gpui::Focusable::focus_handle(v.input.read(cx), cx).is_focused(w));
+    });
 }
 
 #[gpui::test]

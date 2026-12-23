@@ -91,23 +91,6 @@ pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Opt
     let spec = describe(instance.kind);
     let min = spec.min_version?;
     let parsed = version.and_then(crate::version::parse_semver);
-    if spec.require_same_minor {
-        if parsed.is_some_and(|v| v >= min && (v.0, v.1) == (min.0, min.1)) {
-            return None;
-        }
-        let remedy = if parsed.is_some_and(|v| v < min) {
-            "Update the program in Packages or select a compatible program in Lever Settings."
-        } else {
-            "Select a compatible program in Lever Settings."
-        };
-        return Some(format!(
-            "{} needs {} {}.{}.x. {remedy}",
-            instance.name,
-            instance.kind.label(),
-            min.0,
-            min.1
-        ));
-    }
     (parsed? < min).then(|| {
         format!(
             "Version {} is older than Lever supports (requires {}.{}.{} or newer).",
@@ -121,7 +104,9 @@ pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Opt
 
 pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
     match instance.kind {
-        HarnessKind::Codex if unsupported_version(instance, version).is_none() => instance.background_compaction,
+        HarnessKind::Codex if version.and_then(crate::version::parse_semver) >= codex::HARNESS_SPEC.min_version => {
+            instance.background_compaction
+        }
         HarnessKind::OpenCode if version.and_then(crate::version::parse_semver)? >= (2, 3, 1) => {
             instance.background_compaction
         }
@@ -495,7 +480,9 @@ mod tests {
         for version in [None, Some("unknown"), Some("0.176.0")] {
             assert_eq!(background_compaction(&instance, version), None);
         }
-        assert_eq!(background_compaction(&instance, Some("0.177.1")), Some(true));
+        for version in ["0.177.0", "0.180.0", "1.0.0"] {
+            assert_eq!(background_compaction(&instance, Some(version)), Some(true));
+        }
     }
 
     #[test]

@@ -466,7 +466,7 @@ fn discard_deadline_reports_pending_wait_until_expired() {
             request_id: 1,
         },
         message: "failed".into(),
-        stop_for_access: false,
+        after: AfterDiscard::Fail,
         deadline: Instant::now() + Duration::from_secs(60),
     });
     assert!(p.discard_timeout().is_some_and(|wait| !wait.is_zero()));
@@ -477,7 +477,7 @@ fn discard_deadline_reports_pending_wait_until_expired() {
             request_id: 1,
         },
         message: "failed".into(),
-        stop_for_access: false,
+        after: AfterDiscard::Fail,
         deadline: Instant::now()
             .checked_sub(Duration::from_millis(1))
             .unwrap_or_else(Instant::now),
@@ -503,7 +503,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
     codex.protocol.discarding_fork = Some(ForkDiscard {
         phase: DiscardPhase::AwaitingForkReply { open_id: 1 },
         message: "failed".into(),
-        stop_for_access: true,
+        after: AfterDiscard::StopForAccess,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
     assert!(!codex.own_session_ids().contains(&"discard-1".to_string()));
@@ -513,7 +513,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
             session_id: "discard-1".into(),
         },
         message: "failed".into(),
-        stop_for_access: false,
+        after: AfterDiscard::Fail,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
     assert!(codex.own_session_ids().contains(&"discard-1".to_string()));
@@ -524,7 +524,7 @@ fn own_session_ids_includes_fork_candidate_and_loading_session() {
             request_id: 2,
         },
         message: "failed".into(),
-        stop_for_access: false,
+        after: AfterDiscard::Fail,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
     assert!(codex.own_session_ids().contains(&"discard-2".to_string()));
@@ -568,7 +568,7 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
     codex.protocol.discarding_fork = Some(ForkDiscard {
         phase: DiscardPhase::AwaitingForkReply { open_id: 99 },
         message: "failed".into(),
-        stop_for_access: true,
+        after: AfterDiscard::StopForAccess,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
     assert!(codex.has_unresolved_session_open());
@@ -578,7 +578,7 @@ fn has_unresolved_session_open_tracks_session_creating_opens() {
             session_id: "fork-1".into(),
         },
         message: "failed".into(),
-        stop_for_access: false,
+        after: AfterDiscard::Fail,
         deadline: Instant::now() + FORK_ARCHIVE_TIMEOUT,
     });
     assert!(!codex.has_unresolved_session_open());
@@ -609,7 +609,7 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-epipe".into(), "original fork failure".into(), false);
+    codex.request_fork_discard("fork-epipe".into(), "original fork failure".into(), AfterDiscard::Fail);
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-epipe", true);
     assert!(codex.wants_write());
@@ -625,6 +625,32 @@ fn on_writable_epipe_during_fork_discard_preserves_verification_error() {
                 Event::SessionFailed { turn: 1, failure: crate::harness::Failure { message, .. }, .. },
                 Event::Exited
             ] if plain_text.contains("ended before confirming") && message == "original fork failure"
+        ),
+        "{events:?}"
+    );
+    Box::new(codex).kill_tree(&[]);
+}
+
+#[test]
+fn a_read_only_codex_that_exits_at_once_says_why_even_when_the_write_fails_first() {
+    let mut codex = codex_with_closed_stdin();
+    codex.protocol.initialized = false;
+    codex.protocol.review = Some(review::Review::new(crate::harness::ReviewSession {
+        cwd: "/tmp".into(),
+        model: "sample".into(),
+        effort: "high".into(),
+        tools: None,
+        collaborate: false,
+    }));
+    codex.process.queue_line(&initialize());
+    assert!(!codex.on_writable());
+    assert!(codex.has_pending_events());
+    let events = codex.on_readable();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Event::InitializeFailed { message }, Event::Exited]
+                if message == crate::harness::review_failure::STOPPED
         ),
         "{events:?}"
     );
@@ -689,7 +715,7 @@ fn post_ready_failure_preserves_forked_session_until_discarded_or_forgotten() {
     codex.protocol.session = Some("fork-2".into());
     codex.protocol.forked = true;
     assert!(codex.forked_session("fork-2"));
-    codex.request_fork_discard("fork-2".into(), "discarded".into(), false);
+    codex.request_fork_discard("fork-2".into(), "discarded".into(), AfterDiscard::Fail);
     assert!(!codex.forked_session("fork-2"));
 
     finish_departing(Box::new(codex).stop());
@@ -718,7 +744,7 @@ fn stop_flushes_exact_unflushed_fork_archives_without_flushing_unrelated_writes(
 
     let case_b = dir.join("b.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&case_b));
-    codex.request_fork_discard("fork-b".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-b".into(), "failed".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-b", true);
     finish_departing(Box::new(codex).stop());
     let lines_b: Vec<Value> = std::fs::read_to_string(&case_b)
@@ -756,7 +782,7 @@ fn stop_flushes_exact_unflushed_fork_archives_without_flushing_unrelated_writes(
 
     let case_e = dir.join("e.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&case_e));
-    codex.request_fork_discard("fork-e".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-e".into(), "failed".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-e", true);
     codex.forget_session("t-1");
     assert!(codex.protocol.discarding_fork.is_none());
@@ -839,7 +865,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         json!({"threadId": "fork-stale"}),
         Pending::DiscardFork,
     );
-    codex.request_fork_discard("fork-new".into(), "second failure".into(), false);
+    codex.request_fork_discard("fork-new".into(), "second failure".into(), AfterDiscard::Fail);
     assert!(matches!(
         codex.protocol.events.as_slice(),
         [Event::CheckForkDiscard { thread_id, session_id }] if thread_id == "t-1" && session_id == "fork-new"
@@ -898,7 +924,7 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
             servers: Vec::new(),
             recovered: false,
         });
-        codex.request_fork_discard("fork-malformed".into(), "malformed archive".into(), false);
+        codex.request_fork_discard("fork-malformed".into(), "malformed archive".into(), AfterDiscard::Fail);
         codex.protocol.events.clear();
         codex.resolve_fork_discard("fork-malformed", true);
         let DiscardPhase::Archiving {
@@ -934,7 +960,11 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-refused".into(), "owned by sibling".into(), true);
+    codex.request_fork_discard(
+        "fork-refused".into(),
+        "owned by sibling".into(),
+        AfterDiscard::StopForAccess,
+    );
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-refused", false);
     assert!(codex.protocol.discarding_fork.is_none());
@@ -960,7 +990,11 @@ fn forget_session_prunes_stale_checks_and_discard_validates_request_id_and_respo
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-access".into(), "access changed".into(), true);
+    codex.request_fork_discard(
+        "fork-access".into(),
+        "access changed".into(),
+        AfterDiscard::StopForAccess,
+    );
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-access", true);
     codex.finish_fork_discard(DiscardEnd::TimedOut);
@@ -1041,7 +1075,7 @@ fn pre_fork_reply_access_violation_awaits_fork_reply_then_checks_and_archives() 
     codex.receive(Frame {
         id: None,
         method: Some("thread/settings/updated".into()),
-        params: json!({"threadId": "fork-early", "threadSettings": {"model": "other", "reasoningEffort": "high"}}),
+        params: json!({"threadId": "fork-early", "threadSettings": {"model": "other", "effort": "high"}}),
         result: Value::Null,
         error: None,
     });
@@ -1143,7 +1177,11 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-deferred".into(), "original fork failure".into(), false);
+    codex.request_fork_discard(
+        "fork-deferred".into(),
+        "original fork failure".into(),
+        AfterDiscard::Fail,
+    );
     codex.protocol.events.clear();
 
     codex.finish_fork_discard(DiscardEnd::TimedOut);
@@ -1204,7 +1242,11 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-refused".into(), "original fork failure".into(), false);
+    codex.request_fork_discard(
+        "fork-refused".into(),
+        "original fork failure".into(),
+        AfterDiscard::Fail,
+    );
     codex.protocol.events.clear();
     codex.finish_fork_discard(DiscardEnd::TimedOut);
     codex.protocol.events.clear();
@@ -1222,7 +1264,11 @@ fn deferred_approval_timeout_fails_promptly_and_archives_in_background_when_appr
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-access".into(), "access violated".into(), true);
+    codex.request_fork_discard(
+        "fork-access".into(),
+        "access violated".into(),
+        AfterDiscard::StopForAccess,
+    );
     codex.protocol.events.clear();
     codex.finish_fork_discard(DiscardEnd::TimedOut);
     assert_eq!(codex.pending_fork_discard(), Some("fork-access"));
@@ -1247,7 +1293,7 @@ fn resolve_fork_discard_preserves_original_discard_deadline() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-deadline-1".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-deadline-1".into(), "failed".into(), AfterDiscard::Fail);
     let expected_1 = Instant::now() + Duration::from_millis(400);
     codex.protocol.discarding_fork.as_mut().unwrap().deadline = expected_1;
     codex.resolve_fork_discard("fork-deadline-1", true);
@@ -1317,7 +1363,7 @@ fn archive_orphan_session_queues_background_archive_only_when_initialized_and_id
     assert!(codex.protocol.background_archives.is_empty());
 
     codex.protocol.initialized = true;
-    codex.request_fork_discard("fork-active".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-active".into(), "failed".into(), AfterDiscard::Fail);
     assert!(!codex.archive_orphan_session("orphan-during-discard"));
     codex.protocol.clear_discard();
 
@@ -1502,7 +1548,11 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-late-bg".into(), "original fork failure".into(), false);
+    codex.request_fork_discard(
+        "fork-late-bg".into(),
+        "original fork failure".into(),
+        AfterDiscard::Fail,
+    );
     codex.protocol.events.clear();
     codex.protocol.discarding_fork.as_mut().unwrap().deadline = past;
     codex.resolve_fork_discard("fork-late-bg", true);
@@ -1536,7 +1586,11 @@ fn resolve_fork_discard_on_expired_deadline_uses_background_or_deferred_archive(
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-late-access".into(), "access violated".into(), true);
+    codex.request_fork_discard(
+        "fork-late-access".into(),
+        "access violated".into(),
+        AfterDiscard::StopForAccess,
+    );
     codex.protocol.events.clear();
     codex.protocol.discarding_fork.as_mut().unwrap().deadline = past;
     codex.resolve_fork_discard("fork-late-access", true);
@@ -1566,7 +1620,11 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-unflushed-bg".into(), "original fork failure".into(), false);
+    codex.request_fork_discard(
+        "fork-unflushed-bg".into(),
+        "original fork failure".into(),
+        AfterDiscard::Fail,
+    );
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-unflushed-bg", true);
     assert!(codex.protocol.fork_archive_unflushed);
@@ -1609,7 +1667,11 @@ fn timed_out_unflushed_archiving_preserves_archive_without_dropping_or_killing()
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-unflushed-access".into(), "access violated".into(), true);
+    codex.request_fork_discard(
+        "fork-unflushed-access".into(),
+        "access violated".into(),
+        AfterDiscard::StopForAccess,
+    );
     codex.protocol.events.clear();
     codex.resolve_fork_discard("fork-unflushed-access", true);
     assert!(codex.protocol.fork_archive_unflushed);
@@ -1663,7 +1725,7 @@ fn exited_fork_discard_preserves_unarchived_session_id_for_deferred_archival() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-awaiting-exit".into(), "original error".into(), false);
+    codex.request_fork_discard("fork-awaiting-exit".into(), "original error".into(), AfterDiscard::Fail);
     codex.protocol.events.clear();
     codex.finish_fork_discard(DiscardEnd::Exited);
     assert!(codex.protocol.discarding_fork.is_none());
@@ -1677,7 +1739,11 @@ fn exited_fork_discard_preserves_unarchived_session_id_for_deferred_archival() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-archiving-exit".into(), "original error".into(), false);
+    codex.request_fork_discard(
+        "fork-archiving-exit".into(),
+        "original error".into(),
+        AfterDiscard::Fail,
+    );
     codex.resolve_fork_discard("fork-archiving-exit", true);
     codex.protocol.events.clear();
     codex.finish_fork_discard(DiscardEnd::Exited);
@@ -1738,7 +1804,7 @@ fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
     let out_await = dir.join("await.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&out_await));
     codex.call("turn/start", json!({"threadId": "main"}), Pending::Turn(1));
-    codex.request_fork_discard("fork-await".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-await".into(), "failed".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-await", true);
     codex.prepare_stop();
     assert!(codex.protocol.fork_archive_unflushed);
@@ -1748,7 +1814,7 @@ fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
 
     let out_ok = dir.join("ok.jsonl");
     let mut codex = test_codex(r#"cat > "$1""#, Some(&out_ok));
-    codex.request_fork_discard("fork-flushed".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-flushed".into(), "failed".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-flushed", true);
     codex.prepare_stop();
     assert!(!codex.protocol.fork_archive_unflushed);
@@ -1777,7 +1843,7 @@ fn prepare_stop_preserves_unflushed_mixed_epipe_and_wouldblock_fork_archives() {
         r#"while [ ! -f "$1" ]; do sleep 0.01; done; cat > "$2""#,
         &[&wb_release, &wb_out],
     );
-    codex.request_fork_discard("fork-wouldblock".into(), "failed".into(), false);
+    codex.request_fork_discard("fork-wouldblock".into(), "failed".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-wouldblock", true);
     assert!(codex.protocol.fork_archive_unflushed);
     assert!(!codex.protocol.non_archive_unflushed);
@@ -1799,7 +1865,7 @@ fn flushed_timeout_discard_failed_and_background_error_preserve_orphan_ids() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-flushed-timeout".into(), "original".into(), false);
+    codex.request_fork_discard("fork-flushed-timeout".into(), "original".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-flushed-timeout", true);
     flush_writes(&mut codex);
     assert!(!codex.protocol.fork_archive_unflushed);
@@ -1820,7 +1886,7 @@ fn flushed_timeout_discard_failed_and_background_error_preserve_orphan_ids() {
         servers: Vec::new(),
         recovered: false,
     });
-    codex.request_fork_discard("fork-rpc-failed".into(), "original".into(), false);
+    codex.request_fork_discard("fork-rpc-failed".into(), "original".into(), AfterDiscard::Fail);
     codex.resolve_fork_discard("fork-rpc-failed", true);
     flush_writes(&mut codex);
     let DiscardPhase::Archiving { request_id, .. } = codex.protocol.discarding_fork.as_ref().unwrap().phase else {

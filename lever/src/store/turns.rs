@@ -1554,6 +1554,17 @@ impl Store {
             .collect())
     }
 
+    /// Whether a thread already has a note with this text.
+    pub fn has_note(&self, thread_id: &str, plain_text: &str) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE thread_id = ?1 AND plain_text = ?2)",
+                params![thread_id, plain_text],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not look for a note: {e}"))
+    }
+
     /// Stores a note: a harness update's JSON in `notes.raw_json` along with
     /// its plain text rendering. Returns Lever's own note record.
     pub fn insert_note(

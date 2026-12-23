@@ -172,7 +172,6 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     tracks_signin: HarnessKind::OpenCode.tracks_signin(),
     live_models_imply_signin: true,
     min_version: Some(probe::MIN_OPENCODE_VERSION),
-    require_same_minor: false,
     version_args: |_| Some(&[]),
     version_probe_scrub_inherited_env: &[],
     version_probe_keep_configured_env: &[],
@@ -189,6 +188,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     continuation_key: opencode_continuation_key,
     known_modes: OPENCODE_KNOWN_MODES,
     models_follow_cwd: true,
+    typed_switch: None,
     native_image_generator: None,
 };
 
