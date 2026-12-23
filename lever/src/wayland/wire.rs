@@ -31,6 +31,13 @@ pub(crate) enum WireError {
     MissingGlobal(&'static str),
 }
 
+impl WireError {
+    pub(crate) fn says_no_one_listens(&self) -> bool {
+        use std::io::ErrorKind::{ConnectionRefused, NotFound};
+        matches!(self, Self::Connection(ConnectionError::Io(e)) if matches!(e.kind(), ConnectionRefused | NotFound))
+    }
+}
+
 impl std::fmt::Display for WireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

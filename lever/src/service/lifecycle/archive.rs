@@ -27,6 +27,11 @@ fn failed(error: ProjectError, request: Option<&str>) -> RequestOutcome {
     }
 }
 
+fn members(scope: &ArchiveScope) -> Vec<String> {
+    let members = scope.threads.iter().filter(|thread| thread.member);
+    members.map(|thread| thread.id.clone()).collect()
+}
+
 fn archived_thread(thread: String, archived: bool) -> Broadcast {
     Broadcast {
         thread_id: thread.clone(),
@@ -67,10 +72,9 @@ impl Service {
             actions: scripts.len(),
             ..Default::default()
         };
-        let threads: Vec<String> = scope.threads.iter().map(|thread| thread.id.clone()).collect();
-        if let Some(open) = self.windows_to_wait_for(&threads) {
-            preview.windows = open.windows.len();
-            preview.window_names = window_names(&open.windows);
+        if let Some(open) = self.windows_of(&members(&scope)) {
+            preview.windows = open.waited.len();
+            preview.window_names = window_names(&open.waited);
         }
         let mut live = Vec::new();
         for thread in &scope.threads {
@@ -149,8 +153,7 @@ impl Service {
             revision: revision.into(),
             request: request.clone(),
         };
-        let threads = review.scope.threads.iter().map(|thread| thread.id.clone()).collect();
-        if let Some(waits) = self.wait_for_windows(peer, end, threads, windows, log) {
+        if let Some(waits) = self.wait_for_windows(peer, end, members(&review.scope), windows, log) {
             return waits;
         }
         let stop = match self.record().archive_project(&review.scope) {

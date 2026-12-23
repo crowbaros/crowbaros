@@ -13,6 +13,7 @@ const ELSEWHERE: u64 = 9;
 type Shown<'a> = (&'a str, u32, &'a str);
 const NOTES: Shown = ("0x1", 1, "notes.txt");
 const LEFT: Shown = ("0x7", 0, "Page");
+const PROMPT: Shown = ("0x9", 0, "Save changes?");
 
 impl Desk {
     fn with(manager: u32, windows: &[Shown]) -> Self {
@@ -239,11 +240,7 @@ fn losing_fulcrum_ends_nothing_until_it_says_the_windows_are_gone() {
     let mut desk = Desk::with(NOW, &[NOTES]);
     desk.waits("archive");
     desk.fulcrum.state.lock().unwrap().drop_on_next_refresh = true;
-    let busy = desk.busy.clone();
-    let (auth, session) = mcp_credentials(&desk.handle, &busy);
-    let call = json!({ "op": "mcp-call", "auth": auth, "session": session, "meta_session": "busy",
-        "tool": "desktop_context", "arguments": {} });
-    desk.svc.handle_request(2, false, true, &call, &mut desk.log);
+    desk.reads_the_desktop();
     assert_eq!(desk.runs_for(2 * TELL_AFTER), [] as [Value; 0]);
     desk.is_kept();
     assert_eq!(desk.closing()["windows"], json!(["Editor — notes.txt"]));
@@ -256,12 +253,14 @@ fn a_window_stays_waited_for_wherever_it_goes_and_a_later_one_is_not_asked() {
     desk.waits("archive");
     desk.runs_for(GONE_FOR);
     desk.asked_first();
-    let prompt = ("0x9", 1, "Save changes?");
-    desk.has(&[("0x1", 0, "notes.txt"), LEFT, prompt]);
+    desk.has(&[("0x1", 0, "notes.txt"), LEFT, PROMPT]);
     desk.runs_for(2 * TELL_AFTER);
     assert_eq!(
         desk.closing()["windows"],
-        json!(["Editor — notes.txt", "Editor — Save changes?"])
+        json!([
+            "Agent’s workspace: Editor — notes.txt",
+            "Agent’s workspace: Editor — Save changes?"
+        ])
     );
     assert!(desk.asked_first().is_empty(), "it may be what the app asks the person");
     desk.waits("archive");
@@ -269,25 +268,139 @@ fn a_window_stays_waited_for_wherever_it_goes_and_a_later_one_is_not_asked() {
     desk.runs_for(GONE_FOR);
     assert_eq!(desk.asked_first(), [(mine, vec!["0x1".to_owned(), "0x9".to_owned()])]);
 
-    desk.has(&[("0x1", 0, "notes.txt"), LEFT]);
-    desk.runs_for(3 * GONE_FOR);
-    desk.is_kept();
     desk.has(&[LEFT]);
     assert_eq!(desk.runs_for(3 * GONE_FOR)[0]["reply"], "archived");
 }
 
 #[test]
 fn a_window_that_opens_as_the_last_one_goes_is_waited_for() {
+    for prompt in [("0x9", 1, "Save changes?"), PROMPT] {
+        let mut desk = Desk::with(NOW, &[NOTES, LEFT]);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, LONG);
+        desk.waits("archive");
+        desk.has(&[LEFT]);
+        assert_eq!(desk.runs_for(GONE_FOR), [] as [Value; 0]);
+        desk.has(&[LEFT, prompt]);
+        desk.runs_for(2 * TELL_AFTER);
+        desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0]);
+        assert_eq!(desk.closing()["count"], 1);
+        desk.has(&[LEFT]);
+        assert_eq!(desk.runs_for(3 * GONE_FOR)[0]["reply"], "archived");
+    }
+}
+
+#[test]
+fn a_prompt_the_person_cancels_keeps_the_thread_until_they_say_otherwise() {
+    for (op, done) in [("archive", "archived"), ("delete", "deleted")] {
+        for end in [true, false] {
+            let mut desk = Desk::with(NOW, &[NOTES]);
+            desk.waits(op);
+            desk.has(&[NOTES, PROMPT]);
+            desk.runs_for(GONE_FOR);
+            desk.has(&[NOTES]);
+            desk.runs_for(2 * TELL_AFTER);
+            let held = json!({ "end": op, "windows": ["Editor — notes.txt"], "count": 1, "asked": true,
+                "paused": true });
+            assert_eq!(desk.closing(), held);
+
+            desk.has(&[]);
+            assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0], "{op}");
+            desk.is_kept();
+            let closed = json!({ "end": op, "windows": [], "count": 0, "asked": true, "paused": true });
+            assert_eq!(desk.closing(), closed);
+            assert_eq!(desk.answer(end)["reply"], if end { done } else { "kept" });
+            assert_eq!(desk.ended(), end);
+        }
+    }
+}
+
+#[test]
+fn a_prompt_that_is_answered_with_save_lets_the_thread_go() {
     let mut desk = Desk::with(NOW, &[NOTES]);
-    desk.svc.set_closing_times_for_test(TELL_AFTER, LONG);
     desk.waits("archive");
+    desk.has(&[NOTES, PROMPT]);
+    desk.runs_for(GONE_FOR);
+    desk.has(&[NOTES]);
+    desk.runs_for(GONE_FOR);
     desk.has(&[]);
-    assert_eq!(desk.runs_for(GONE_FOR), [] as [Value; 0]);
-    desk.has(&[("0x9", 1, "Save as")]);
-    desk.runs_for(2 * TELL_AFTER);
-    desk.svc.set_closing_times_for_test(TELL_AFTER, GONE_FOR);
+    assert_eq!(desk.runs_for(3 * GONE_FOR)[0]["reply"], "archived");
+}
+
+#[test]
+fn windows_that_stay_for_long_leave_the_end_to_the_person() {
+    let mut desk = Desk::with(NOW, &[NOTES]);
+    desk.svc.set_closing_pause_for_test(2 * TELL_AFTER);
+    desk.waits("delete");
+    desk.runs_for(3 * TELL_AFTER);
+    assert_eq!(desk.closing()["paused"], true);
+    desk.has(&[]);
     assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0]);
-    assert_eq!(desk.closing()["windows"], json!(["Editor — Save as"]));
+    desk.is_kept();
+    assert_eq!(desk.end("delete")["reply"], "deleted", "asking again is a new wish");
+}
+
+impl Desk {
+    fn fulcrum_stops_answering(&mut self) -> std::os::unix::net::UnixListener {
+        std::fs::remove_file(&self.fulcrum.sock).unwrap();
+        let silent = std::os::unix::net::UnixListener::bind(&self.fulcrum.sock).unwrap();
+        self.fulcrum.state.lock().unwrap().drop_keep_socket_on_next_refresh = true;
+        self.reads_the_desktop();
+        silent
+    }
+
+    fn reads_the_desktop(&mut self) {
+        let busy = self.busy.clone();
+        let (auth, session) = mcp_credentials(&self.handle, &busy);
+        let call = json!({ "op": "mcp-call", "auth": auth, "session": session, "meta_session": "busy",
+            "tool": "desktop_context", "arguments": {} });
+        self.svc.handle_request(2, false, true, &call, &mut self.log);
+    }
+}
+
+#[test]
+fn a_fulcrum_that_hangs_leaves_the_windows_it_last_told_of() {
+    for waited in [true, false] {
+        let mut desk = Desk::with(NOW, &[NOTES, LEFT]);
+        if waited {
+            desk.waits("archive");
+        }
+        let silent = desk.fulcrum_stops_answering();
+        let reply = desk.waits("archive");
+        assert_eq!(reply["windows"], json!(["Editor — notes.txt"]), "{waited}");
+        assert_eq!(reply["asked"], false);
+        assert_eq!(desk.runs_for(3 * GONE_FOR), [] as [Value; 0]);
+        desk.is_kept();
+        assert_eq!(desk.answer(true)["reply"], "archived");
+        drop(silent);
+    }
+}
+
+#[test]
+fn a_fulcrum_that_is_gone_has_no_windows_left() {
+    let mut desk = Desk::with(NOW, &[NOTES]);
+    desk.fulcrum.state.lock().unwrap().drop_on_next_refresh = true;
+    desk.reads_the_desktop();
+    assert_eq!(desk.end("archive")["reply"], "archived");
+}
+
+#[test]
+fn a_fulcrum_that_never_answered_ends_no_thread() {
+    let mut desk = Desk::with(NOW, &[NOTES]);
+    desk.svc.shutdown(&mut desk.log).unwrap();
+    let sock = desk.dir.0.join("silent");
+    let silent = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    (desk.svc, desk.handle, desk.log, _) =
+        build_harness_with_fulcrum(&desk.dir, full_capabilities(), sock, fake_config());
+    for op in ["archive", "delete"] {
+        let refused = desk.end(op);
+        assert_eq!(
+            (&refused["code"], &refused["thread"]),
+            (&json!("refused"), &json!(desk.thread))
+        );
+    }
+    desk.is_kept();
+    drop(silent);
 }
 
 #[test]
@@ -482,6 +595,30 @@ fn a_project_is_archived_once_every_window_of_its_threads_is_gone() {
     for thread in [&mine, &busy] {
         assert_eq!(desk.row(thread).unwrap()["archived"], true);
     }
+}
+
+#[test]
+fn a_project_leaves_the_windows_of_attached_threads_elsewhere_alone() {
+    let (mut desk, preview, _) = project_with_windows();
+    let (mine, busy) = (desk.thread.clone(), desk.busy.clone());
+    desk.has_of(&[(LEFT, &mine), (("0x2", 2, "map.txt"), &busy)]);
+    desk.db
+        .execute("UPDATE threads SET project_id=NULL WHERE id=?1", [&busy])
+        .unwrap();
+    desk.db
+        .execute(
+            "INSERT INTO thread_sides (child,parent,parent_turn,instance,model,effort,cwd,folder_id,access)
+             SELECT id,?2,1,harness_instance,'m','high',cwd,'folder','read-only' FROM threads WHERE id=?1",
+            [&busy, &mine],
+        )
+        .unwrap();
+    let project = &preview["project"];
+    let preview = desk.asks(DRAWER, json!({ "op": "preview-project-archive", "project": project }));
+    assert_eq!((&preview["attached"], &preview["windows"]), (&json!(1), &json!(0)));
+    let archive = json!({ "op": "archive-project", "project": project, "revision": preview["revision"] });
+    assert_eq!(desk.asks(DRAWER, archive)["reply"], "project-archived");
+    assert!(desk.asked_first().is_empty());
+    assert_eq!(desk.row(&busy).unwrap()["archived"], false);
 }
 
 #[test]

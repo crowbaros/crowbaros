@@ -284,11 +284,17 @@ impl FulcrumLink {
         &mut self.closings
     }
 
-    pub(super) fn windows_to_wait_for(&self, threads: &[String]) -> Option<Open> {
-        let mut open = open_windows(self.manager.as_ref(), threads)?;
-        open.windows
-            .retain(|window| !window.in_agent_workspace() || self.closings.waits_for(window, open.connection));
-        Some(open)
+    pub(super) fn windows_of(&self, threads: &[String]) -> Option<Open> {
+        let Some(manager) = self.manager.as_ref() else {
+            return Some(Open::default());
+        };
+        let windows = manager
+            .windows_of(threads)
+            .or_else(|| manager.windows_last_told(threads))?;
+        let (waited, left) = windows
+            .into_iter()
+            .partition(|window| !window.in_agent_workspace() || self.closings.waits_for(window));
+        Some(Open { waited, left })
     }
 
     pub(super) fn ask_to_close(&mut self, windows: &[DesktopWindow]) -> bool {
@@ -308,7 +314,7 @@ impl FulcrumLink {
     pub(super) fn note_closings(&mut self) -> (Vec<String>, Vec<Closing>) {
         let manager = self.manager.as_ref();
         self.closings
-            .note(|threads| open_windows(manager, threads), Instant::now())
+            .note(|threads| manager?.windows_of(threads), Instant::now())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -334,12 +340,4 @@ impl FulcrumLink {
             mgr.shutdown();
         }
     }
-}
-
-fn open_windows(manager: Option<&FulcrumWaylandManager>, threads: &[String]) -> Option<Open> {
-    let manager = manager?;
-    Some(Open {
-        connection: manager.reconnect_generation(),
-        windows: manager.windows_of(threads)?,
-    })
 }

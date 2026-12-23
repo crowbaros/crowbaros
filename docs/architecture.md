@@ -1972,7 +1972,9 @@ today from the deliveries that establish these guarantees.
   project. Before an archive or a delete ends a thread's processes, Lever
   has Fulcrum ask the windows they have on the person's workspaces to
   close, and changes nothing while one is open. Only the person ends
-  such a window anyway. Restore needs the same archive ID and shows only its members.
+  such a window anyway. Once they cancel what an app asks, or a window
+  stays open for a minute, only their answer ends the thread. Restore
+  needs the same archive ID and shows only its members.
   A removed project has no archive ID and its threads keep working.
   The shell keeps one immediate Undo for organization or draft discard.
   Neither Undo nor restore can supply consent, restart work or replay

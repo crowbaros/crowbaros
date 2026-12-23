@@ -1,14 +1,24 @@
 use super::Service;
 use super::shares::short_app_label;
-use super::wire::{PeerReply, RequestOutcome, ThreadChange, include_name, thread_updated};
+use super::wire::{
+    PeerReply, RequestOutcome, ThreadChange, error_outcome, error_outcome_for_request, include_name, thread_updated,
+};
 use crate::fulcrum::DesktopWindow;
 use crate::log::{Event, Log};
-use crowbar_protocol::lever::{Reply, ThreadEnding, WindowsClosing};
+use crowbar_protocol::lever::{ErrorCode, Reply, ThreadEnding, WindowsClosing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 const TELL_AFTER: Duration = Duration::from_secs(2);
 const GONE_FOR: Duration = Duration::from_millis(500);
+const PAUSE_AFTER: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+struct Times {
+    tell_after: Duration,
+    gone_for: Duration,
+    pause_after: Duration,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum End {
@@ -47,31 +57,37 @@ pub(super) struct Closing {
     end: End,
     peer: u64,
     threads: Vec<String>,
-    connection: u64,
+    known: BTreeSet<String>,
+    left: BTreeSet<String>,
     windows: Vec<DesktopWindow>,
     asked: bool,
     since: Instant,
     gone: Option<Instant>,
+    prompt_closed: Option<Instant>,
+    paused: bool,
     told: BTreeMap<String, WindowsClosing>,
 }
 
+#[derive(Default)]
 pub(super) struct Open {
-    pub(super) connection: u64,
-    pub(super) windows: Vec<DesktopWindow>,
+    pub(super) waited: Vec<DesktopWindow>,
+    pub(super) left: Vec<DesktopWindow>,
 }
 
 pub(super) struct Closings {
     waiting: Vec<Closing>,
-    tell_after: Duration,
-    gone_for: Duration,
+    times: Times,
 }
 
 impl Default for Closings {
     fn default() -> Self {
         Self {
             waiting: Vec::new(),
-            tell_after: TELL_AFTER,
-            gone_for: GONE_FOR,
+            times: Times {
+                tell_after: TELL_AFTER,
+                gone_for: GONE_FOR,
+                pause_after: PAUSE_AFTER,
+            },
         }
     }
 }
@@ -79,13 +95,17 @@ impl Default for Closings {
 fn window_name(window: &DesktopWindow) -> String {
     let app = short_app_label(&window.app_id);
     let title = window.title.trim();
-    match (app.is_empty(), title.is_empty()) {
+    let name = match (app.is_empty(), title.is_empty()) {
         (true, true) => "A window".into(),
         (true, false) => title.into(),
         (false, true) => app.into(),
         (false, false) if title.eq_ignore_ascii_case(app) => title.into(),
         (false, false) => format!("{app} — {title}"),
+    };
+    if window.in_agent_workspace() {
+        return format!("Agent’s workspace: {name}");
     }
+    name
 }
 
 pub(super) fn window_names(windows: &[DesktopWindow]) -> Vec<String> {
@@ -101,6 +121,10 @@ impl Closing {
         self.windows.iter().any(|known| known.id == window.id)
     }
 
+    fn is_prompt(&self, window: &DesktopWindow) -> bool {
+        !self.known.contains(&window.id) && !self.left.contains(&window.id)
+    }
+
     fn says(&self) -> WindowsClosing {
         WindowsClosing {
             end: match self.end {
@@ -111,33 +135,40 @@ impl Closing {
             windows: window_names(&self.windows),
             count: self.windows.len(),
             asked: self.asked,
+            paused: self.paused,
         }
     }
 
-    fn note(&mut self, open: Option<Open>, now: Instant, tell_after: Duration) -> Vec<String> {
-        if let Some(mut open) = open {
-            if open.connection != self.connection {
-                self.connection = open.connection;
-                self.windows.clear();
-            }
-            open.windows
-                .retain(|window| !window.in_agent_workspace() || self.waits_for(window));
-            if open.windows.is_empty() {
-                self.gone.get_or_insert(now);
-                return Vec::new();
-            }
-            self.gone = None;
-            self.windows = open.windows;
+    fn see(&mut self, mut open: Vec<DesktopWindow>, now: Instant) {
+        open.retain(|window| !window.in_agent_workspace() || !self.left.contains(&window.id) || self.waits_for(window));
+        let prompts = |windows: &[DesktopWindow]| windows.iter().any(|window| self.is_prompt(window));
+        if prompts(&open) {
+            self.prompt_closed = None;
+        } else if prompts(&self.windows) {
+            self.prompt_closed = Some(now);
         }
-        if self.asked && now.saturating_duration_since(self.since) < tell_after {
+        self.gone = open.is_empty().then(|| self.gone.unwrap_or(now));
+        self.windows = open;
+    }
+
+    fn note(&mut self, open: Option<Vec<DesktopWindow>>, now: Instant, times: Times) -> Vec<String> {
+        if let Some(open) = open {
+            self.see(open, now);
+        }
+        self.paused |= self.pauses_at(times).is_some_and(|at| at <= now);
+        let closing_down = self.gone.is_some() && !self.paused;
+        if closing_down || self.tells_at(times).is_some_and(|at| now < at) {
             return Vec::new();
         }
         let says = self.says();
-        let told: BTreeMap<String, WindowsClosing> = self
+        let mut told: BTreeMap<String, WindowsClosing> = self
             .windows
             .iter()
             .filter_map(|window| Some((window.thread.clone()?, says.clone())))
             .collect();
+        if told.is_empty() {
+            told = self.told.keys().map(|thread| (thread.clone(), says.clone())).collect();
+        }
         let before = std::mem::replace(&mut self.told, told);
         before
             .keys()
@@ -149,31 +180,52 @@ impl Closing {
             .collect()
     }
 
-    fn due(&self, now: Instant, timing: (Duration, Duration)) -> Option<Duration> {
-        let (tell_after, gone_for) = timing;
-        let (since, wait) = match self.gone {
-            Some(gone) => (gone, gone_for),
-            None if self.told.is_empty() => (self.since, tell_after),
-            None => return None,
-        };
-        Some(wait.saturating_sub(now.saturating_duration_since(since)))
+    fn pauses_at(&self, times: Times) -> Option<Instant> {
+        if self.paused || self.gone.is_some() {
+            return None;
+        }
+        let long = self.since + times.pause_after;
+        Some(self.prompt_closed.map_or(long, |at| long.min(at + times.tell_after)))
+    }
+
+    fn tells_at(&self, times: Times) -> Option<Instant> {
+        if self.gone.is_some() || !self.told.is_empty() {
+            return None;
+        }
+        let wait = if self.asked { times.tell_after } else { Duration::ZERO };
+        Some(self.since + wait)
+    }
+
+    fn ends_at(&self, times: Times) -> Option<Instant> {
+        self.gone.filter(|_| !self.paused).map(|gone| gone + times.gone_for)
+    }
+
+    fn due(&self, now: Instant, times: Times) -> Option<Duration> {
+        [self.pauses_at(times), self.tells_at(times), self.ends_at(times)]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|at| at.saturating_duration_since(now))
     }
 }
 
 impl Closings {
     #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_times(&mut self, tell_after: Duration, gone_for: Duration) {
-        (self.tell_after, self.gone_for) = (tell_after, gone_for);
+        (self.times.tell_after, self.times.gone_for) = (tell_after, gone_for);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn set_pause(&mut self, pause_after: Duration) {
+        self.times.pause_after = pause_after;
     }
 
     pub(super) fn any(&self) -> bool {
         !self.waiting.is_empty()
     }
 
-    pub(super) fn waits_for(&self, window: &DesktopWindow, connection: u64) -> bool {
-        self.waiting
-            .iter()
-            .any(|closing| closing.connection == connection && closing.waits_for(window))
+    pub(super) fn waits_for(&self, window: &DesktopWindow) -> bool {
+        self.waiting.iter().any(|closing| closing.waits_for(window))
     }
 
     pub(super) fn told(&self, thread: &str) -> Option<&WindowsClosing> {
@@ -183,24 +235,22 @@ impl Closings {
     pub(super) fn next_wait(&self, now: Instant) -> Option<Duration> {
         self.waiting
             .iter()
-            .filter_map(|closing| closing.due(now, (self.tell_after, self.gone_for)))
+            .filter_map(|closing| closing.due(now, self.times))
             .min()
     }
 
     pub(super) fn note(
         &mut self,
-        open: impl Fn(&[String]) -> Option<Open>,
+        open: impl Fn(&[String]) -> Option<Vec<DesktopWindow>>,
         now: Instant,
     ) -> (Vec<String>, Vec<Closing>) {
         let mut changed = Vec::new();
         for closing in &mut self.waiting {
-            changed.extend(closing.note(open(&closing.threads), now, self.tell_after));
+            changed.extend(closing.note(open(&closing.threads), now, self.times));
         }
-        let ready = self.waiting.extract_if(.., |closing| {
-            closing
-                .gone
-                .is_some_and(|gone| now.saturating_duration_since(gone) >= self.gone_for)
-        });
+        let ready = self
+            .waiting
+            .extract_if(.., |closing| closing.ends_at(self.times).is_some_and(|at| at <= now));
         (changed, ready.collect())
     }
 
@@ -226,22 +276,23 @@ impl Service {
         open: OpenWindows,
         log: &mut Log,
     ) -> Option<RequestOutcome> {
-        let last_seen = self.windows_to_wait_for(&threads);
-        let reached = self.fetch_fulcrum_snapshot().is_some();
-        let Open { connection, windows } = if reached {
-            self.windows_to_wait_for(&threads)
-        } else {
-            last_seen
-        }
-        .unwrap_or_else(|| Open {
-            connection: 0,
-            windows: Vec::new(),
-        });
+        let reached = open == OpenWindows::AskFirst && self.fetch_fulcrum_snapshot().is_some();
+        let found = match open {
+            OpenWindows::AskFirst => self.windows_of(&threads),
+            OpenWindows::EndNow => Some(Open::default()),
+        };
+        let Some(Open { waited: windows, left }) = found else {
+            let says = "The desktop is not answering, so Lever couldn’t check for open windows. Try again in a moment.";
+            return Some(match end {
+                End::Project { request: Some(key), .. } => error_outcome_for_request(ErrorCode::Refused, says, &key),
+                _ => error_outcome(ErrorCode::Refused, says),
+            });
+        };
         for replaced in self.closings_mut().take(&threads) {
             let answering = replaced.end.is_about(&end).then_some(peer);
             self.keep_closing(replaced, answering);
         }
-        if windows.is_empty() || open == OpenWindows::EndNow {
+        if windows.is_empty() {
             return None;
         }
         let asked = reached && self.ask_windows_to_close(&windows);
@@ -255,15 +306,18 @@ impl Service {
             end,
             peer,
             threads,
-            connection,
+            known: windows.iter().map(|window| window.id.clone()).collect(),
+            left: left.into_iter().map(|window| window.id).collect(),
             windows,
             asked,
             since: now,
             gone: None,
+            prompt_closed: None,
+            paused: false,
             told: BTreeMap::new(),
         };
-        let tell_after = self.closings_mut().tell_after;
-        let changed = closing.note(None, now, tell_after);
+        let times = self.closings().times;
+        let changed = closing.note(None, now, times);
         let outcome = RequestOutcome {
             reply: Some(
                 Reply::Closing {
@@ -353,22 +407,28 @@ mod tests {
         }
     }
 
-    fn waiting(now: Instant) -> Closings {
+    fn waiting(now: Instant, left: &[&str], pause_after: Duration) -> Closings {
         let closing = Closing {
             end: End::Archive("a".into()),
             peer: 1,
             threads: vec!["a".into()],
-            connection: 1,
+            known: BTreeSet::from(["asked".to_owned()]),
+            left: left.iter().map(|&id| id.to_owned()).collect(),
             windows: vec![window("asked", 1)],
             asked: true,
             since: now,
             gone: None,
+            prompt_closed: None,
+            paused: false,
             told: BTreeMap::new(),
         };
         Closings {
             waiting: vec![closing],
-            tell_after: STEP,
-            gone_for: STEP,
+            times: Times {
+                tell_after: STEP,
+                gone_for: STEP,
+                pause_after,
+            },
         }
     }
 
@@ -379,56 +439,87 @@ mod tests {
         std::iter::once(None).chain(both).collect()
     }
 
-    fn comes_back(seen: &[Seen], window: usize) -> bool {
+    fn comes_back(seen: &[Seen], window: usize, at_first: bool) -> bool {
         let places = seen.iter().flatten().map(|places| places[window].is_some());
-        let mut open = places.skip_while(|open| window == 1 && !open).skip_while(|open| *open);
+        let mut open = places.skip_while(|open| !at_first && !open).skip_while(|open| *open);
         open.any(|open| open)
     }
 
     #[test]
-    fn nothing_ends_while_a_window_the_person_had_is_open_and_all_ends_once_none_is() {
+    fn a_thread_ends_by_itself_only_once_its_windows_and_what_they_asked_are_gone_and_no_prompt_was_cancelled() {
         let steps = every_step();
         let length = steps.len();
-        for sequence in 0..length.pow(4) {
+        for (left, sequence) in [false, true]
+            .into_iter()
+            .flat_map(|left| (0..length.pow(4)).map(move |sequence| (left, sequence)))
+        {
             let start = Instant::now();
-            let mut closings = waiting(start);
-            let mut persons = [true, false];
+            let mut closings = waiting(start, if left { &["other"] } else { &[] }, Duration::from_secs(60));
+            let mut counts = [true, !left];
             let mut clear = 0;
+            let (mut prompted, mut cancelled, mut paused) = (false, None, false);
             let seen: Vec<Seen> = (0..4u32).map(|at| steps[sequence / length.pow(at) % length]).collect();
-            if (0..2).any(|window| comes_back(&seen, window)) {
+            if comes_back(&seen, 0, true) || comes_back(&seen, 1, left) {
                 continue;
             }
             for (at, step) in seen.iter().enumerate() {
                 if let Some(places) = step {
-                    for (mine, place) in persons.iter_mut().zip(places) {
-                        *mine |= *place == Some(1);
+                    for (counts, place) in counts.iter_mut().zip(places) {
+                        *counts |= *place == Some(1);
                     }
-                    let open = places.iter().zip(persons).any(|(place, mine)| mine && place.is_some());
+                    let open = places
+                        .iter()
+                        .zip(counts)
+                        .any(|(place, counts)| counts && place.is_some());
                     clear = if open { 0 } else { clear + 1 };
+                    let prompt = !left && places[1].is_some();
+                    cancelled = (!prompt && (prompted || cancelled.is_some())).then(|| cancelled.unwrap_or(at));
+                    prompted = prompt;
                 }
+                paused |= clear == 0 && cancelled.is_some_and(|since| since < at);
                 let now = start + STEP * (at as u32 + 1);
                 let (_, ready) = closings.note(
                     |_| {
                         let places = (*step)?;
                         let windows = ["asked", "other"].into_iter().zip(places);
-                        Some(Open {
-                            connection: 1,
-                            windows: windows.filter_map(|(id, place)| Some(window(id, place?))).collect(),
-                        })
+                        Some(windows.filter_map(|(id, place)| Some(window(id, place?))).collect())
                     },
                     now,
                 );
-                assert!(ready.is_empty() || clear > 0, "{seen:?} at {at}");
-                assert!(!ready.is_empty() || clear < 2, "{seen:?} at {at}");
+                assert!(ready.is_empty() || (clear > 0 && !paused), "{left} {seen:?} at {at}");
+                assert!(!ready.is_empty() || clear < 2 || paused, "{left} {seen:?} at {at}");
                 assert_eq!(
                     closings.next_wait(now).is_some(),
-                    closings.any() && clear > 0,
-                    "{seen:?} at {at}"
+                    closings.any() && !paused,
+                    "{left} {seen:?} at {at}"
                 );
                 if !ready.is_empty() {
                     break;
                 }
+                assert_eq!(closings.waiting[0].says().paused, paused, "{left} {seen:?} at {at}");
             }
+        }
+    }
+
+    #[test]
+    fn windows_that_were_open_for_long_end_nothing_when_they_go() {
+        let start = Instant::now();
+        for closes_at in 1..12u32 {
+            let mut closings = waiting(start, &[], STEP * 6);
+            let mut ended = false;
+            for at in 1..16 {
+                let windows = if at < closes_at {
+                    vec![window("asked", 1)]
+                } else {
+                    vec![]
+                };
+                ended |= !closings.note(|_| Some(windows.clone()), start + STEP * at).1.is_empty();
+            }
+            assert_eq!(ended, closes_at <= 6, "{closes_at}");
+            assert_eq!(
+                closings.told("a").map(|told| (told.count, told.paused)),
+                (!ended).then_some((0, true))
+            );
         }
     }
 
@@ -446,6 +537,10 @@ mod tests {
         assert_eq!(named("foot", " "), "foot");
         assert_eq!(named("", "notes.txt"), "notes.txt");
         assert_eq!(named("", ""), "A window");
+        assert_eq!(
+            window_name(&window("Save?", crowbar_protocol::lever::AGENT_WORKSPACE)),
+            "Agent’s workspace: Editor — Save?"
+        );
         let many: Vec<_> = ["1", "2", "2", "3", "4"].map(|id| window(id, 1)).into();
         assert_eq!(window_names(&many), ["Editor — 1", "Editor — 2", "Editor — 3"]);
     }

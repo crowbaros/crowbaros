@@ -439,8 +439,8 @@ pub enum ThreadEnding {
 }
 
 /// What an archive or a delete waits for: windows the thread opened that are
-/// on the person's workspaces. Nothing of the thread changes until they are
-/// gone.
+/// on the person's workspaces, and those it opened since. Nothing of the
+/// thread changes until they are gone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsClosing {
     pub end: ThreadEnding,
@@ -457,6 +457,12 @@ pub struct WindowsClosing {
     /// the person closes them.
     #[serde(default)]
     pub asked: bool,
+    /// Whether it no longer ends by itself once the windows are gone: the
+    /// person closed what an app asked and kept its window, or the windows
+    /// have been open for long. Only the person's answer ends it then, also
+    /// once no window is left.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub paused: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,8 +480,8 @@ pub struct ProjectArchivePreview {
     pub schedules: usize,
     pub actions: usize,
     pub reports: usize,
-    /// Windows of these threads on the person's workspaces, which are asked
-    /// to close before anything stops.
+    /// Windows of the member threads on the person's workspaces, which are
+    /// asked to close before anything stops.
     #[serde(default)]
     pub windows: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

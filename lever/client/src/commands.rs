@@ -1822,6 +1822,7 @@ mod tests {
             windows: vec!["Editor — \u{1b}[2Jnotes.txt".into(), "Terminal — make".into()],
             count: 4,
             asked: true,
+            paused: false,
         };
         let [waits, asked] = waits_for_windows("archive", &closing);
         assert_eq!(

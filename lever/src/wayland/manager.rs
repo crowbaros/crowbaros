@@ -350,6 +350,13 @@ pub struct FulcrumWaylandManager {
     socket_deadlines: HashMap<String, Instant>,
     last_connect_attempt: Option<Instant>,
     reconnect_generation: u64,
+    last_told: LastTold,
+}
+
+enum LastTold {
+    Windows(Vec<DesktopWindow>),
+    Nothing,
+    Unanswered,
 }
 
 #[derive(Clone, Debug)]
@@ -372,6 +379,16 @@ impl SocketCreateError {
     }
 }
 
+fn opened_by<'a>(threads: &[String], windows: impl IntoIterator<Item = &'a DesktopWindow>) -> Vec<DesktopWindow> {
+    let mut windows: Vec<DesktopWindow> = windows
+        .into_iter()
+        .filter(|window| window.thread.as_ref().is_some_and(|thread| threads.contains(thread)))
+        .cloned()
+        .collect();
+    windows.sort_by(|a, b| (a.id.len(), &a.id).cmp(&(b.id.len(), &b.id)));
+    windows
+}
+
 impl FulcrumWaylandManager {
     pub fn new(socket_path: PathBuf) -> Self {
         Self {
@@ -380,6 +397,7 @@ impl FulcrumWaylandManager {
             socket_deadlines: HashMap::new(),
             last_connect_attempt: None,
             reconnect_generation: 0,
+            last_told: LastTold::Nothing,
         }
     }
 
@@ -426,7 +444,10 @@ impl FulcrumWaylandManager {
     }
 
     fn drop_connection(&mut self) {
-        if self.conn.take().is_some() {
+        if let Some(conn) = self.conn.take() {
+            if conn.context.received_done {
+                self.last_told = LastTold::Windows(conn.context.windows.into_values().collect());
+            }
             self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
         }
     }
@@ -463,8 +484,15 @@ impl FulcrumWaylandManager {
         if let Some(ref mut conn) = self.conn {
             return Ok(conn);
         }
-        let mut raw = RawWayland::connect_nonblocking(&self.socket_path, deadline)
-            .map_err(|e| format!("Could not connect to Fulcrum Wayland socket: {e}"))?;
+        let mut raw = RawWayland::connect_nonblocking(&self.socket_path, deadline).map_err(|e| {
+            if e.says_no_one_listens() {
+                self.last_told = LastTold::Nothing;
+            }
+            format!("Could not connect to Fulcrum Wayland socket: {e}")
+        })?;
+        if matches!(self.last_told, LastTold::Nothing) {
+            self.last_told = LastTold::Unanswered;
+        }
         let sync_id = raw.alloc_id();
         raw.send(
             DISPLAY_ID,
@@ -530,6 +558,9 @@ impl FulcrumWaylandManager {
             tree_updates: HashMap::new(),
         });
         self.reconnect_generation = self.reconnect_generation.wrapping_add(1);
+        if conn.context_id.is_none() {
+            self.last_told = LastTold::Nothing;
+        }
         Ok(conn)
     }
 
@@ -772,15 +803,15 @@ impl FulcrumWaylandManager {
 
     pub(crate) fn windows_of(&self, threads: &[String]) -> Option<Vec<DesktopWindow>> {
         let conn = self.conn.as_ref().filter(|conn| conn.context.received_done)?;
-        let mut windows: Vec<DesktopWindow> = conn
-            .context
-            .windows
-            .values()
-            .filter(|window| window.thread.as_ref().is_some_and(|thread| threads.contains(thread)))
-            .cloned()
-            .collect();
-        windows.sort_by(|a, b| (a.id.len(), &a.id).cmp(&(b.id.len(), &b.id)));
-        Some(windows)
+        Some(opened_by(threads, conn.context.windows.values()))
+    }
+
+    pub(crate) fn windows_last_told(&self, threads: &[String]) -> Option<Vec<DesktopWindow>> {
+        match &self.last_told {
+            LastTold::Windows(windows) => Some(opened_by(threads, windows)),
+            LastTold::Nothing => Some(Vec::new()),
+            LastTold::Unanswered => None,
+        }
     }
 
     /// Asks Fulcrum to ask these of a thread's unseen windows to close.

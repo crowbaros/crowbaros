@@ -4231,12 +4231,25 @@ While windows are open, the reply is `closing`:
 
 It has up to three short names and the number of windows still open. The usual
 reply follows on the same connection once they are gone, with the usual events.
-There is no time limit, since an app may be asking the person about unsaved
-work. After two seconds the thread's entry in `list` has the same fields under
+After two seconds the thread's entry in `list` has the same fields under
 `closing`, so that every client can say what is waited for, also one that
 connects later. `asked` is false when Fulcrum is too old to ask or did not
 answer. The entry then has `closing` at once, and the archive or delete goes on
 when the person has closed the windows.
+
+An app may be asking about unsaved work, and the person may take as long as
+they like to answer. But an archive or a delete that they have since given up
+on must not happen when they close the window later. So `closing` gets
+`"paused":true`, and nothing ends by itself from then on, in two cases:
+
+- A window that opened after the others were asked has closed, and one of the
+  others is still open two seconds later. The person canceled what the app
+  asked.
+- A window has been open for a minute. An app can also ask inside its own
+  window, where Lever cannot see what the person chose.
+
+The entry then says which windows are still open. Once they are gone it stays,
+with a `count` of 0, until the person answers or sends the same request again.
 
 Only the person can answer:
 
@@ -4245,13 +4258,15 @@ Only the person can answer:
 ```
 
 With `end` true, Lever archives or deletes the thread now and what is unsaved in
-its windows is lost. With `end` false, or when the person sends the thread a
+windows that are still open is lost. With `end` false, or when the person sends the thread a
 message, the reply is `kept` and the thread is as it was.
 
 - A window waited for stays so when the person moves it to another workspace or
-  back to the Agent's. One that comes to the person's workspace later is waited
-  for too. It is not asked, since it may be what an app asks the person. The
-  same request again asks every window that is open then.
+  back to the Agent's. One that opens later is waited for too, on any
+  workspace: Fulcrum opens an app's new window in the Agent's workspace, also
+  when it asks about unsaved work. Its name then begins with “Agent’s
+  workspace:”. It is not asked to close, since it may be what an app asks the
+  person. The same request again asks every window that is open then.
 - The windows must be gone for half a second, so that an app can finish saving
   or open what it asks in another window.
 - A turn goes on while windows are waited for, and is interrupted with the
@@ -4261,8 +4276,11 @@ message, the reply is `kept` and the thread is as it was.
   stopped, so theirs stay open.
 - A newer `archive`, `delete` or `archive-project` for a thread takes the place
   of the one that waits, whose reply is `kept`.
-- While Fulcrum is away Lever keeps waiting. The wait is in memory alone: when
-  Lever starts again, the thread is as it was.
+- While Fulcrum is away Lever keeps waiting. A request that comes while Fulcrum
+  does not answer goes by the windows it last told of. If it never told of any,
+  the request is `refused`. When nothing listens on Fulcrum's socket, no window
+  is left. The wait is in memory alone: when Lever starts again, the thread is
+  as it was.
 
 Stop, a harness that exits and the end of Lever ask no windows.
 `src/service/closing.rs` keeps what waits.
@@ -4297,10 +4315,11 @@ For a project, only the person can request, confirm or restore an archive.
 2. Send `{"op":"archive-project","project":"p-book","revision":"…"}`
    with the exact revision. A changed review requires a fresh decision.
    A project with no scheduled work follows the same path. Lever first
-   has the windows of all these threads, the attached ones too,
-   [asked to close](#windows-that-are-still-open). While one is open the
-   reply is `closing` with the `project` and nothing is archived or
-   stopped. The threads with such windows have `closing` in the list,
+   has the windows of the member threads
+   [asked to close](#windows-that-are-still-open). Attached threads
+   elsewhere are only stopped, so their windows are left alone. While a
+   member's window is open the reply is `closing` with the `project` and
+   nothing is archived or stopped. The threads with such windows have `closing` in the list,
    and `answer-closing` on any of the project's threads answers for the
    project. If work changed meanwhile, the archive is refused and needs
    a new review. Lever then saves

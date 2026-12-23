@@ -1080,8 +1080,8 @@ impl Service {
         self.fulcrum.closings_mut()
     }
 
-    fn windows_to_wait_for(&self, threads: &[String]) -> Option<closing::Open> {
-        self.fulcrum.windows_to_wait_for(threads)
+    fn windows_of(&self, threads: &[String]) -> Option<closing::Open> {
+        self.fulcrum.windows_of(threads)
     }
 
     fn ask_windows_to_close(&mut self, windows: &[fulcrum::DesktopWindow]) -> bool {
@@ -1097,6 +1097,13 @@ impl Service {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_closing_times_for_test(&mut self, tell_after: Duration, gone_for: Duration) {
         self.closings_mut().set_times(tell_after, gone_for);
+    }
+
+    /// Sets how long windows may stay open before only the person's answer
+    /// ends what waits for them.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_closing_pause_for_test(&mut self, pause_after: Duration) {
+        self.closings_mut().set_pause(pause_after);
     }
 
     #[cfg(any(test, feature = "test-support"))]
